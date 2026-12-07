@@ -272,7 +272,7 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 		Workflow: cw,
 		Trackers: map[string]core.Tracker{"lme": st},
 		VCS:      map[string]core.VCS{},
-		Handlers: map[string]core.EffectHandler{},
+		Handlers: map[string][]core.EffectHandler{},
 		Now:      time.Now,
 	}
 	facts := core.Facts{

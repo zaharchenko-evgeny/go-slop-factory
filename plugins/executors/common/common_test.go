@@ -1,0 +1,86 @@
+package common
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+)
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, strings.TrimSpace(string(out)))
+	}
+}
+
+func TestManagerForIsShared(t *testing.T) {
+	a, b := ManagerFor("/s1", "/w"), ManagerFor("/s1", "/w")
+	if a != b {
+		t.Fatal("same (state dir, worktree root) must share one manager")
+	}
+	if a == ManagerFor("/s2", "/w") || a == ManagerFor("/s1", "/other") {
+		t.Fatal("different keys must not share a manager")
+	}
+}
+
+// Several runs prepare worktrees from the same bare mirror at once, through separate books
+// (one per executor): the shared manager's mirror lock must keep the mirror intact.
+func TestConcurrentPrepareSharesMirrorLock(t *testing.T) {
+	base := t.TempDir()
+	remote := filepath.Join(base, "app.git")
+	seed := filepath.Join(base, "seed")
+	git(t, base, "init", "--bare", "-b", "main", remote)
+	git(t, base, "clone", remote, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, seed, "add", ".")
+	git(t, seed, "commit", "-m", "init")
+	git(t, seed, "push", "origin", "HEAD:main")
+
+	stateDir := filepath.Join(base, "state")
+	if err := state.NewStateDirAt(stateDir, "f").Init("owner"); err != nil {
+		t.Fatal(err)
+	}
+	const n = 6
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	wss := make([]core.Workspace, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var book Book // a fresh book per executor
+			wss[i], errs[i] = book.Prepare(context.Background(), core.WorkspaceSpec{
+				FactoryName: "f", RunID: core.RunID(fmt.Sprintf("run%d", i)), Branch: fmt.Sprintf("factory/%d-x", i),
+				StateDir: stateDir, WorkDirRoot: filepath.Join(base, "wt"),
+				Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: remote, Write: true}}},
+			})
+		}()
+	}
+	wg.Wait()
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatalf("Prepare %d: %v", i, errs[i])
+		}
+		if _, err := os.Stat(filepath.Join(wss[i].WorkDir, "README.md")); err != nil {
+			t.Fatalf("run %d workspace: %v", i, err)
+		}
+	}
+	mirrors, _ := filepath.Glob(filepath.Join(stateDir, "mirrors", "*.git"))
+	if len(mirrors) != 1 {
+		t.Fatalf("mirrors = %v, want exactly one", mirrors)
+	}
+	git(t, mirrors[0], "fsck")
+}

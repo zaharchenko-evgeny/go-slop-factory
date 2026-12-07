@@ -2,15 +2,12 @@
 package agents
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 )
 
 // Plugin registers the built-in agent harnesses: claude, codex, pi, junie and the shell test harness.
@@ -112,7 +109,7 @@ func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		WorkDir:    spec.WorkDir,
 		PromptFile: spec.PromptFile,
 	}
-	if len(spec.MCPs) > 0 {
+	if len(spec.MCPs) > 0 && h.name != shell.name { // the shell test harness has no MCP support
 		path, err := writeMCPConfig(spec, h.name)
 		if err != nil {
 			return core.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
@@ -144,43 +141,10 @@ func appendFlag(args []string, flag, value string) []string {
 	return append(args, flag, value)
 }
 
-type mcpServer struct {
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	URL     string            `json:"url,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-}
-
-// writeMCPConfig writes the run's MCP servers as mcpServers JSON into ConfigDir.
+// writeMCPConfig writes the run's MCP servers into ConfigDir; runtime owns the file format.
 func writeMCPConfig(spec core.AgentRunSpec, harnessName string) (string, error) {
 	if spec.ConfigDir == "" {
 		return "", errors.New("MCP servers require ConfigDir")
 	}
-	servers := make(map[string]mcpServer, len(spec.MCPs))
-	for name, b := range spec.MCPs {
-		servers[name] = mcpServer{Command: b.Command, Args: b.Args, Env: splitEnv(b.Env), URL: b.URL, Headers: b.Headers}
-	}
-	data, err := json.MarshalIndent(map[string]any{"mcpServers": servers}, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("encode MCP config: %w", err)
-	}
-	path := filepath.Join(spec.ConfigDir, "mcp-"+harnessName+".json")
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		return "", fmt.Errorf("write MCP config: %w", err)
-	}
-	return path, nil
-}
-
-// splitEnv turns KEY=VALUE entries into a map; entries without "=" map to an empty value.
-func splitEnv(entries []string) map[string]string {
-	if len(entries) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(entries))
-	for _, e := range entries {
-		k, v, _ := strings.Cut(e, "=")
-		out[k] = v
-	}
-	return out
+	return runtime.WriteHarnessMCPConfig(harnessName, spec.MCPs, spec.ConfigDir)
 }

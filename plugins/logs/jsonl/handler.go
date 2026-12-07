@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -29,14 +31,23 @@ func (plugin) Register(r *core.Registry) error {
 type handler struct {
 	name string
 	path string
+	w    io.Writer // when set, records go here instead of the file
 	mu   sync.Mutex
 }
 
-// New builds the handler from cfg["path"], the file to append records to.
+// New builds the handler. cfg["writer"] (an io.Writer) wins, then cfg["path"]; with neither,
+// records go to runs.jsonl under $FACTORY_STATE (the temp dir when unset).
 func New(name string, cfg map[string]any) (core.EffectHandler, error) {
+	if w, ok := cfg["writer"].(io.Writer); ok {
+		return &handler{name: name, w: w}, nil
+	}
 	path, _ := cfg["path"].(string)
 	if path == "" {
-		return nil, fmt.Errorf("effect handler %q: path is required", name)
+		dir := os.Getenv("FACTORY_STATE")
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		path = filepath.Join(dir, "runs.jsonl")
 	}
 	return &handler{name: name, path: path}, nil
 }
@@ -63,6 +74,15 @@ func (h *handler) Apply(_ context.Context, eff core.Effect) error {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.w != nil {
+		if _, err := io.WriteString(h.w, line); err != nil {
+			return fmt.Errorf("write log record: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(h.path), 0o755); err != nil {
+		return fmt.Errorf("create log dir: %w", err)
+	}
 	f, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("open log file: %w", err)

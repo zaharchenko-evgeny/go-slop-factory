@@ -300,6 +300,17 @@ func setupScript(def core.Definition, envName string) (string, error) {
 	return b.String(), nil
 }
 
+// NodeArgv is the factory command line an Air automation runs for one node in one environment.
+// It is a real `factory` invocation: global flags first, then the tick command.
+func NodeArgv(surface, envName, nodeName string) []string {
+	return []string{"factory", "--surface", surface, "tick", "--env", envName, "--node", nodeName}
+}
+
+// ReconcileArgv is the factory command line of the scheduled reconcile automation.
+func ReconcileArgv(surface string) []string {
+	return []string{"factory", "--surface", surface, "tick", "--all"}
+}
+
 func (s *Surface) desired(def core.Definition) (desired, error) {
 	fc := def.Factory
 	prefix := fc.Name + "/"
@@ -360,7 +371,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 					"environment": prefix + envName, "trigger": t.spec, "node": nodeName, "output": node.Output,
 					"agent": map[string]any{"name": node.Agent, "role": agent.Role, "harness": firstNonEmpty(agent.Harness, fc.Defaults.Harness),
 						"model": fc.ResolveModel(agent.Model), "reasoning": agent.Reasoning},
-					"command": []string{"factory", "tick", "--surface", s.name, "--environment", envName, "--node", nodeName},
+					"command": NodeArgv(s.name, envName, nodeName),
 				}}
 			}
 		}
@@ -369,7 +380,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		name := prefix + "reconcile"
 		d.autos[name] = resource{Name: name, Spec: map[string]any{
 			"environment": prefix + envs[0], "trigger": map[string]any{"type": "schedule", "cron": cron},
-			"command": []string{"factory", "reconcile", "--surface", s.name},
+			"command": ReconcileArgv(s.name),
 		}}
 	}
 	// Round-trip through JSON so specs compare equal to what the server returns.
@@ -670,24 +681,24 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
-	envName, err := s.environment(def, ref, opts)
+	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err
 	}
+	ref.Tracker = tracker
 	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
 		return nil, err
 	}
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	dry := opts.DryRun || opts.Step
-	kinds := []string{core.EventStageChanged, core.EventScheduleTick}
+	var kinds []string // none: the default probe order
 	if k := s.getenv("AIR_EVENT_KIND"); k != "" {
 		kinds = []string{k}
 	}
 	var res *core.TickResult
-	for _, k := range kinds {
-		ev := core.Event{Key: core.EffectKey("air", k, envName, ref.String(), facts.Task.Stage, fmt.Sprint(time.Now().UnixNano())),
-			Kind: k, Environment: envName, Task: ref, Data: map[string]any{"stage": facts.Task.Stage}}
+	nonce := fmt.Sprint(time.Now().UnixNano())
+	for _, ev := range core.ProbeEvents(envName, ref, facts.Task.Stage, nonce, kinds...) {
 		if res, err = eng.Tick(ctx, ev, nil, dry); err != nil {
 			return res, err
 		}
@@ -696,21 +707,4 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		}
 	}
 	return res, nil
-}
-
-// environment picks the requested environment, else the first one on the task's tracker.
-func (s *Surface) environment(def core.Definition, ref core.TaskRef, opts core.RunOpts) (string, error) {
-	envs := def.Factory.Environments
-	if opts.Environment != "" {
-		if _, ok := envs[opts.Environment]; !ok {
-			return "", fmt.Errorf("unknown environment %q", opts.Environment)
-		}
-		return opts.Environment, nil
-	}
-	for _, n := range sortedKeys(envs) {
-		if ref.Tracker == "" || envs[n].Tracker == ref.Tracker {
-			return n, nil
-		}
-	}
-	return "", fmt.Errorf("no environment uses tracker %q", ref.Tracker)
 }

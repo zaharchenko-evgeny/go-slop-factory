@@ -3,10 +3,14 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
@@ -173,5 +177,137 @@ nodes:
 	}
 	if _, err := os.Stat(filepath.Join(snapDir, "index.html")); err != nil {
 		t.Fatalf("expected exported index.html: %v", err)
+	}
+}
+
+// airFake accepts every Air REST call and remembers the commands of the automations it was sent.
+func airFake(t *testing.T) (url string, commands func() [][]string) {
+	t.Helper()
+	var mu sync.Mutex
+	var cmds [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"items":[]}`))
+			return
+		}
+		var body struct {
+			Name string         `json:"name"`
+			Spec map[string]any `json:"spec"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if raw, ok := body.Spec["command"].([]any); ok {
+			argv := make([]string, len(raw))
+			for i, v := range raw {
+				argv[i], _ = v.(string)
+			}
+			mu.Lock()
+			cmds = append(cmds, argv)
+			mu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "x", "name": body.Name})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([][]string(nil), cmds...)
+	}
+}
+
+// Every command a deployed Air automation will run must be a valid `factory` invocation.
+func TestAirAutomationCommandsRunThroughCLI(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	t.Setenv("AIR_API_TOKEN", "tok")
+	t.Setenv("AIR_EVENT_KIND", "")
+	baseURL, commands := airFake(t)
+
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles", "dev.md"), []byte("# Dev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `
+name: air-cli-factory
+surface: air
+trackers:
+  md: { adapter: markdown, path: ` + tasksDir + ` }
+models: { cheap: gpt-6-luna }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev, model: cheap, harness: shell }
+environments:
+  main: { tracker: md }
+surfaces:
+  air: { type: air, project_id: p1, extra: { base_url: ` + baseURL + ` } }
+`
+	workflowYAML := `
+stages:
+  final: [done]
+  working:
+    in-dev: { node: implement, timeout: 30m }
+nodes:
+  implement:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    output: read-only
+    outcomes:
+      done:
+        do:
+          - stage.set: done
+`
+	for name, body := range map[string]string{"factory.yaml": factoryYAML, "workflow.yaml": workflowYAML} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "T-1.md"), []byte("---\nid: T-1\ntitle: Add feature\nstage: in-dev\n---\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, _, err := runCLI(t, "-C", dir, "deploy"); err != nil {
+		t.Fatalf("deploy: %v\n%s", err, out)
+	}
+	cmds := commands()
+	if len(cmds) < 2 {
+		t.Fatalf("want a node automation and the reconcile automation, got %v", cmds)
+	}
+	for _, argv := range cmds {
+		if argv[0] != "factory" {
+			t.Fatalf("command %v does not start with factory", argv)
+		}
+		_, _, err := runCLI(t, append([]string{"-C", dir}, argv[1:]...)...)
+		var exitErr *cli.ExitError
+		if errors.As(err, &exitErr) && exitErr.Code == 2 {
+			t.Errorf("command %v is rejected by the CLI: %v", argv, err)
+		} else if err != nil {
+			t.Errorf("command %v failed: %v", argv, err)
+		}
+	}
+	// `reconcile` is an alias for `tick --all`.
+	if _, _, err := runCLI(t, "-C", dir, "reconcile", "--dry-run"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+}
+
+func TestInitWritesTrackerPath(t *testing.T) {
+	for tracker, want := range map[string]string{"markdown": "path: tasks", "sqlite": "path: tracker.sqlite"} {
+		for _, tmpl := range []string{"minimal", "multi-repo"} {
+			dir := t.TempDir()
+			if _, _, err := runCLI(t, "-C", dir, "init", "demo", "--tracker", tracker, "--template", tmpl); err != nil {
+				t.Fatalf("init %s/%s: %v", tracker, tmpl, err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "factory.yaml"))
+			if err != nil || !strings.Contains(string(data), want) {
+				t.Fatalf("%s/%s factory.yaml lacks %q (err %v):\n%s", tracker, tmpl, want, err, data)
+			}
+		}
 	}
 }

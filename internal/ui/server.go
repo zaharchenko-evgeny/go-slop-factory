@@ -470,14 +470,8 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 	if _, ok := s.opts.Engine.Trackers[tracker]; !ok {
 		return TaskDetail{}, fmt.Errorf("unknown tracker %q", tracker)
 	}
-	env := ""
-	def := s.def()
-	for _, name := range sortedKeys(def.Factory.Environments) {
-		if def.Factory.Environments[name].Tracker == tracker {
-			env = name
-			break
-		}
-	}
+	// No matching environment still shows the task; the facts just carry no environment.
+	env, _, _, _ := s.opts.Engine.ResolveEnvironment(ctx, "", tracker, id)
 	facts, err := s.readFacts(ctx, env, core.TaskRef{Tracker: tracker, ID: id})
 	if err != nil {
 		return TaskDetail{}, err

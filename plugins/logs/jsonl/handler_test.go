@@ -54,9 +54,29 @@ func TestJSONLAppendsRedactedLines(t *testing.T) {
 	}
 }
 
-func TestJSONLRequiresPath(t *testing.T) {
-	if _, err := New("jsonl", map[string]any{}); err == nil {
-		t.Fatal("New without path succeeded, want error")
+func TestJSONLDefaultsPathUnderFactoryState(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FACTORY_STATE", dir)
+	h, err := New("jsonl", map[string]any{})
+	if err != nil {
+		t.Fatalf("New without path: %v", err)
+	}
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs.jsonl")); err != nil {
+		t.Fatalf("default log file: %v", err)
+	}
+}
+
+func TestJSONLWriterOption(t *testing.T) {
+	var buf strings.Builder
+	h, err := New("jsonl", map[string]any{"writer": &buf})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil || buf.Len() == 0 {
+		t.Fatalf("Apply err=%v wrote=%q", err, buf.String())
 	}
 }
 

@@ -21,7 +21,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 )
 
 // Type is the surface type name in factory.yaml.
@@ -240,8 +240,8 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 		}
 	}
 	errs = append(errs, s.cleanExecutor(ctx, def))
-	root := filepath.Join(sd.WorktreeRoot(s.cfg.WorktreeRoot), def.Factory.Name)
-	wm := workspace.New(sd, s.cfg.WorktreeRoot)
+	wm := common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot)
+	root := wm.FactoryRoot(def.Factory.Name)
 	if entries, err := os.ReadDir(root); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
@@ -523,7 +523,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		if err != nil {
 			return nil, err
 		}
-		envName, ref, err := resolveEnv(ctx, eng, def, ref, opts)
+		envName, ref, err := resolveEnv(ctx, eng, ref, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -541,67 +541,21 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer d.close()
-	envName, ref, err := resolveEnv(ctx, d.eng, def, ref, opts)
+	envName, ref, err := resolveEnv(ctx, d.eng, ref, opts)
 	if err != nil {
 		return nil, err
 	}
 	return d.drive(ctx, envName, ref, opts.Step, nil)
 }
 
-// resolveEnv picks the environment of a task: the requested one, else the first environment
-// on the task's tracker whose scope matches the task's fields.
-func resolveEnv(ctx context.Context, eng *core.Engine, def core.Definition, ref core.TaskRef, opts core.RunOpts) (string, core.TaskRef, error) {
-	envs := def.Factory.Environments
-	if opts.Environment != "" {
-		env, ok := envs[opts.Environment]
-		if !ok {
-			return "", ref, fmt.Errorf("unknown environment %q", opts.Environment)
-		}
-		if ref.Tracker == "" {
-			ref.Tracker = env.Tracker
-		}
-		return opts.Environment, ref, nil
+// resolveEnv binds the task to its environment and tracker through the engine.
+func resolveEnv(ctx context.Context, eng *core.Engine, ref core.TaskRef, opts core.RunOpts) (string, core.TaskRef, error) {
+	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
+	if err != nil {
+		return "", ref, err
 	}
-	names := make([]string, 0, len(envs))
-	for n, e := range envs {
-		if ref.Tracker == "" || e.Tracker == ref.Tracker {
-			names = append(names, n)
-		}
-	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		return "", ref, fmt.Errorf("no environment uses tracker %q", ref.Tracker)
-	}
-	for _, n := range names {
-		env := envs[n]
-		tr, ok := eng.Trackers[env.Tracker]
-		if !ok {
-			continue
-		}
-		tf, err := tr.ReadTask(ctx, core.TaskRef{Tracker: env.Tracker, ID: ref.ID})
-		if err != nil {
-			return "", ref, err
-		}
-		match := true
-		for k, v := range env.Scope {
-			match = match && tf.Fields[k] == v
-		}
-		if match {
-			ref.Tracker = env.Tracker
-			return n, ref, nil
-		}
-	}
-	return "", ref, fmt.Errorf("task %s matches the scope of none of the environments %v", ref, names)
-}
-
-// probeEvents are tried in order: a stage change, then the reconcile tick.
-func probeEvents(envName string, ref core.TaskRef, stage string, n int) []core.Event {
-	return []core.Event{
-		{Key: core.EffectKey("probe", "stage", envName, ref.String(), stage, fmt.Sprint(n)), Kind: core.EventStageChanged,
-			Environment: envName, Task: ref, Data: map[string]any{"stage": stage}},
-		{Key: core.EffectKey("probe", "tick", envName, ref.String(), stage, fmt.Sprint(n)), Kind: core.EventScheduleTick,
-			Environment: envName, Task: ref},
-	}
+	ref.Tracker = tracker
+	return envName, ref, nil
 }
 
 // dryTick decides the first probe event that yields effects, applying none.
@@ -611,7 +565,7 @@ func dryTick(ctx context.Context, eng *core.Engine, envName string, ref core.Tas
 		return nil, err
 	}
 	var res *core.TickResult
-	for _, ev := range probeEvents(envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, 0) {
+	for _, ev := range core.ProbeEvents(envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, "0") {
 		if res, err = eng.Tick(ctx, ev, nil, true); err != nil {
 			return nil, err
 		}

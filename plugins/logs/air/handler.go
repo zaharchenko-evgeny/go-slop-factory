@@ -4,6 +4,7 @@ package logair
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -29,14 +30,19 @@ func (plugin) Register(r *core.Registry) error {
 type handler struct {
 	name string
 	path string
+	w    io.Writer // used when path is empty
 	mu   sync.Mutex
 }
 
-// New builds the handler from cfg["path"], the text file to append records to.
+// New builds the handler. cfg["writer"] (an io.Writer) wins, then cfg["path"]; with neither,
+// records are discarded (Air itself keeps the run log).
 func New(name string, cfg map[string]any) (core.EffectHandler, error) {
+	if w, ok := cfg["writer"].(io.Writer); ok {
+		return &handler{name: name, w: w}, nil
+	}
 	path, _ := cfg["path"].(string)
 	if path == "" {
-		return nil, fmt.Errorf("effect handler %q: path is required", name)
+		return &handler{name: name, w: io.Discard}, nil
 	}
 	return &handler{name: name, path: path}, nil
 }
@@ -68,6 +74,12 @@ func (h *handler) Apply(_ context.Context, eff core.Effect) error {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.w != nil {
+		if _, err := io.WriteString(h.w, b.String()); err != nil {
+			return fmt.Errorf("write air log: %w", err)
+		}
+		return nil
+	}
 	f, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("open air log: %w", err)

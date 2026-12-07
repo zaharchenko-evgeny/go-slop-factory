@@ -195,6 +195,16 @@ type OutcomeReport struct {
 	Data         map[string]any   `json:"data,omitempty"`
 }
 
+// ToRunFacts maps a reported outcome to the run facts rules evaluate.
+func (r OutcomeReport) ToRunFacts() *RunFacts {
+	return &RunFacts{
+		Node: r.Node, Outcome: r.Outcome, Note: r.Note, Summary: r.Summary, Reason: r.Reason,
+		Verdict: r.Verdict, Questions: r.Questions, Walkthrough: r.Walkthrough, Message: r.Message,
+		FailingCheck: r.FailingCheck, SizeEstimate: r.SizeEstimate, Reviewers: r.Reviewers,
+		Children: r.Children, Lessons: r.Lessons,
+	}
+}
+
 // RunFacts holds execution history and the latest run outcome for a task.
 type RunFacts struct {
 	ActiveRunID  string           `json:"active_run_id"`

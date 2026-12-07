@@ -20,6 +20,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 )
 
 // maxIterations caps one drive: a task that keeps producing new effects is a workflow bug.
@@ -65,7 +66,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 		return nil, err
 	}
 	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, ex: ex, exName: exName,
-		wm: workspace.New(sd, s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
+		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
 }
 
 func (d *driver) close() { _ = d.j.Close() }
@@ -99,8 +100,7 @@ func (d *driver) recoverStale(ctx context.Context) {
 		bg := context.WithoutCancel(ctx)
 		_ = d.ex.Stop(bg, r.RunID)
 		_ = d.ex.Teardown(bg, r.RunID)
-		root := filepath.Join(d.sd.WorktreeRoot(d.s.cfg.WorktreeRoot), d.def.Factory.Name, string(r.RunID))
-		_ = d.wm.Teardown(bg, core.Workspace{RootDir: root})
+		_ = d.wm.Teardown(bg, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, r.RunID)})
 		if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", "daemon restarted while the run was active"); err != nil {
 			d.s.logf("mark %s lost: %v", r.RunID, err)
 			continue
@@ -168,7 +168,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-		events := probeEvents(envName, ref, facts.Task.Stage, i)
+		events := core.ProbeEvents(envName, ref, facts.Task.Stage, fmt.Sprint(i))
 		if first != nil && i == 0 {
 			ev := *first
 			ev.Environment, ev.Task = envName, ref
@@ -277,12 +277,8 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 }
 
 func (d *driver) runFacts(ctx context.Context, ref core.TaskRef, runID core.RunID, rep *core.OutcomeReport) *core.RunFacts {
-	rf := &core.RunFacts{
-		ActiveRunID: string(runID), Node: rep.Node, Outcome: rep.Outcome, Note: rep.Note, Summary: rep.Summary,
-		Reason: rep.Reason, Verdict: rep.Verdict, Questions: rep.Questions, Walkthrough: rep.Walkthrough,
-		Message: rep.Message, FailingCheck: rep.FailingCheck, SizeEstimate: rep.SizeEstimate,
-		Reviewers: rep.Reviewers, Children: rep.Children, Lessons: rep.Lessons,
-	}
+	rf := rep.ToRunFacts()
+	rf.ActiveRunID = string(runID)
 	if runs, err := d.j.ListRuns(ctx, 1000); err == nil {
 		sameNode := 0
 		for _, r := range runs {
@@ -343,8 +339,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	writeRepo, hasWrite := envSpec.WriteRepo()
 	branch := ""
 	if hasWrite {
-		pattern, _ := fc.Defaults.Settings["branch_pattern"].(string)
-		branch = core.FormatBranch(pattern, facts.Task.ID, facts.Task.Title)
+		branch = d.eng.BranchFor(facts.Task)
 	}
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 	for _, p := range []string{outDir, skillsDir, configDir} {
@@ -392,14 +387,6 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve mcps: %w", err)
 	}
-	if len(mcps) > 0 {
-		switch harnessName {
-		case "claude", "codex", "pi", "junie":
-			if _, err := runtime.WriteHarnessMCPConfig(harnessName, mcps, configDir); err != nil {
-				return nil, err
-			}
-		}
-	}
 	env, err := agentEnv(fc, role)
 	if err != nil {
 		return nil, err
@@ -445,7 +432,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		return nil, err
 	}
 	if publish := node.Output == "create-pr" || node.Output == "push-to-source"; publish && hasWrite {
-		if err := d.publish(ctx, envSpec, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
+		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
 			return nil, err
 		}
 	}
@@ -487,7 +474,7 @@ func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, err
 }
 
 // publish pushes the run branch when the agent committed something, and opens the PR for create-pr.
-func (d *driver) publish(ctx context.Context, envSpec core.EnvironmentSpec, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) error {
+func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) error {
 	ahead, err := gitOut(ctx, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if err != nil {
 		return err
@@ -495,18 +482,7 @@ func (d *driver) publish(ctx context.Context, envSpec core.EnvironmentSpec, repo
 	if ahead == "0" {
 		return nil // nothing to publish
 	}
-	vcsName := envSpec.VCS
-	if vcsName == "" {
-		names := make([]string, 0, len(d.eng.VCS))
-		for n := range d.eng.VCS {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		if len(names) > 0 {
-			vcsName = names[0]
-		}
-	}
-	vcs, ok := d.eng.VCS[vcsName]
+	vcsName, vcs, ok := d.eng.ResolveVCS(envName)
 	if !ok {
 		return fmt.Errorf("no vcs %q configured to push %s", vcsName, branch)
 	}

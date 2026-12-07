@@ -37,6 +37,16 @@ func New(stateDir *state.StateDir, worktreeRoot string) *Manager {
 	return &Manager{state: stateDir, worktreeRoot: stateDir.WorktreeRoot(worktreeRoot), locks: map[string]*sync.Mutex{}}
 }
 
+// FactoryRoot is the directory holding every run workspace of one factory.
+func (m *Manager) FactoryRoot(factory string) string {
+	return filepath.Join(m.worktreeRoot, factory)
+}
+
+// RunRoot is the workspace root directory of one run.
+func (m *Manager) RunRoot(factory string, runID core.RunID) string {
+	return filepath.Join(m.FactoryRoot(factory), string(runID))
+}
+
 func (m *Manager) mirrorLock(path string) *sync.Mutex {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -115,7 +125,7 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 	if spec.FactoryName == "" || spec.RunID == "" {
 		return ws, errors.New("workspace spec needs factory name and run id")
 	}
-	root := filepath.Join(m.worktreeRoot, spec.FactoryName, string(spec.RunID))
+	root := m.RunRoot(spec.FactoryName, spec.RunID)
 	ws = core.Workspace{
 		RunID: spec.RunID, RootDir: root,
 		RepoDirs: map[string]string{}, ReadOnlySet: map[string]bool{}, Meta: map[string]string{},

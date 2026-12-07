@@ -108,6 +108,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdOutcome(ctx, *dir, subArgs, *jsonOut)
 	case "tick":
 		return a.cmdTick(ctx, *dir, subArgs, *jsonOut)
+	case "reconcile": // alias for `tick --all`
+		return a.cmdTick(ctx, *dir, append([]string{"--all"}, subArgs...), *jsonOut)
 	case "mcp":
 		return a.cmdMCP(ctx, subArgs)
 	case "ui":
@@ -136,8 +138,9 @@ Agent & automation commands:
   begin --env E --task ID --node N [--tracker T]
                                   Verify node eligibility on fresh facts (exits 10 if ineligible)
   outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
-  tick [--all | --env E --task ID] [--dry-run]
-                                  Run one read -> decide -> apply tick or reconcile sweep
+  tick [--all | --env E --task ID | --env E --node N] [--dry-run]
+                                  Run one read -> decide -> apply tick, node sweep or reconcile sweep
+  reconcile [--dry-run]           Alias for tick --all
   mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
 
 Setup & observability commands:
@@ -399,13 +402,12 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 	if err != nil {
 		return err
 	}
-	envResolved, trackerResolved := resolveEnvAndTracker(def, *envName, ref.Tracker)
-	ref.Tracker = trackerResolved
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	res, err := surf.RunTask(ctx, def, ref, core.RunOpts{Step: *step, DryRun: *dryRun, Environment: envResolved})
+	// The environment stays as given: the surface binds it by scope when --env is omitted.
+	res, err := surf.RunTask(ctx, def, ref, core.RunOpts{Step: *step, DryRun: *dryRun, Environment: *envName})
 	if err != nil {
 		return err
 	}
@@ -446,10 +448,11 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
-	envResolved, trackerResolved := resolveEnvAndTracker(def, *envName, ref.Tracker)
-	ref.Tracker = trackerResolved
-
 	eng, err := core.NewEngine(cw, a.Reg)
+	if err != nil {
+		return err
+	}
+	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
 	}
@@ -464,13 +467,8 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if len(triggers) == 0 {
 		triggers = []string{core.EventStageChanged}
 	}
-	for _, kind := range triggers {
-		effs, _ := core.Decide(cw, facts, core.Event{
-			Key:         core.EffectKey("begin", envResolved, ref.Tracker, ref.ID, *nodeName, kind),
-			Kind:        kind,
-			Environment: envResolved,
-			Task:        ref,
-		})
+	for _, ev := range core.ProbeEvents(envResolved, ref, facts.Task.Stage, "begin:"+*nodeName, triggers...) {
+		effs, _ := core.Decide(cw, facts, ev)
 		for _, ef := range effs {
 			if ef.Kind == core.EffectRunStart && fmt.Sprint(ef.Args["node"]) == *nodeName {
 				eligible = true
@@ -599,29 +597,15 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
-	envResolved, trackerResolved := resolveEnvAndTracker(def, *envName, ref.Tracker)
-	ref.Tracker = trackerResolved
-
 	eng, err := core.NewEngine(cw, a.Reg)
 	if err != nil {
 		return err
 	}
-	runFacts := &core.RunFacts{
-		Node:         rep.Node,
-		Outcome:      rep.Outcome,
-		Note:         rep.Note,
-		Summary:      rep.Summary,
-		Reason:       rep.Reason,
-		Verdict:      rep.Verdict,
-		Questions:    rep.Questions,
-		Walkthrough:  rep.Walkthrough,
-		Message:      rep.Message,
-		FailingCheck: rep.FailingCheck,
-		SizeEstimate: rep.SizeEstimate,
-		Reviewers:    rep.Reviewers,
-		Children:     rep.Children,
-		Lessons:      rep.Lessons,
+	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
+	if err != nil {
+		return err
 	}
+	runFacts := rep.ToRunFacts()
 	ev := core.Event{
 		Key:         core.EffectKey("outcome", envResolved, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
 		Kind:        core.EventRunFinished,
@@ -647,6 +631,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	envName := fs.String("env", "", "environment name")
 	taskArg := fs.String("task", "", "task ID")
 	trackerName := fs.String("tracker", "", "tracker name")
+	nodeName := fs.String("node", "", "workflow node: probe its triggers for the task, or for every active task of --env")
 	eventKind := fs.String("event", core.EventScheduleTick, "event kind")
 	dryRun := fs.Bool("dry-run", false, "decide without applying effects")
 	if err := fs.Parse(args); err != nil {
@@ -664,43 +649,117 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
-	if *all {
-		results, err := eng.ReconcileAll(ctx, *dryRun)
+	// run.start is acknowledged, not launched: the calling session (an Air automation) is the agent run.
+	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
+	var results []*core.TickResult
+	switch {
+	case *all:
+		results, err = eng.ReconcileAll(ctx, *dryRun)
+	case *nodeName != "":
+		results, err = a.tickNode(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName, *dryRun)
+	case *taskArg == "":
+		return &ExitError{Code: 2, Err: errors.New("usage: factory tick --all [--dry-run] OR factory tick --task ID [--env E] [--dry-run] OR factory tick --env E --node N")}
+	default:
+		ref := parseTaskRef(*taskArg, *trackerName)
+		var envResolved string
+		if envResolved, ref, err = bindTask(ctx, eng, *envName, ref); err != nil {
+			return err
+		}
+		var res *core.TickResult
+		res, err = eng.Tick(ctx, core.Event{
+			Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, *eventKind),
+			Kind:        *eventKind,
+			Environment: envResolved,
+			Task:        ref,
+		}, nil, *dryRun)
 		if err != nil {
 			return err
 		}
 		if jsonOut {
-			return writeJSON(a.Stdout, results)
+			return writeJSON(a.Stdout, res)
 		}
-		if len(results) == 0 {
-			fmt.Fprintln(a.Stdout, "reconcile: no actions")
-			return nil
-		}
-		for _, r := range results {
-			printTickResult(a.Stdout, r)
-		}
+		printTickResult(a.Stdout, res)
 		return nil
 	}
-	if *taskArg == "" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory tick --all [--dry-run] OR factory tick --task ID [--env E] [--dry-run]")}
-	}
-	ref := parseTaskRef(*taskArg, *trackerName)
-	envResolved, trackerResolved := resolveEnvAndTracker(def, *envName, ref.Tracker)
-	ref.Tracker = trackerResolved
-	res, err := eng.Tick(ctx, core.Event{
-		Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, *eventKind),
-		Kind:        *eventKind,
-		Environment: envResolved,
-		Task:        ref,
-	}, nil, *dryRun)
 	if err != nil {
 		return err
 	}
 	if jsonOut {
-		return writeJSON(a.Stdout, res)
+		return writeJSON(a.Stdout, results)
 	}
-	printTickResult(a.Stdout, res)
+	if len(results) == 0 {
+		fmt.Fprintln(a.Stdout, "tick: no actions")
+		return nil
+	}
+	for _, r := range results {
+		printTickResult(a.Stdout, r)
+	}
 	return nil
+}
+
+// tickNode probes the triggers of one node for a task (or for every active task of the environment).
+func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engine, nodeName, envName, taskArg, trackerName string, dryRun bool) ([]*core.TickResult, error) {
+	node, ok := def.Workflow.Nodes[nodeName]
+	if !ok {
+		return nil, &ExitError{Code: 2, Err: fmt.Errorf("unknown node %q", nodeName)}
+	}
+	kinds := append([]string(nil), node.On...)
+	if node.Schedule != "" {
+		kinds = append(kinds, core.EventScheduleTick)
+	}
+	type target struct {
+		env string
+		ref core.TaskRef
+	}
+	var targets []target
+	if taskArg != "" {
+		env, ref, err := bindTask(ctx, eng, envName, parseTaskRef(taskArg, trackerName))
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, target{env, ref})
+	} else {
+		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
+		if envName != "" {
+			envs = []string{envName}
+		}
+		sort.Strings(envs)
+		for _, n := range envs {
+			spec, ok := def.Factory.Environments[n]
+			tr := eng.Trackers[spec.Tracker]
+			if !ok || tr == nil {
+				return nil, &ExitError{Code: 2, Err: fmt.Errorf("node %q: environment %q has no usable tracker", nodeName, n)}
+			}
+			refs, err := tr.ListActive(ctx, spec.Scope)
+			if err != nil {
+				return nil, fmt.Errorf("list active tasks for env %q: %w", n, err)
+			}
+			for _, ref := range refs {
+				if ref.Tracker == "" {
+					ref.Tracker = spec.Tracker
+				}
+				targets = append(targets, target{n, ref})
+			}
+		}
+	}
+	var results []*core.TickResult
+	for _, t := range targets {
+		facts, err := eng.ReadFacts(ctx, t.env, t.ref, nil)
+		if err != nil {
+			return results, err
+		}
+		for _, ev := range core.ProbeEvents(t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
+			res, err := eng.Tick(ctx, ev, nil, dryRun)
+			if err != nil {
+				return results, err
+			}
+			if len(res.Effects) > 0 {
+				results = append(results, res)
+				break
+			}
+		}
+	}
+	return results, nil
 }
 
 func (a *App) cmdMCP(ctx context.Context, args []string) error {
@@ -786,43 +845,14 @@ func parseTaskRef(raw, trackerOverride string) core.TaskRef {
 	return core.TaskRef{ID: raw}
 }
 
-func resolveEnvAndTracker(def core.Definition, envName, trackerName string) (string, string) {
-	if envName != "" {
-		if env, ok := def.Factory.Environments[envName]; ok && trackerName == "" {
-			trackerName = env.Tracker
-		}
-		return envName, trackerName
+// bindTask resolves the environment and tracker of a task through the engine's single binding.
+func bindTask(ctx context.Context, eng *core.Engine, envName string, ref core.TaskRef) (string, core.TaskRef, error) {
+	env, _, tracker, err := eng.ResolveEnvironment(ctx, envName, ref.Tracker, ref.ID)
+	if err != nil {
+		return "", ref, err
 	}
-	names := make([]string, 0, len(def.Factory.Environments))
-	for k := range def.Factory.Environments {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	if trackerName != "" {
-		for _, n := range names {
-			if def.Factory.Environments[n].Tracker == trackerName {
-				return n, trackerName
-			}
-		}
-	}
-	if len(names) > 0 {
-		n := names[0]
-		if trackerName == "" {
-			trackerName = def.Factory.Environments[n].Tracker
-		}
-		return n, trackerName
-	}
-	if trackerName == "" {
-		tNames := make([]string, 0, len(def.Factory.Trackers))
-		for k := range def.Factory.Trackers {
-			tNames = append(tNames, k)
-		}
-		sort.Strings(tNames)
-		if len(tNames) > 0 {
-			trackerName = tNames[0]
-		}
-	}
-	return "", trackerName
+	ref.Tracker = tracker
+	return env, ref, nil
 }
 
 func readMaybeFile(v string) (string, error) {

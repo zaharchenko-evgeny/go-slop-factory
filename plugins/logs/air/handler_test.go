@@ -53,8 +53,12 @@ func TestAirFormatsRedactedRecord(t *testing.T) {
 	}
 }
 
-func TestAirRequiresPath(t *testing.T) {
-	if _, err := New("air", nil); err == nil {
-		t.Fatal("New without path succeeded, want error")
+func TestAirWithoutPathDiscards(t *testing.T) {
+	h, err := New("air", nil)
+	if err != nil {
+		t.Fatalf("New without path: %v", err)
+	}
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil {
+		t.Fatalf("Apply: %v", err)
 	}
 }

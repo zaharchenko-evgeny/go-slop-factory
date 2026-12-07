@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Definition is a loaded factory definition directory (factory.yaml + workflow.yaml).
@@ -21,7 +23,7 @@ type FactoryConfig struct {
 	Surface      string                     `yaml:"surface,omitempty" json:"surface,omitempty"`
 	Trackers      map[string]TrackerConfig       `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	VCS           map[string]VCSConfig           `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs          []string                       `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Logs          []LogSpec                      `yaml:"logs,omitempty" json:"logs,omitempty"`
 	Notifications *NotificationsConfig           `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string              `yaml:"models,omitempty" json:"models,omitempty"`
 	Defaults     DefaultsConfig             `yaml:"defaults,omitempty" json:"defaults,omitempty"`
@@ -35,6 +37,32 @@ type FactoryConfig struct {
 	Executors    map[string]ExecutorConfig  `yaml:"executors,omitempty" json:"executors,omitempty"`
 	Webhooks     map[string]WebhookConfig   `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 	Targets      map[string]map[string]any  `yaml:"targets,omitempty" json:"targets,omitempty"`
+}
+
+// LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
+// Name picks the registered effect handler; every other key of the mapping form is its Config.
+type LogSpec struct {
+	Name   string         `yaml:"name" json:"name"`
+	Config map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
+}
+
+// UnmarshalYAML accepts the shorthand string and the mapping form.
+func (l *LogSpec) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*l = LogSpec{Name: n.Value}
+		return nil
+	}
+	var m map[string]any
+	if err := n.Decode(&m); err != nil {
+		return fmt.Errorf("log sink: want a name or a mapping with a name: %w", err)
+	}
+	name, _ := m["name"].(string)
+	if name == "" {
+		return fmt.Errorf("line %d: log sink needs a name", n.Line)
+	}
+	delete(m, "name")
+	*l = LogSpec{Name: name, Config: m}
+	return nil
 }
 
 // TrackerConfig configures one named tracker adapter.

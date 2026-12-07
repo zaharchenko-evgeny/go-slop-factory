@@ -30,7 +30,7 @@ type Engine struct {
 	Workflow   *CompiledWorkflow
 	Trackers   map[string]Tracker
 	VCS        map[string]VCS
-	Handlers   map[string]EffectHandler // keyed by effect kind
+	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
 	Outbox     OutboxStore
 	RunStarter RunStarter
 	Now        func() time.Time
@@ -42,7 +42,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		Workflow: cw,
 		Trackers: map[string]Tracker{},
 		VCS:      map[string]VCS{},
-		Handlers: map[string]EffectHandler{},
+		Handlers: map[string][]EffectHandler{},
 		Now:      time.Now,
 	}
 	for name, tc := range cw.Definition.Factory.Trackers {
@@ -59,36 +59,41 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		}
 		e.VCS[name] = v
 	}
-	for _, logName := range cw.Definition.Factory.Logs {
-		if reg.HasEffectHandler(logName) {
-			h, err := reg.NewEffectHandler(logName, nil)
-			if err != nil {
-				return nil, fmt.Errorf("init log handler %q: %w", logName, err)
-			}
-			e.RegisterHandler(h)
+	bind := func(name string, cfg map[string]any) error {
+		if !reg.HasEffectHandler(name) {
+			return nil
 		}
-	}
-	if nc := cw.Definition.Factory.Notifications; nc != nil && reg.HasEffectHandler("notifications") {
-		cfg := map[string]any{
-			"default_channel": nc.DefaultChannel,
-			"channels":        nc.Channels,
-		}
-		h, err := reg.NewEffectHandler("notifications", cfg)
+		h, err := reg.NewEffectHandler(name, cfg)
 		if err != nil {
-			return nil, fmt.Errorf("init notifications handler: %w", err)
+			return fmt.Errorf("init effect handler %q: %w", name, err)
 		}
 		e.RegisterHandler(h)
+		return nil
+	}
+	for _, l := range cw.Definition.Factory.Logs {
+		if err := bind(l.Name, l.Config); err != nil {
+			return nil, err
+		}
+	}
+	if nc := cw.Definition.Factory.Notifications; nc != nil {
+		cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
+		if err := bind("notifications", cfg); err != nil {
+			return nil, err
+		}
 	}
 	return e, nil
 }
 
-// RegisterHandler binds an EffectHandler for all of its declared Kinds.
+// RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
 func (e *Engine) RegisterHandler(h EffectHandler) {
 	if h == nil {
 		return
 	}
+	if e.Handlers == nil {
+		e.Handlers = map[string][]EffectHandler{}
+	}
 	for _, kind := range h.Kinds() {
-		e.Handlers[kind] = h
+		e.Handlers[kind] = append(e.Handlers[kind], h)
 	}
 }
 
@@ -133,19 +138,8 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 
 	if hasEnv && facts.Task.ID != "" {
 		if wr, ok := envSpec.WriteRepo(); ok {
-			vcsName := envSpec.VCS
-			if vcsName == "" {
-				for k := range e.VCS {
-					vcsName = k
-					break
-				}
-			}
-			if vcs, ok := e.VCS[vcsName]; ok {
-				pattern := ""
-				if s, ok := e.Workflow.Definition.Factory.Defaults.Settings["branch_pattern"].(string); ok {
-					pattern = s
-				}
-				branch := FormatBranch(pattern, facts.Task.ID, facts.Task.Title)
+			if _, vcs, ok := e.ResolveVCS(envName); ok {
+				branch := e.BranchFor(facts.Task)
 				pr, err := vcs.ReadPR(ctx, wr, branch)
 				if err != nil {
 					return Facts{}, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
@@ -219,8 +213,13 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect) error {
 	// Custom/registered EffectHandler takes precedence for its declared kinds.
-	if h, ok := e.Handlers[eff.Kind]; ok {
-		return h.Apply(ctx, eff)
+	if hs := e.Handlers[eff.Kind]; len(hs) > 0 {
+		for _, h := range hs {
+			if err := h.Apply(ctx, eff); err != nil {
+				return fmt.Errorf("handler %s: %w", h.Name(), err)
+			}
+		}
+		return nil
 	}
 	switch eff.Kind {
 	case EffectStageSet, EffectLabelSet, EffectLabelUnset, EffectFieldSet,
@@ -254,15 +253,7 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 }
 
 func (e *Engine) applyVCS(ctx context.Context, envName string, eff Effect) error {
-	envSpec := e.Workflow.Definition.Factory.Environments[envName]
-	vcsName := envSpec.VCS
-	if vcsName == "" {
-		for k := range e.VCS {
-			vcsName = k
-			break
-		}
-	}
-	v, ok := e.VCS[vcsName]
+	vcsName, v, ok := e.ResolveVCS(envName)
 	if !ok {
 		return fmt.Errorf("no vcs %q for effect %s", vcsName, eff.Kind)
 	}

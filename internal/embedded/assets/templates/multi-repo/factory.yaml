@@ -4,6 +4,11 @@ surface: {{.Surface}}
 trackers:
   main:
     adapter: {{.Tracker}}
+{{- if eq .Tracker "markdown"}}
+    path: tasks
+{{- else if eq .Tracker "sqlite"}}
+    path: tracker.sqlite
+{{- end}}
 
 models:
   fast: claude-haiku-5-5
