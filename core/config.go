@@ -19,10 +19,11 @@ type FactoryConfig struct {
 	Engine       string                     `yaml:"engine,omitempty" json:"engine,omitempty"`
 	Owner        string                     `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Surface      string                     `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers     map[string]TrackerConfig   `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS          map[string]VCSConfig       `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs         []string                   `yaml:"logs,omitempty" json:"logs,omitempty"`
-	Models       map[string]string          `yaml:"models,omitempty" json:"models,omitempty"`
+	Trackers      map[string]TrackerConfig       `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	VCS           map[string]VCSConfig           `yaml:"vcs,omitempty" json:"vcs,omitempty"`
+	Logs          []string                       `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Notifications *NotificationsConfig           `yaml:"notifications,omitempty" json:"notifications,omitempty"`
+	Models        map[string]string              `yaml:"models,omitempty" json:"models,omitempty"`
 	Defaults     DefaultsConfig             `yaml:"defaults,omitempty" json:"defaults,omitempty"`
 	Skills       map[string]SkillSpec       `yaml:"skills,omitempty" json:"skills,omitempty"`
 	MCPs         map[string]MCPSpec         `yaml:"mcps,omitempty" json:"mcps,omitempty"`
@@ -217,6 +218,12 @@ type ExecutorConfig struct {
 	Env        []string          `yaml:"env,omitempty" json:"env,omitempty"`
 	AuthFiles  string            `yaml:"auth_files,omitempty" json:"auth_files,omitempty"`
 	Network    NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
+}
+
+// NotificationsConfig configures the notification plugin and its channel bindings (e.g. slack, email).
+type NotificationsConfig struct {
+	DefaultChannel string                    `yaml:"default_channel,omitempty" json:"default_channel,omitempty"`
+	Channels       map[string]map[string]any `yaml:"channels,omitempty" json:"channels,omitempty"`
 }
 
 // WebhookConfig declares an inbound webhook endpoint.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 func sampleDefinition(t *testing.T) core.Definition {

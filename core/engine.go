@@ -68,6 +68,17 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			e.RegisterHandler(h)
 		}
 	}
+	if nc := cw.Definition.Factory.Notifications; nc != nil && reg.HasEffectHandler("notifications") {
+		cfg := map[string]any{
+			"default_channel": nc.DefaultChannel,
+			"channels":        nc.Channels,
+		}
+		h, err := reg.NewEffectHandler("notifications", cfg)
+		if err != nil {
+			return nil, fmt.Errorf("init notifications handler: %w", err)
+		}
+		e.RegisterHandler(h)
+	}
 	return e, nil
 }
 

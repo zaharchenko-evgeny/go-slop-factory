@@ -210,7 +210,7 @@ type (
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 )
 
-// Registry holds all registered pluggable providers.
+// Registry holds all registered pluggable providers and plugin-declared typed slots.
 type Registry struct {
 	mu       sync.RWMutex
 	plugins  map[string]Plugin
@@ -220,6 +220,7 @@ type Registry struct {
 	execs    map[string]ExecutorFactory
 	agents   map[string]Agent
 	effects  map[string]EffectHandlerFactory
+	slots    map[string]map[string]any
 }
 
 // NewRegistry creates an empty plugin registry.
@@ -232,7 +233,52 @@ func NewRegistry() *Registry {
 		execs:    map[string]ExecutorFactory{},
 		agents:   map[string]Agent{},
 		effects:  map[string]EffectHandlerFactory{},
+		slots:    map[string]map[string]any{},
 	}
+}
+
+// ProvideSlot registers a typed provider for a plugin-declared slot (for example,
+// plugins/notifications declares "notifications.channel" and plugins/slack provides "slack").
+func ProvideSlot[T any](r *Registry, slot, name string, provider T) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.slots[slot] == nil {
+		r.slots[slot] = map[string]any{}
+	}
+	r.slots[slot][name] = provider
+}
+
+// LookupSlot retrieves a typed provider registered under slot and name.
+func LookupSlot[T any](r *Registry, slot, name string) (T, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var zero T
+	m := r.slots[slot]
+	if m == nil {
+		return zero, false
+	}
+	raw, ok := m[name]
+	if !ok {
+		return zero, false
+	}
+	typed, ok := raw.(T)
+	if !ok {
+		return zero, false
+	}
+	return typed, true
+}
+
+// ListSlot returns the sorted names of all providers registered for a slot.
+func ListSlot(r *Registry, slot string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m := r.slots[slot]
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Register installs a Plugin by invoking its Register method.
