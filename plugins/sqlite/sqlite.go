@@ -28,6 +28,9 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
 		return New(name, cfg)
 	})
+	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+		return openJournal(cfg.Path)
+	})
 	return nil
 }
 

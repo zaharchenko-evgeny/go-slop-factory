@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 )
@@ -245,7 +246,7 @@ func newEnv(t *testing.T) *env {
 		},
 	}
 	e.reg = core.NewRegistry()
-	for _, p := range []core.Plugin{markdown.Plugin(), agents.Plugin(), air.Plugin()} {
+	for _, p := range []core.Plugin{markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -687,5 +688,31 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	s, err := e.reg.NewSurface("air", e.def.Factory.Surfaces["air"])
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)
+	}
+}
+
+func TestApplyResolvesConfiguredJournal(t *testing.T) {
+	e := newEnv(t)
+	cfg := e.def.Factory.Surfaces["air"]
+	cfg.Journal = "missing"
+	s, err := air.New("air", cfg, e.reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(context.Background(), e.def, core.Plan{}); err == nil || !strings.Contains(err.Error(), `unknown journal "missing"`) {
+		t.Fatalf("err = %v", err)
+	}
+	opened := ""
+	e.reg.RegisterJournal("custom", func(name string, _ core.JournalConfig) (core.Journal, error) {
+		opened = name
+		return e.reg.NewJournal("none", core.JournalConfig{})
+	})
+	cfg.Journal = "custom"
+	s, _ = air.New("air", cfg, e.reg)
+	if err := s.Apply(context.Background(), e.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "custom" {
+		t.Fatalf("opened = %q", opened)
 	}
 }

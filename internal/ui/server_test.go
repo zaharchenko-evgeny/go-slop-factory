@@ -14,6 +14,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 )
 
 var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -30,7 +31,7 @@ func (fakeVCS) Apply(context.Context, core.Effect) error                   { ret
 type env struct {
 	srv     *Server
 	state   *state.StateDir
-	journal *state.Journal
+	journal core.Journal
 	base    string
 }
 
@@ -86,6 +87,7 @@ nodes:
 	must(t, err)
 	reg := core.NewRegistry()
 	must(t, reg.Register(markdown.Plugin()))
+	must(t, reg.Register(sqlite.Plugin()))
 	reg.RegisterVCS("fake-vcs", func(string, core.VCSConfig) (core.VCS, error) { return fakeVCS{}, nil })
 	eng, err := core.NewEngine(cw, reg)
 	must(t, err)
@@ -93,14 +95,14 @@ nodes:
 	base := filepath.Join(dir, "factories")
 	sd := state.NewStateDirAt(filepath.Join(base, "demo"), "demo")
 	must(t, sd.Init(dir))
-	j, err := state.OpenJournal(sd.JournalPath())
+	j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
 	must(t, err)
 	t.Cleanup(func() { j.Close() })
 
 	writeTask(t, filepath.Join(dir, "tasks"), "T-1", "Slow task", "in-dev", now.Add(-2*time.Hour))
 	writeTask(t, filepath.Join(dir, "tasks"), "T-2", "Fresh task", "in-dev", now.Add(-5*time.Minute))
 
-	ok, err := j.ClaimRun(context.Background(), state.RunRecord{
+	ok, err := j.ClaimRun(context.Background(), core.RunRecord{
 		RunID: "run-1", Factory: "demo", Environment: "main", Tracker: "md", TaskID: "T-1",
 		Node: "implement", State: core.RunStateRunning, StartedAt: now.Add(-time.Hour),
 	})
@@ -108,7 +110,10 @@ nodes:
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	return env{
-		srv:   NewServer(Options{Engine: eng, Journal: j, StateDir: sd, FactoriesBaseDir: base, Now: func() time.Time { return now }}),
+		srv: NewServer(Options{Engine: eng, Journal: j, StateDir: sd, FactoriesBaseDir: base,
+			JournalOpener: func(name string) (core.Journal, error) {
+				return reg.NewJournal("sqlite", core.JournalConfig{Path: state.NewStateDirAt(filepath.Join(base, name), name).JournalPath()})
+			}, Now: func() time.Time { return now }}),
 		state: sd, journal: j, base: base,
 	}
 }

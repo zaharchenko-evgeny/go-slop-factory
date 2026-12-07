@@ -600,6 +600,9 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 				errs = append(errs, fmt.Errorf("unknown surface %q", surfaceName))
 			}
 		}
+		if sc.Journal != "" && !reg.HasJournal(sc.Journal) {
+			errs = append(errs, fmt.Errorf("surface %q: unknown journal %q", surfaceName, sc.Journal))
+		}
 		if sc.Type != "" {
 			surf, err := reg.NewSurface(surfaceName, sc)
 			if err != nil {

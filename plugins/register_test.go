@@ -19,6 +19,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		got, want []string
 	}{
 		{"trackers", r.ListTrackers(), []string{"github-issues", "markdown", "sqlite", "youtrack"}},
+		{"journals", r.ListJournals(), []string{"none", "sqlite"}},
 		{"vcs", r.ListVCS(), []string{"github", "local-git"}},
 		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},

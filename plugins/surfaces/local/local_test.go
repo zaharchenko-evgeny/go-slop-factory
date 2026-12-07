@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 )
 
@@ -153,7 +155,7 @@ func newFixture(t *testing.T, dev string) *fixture {
 	})
 
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -209,13 +211,13 @@ func (f *fixture) pr() *core.PRFacts {
 	return pr
 }
 
-func (f *fixture) runs() []state.RunRecord {
+func (f *fixture) runs() []core.RunRecord {
 	f.t.Helper()
 	sd, err := state.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	j, err := state.OpenJournal(sd.JournalPath())
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -281,7 +283,7 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 	if len(runs) != 2 {
 		t.Fatalf("runs = %+v", runs)
 	}
-	nodes := map[string]state.RunRecord{}
+	nodes := map[string]core.RunRecord{}
 	for _, r := range runs {
 		nodes[r.Node] = r
 		if r.State != core.RunStateSucceeded || r.TaskID != "T-1" || r.Environment != "main" || r.Executor != "host" || r.FinishedAt.IsZero() {
@@ -418,11 +420,11 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sd, _ := state.NewStateDir(f.def.Factory.Name)
-	j, err := state.OpenJournal(sd.JournalPath())
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := j.ClaimRun(ctx, state.RunRecord{RunID: "run-stale", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-9", Node: "dev", State: core.RunStateRunning})
+	ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-stale", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-9", Node: "dev", State: core.RunStateRunning})
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
@@ -617,5 +619,75 @@ func TestRunTaskUnknownEnvironment(t *testing.T) {
 	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Environment: "nope", DryRun: true})
 	if err == nil {
 		t.Fatal("want error for unknown environment")
+	}
+}
+
+// memJournal is a minimal in-memory core.Journal used to prove the surface honours SurfaceConfig.Journal.
+type memJournal struct {
+	mu   sync.Mutex
+	runs []core.RunRecord
+}
+
+func (m *memJournal) ClaimRun(_ context.Context, r core.RunRecord) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, r)
+	return true, nil
+}
+func (m *memJournal) UpdateRunState(context.Context, core.RunID, core.RunState, string) error {
+	return nil
+}
+func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
+	return nil
+}
+func (m *memJournal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
+	return core.RunRecord{}, core.ErrNotFound
+}
+func (m *memJournal) ListRuns(context.Context, int) ([]core.RunRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]core.RunRecord(nil), m.runs...), nil
+}
+func (m *memJournal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []core.RunRecord
+	for _, r := range m.runs {
+		if r.Active() {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (m *memJournal) AcceptEvent(context.Context, core.Event) (bool, error) { return true, nil }
+func (m *memJournal) RecordPending(context.Context, []core.Effect) error    { return nil }
+func (m *memJournal) MarkApplied(context.Context, string) error             { return nil }
+func (m *memJournal) PendingEffects(context.Context) ([]core.Effect, error) { return nil, nil }
+func (m *memJournal) Close() error                                          { return nil }
+
+func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	mem := &memJournal{}
+	f.reg.RegisterJournal("memory", func(string, core.JournalConfig) (core.Journal, error) { return mem, nil })
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.Journal = "memory"
+	surf, err := f.reg.NewSurface("local", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := surf.Apply(ctx, f.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.ClaimRun(ctx, core.RunRecord{RunID: "r1", Tracker: "tasks", TaskID: "T-9", State: core.RunStateRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := surf.Status(ctx, f.def); err != nil || st.ActiveRuns != 1 {
+		t.Fatalf("status = %+v, %v", st, err)
+	}
+	cfg.Journal = "nope"
+	f.def.Factory.Surfaces["local"] = cfg
+	if _, err := surf.Plan(ctx, f.def); err == nil || !strings.Contains(err.Error(), `unknown journal "nope"`) {
+		t.Fatalf("err = %v", err)
 	}
 }

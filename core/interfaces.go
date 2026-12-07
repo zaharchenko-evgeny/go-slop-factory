@@ -208,6 +208,7 @@ type (
 	SurfaceFactory       func(name string, cfg SurfaceConfig, reg *Registry) (Surface, error)
 	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
+	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
 )
 
 // Registry holds all registered pluggable providers and plugin-declared typed slots.
@@ -220,6 +221,7 @@ type Registry struct {
 	execs    map[string]ExecutorFactory
 	agents   map[string]Agent
 	effects  map[string]EffectHandlerFactory
+	journals map[string]JournalFactory
 	slots    map[string]map[string]any
 }
 
@@ -233,6 +235,7 @@ func NewRegistry() *Registry {
 		execs:    map[string]ExecutorFactory{},
 		agents:   map[string]Agent{},
 		effects:  map[string]EffectHandlerFactory{},
+		journals: map[string]JournalFactory{},
 		slots:    map[string]map[string]any{},
 	}
 }
@@ -338,6 +341,32 @@ func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
 	r.effects[name] = fn
 }
 
+// RegisterJournal registers a journal plugin under name.
+func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.journals[name] = fn
+}
+
+// NewJournal opens the journal plugin registered under name.
+func (r *Registry) NewJournal(name string, cfg JournalConfig) (Journal, error) {
+	r.mu.RLock()
+	fn, ok := r.journals[name]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown journal %q (registered: %v)", name, r.ListJournals())
+	}
+	return fn(name, cfg)
+}
+
+// HasJournal reports whether a journal plugin is registered under name.
+func (r *Registry) HasJournal(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.journals[name]
+	return ok
+}
+
 func (r *Registry) NewTracker(name string, cfg TrackerConfig) (Tracker, error) {
 	r.mu.RLock()
 	fn, ok := r.trackers[cfg.Adapter]
@@ -436,6 +465,7 @@ func (r *Registry) ListSurfaces() []string       { return sortedKeys(&r.mu, r.su
 func (r *Registry) ListExecutors() []string      { return sortedKeys(&r.mu, r.execs) }
 func (r *Registry) ListAgents() []string         { return sortedKeys(&r.mu, r.agents) }
 func (r *Registry) ListEffectHandlers() []string { return sortedKeys(&r.mu, r.effects) }
+func (r *Registry) ListJournals() []string       { return sortedKeys(&r.mu, r.journals) }
 func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.plugins) }
 
 func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {

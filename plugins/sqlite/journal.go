@@ -1,4 +1,4 @@
-package state
+package sqlite
 
 import (
 	"context"
@@ -9,12 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-
-	_ "modernc.org/sqlite" // pure-Go driver
 )
-
-// ErrNotFound is returned when a run does not exist.
-var ErrNotFound = errors.New("not found")
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -48,35 +43,13 @@ CREATE TABLE IF NOT EXISTS outbox (
 	applied_at   TEXT
 );`
 
-// RunRecord is one row of the runs table.
-type RunRecord struct {
-	RunID       core.RunID
-	Factory     string
-	Environment string
-	Tracker     string
-	TaskID      string
-	Node        string
-	Executor    string
-	State       core.RunState
-	ExternalID  string
-	StartedAt   time.Time
-	FinishedAt  time.Time // zero while active
-	Outcome     string
-	Note        string
-}
-
-// Active reports whether the run still occupies its task.
-func (r RunRecord) Active() bool {
-	return r.State == core.RunStatePending || r.State == core.RunStateRunning
-}
-
 // Journal is the durable SQLite journal (runs, inbox, outbox).
 type Journal struct{ db *sql.DB }
 
-var _ core.OutboxStore = (*Journal)(nil)
+var _ core.Journal = (*Journal)(nil)
 
-// OpenJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
-func OpenJournal(path string) (*Journal, error) {
+// openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
+func openJournal(path string) (*Journal, error) {
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -101,7 +74,7 @@ func parseTS(s string) time.Time {
 
 // ClaimRun inserts rec unless its task already has an active run (or the run id exists).
 // It reports whether the claim succeeded.
-func (j *Journal) ClaimRun(ctx context.Context, rec RunRecord) (bool, error) {
+func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error) {
 	if rec.RunID == "" {
 		return false, errors.New("run id must not be empty")
 	}
@@ -147,7 +120,7 @@ func checkAffected(res sql.Result, err error) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return core.ErrNotFound
 	}
 	return nil
 }
@@ -156,8 +129,8 @@ const runCols = `run_id, factory, environment, tracker, task_id, node, executor,
 
 type scanner interface{ Scan(...any) error }
 
-func scanRun(s scanner) (RunRecord, error) {
-	var r RunRecord
+func scanRun(s scanner) (core.RunRecord, error) {
+	var r core.RunRecord
 	var id, st, started string
 	var fin sql.NullString
 	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Node, &r.Executor,
@@ -172,22 +145,22 @@ func scanRun(s scanner) (RunRecord, error) {
 	return r, nil
 }
 
-// GetRun returns the run or ErrNotFound.
-func (j *Journal) GetRun(ctx context.Context, id core.RunID) (RunRecord, error) {
+// GetRun returns the run or core.ErrNotFound.
+func (j *Journal) GetRun(ctx context.Context, id core.RunID) (core.RunRecord, error) {
 	r, err := scanRun(j.db.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE run_id = ?`, string(id)))
 	if errors.Is(err, sql.ErrNoRows) {
-		return RunRecord{}, ErrNotFound
+		return core.RunRecord{}, core.ErrNotFound
 	}
 	return r, err
 }
 
-func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]RunRecord, error) {
+func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]core.RunRecord, error) {
 	rows, err := j.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []RunRecord
+	var out []core.RunRecord
 	for rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {
@@ -199,7 +172,7 @@ func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]RunRe
 }
 
 // ListRuns returns the most recent runs first; limit <= 0 means 100.
-func (j *Journal) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) {
+func (j *Journal) ListRuns(ctx context.Context, limit int) ([]core.RunRecord, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -207,7 +180,7 @@ func (j *Journal) ListRuns(ctx context.Context, limit int) ([]RunRecord, error) 
 }
 
 // ListActiveRuns returns pending and running runs, oldest first.
-func (j *Journal) ListActiveRuns(ctx context.Context) ([]RunRecord, error) {
+func (j *Journal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, error) {
 	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE state IN ('pending','running') ORDER BY started_at, rowid`)
 }
 

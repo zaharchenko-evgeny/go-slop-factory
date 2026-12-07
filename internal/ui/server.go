@@ -29,9 +29,10 @@ const snapshotMarker = "<!--SNAPSHOT-->"
 // Options configures a Server.
 type Options struct {
 	Engine           *core.Engine
-	Journal          *state.Journal  // optional: nil in read-only tracker mode
-	StateDir         *state.StateDir // optional: enables run logs and the "current" factory marker
-	FactoriesBaseDir string          // optional: enables the --all overview
+	Journal          core.Journal                                   // optional: nil in read-only tracker mode
+	StateDir         *state.StateDir                                // optional: enables run logs and the "current" factory marker
+	FactoriesBaseDir string                                         // optional: enables the --all overview
+	JournalOpener    func(factoryName string) (core.Journal, error) // opens a factory's journal for --all; nil hides run counts
 	Now              func() time.Time
 }
 
@@ -527,8 +528,8 @@ func (s *Server) factories(ctx context.Context) ([]FactoryEntry, error) {
 		e := FactoryEntry{Name: name}
 		e.Owner, _ = sd.ReadOwner()
 		e.Current = s.opts.StateDir != nil && s.opts.StateDir.Root() == sd.Root()
-		if _, err := os.Stat(sd.JournalPath()); err == nil {
-			if j, err := state.OpenJournal(sd.JournalPath()); err == nil {
+		if s.opts.JournalOpener != nil {
+			if j, err := s.opts.JournalOpener(name); err == nil {
 				if recs, err := j.ListRuns(ctx, 1000); err == nil {
 					e.Runs = len(recs)
 					for _, r := range recs {

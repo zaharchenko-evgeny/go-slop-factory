@@ -504,11 +504,31 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	return plan, nil
 }
 
+// defaultJournal is the journal plugin used when the surface config does not name one: Air keeps
+// the state, so the surface itself stores nothing.
+const defaultJournal = "none"
+
+// openJournal opens the journal plugin the surface is configured with.
+func (s *Surface) openJournal() (core.Journal, error) {
+	kind := s.cfg.Journal
+	if kind == "" {
+		kind = defaultJournal
+	}
+	return s.reg.NewJournal(kind, core.JournalConfig{Extra: s.cfg.Extra})
+}
+
 // Apply creates and updates environments, then automations (paused on create), deletes what is no
 // longer declared, and ensures the tracker stages. An empty plan is recomputed.
 func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan) error {
 	cw, err := s.validate(def)
 	if err != nil {
+		return err
+	}
+	j, err := s.openJournal()
+	if err != nil {
+		return err
+	}
+	if err := j.Close(); err != nil {
 		return err
 	}
 	if len(plan.Items) == 0 {

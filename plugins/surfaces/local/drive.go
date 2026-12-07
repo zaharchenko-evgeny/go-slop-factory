@@ -35,7 +35,7 @@ type driver struct {
 	cw       *core.CompiledWorkflow
 	eng      *core.Engine
 	sd       *state.StateDir
-	j        *state.Journal
+	j        core.Journal
 	ex       core.Executor
 	exName   string
 	wm       *workspace.Manager
@@ -51,7 +51,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	if err != nil {
 		return nil, err
 	}
-	j, err := state.OpenJournal(sd.JournalPath())
+	j, err := s.openJournal(sd)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func firstNonEmpty(ss ...string) string {
 func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.TickResult, []core.Effect, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	runID := core.RunID(newRunID())
-	claimed, err := d.j.ClaimRun(ctx, state.RunRecord{
+	claimed, err := d.j.ClaimRun(ctx, core.RunRecord{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
 		Node: nodeName, Executor: d.exName, State: core.RunStatePending,
 	})

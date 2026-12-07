@@ -157,6 +157,7 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 		"trackers":              a.Reg.ListTrackers(),
 		"vcs":                   a.Reg.ListVCS(),
 		"surfaces":              a.Reg.ListSurfaces(),
+		"journals":              a.Reg.ListJournals(),
 		"executors":             a.Reg.ListExecutors(),
 		"agents":                a.Reg.ListAgents(),
 		"effect_handlers":       a.Reg.ListEffectHandlers(),
@@ -165,7 +166,7 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 	if jsonOut {
 		return writeJSON(a.Stdout, info)
 	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "executors", "agents", "effect_handlers", "notification_channels"}
+	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels"}
 	for _, k := range keys {
 		list, _ := info[k].([]string)
 		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))
@@ -779,6 +780,19 @@ func (a *App) cmdMCP(ctx context.Context, args []string) error {
 	return runtime.ServeStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, statusFn)
 }
 
+// openJournal opens the journal plugin the factory's surface declares (default "sqlite") when its
+// storage already exists; the UI never creates one.
+func (a *App) openJournal(def core.Definition, sd *state.StateDir) (core.Journal, error) {
+	if _, err := os.Stat(sd.JournalPath()); err != nil {
+		return nil, err
+	}
+	kind := def.Factory.Surfaces[def.Factory.Surface].Journal
+	if kind == "" {
+		kind = "sqlite"
+	}
+	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath()})
+}
+
 func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
@@ -803,16 +817,17 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	opts := ui.Options{Engine: eng}
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		opts.StateDir = sd
-		if _, err := os.Stat(sd.JournalPath()); err == nil {
-			if j, err := state.OpenJournal(sd.JournalPath()); err == nil {
-				defer j.Close()
-				opts.Journal = j
-			}
+		if j, err := a.openJournal(def, sd); err == nil {
+			defer j.Close()
+			opts.Journal = j
 		}
 	}
 	if *all {
 		if base, err := state.BaseDir(); err == nil {
 			opts.FactoriesBaseDir = base
+			opts.JournalOpener = func(name string) (core.Journal, error) {
+				return a.openJournal(def, state.NewStateDirAt(filepath.Join(base, name), name))
+			}
 		}
 	}
 	srv := ui.NewServer(opts)

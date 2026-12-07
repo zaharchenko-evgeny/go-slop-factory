@@ -230,6 +230,7 @@ type SurfaceConfig struct {
 	PollInterval string         `yaml:"poll_interval,omitempty" json:"poll_interval,omitempty"`
 	WorktreeRoot string         `yaml:"worktree_root,omitempty" json:"worktree_root,omitempty"`
 	ProjectID    string         `yaml:"project_id,omitempty" json:"project_id,omitempty"`
+	Journal      string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
 	Extra        map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
 }
 

@@ -98,6 +98,18 @@ func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) 
 	return cw, nil
 }
 
+// defaultJournal is the journal plugin used when the surface config does not name one.
+const defaultJournal = "sqlite"
+
+// openJournal opens the journal plugin the surface is configured with.
+func (s *Surface) openJournal(sd *state.StateDir) (core.Journal, error) {
+	kind := s.cfg.Journal
+	if kind == "" {
+		kind = defaultJournal
+	}
+	return s.reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+}
+
 func (s *Surface) stateDir(def core.Definition) (*state.StateDir, error) {
 	return state.NewStateDir(def.Factory.Name)
 }
@@ -181,7 +193,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err := sd.Init(ownerID(def)); err != nil {
 		return err
 	}
-	j, err := state.OpenJournal(sd.JournalPath())
+	j, err := s.openJournal(sd)
 	if err != nil {
 		return err
 	}
@@ -230,7 +242,7 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 	}
 	var errs []error
 	if fileExists(sd.JournalPath()) {
-		if j, err := state.OpenJournal(sd.JournalPath()); err == nil {
+		if j, err := s.openJournal(sd); err == nil {
 			if runs, err := j.ListActiveRuns(ctx); err == nil {
 				for _, r := range runs {
 					_ = j.FinishRun(ctx, r.RunID, core.RunStateLost, "", "factory removed")
@@ -497,18 +509,16 @@ func (s *Surface) Status(ctx context.Context, def core.Definition) (core.Surface
 	if pid, ok := sd.ReadLockPID(); ok {
 		st.Running, st.PID = true, pid
 	}
-	if fileExists(sd.JournalPath()) {
-		j, err := state.OpenJournal(sd.JournalPath())
-		if err != nil {
-			return st, err
-		}
-		defer j.Close()
-		runs, err := j.ListActiveRuns(ctx)
-		if err != nil {
-			return st, err
-		}
-		st.ActiveRuns = len(runs)
+	j, err := s.openJournal(sd)
+	if err != nil {
+		return st, err
 	}
+	defer j.Close()
+	runs, err := j.ListActiveRuns(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.ActiveRuns = len(runs)
 	return st, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	logair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/air"
 	logjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/jsonl"
@@ -23,7 +24,7 @@ import (
 // All returns every built-in plugin. notifications comes before slack, the channel it hosts.
 func All() []core.Plugin {
 	return []core.Plugin{
-		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), localgit.Plugin(),
+		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), slack.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
 	}
