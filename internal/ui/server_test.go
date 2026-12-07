@@ -1,0 +1,326 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+)
+
+var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+type fakeVCS struct{}
+
+func (fakeVCS) Name() string { return "gh" }
+func (fakeVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
+	return &core.PRFacts{Number: 7, Repo: repo.Name, Branch: branch, Head: "abc123", CI: "green", URL: "https://example.com/pr/7"}, nil
+}
+func (fakeVCS) PushBranch(context.Context, string, string) (string, error) { return "", nil }
+func (fakeVCS) Apply(context.Context, core.Effect) error                   { return nil }
+
+type env struct {
+	srv     *Server
+	state   *state.StateDir
+	journal *state.Journal
+	base    string
+}
+
+func setup(t *testing.T) env {
+	t.Helper()
+	dir := t.TempDir()
+	factory := `
+name: demo
+surface: local
+owner: me
+trackers:
+  md: { adapter: markdown, path: ` + filepath.Join(dir, "tasks") + ` }
+vcs:
+  gh: { adapter: fake-vcs }
+environments:
+  main:
+    tracker: md
+    vcs: gh
+    repos:
+      - { name: app, url: "https://example.com/app.git", write: true }
+`
+	workflow := `
+stages:
+  final: [done]
+  waiting:
+    blocked: { wait: 'task.stage != "blocked"' }
+  working:
+    in-dev: { node: implement, timeout: 30m }
+    in-review: { node: review, timeout: 1h }
+nodes:
+  implement:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    outcomes:
+      done:
+        do:
+          - stage.set: in-review
+  review:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-review"'
+    outcomes:
+      approve:
+        do:
+          - stage.set: done
+`
+	must(t, os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factory), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflow), 0o644))
+	def, err := core.LoadDefinition(dir)
+	must(t, err)
+	cw, err := core.Compile(def)
+	must(t, err)
+	reg := core.NewRegistry()
+	must(t, reg.Register(markdown.Plugin()))
+	reg.RegisterVCS("fake-vcs", func(string, core.VCSConfig) (core.VCS, error) { return fakeVCS{}, nil })
+	eng, err := core.NewEngine(cw, reg)
+	must(t, err)
+
+	base := filepath.Join(dir, "factories")
+	sd := state.NewStateDirAt(filepath.Join(base, "demo"), "demo")
+	must(t, sd.Init(dir))
+	j, err := state.OpenJournal(sd.JournalPath())
+	must(t, err)
+	t.Cleanup(func() { j.Close() })
+
+	writeTask(t, filepath.Join(dir, "tasks"), "T-1", "Slow task", "in-dev", now.Add(-2*time.Hour))
+	writeTask(t, filepath.Join(dir, "tasks"), "T-2", "Fresh task", "in-dev", now.Add(-5*time.Minute))
+
+	ok, err := j.ClaimRun(context.Background(), state.RunRecord{
+		RunID: "run-1", Factory: "demo", Environment: "main", Tracker: "md", TaskID: "T-1",
+		Node: "implement", State: core.RunStateRunning, StartedAt: now.Add(-time.Hour),
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	return env{
+		srv:   NewServer(Options{Engine: eng, Journal: j, StateDir: sd, FactoriesBaseDir: base, Now: func() time.Time { return now }}),
+		state: sd, journal: j, base: base,
+	}
+}
+
+func writeTask(t *testing.T, dir, id, title, stage string, since time.Time) {
+	t.Helper()
+	must(t, os.MkdirAll(dir, 0o755))
+	body := "---\nid: " + id + "\ntitle: " + title + "\nstage: " + stage +
+		"\nstage_since: " + since.Format(time.RFC3339) +
+		"\nhistory:\n  - { stage: todo, at: " + since.Add(-time.Hour).Format(time.RFC3339) + " }\n  - { stage: " + stage + ", at: " + since.Format(time.RFC3339) + ", by: factory }" +
+		"\ncomments:\n  - { id: c1, author: alice, body: hello there, created_at: " + since.Format(time.RFC3339) + " }\n---\n\nBody of " + id + "\n"
+	must(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(body), 0o644))
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	return rec
+}
+
+func getJSON(t *testing.T, h http.Handler, path string, v any) {
+	t.Helper()
+	rec := get(t, h, path)
+	if rec.Code != 200 {
+		t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+	}
+	must(t, json.Unmarshal(rec.Body.Bytes(), v))
+}
+
+func TestIndexServed(t *testing.T) {
+	rec := get(t, setup(t).srv.Handler(), "/")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "/api/factory") || strings.Contains(rec.Body.String(), snapshotMarker) {
+		t.Fatalf("bad index: %d", rec.Code)
+	}
+}
+
+func TestFactoryInfo(t *testing.T) {
+	e := setup(t)
+	var f FactoryInfo
+	getJSON(t, e.srv.Handler(), "/api/factory", &f)
+	if f.Name != "demo" || f.Surface != "local" || f.ActiveRuns != 1 || len(f.Environments) != 1 {
+		t.Fatalf("summary: %+v", f)
+	}
+	stages := map[string]StageInfo{}
+	for _, s := range f.Stages {
+		stages[s.Name] = s
+	}
+	if s := stages["in-dev"]; s.Kind != "working" || s.Owner != "implement" || s.TimeoutMinutes != 30 {
+		t.Fatalf("in-dev: %+v", s)
+	}
+	if stages["done"].Kind != "final" || stages["blocked"].Kind != "waiting" {
+		t.Fatalf("stages: %+v", stages)
+	}
+	if len(f.Workflow.Nodes) != 2 {
+		t.Fatalf("nodes: %+v", f.Workflow.Nodes)
+	}
+	want := map[Edge]bool{
+		{From: "in-dev", To: "implement", Kind: "owns"}:                   false,
+		{From: "implement", To: "in-review", Kind: "sets", Label: "done"}: false,
+		{From: "review", To: "done", Kind: "sets", Label: "approve"}:      false,
+	}
+	for _, e := range f.Workflow.Edges {
+		if _, ok := want[e]; ok {
+			want[e] = true
+		}
+	}
+	for e, seen := range want {
+		if !seen {
+			t.Fatalf("missing edge %+v in %+v", e, f.Workflow.Edges)
+		}
+	}
+}
+
+func TestTasksOverdue(t *testing.T) {
+	e := setup(t)
+	var ti TasksInfo
+	getJSON(t, e.srv.Handler(), "/api/tasks", &ti)
+	if ti.Total != 2 || ti.Overdue != 1 || len(ti.Errors) != 0 {
+		t.Fatalf("tasks: %+v", ti)
+	}
+	cards := map[string]TaskCard{}
+	for _, g := range ti.Stages {
+		if g.Stage != "in-dev" || g.Kind != "working" {
+			t.Fatalf("group: %+v", g)
+		}
+		for _, c := range g.Tasks {
+			cards[c.ID] = c
+		}
+	}
+	slow, fresh := cards["T-1"], cards["T-2"]
+	if !slow.Overdue || slow.StageAgeMinutes != 120 || slow.TimeoutMinutes != 30 {
+		t.Fatalf("slow: %+v", slow)
+	}
+	if fresh.Overdue || fresh.StageAgeMinutes != 5 {
+		t.Fatalf("fresh: %+v", fresh)
+	}
+	if slow.PR == nil || slow.PR.Number != 7 || slow.PR.CI != "green" || slow.PR.Head != "abc123" || slow.PR.URL == "" {
+		t.Fatalf("pr: %+v", slow.PR)
+	}
+	raw := get(t, e.srv.Handler(), "/api/tasks").Body.String()
+	if strings.Count(raw, `"overdue":true`) != 1 {
+		t.Fatalf("expected exactly one overdue flag: %s", raw)
+	}
+}
+
+func TestTaskDetail(t *testing.T) {
+	e := setup(t)
+	var d TaskDetail
+	getJSON(t, e.srv.Handler(), "/api/tasks/md/T-1", &d)
+	if d.Task.ID != "T-1" || d.Task.Stage != "in-dev" || d.PR == nil || d.PR.Number != 7 {
+		t.Fatalf("detail: %+v", d)
+	}
+	if len(d.History) != 2 || d.History[1].Stage != "in-dev" {
+		t.Fatalf("history: %+v", d.History)
+	}
+	if len(d.Comments) != 1 || d.Comments[0].Author != "alice" {
+		t.Fatalf("comments: %+v", d.Comments)
+	}
+	if len(d.Runs) != 1 || d.Runs[0].RunID != "run-1" || d.Runs[0].State != "running" {
+		t.Fatalf("runs: %+v", d.Runs)
+	}
+	getJSON(t, e.srv.Handler(), "/api/tasks/md/T-2", &d)
+	if len(d.Runs) != 0 {
+		t.Fatalf("T-2 must have no runs: %+v", d.Runs)
+	}
+	if c := get(t, e.srv.Handler(), "/api/tasks/nope/T-1").Code; c != 404 {
+		t.Fatalf("unknown tracker: %d", c)
+	}
+	if c := get(t, e.srv.Handler(), "/api/tasks/md/MISSING").Code; c != 404 {
+		t.Fatalf("missing task: %d", c)
+	}
+}
+
+func TestRunLogs(t *testing.T) {
+	e := setup(t)
+	logDir := filepath.Join(e.state.LogsDir(), "run-1")
+	must(t, os.MkdirAll(logDir, 0o755))
+	must(t, os.WriteFile(filepath.Join(logDir, "output.log"), []byte("hello from agent\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(e.state.Root(), "secret.txt"), []byte("secret"), 0o644))
+	h := e.srv.Handler()
+
+	if rec := get(t, h, "/api/runs/run-1/logs"); rec.Code != 200 || rec.Body.String() != "hello from agent\n" {
+		t.Fatalf("logs: %d %q", rec.Code, rec.Body)
+	}
+	if c := get(t, h, "/api/runs/nope/logs").Code; c != 404 {
+		t.Fatalf("missing log: %d", c)
+	}
+	for _, id := range []string{"..%2Fsecret.txt", "..%2F..%2Fowner", "a%2Fb", "%2E%2E%5Csecret.txt"} {
+		rec := get(t, h, "/api/runs/"+id+"/logs")
+		if rec.Code != 400 {
+			t.Fatalf("run id %q: want 400, got %d %q", id, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestFactoriesListing(t *testing.T) {
+	e := setup(t)
+	other := state.NewStateDirAt(filepath.Join(e.base, "other"), "other")
+	must(t, other.Init("elsewhere"))
+
+	var list []FactoryEntry
+	getJSON(t, e.srv.Handler(), "/api/factories", &list)
+	if len(list) != 2 || list[0].Name != "demo" || list[1].Name != "other" {
+		t.Fatalf("list: %+v", list)
+	}
+	if !list[0].Current || list[0].Runs != 1 || list[0].ActiveRuns != 1 || list[0].LastRunAt == nil {
+		t.Fatalf("demo: %+v", list[0])
+	}
+	if list[1].Current || list[1].Owner != "elsewhere" || list[1].Runs != 0 {
+		t.Fatalf("other: %+v", list[1])
+	}
+	// Without a base dir the list is an empty JSON array.
+	rec := get(t, NewServer(Options{Engine: e.srv.opts.Engine}).Handler(), "/api/factories")
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("empty: %q", rec.Body)
+	}
+}
+
+func TestExport(t *testing.T) {
+	e := setup(t)
+	out := filepath.Join(t.TempDir(), "site")
+	must(t, e.srv.Export(context.Background(), out))
+
+	raw, err := os.ReadFile(filepath.Join(out, "data.json"))
+	must(t, err)
+	var snap SnapshotData
+	must(t, json.Unmarshal(raw, &snap))
+	if snap.Factory.Name != "demo" || snap.Tasks.Total != 2 || len(snap.Runs) != 1 || len(snap.Factories) != 1 {
+		t.Fatalf("snapshot: %+v", snap)
+	}
+	if d, ok := snap.Details["md/T-1"]; !ok || len(d.Runs) != 1 {
+		t.Fatalf("details: %+v", snap.Details)
+	}
+
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	must(t, err)
+	s := string(page)
+	if strings.Contains(s, snapshotMarker) || !strings.Contains(s, `<script id="snapshot" type="application/json">`) {
+		t.Fatal("snapshot not inlined")
+	}
+	start := strings.Index(s, `type="application/json">`) + len(`type="application/json">`)
+	var inline SnapshotData
+	must(t, json.Unmarshal([]byte(s[start:start+strings.Index(s[start:], "</script>")]), &inline))
+	if inline.Factory.Name != "demo" {
+		t.Fatalf("inline snapshot: %+v", inline.Factory)
+	}
+}

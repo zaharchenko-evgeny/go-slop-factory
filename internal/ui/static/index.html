@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory progress</title>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1d2430; --muted:#657080; --card:#fff; --line:#dde1e7; --accent:#2f6fed; --warn:#b54708; --warnbg:#fff4e5; --ok:#1a7f4b; --bad:#c0362c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:14px 20px; background:var(--card); border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px 24px; align-items:baseline; }
+  header h1 { margin:0; font-size:20px; }
+  .muted { color:var(--muted); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; background:#e8ecf3; font-size:12px; }
+  .pill.warn { background:var(--warnbg); color:var(--warn); font-weight:600; }
+  .pill.green { background:#e3f5ea; color:var(--ok); } .pill.red { background:#fde8e6; color:var(--bad); }
+  main { padding:16px 20px; display:grid; gap:16px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  #factories { display:none; gap:8px; flex-wrap:wrap; }
+  #factories .f { padding:6px 12px; background:var(--card); border:1px solid var(--line); border-radius:6px; }
+  #factories .f.current { border-color:var(--accent); }
+  #board { display:flex; gap:12px; overflow-x:auto; align-items:flex-start; }
+  .col { min-width:240px; flex:0 0 240px; background:#eceff4; border-radius:8px; padding:8px; }
+  .col h3 { margin:0 0 8px; font-size:13px; display:flex; justify-content:space-between; }
+  .col .kind { font-weight:400; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px; margin-bottom:8px; cursor:pointer; }
+  .card:hover, .card.sel { border-color:var(--accent); }
+  .card.overdue { border-left:4px solid var(--warn); }
+  .card .id { font-weight:600; } .card .meta { margin-top:4px; display:flex; gap:6px; flex-wrap:wrap; }
+  #detail { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 16px; display:none; }
+  #detail h2 { font-size:17px; }
+  #detail table, #workflow table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  pre { background:#f1f3f6; padding:8px; overflow:auto; max-height:300px; white-space:pre-wrap; }
+  .comment { border-left:3px solid var(--line); padding:2px 10px; margin:6px 0; white-space:pre-wrap; }
+  #workflow { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 16px; }
+  a { color:var(--accent); } button.link { background:none; border:0; color:var(--accent); cursor:pointer; padding:0; font:inherit; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Factory</h1>
+  <span id="sub" class="muted"></span>
+  <span id="mode" class="pill"></span>
+</header>
+<main>
+  <section><div id="factories"></div></section>
+  <section><div id="board">Loading…</div></section>
+  <section id="detail"></section>
+  <section id="workflow"></section>
+</main>
+<!--SNAPSHOT-->
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const fmt = t => t ? new Date(t).toLocaleString() : "";
+const mins = m => m >= 120 ? (m / 60).toFixed(1) + " h" : Math.round(m) + " min";
+let snap = null;       // set in static mode
+let selected = null;
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + ": " + r.status);
+  return r.json();
+}
+
+async function load() {
+  const inline = $("snapshot");
+  if (inline) { snap = JSON.parse(inline.textContent); return staticData(); }
+  try {
+    const [factory, tasks] = await Promise.all([getJSON("/api/factory"), getJSON("/api/tasks")]);
+    const factories = await getJSON("/api/factories").catch(() => []);
+    return { factory, tasks, factories, live: true };
+  } catch (e) {
+    snap = await getJSON("./data.json");
+    return staticData();
+  }
+}
+const staticData = () => ({ factory: snap.factory, tasks: snap.tasks, factories: snap.factories || [], live: false, at: snap.generated_at });
+
+function render(d) {
+  const f = d.factory;
+  $("title").textContent = f.name;
+  $("sub").textContent = [f.surface, f.owner, f.active_runs + " active run(s)", d.tasks.total + " task(s)"].filter(Boolean).join(" · ");
+  $("mode").textContent = d.live ? "live" : "snapshot " + fmt(d.at);
+  renderFactories(d.factories);
+  renderBoard(d.tasks);
+  renderWorkflow(f);
+}
+
+function renderFactories(list) {
+  const el = $("factories");
+  el.style.display = list.length ? "flex" : "none";
+  el.innerHTML = list.map(x => `<div class="f ${x.current ? "current" : ""}"><b>${esc(x.name)}</b>
+    <div class="muted">${esc(x.owner)}</div><div>${x.runs} run(s), ${x.active_runs} active${x.last_run_at ? " · last " + esc(fmt(x.last_run_at)) : ""}</div></div>`).join("");
+}
+
+function renderBoard(t) {
+  if (!t.stages.length) { $("board").textContent = "No active tasks."; }
+  else $("board").innerHTML = t.stages.map(g => `<div class="col"><h3><span>${esc(g.stage)}</span><span class="kind">${esc(g.kind)} · ${g.tasks.length}</span></h3>
+    ${g.tasks.map(c => `<div class="card ${c.overdue ? "overdue" : ""}" data-t="${esc(c.tracker)}" data-i="${esc(c.id)}">
+      <div><span class="id">${esc(c.id)}</span> ${c.overdue ? '<span class="pill warn">⚠ overdue</span>' : ""}</div>
+      <div>${esc(c.title)}</div>
+      <div class="meta">
+        ${c.timeout_minutes ? `<span class="pill ${c.overdue ? "warn" : ""}">${mins(c.stage_age_minutes)} / ${mins(c.timeout_minutes)}</span>` : ""}
+        ${c.pr ? `<span class="pill ${esc(c.pr.ci)}">PR #${c.pr.number} · CI ${esc(c.pr.ci)}</span>` : ""}
+        ${c.assignee ? `<span class="pill">${esc(c.assignee)}</span>` : ""}
+      </div></div>`).join("")}</div>`).join("");
+  document.querySelectorAll(".card").forEach(el => el.onclick = () => showDetail(el.dataset.t, el.dataset.i, el));
+  if (t.errors && t.errors.length) $("board").insertAdjacentHTML("beforebegin", `<div class="pill warn">${t.errors.map(esc).join("; ")}</div>`);
+}
+
+async function showDetail(tracker, id, el) {
+  document.querySelectorAll(".card.sel").forEach(c => c.classList.remove("sel"));
+  el.classList.add("sel");
+  const d = snap ? snap.details[tracker + "/" + id] : await getJSON(`/api/tasks/${encodeURIComponent(tracker)}/${encodeURIComponent(id)}`);
+  const t = d.task, pr = d.pr;
+  $("detail").style.display = "block";
+  $("detail").innerHTML = `<h2>${esc(t.id)} — ${esc(t.title)}</h2>
+    <p><span class="pill">${esc(t.stage)}</span> ${t.labels.map(l => `<span class="pill">${esc(l)}</span>`).join(" ")}
+    ${t.url ? `· <span class="muted">${esc(t.url)}</span>` : ""}</p>
+    ${t.body ? `<pre>${esc(t.body)}</pre>` : ""}
+    <h2>Pull request</h2>${pr ? `<p>#${pr.number} ${esc(pr.repo)} · <span class="pill ${esc(pr.ci)}">CI ${esc(pr.ci)}</span> · head <code>${esc(pr.head)}</code>
+      ${pr.approved_at_head ? '<span class="pill green">approved</span>' : ""}${pr.changes_requested_at_head ? '<span class="pill red">changes requested</span>' : ""}
+      ${pr.merged ? '<span class="pill">merged</span>' : ""}${pr.url ? ` · <a href="${esc(pr.url)}">link</a>` : ""}</p>` : '<p class="muted">none</p>'}
+    <h2>History</h2>${table(["Stage", "When", "By"], d.history.map(h => [h.stage, fmt(h.at), h.by || ""]))}
+    <h2>Comments</h2>${d.comments.length ? d.comments.map(c => `<div class="comment"><b>${esc(c.author)}</b>${c.is_bot ? " (bot)" : ""} <span class="muted">${esc(fmt(c.created_at))}</span><br>${esc(c.body)}</div>`).join("") : '<p class="muted">none</p>'}
+    <h2>Runs</h2>${table(["Run", "Node", "State", "Started", "Outcome", "Note", ""], d.runs.map(r => [r.run_id, r.node, r.state, fmt(r.started_at), r.outcome, r.note,
+      snap ? "" : `<button class="link" data-run="${esc(r.run_id)}">logs</button>`]), true)}
+    <pre id="log" style="display:none"></pre>`;
+  document.querySelectorAll("[data-run]").forEach(b => b.onclick = async () => {
+    const r = await fetch(`/api/runs/${encodeURIComponent(b.dataset.run)}/logs`);
+    const log = $("log"); log.style.display = "block"; log.textContent = r.ok ? await r.text() : "no log available";
+  });
+  $("detail").scrollIntoView({ behavior: "smooth" });
+}
+
+function table(head, rows, raw) {
+  if (!rows.length) return '<p class="muted">none</p>';
+  return `<table><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map((c, i) => `<td>${raw && i === r.length - 1 ? c : esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+
+function renderWorkflow(f) {
+  const w = f.workflow, edge = n => w.edges.filter(e => e.from === n).map(e => `${e.kind === "owns" ? "→ runs" : "→ " + (e.label || "sets")} <b>${esc(e.to)}</b>`).join("; ");
+  $("workflow").innerHTML = `<h2>Stages</h2>${table(["Stage", "Kind", "Owner", "Timeout", "Flow"],
+      f.stages.map(s => [s.name, s.kind, s.owner || "", s.timeout_minutes ? mins(s.timeout_minutes) : "", ""]).map((r, i) => { r[4] = edge(f.stages[i].name); return r; }), true)}
+    <h2>Nodes</h2>${table(["Node", "Agent", "On", "Outcomes → stage"], w.nodes.map(n => [n.name, n.agent, n.on.join(", "), edge(n.name) || n.outcomes.join(", ")]), true)}
+    <h2>Rules</h2>${table(["Rule", "On", "When", "Sets stage"], w.rules.map(r => [r.id, r.on.join(", "), r.when || "", edge(r.id).replace(/<[^>]+>/g, "")]))}
+    <h2>Environments</h2>${table(["Environment", "Tracker", "VCS", "Repos"], f.environments.map(e => [e.name, e.tracker, e.vcs || "", e.repos.join(", ")]))}`;
+}
+
+load().then(render).catch(e => { $("board").textContent = "Failed to load: " + e.message; });
+</script>
+</body>
+</html>
