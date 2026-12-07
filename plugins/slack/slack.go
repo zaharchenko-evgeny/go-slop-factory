@@ -34,13 +34,11 @@ type channel struct {
 }
 
 // NewChannel builds a Slack webhook channel from cfg["webhook_url"], falling back to SLACK_WEBHOOK_URL.
+// A missing URL is tolerated until Send so read-only commands (deploy --plan, dry-run, ui) work without secrets.
 func NewChannel(name string, cfg map[string]any) (notifications.Channel, error) {
 	url, _ := cfg["webhook_url"].(string)
 	if url == "" {
 		url = os.Getenv("SLACK_WEBHOOK_URL")
-	}
-	if url == "" {
-		return nil, fmt.Errorf("slack channel %q: webhook_url or SLACK_WEBHOOK_URL is required", name)
 	}
 	return &channel{
 		name:   name,
@@ -58,6 +56,13 @@ type payload struct {
 }
 
 func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
+	targetURL := c.url
+	if targetURL == "" {
+		targetURL = os.Getenv("SLACK_WEBHOOK_URL")
+	}
+	if targetURL == "" {
+		return fmt.Errorf("slack channel %q: webhook_url or SLACK_WEBHOOK_URL is required", c.name)
+	}
 	body, err := json.Marshal(payload{
 		Recipient: msg.Recipient,
 		Title:     msg.Title,
@@ -66,7 +71,7 @@ func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
 	if err != nil {
 		return fmt.Errorf("encode slack payload: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build slack request: %w", err)
 	}
