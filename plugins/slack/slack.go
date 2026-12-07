@@ -1,0 +1,84 @@
+// Package slack provides a Slack Workflow Builder webhook channel for plugins/notifications.
+package slack
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+)
+
+// Plugin registers the "slack" channel in plugins/notifications' ChannelSlot.
+func Plugin() core.Plugin { return plugin{} }
+
+type plugin struct{}
+
+func (plugin) Name() string { return "slack" }
+
+func (plugin) Register(r *core.Registry) error {
+	notifications.RegisterChannel(r, "slack", NewChannel)
+	return nil
+}
+
+type channel struct {
+	name   string
+	url    string
+	client *http.Client
+}
+
+// NewChannel builds a Slack webhook channel from cfg["webhook_url"], falling back to SLACK_WEBHOOK_URL.
+func NewChannel(name string, cfg map[string]any) (notifications.Channel, error) {
+	url, _ := cfg["webhook_url"].(string)
+	if url == "" {
+		url = os.Getenv("SLACK_WEBHOOK_URL")
+	}
+	if url == "" {
+		return nil, fmt.Errorf("slack channel %q: webhook_url or SLACK_WEBHOOK_URL is required", name)
+	}
+	return &channel{
+		name:   name,
+		url:    url,
+		client: &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+func (c *channel) Name() string { return c.name }
+
+type payload struct {
+	Recipient string `json:"recipient"`
+	Title     string `json:"title"`
+	Text      string `json:"text"`
+}
+
+func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
+	body, err := json.Marshal(payload{
+		Recipient: msg.Recipient,
+		Title:     msg.Title,
+		Text:      msg.Text,
+	})
+	if err != nil {
+		return fmt.Errorf("encode slack payload: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build slack request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("post slack webhook: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("slack webhook returned %s: %s", resp.Status, bytes.TrimSpace(b))
+	}
+	return nil
+}

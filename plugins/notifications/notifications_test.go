@@ -1,0 +1,101 @@
+package notifications_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+)
+
+type memChannel struct {
+	name string
+	msgs []notifications.Message
+	fail bool
+}
+
+func (m *memChannel) Name() string { return m.name }
+func (m *memChannel) Send(_ context.Context, msg notifications.Message) error {
+	if m.fail {
+		return errors.New("boom")
+	}
+	m.msgs = append(m.msgs, msg)
+	return nil
+}
+
+func TestNotificationsPluginRoutesRedactsAndDeduplicates(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := reg.Register(notifications.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	chSlack := &memChannel{name: "slack"}
+	chEmail := &memChannel{name: "email"}
+	notifications.RegisterChannel(reg, "slack", func(string, map[string]any) (notifications.Channel, error) {
+		return chSlack, nil
+	})
+	notifications.RegisterChannel(reg, "email", func(string, map[string]any) (notifications.Channel, error) {
+		return chEmail, nil
+	})
+
+	h, err := reg.NewEffectHandler("notifications", map[string]any{
+		"default_channel": "slack",
+		"channels": map[string]map[string]any{
+			"slack": {},
+			"email": {},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eff := core.Effect{
+		Key:  "notify:task:1:blocked",
+		Kind: core.EffectNotify,
+		Args: map[string]any{
+			"recipient": "owner@example.com",
+			"title":     "Blocked with token ghp_1234567890abcdef1234567890abcdef1234",
+			"text":      "Authorization: Bearer secret-jwt-token",
+		},
+	}
+
+	// Failed send is not deduplicated.
+	chSlack.fail = true
+	if err := h.Apply(context.Background(), eff); err == nil {
+		t.Fatal("expected error when channel fails")
+	}
+	chSlack.fail = false
+
+	// Retry delivers once and redacts secrets.
+	if err := h.Apply(context.Background(), eff); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Apply(context.Background(), eff); err != nil {
+		t.Fatal(err)
+	}
+	if len(chSlack.msgs) != 1 {
+		t.Fatalf("want 1 deduplicated slack message, got %d", len(chSlack.msgs))
+	}
+	if strings.Contains(chSlack.msgs[0].Title, "1234567890") || strings.Contains(chSlack.msgs[0].Text, "secret-jwt-token") {
+		t.Fatalf("expected secret redaction, got %+v", chSlack.msgs[0])
+	}
+
+	// Explicit channel override routes to email instead of default slack.
+	emailEff := core.Effect{
+		Key:  "notify:task:1:email",
+		Kind: core.EffectNotify,
+		Args: map[string]any{
+			"channel":   "email",
+			"recipient": "owner@example.com",
+			"title":     "Done",
+			"text":      "Merged",
+		},
+	}
+	if err := h.Apply(context.Background(), emailEff); err != nil {
+		t.Fatal(err)
+	}
+	if len(chEmail.msgs) != 1 || chEmail.msgs[0].Channel != "email" {
+		t.Fatalf("expected routing to email channel, got %+v", chEmail.msgs)
+	}
+}

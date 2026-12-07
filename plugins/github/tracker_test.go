@@ -1,0 +1,534 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+// fakeGH is a small stateful GitHub Issues API.
+type fakeGH struct {
+	mu       sync.Mutex
+	issues   map[int]*fIssue
+	labels   map[string]bool
+	comments map[int][]*fComment
+	nextID   int64
+	nextNum  int
+	auth     string
+	creates  int // label create calls
+	now      time.Time
+}
+
+type fIssue struct {
+	Number    int
+	Title     string
+	Body      string
+	State     string
+	Labels    []string
+	Assignees []string
+	UpdatedAt time.Time
+	PR        bool
+}
+
+type fComment struct {
+	ID        int64
+	Body      string
+	User      string
+	Type      string
+	CreatedAt time.Time
+}
+
+func newFake(t *testing.T) (*fakeGH, *Tracker) {
+	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, now: time.Now().UTC().Add(-time.Hour)}
+	mux := http.NewServeMux()
+	p := "/repos/o/r"
+	mux.HandleFunc("GET "+p+"/issues", f.h(f.listIssues))
+	mux.HandleFunc("POST "+p+"/issues", f.h(f.createIssue))
+	mux.HandleFunc("GET "+p+"/issues/{n}", f.h(f.getIssue))
+	mux.HandleFunc("PATCH "+p+"/issues/{n}", f.h(f.patchIssue))
+	mux.HandleFunc("PUT "+p+"/issues/{n}/labels", f.h(f.putLabels))
+	mux.HandleFunc("DELETE "+p+"/issues/{n}/labels/{name}", f.h(f.delLabel))
+	mux.HandleFunc("GET "+p+"/issues/{n}/comments", f.h(f.listComments))
+	mux.HandleFunc("POST "+p+"/issues/{n}/comments", f.h(f.postComment))
+	mux.HandleFunc("PATCH "+p+"/issues/comments/{id}", f.h(f.patchComment))
+	mux.HandleFunc("GET "+p+"/labels", f.h(f.listLabels))
+	mux.HandleFunc("POST "+p+"/labels", f.h(f.createLabel))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Setenv("GH_TEST_TOKEN", "tok")
+	tr, err := NewTracker("gh", core.TrackerConfig{
+		Adapter: trackerAdapter, URL: srv.URL, Repo: "o/r", TokenEnv: "GH_TEST_TOKEN", LabelPrefix: "stage:",
+		DoneState: "Done", StateMirror: map[string]string{"done": "Done"}, ScopedPrefix: []string{"risk:", "tier:"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, tr
+}
+
+func (f *fakeGH) h(fn func(w http.ResponseWriter, r *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = r.Header.Get("Authorization")
+		f.now = f.now.Add(time.Second)
+		fn(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (f *fakeGH) add(title, body string, labels ...string) *fIssue {
+	f.nextNum++
+	i := &fIssue{Number: f.nextNum, Title: title, Body: body, State: "open", Labels: labels, UpdatedAt: f.now}
+	f.issues[i.Number] = i
+	return i
+}
+
+func (i *fIssue) json() map[string]any {
+	ls := []map[string]string{}
+	for _, l := range i.Labels {
+		ls = append(ls, map[string]string{"name": l})
+	}
+	m := map[string]any{"number": i.Number, "title": i.Title, "body": i.Body, "state": i.State, "labels": ls,
+		"html_url": "https://example/issues/" + strconv.Itoa(i.Number), "updated_at": i.UpdatedAt}
+	if len(i.Assignees) > 0 {
+		m["assignee"] = map[string]string{"login": i.Assignees[0]}
+	}
+	if i.PR {
+		m["pull_request"] = map[string]any{}
+	}
+	return m
+}
+
+func page[T any](r *http.Request, all []T) []T {
+	pp, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	pg, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if pp == 0 {
+		pp = 30
+	}
+	if pg == 0 {
+		pg = 1
+	}
+	lo := (pg - 1) * pp
+	if lo >= len(all) {
+		return []T{}
+	}
+	hi := min(lo+pp, len(all))
+	return all[lo:hi]
+}
+
+func (f *fakeGH) issue(r *http.Request) *fIssue {
+	n, _ := strconv.Atoi(r.PathValue("n"))
+	return f.issues[n]
+}
+
+func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var want []string
+	if l := q.Get("labels"); l != "" {
+		want = strings.Split(l, ",")
+	}
+	var since time.Time
+	if s := q.Get("since"); s != "" {
+		since, _ = time.Parse(time.RFC3339, s)
+	}
+	var nums []int
+	for n := range f.issues {
+		nums = append(nums, n)
+	}
+	sort.Ints(nums)
+	out := []map[string]any{}
+	for _, n := range nums {
+		i := f.issues[n]
+		if st := q.Get("state"); st != "all" && st != i.State {
+			continue
+		}
+		if i.UpdatedAt.Before(since) {
+			continue
+		}
+		ok := true
+		for _, l := range want {
+			found := false
+			for _, x := range i.Labels {
+				found = found || x == l
+			}
+			ok = ok && found
+		}
+		if ok {
+			out = append(out, i.json())
+		}
+	}
+	writeJSON(w, 200, page(r, out))
+}
+
+func (f *fakeGH) createIssue(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Title, Body string
+		Labels      []string
+	}
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	i := f.add(b.Title, b.Body, b.Labels...)
+	writeJSON(w, 201, i.json())
+}
+
+func (f *fakeGH) getIssue(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	if i == nil {
+		writeJSON(w, 404, map[string]string{"message": "Not Found"})
+		return
+	}
+	writeJSON(w, 200, i.json())
+}
+
+func (f *fakeGH) patchIssue(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	var b map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	if v, ok := b["state"].(string); ok {
+		i.State = v
+	}
+	if v, ok := b["body"].(string); ok {
+		i.Body = v
+	}
+	if v, ok := b["assignees"].([]any); ok {
+		i.Assignees = nil
+		for _, x := range v {
+			i.Assignees = append(i.Assignees, x.(string))
+		}
+	}
+	i.UpdatedAt = f.now
+	writeJSON(w, 200, i.json())
+}
+
+func (f *fakeGH) putLabels(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	var b struct{ Labels []string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	i.Labels = b.Labels
+	i.UpdatedAt = f.now
+	writeJSON(w, 200, []any{})
+}
+
+func (f *fakeGH) delLabel(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	name := r.PathValue("name")
+	for k, l := range i.Labels {
+		if l == name {
+			i.Labels = append(i.Labels[:k], i.Labels[k+1:]...)
+			writeJSON(w, 200, []any{})
+			return
+		}
+	}
+	writeJSON(w, 404, map[string]string{"message": "Label does not exist"})
+}
+
+func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.PathValue("n"))
+	var since time.Time
+	if s := r.URL.Query().Get("since"); s != "" {
+		since, _ = time.Parse(time.RFC3339, s)
+	}
+	out := []map[string]any{}
+	for _, c := range f.comments[n] {
+		if c.CreatedAt.Before(since) {
+			continue
+		}
+		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}})
+	}
+	writeJSON(w, 200, page(r, out))
+}
+
+func (f *fakeGH) addComment(n int, user, typ, body string) *fComment {
+	f.nextID++
+	c := &fComment{ID: f.nextID, Body: body, User: user, Type: typ, CreatedAt: f.now}
+	f.comments[n] = append(f.comments[n], c)
+	f.issues[n].UpdatedAt = f.now
+	return c
+}
+
+func (f *fakeGH) postComment(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.PathValue("n"))
+	var b struct{ Body string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	f.addComment(n, "factory-bot", "User", b.Body)
+	writeJSON(w, 201, map[string]any{})
+}
+
+func (f *fakeGH) patchComment(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var b struct{ Body string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	for _, cs := range f.comments {
+		for _, c := range cs {
+			if c.ID == id {
+				c.Body = b.Body
+				writeJSON(w, 200, map[string]any{})
+				return
+			}
+		}
+	}
+	writeJSON(w, 404, map[string]string{"message": "Not Found"})
+}
+
+func (f *fakeGH) listLabels(w http.ResponseWriter, r *http.Request) {
+	var names []string
+	for l := range f.labels {
+		names = append(names, l)
+	}
+	sort.Strings(names)
+	out := []map[string]string{}
+	for _, n := range names {
+		out = append(out, map[string]string{"name": n})
+	}
+	writeJSON(w, 200, page(r, out))
+}
+
+func (f *fakeGH) createLabel(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Name string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	if f.labels[b.Name] {
+		writeJSON(w, 422, map[string]string{"message": "Validation Failed"})
+		return
+	}
+	f.labels[b.Name] = true
+	f.creates++
+	writeJSON(w, 201, map[string]string{"name": b.Name})
+}
+
+func eff(kind string, id int, args map[string]any) core.Effect {
+	return core.Effect{Key: kind, Kind: kind, Target: core.Ref{Kind: "task", Tracker: "gh", ID: strconv.Itoa(id)}, Args: args}
+}
+
+func mustApply(t *testing.T, tr *Tracker, e core.Effect) {
+	t.Helper()
+	if err := tr.Apply(context.Background(), e); err != nil {
+		t.Fatalf("apply %s: %v", e.Kind, err)
+	}
+}
+
+func TestEnsureStagesIsIdempotent(t *testing.T) {
+	f, tr := newFake(t)
+	ctx := context.Background()
+	f.labels["stage:todo"] = true
+	for i := 0; i < 2; i++ {
+		if err := tr.EnsureStages(ctx, []string{"todo", "review", "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.creates != 2 || !f.labels["stage:review"] || !f.labels["stage:done"] {
+		t.Fatalf("creates=%d labels=%v", f.creates, f.labels)
+	}
+	if f.auth != "Bearer tok" {
+		t.Fatalf("auth header %q", f.auth)
+	}
+}
+
+func TestReadTaskDerivesStageFieldsAndHumanReply(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("Fix it", "body", "stage:review", "Subsystem:Harbor", "bug")
+	i.Assignees = []string{"alice"}
+	f.addComment(i.Number, "factory-bot", "User", "plan\n\n<!-- factory:slot:plan -->")
+	f.addComment(i.Number, "dependabot", "Bot", "bot noise")
+	f.addComment(i.Number, "bob", "User", "looks good")
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Stage != "review" || got.Assignee != "alice" || got.Fields["Subsystem"] != "Harbor" || got.State != "open" || got.Closed {
+		t.Fatalf("facts: %+v", got)
+	}
+	if len(got.Comments) != 3 || got.Comments[0].Slot != "plan" || !got.Comments[0].IsBot || !got.Comments[1].IsBot || got.Comments[2].IsBot {
+		t.Fatalf("comments: %+v", got.Comments)
+	}
+	if !got.LastHumanCommentAfterBot || !got.BlockersClosed || !got.ChildrenClosed {
+		t.Fatalf("flags: %+v", got)
+	}
+	if _, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "99"}); err == nil {
+		t.Fatal("missing issue must error")
+	}
+}
+
+func TestStageSetSwapsLabelAndClosesOnDone(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "", "stage:todo", "keep")
+	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "review"}))
+	if !reflect.DeepEqual(i.Labels, []string{"keep", "stage:review"}) || i.State != "open" || !f.labels["stage:review"] {
+		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
+	}
+	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "done"}))
+	if i.State != "closed" || !reflect.DeepEqual(i.Labels, []string{"keep", "stage:done"}) {
+		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
+	}
+}
+
+func TestScopedLabelReplacementFieldsAndUnset(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "", "risk:low", "x")
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "risk:high"}))
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "risk:high"})) // no-op
+	if !reflect.DeepEqual(i.Labels, []string{"x", "risk:high"}) {
+		t.Fatalf("labels %v", i.Labels)
+	}
+	sizes := map[string]any{"XS": 50, "S": 150}
+	mustApply(t, tr, eff(core.EffectFieldSet, i.Number, map[string]any{"name": "Effort", "from": 120, "sizes": sizes}))
+	mustApply(t, tr, eff(core.EffectFieldSet, i.Number, map[string]any{"name": "Effort", "from": 20, "sizes": sizes}))
+	got, _ := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	if got.Fields["Effort"] != "XS" || got.HasLabel("Effort:S") {
+		t.Fatalf("fields %v labels %v", got.Fields, got.Labels)
+	}
+	mustApply(t, tr, eff(core.EffectLabelUnset, i.Number, map[string]any{"value": "x"}))
+	mustApply(t, tr, eff(core.EffectLabelUnset, i.Number, map[string]any{"value": "x"})) // already gone
+	if got, _ = tr.ReadTask(context.Background(), core.TaskRef{ID: "1"}); got.HasLabel("x") {
+		t.Fatalf("labels %v", got.Labels)
+	}
+}
+
+func TestCommentUpsertUpdatesInPlaceAndPutAlwaysAppends(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "")
+	mustApply(t, tr, eff(core.EffectCommentUpsert, i.Number, map[string]any{"slot": "status", "body": "v1"}))
+	mustApply(t, tr, eff(core.EffectCommentUpsert, i.Number, map[string]any{"slot": "status", "body": "v2"}))
+	mustApply(t, tr, eff(core.EffectCommentUpsert, i.Number, map[string]any{"slot": "other", "body": "o"}))
+	mustApply(t, tr, eff(core.EffectCommentPut, i.Number, map[string]any{"body": "note"}))
+	cs := f.comments[i.Number]
+	if len(cs) != 3 || !strings.HasPrefix(cs[0].Body, "v2") || !strings.Contains(cs[0].Body, "<!-- factory:slot:status -->") {
+		t.Fatalf("comments: %+v", cs)
+	}
+	got, _ := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	for _, c := range got.Comments {
+		if !c.IsBot {
+			t.Fatalf("factory comment not recognised as bot: %+v", c)
+		}
+	}
+	if err := tr.Apply(context.Background(), eff(core.EffectCommentUpsert, i.Number, map[string]any{"body": "x"})); err == nil {
+		t.Fatal("upsert without slot must fail")
+	}
+}
+
+func TestListActiveSkipsPRsClosedAndOutOfScope(t *testing.T) {
+	f, tr := newFake(t)
+	f.add("a", "", "Subsystem:Harbor")
+	f.add("b", "", "Subsystem:Other")
+	pr := f.add("pr", "", "Subsystem:Harbor")
+	pr.PR = true
+	c := f.add("closed", "", "Subsystem:Harbor")
+	c.State = "closed"
+	refs, err := tr.ListActive(context.Background(), map[string]string{"Subsystem": "Harbor"})
+	if err != nil || len(refs) != 1 || refs[0].ID != "1" || refs[0].Tracker != "gh" {
+		t.Fatalf("refs=%v err=%v", refs, err)
+	}
+}
+
+func TestListActivePaginates(t *testing.T) {
+	f, tr := newFake(t)
+	for i := 0; i < 250; i++ {
+		f.add("t", "")
+	}
+	refs, err := tr.ListActive(context.Background(), nil)
+	if err != nil || len(refs) != 250 {
+		t.Fatalf("got %d err %v", len(refs), err)
+	}
+}
+
+func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
+	f, tr := newFake(t)
+	old := f.add("old", "", "stage:todo")
+	since := f.now.Add(time.Minute)
+	f.now = f.now.Add(2 * time.Minute)
+	i := f.add("new", "", "stage:review")
+	f.addComment(i.Number, "bob", "User", "hello")
+	f.addComment(i.Number, "factory-bot", "User", "x\n<!-- factory:put -->")
+	evs, err := tr.Poll(context.Background(), nil, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, e := range evs {
+		kinds[e.Kind]++
+		if e.Task.ID != "2" {
+			t.Fatalf("event for %v (old=%d)", e.Task, old.Number)
+		}
+	}
+	if kinds[core.EventStageChanged] != 1 || kinds[core.EventHumanComment] != 1 {
+		t.Fatalf("kinds %v", kinds)
+	}
+}
+
+func TestIssueCreateLinksChildrenAndBlockers(t *testing.T) {
+	f, tr := newFake(t)
+	p := f.add("parent", "intro", "Subsystem:Harbor")
+	args := map[string]any{"children": []any{map[string]any{"title": "child", "body": "do", "labels": []any{"x"}}}}
+	mustApply(t, tr, eff(core.EffectIssueCreate, p.Number, args))
+	child := f.issues[2]
+	if child == nil || child.Title != "child" || !strings.Contains(child.Body, "Parent: #1") ||
+		!reflect.DeepEqual(child.Labels, []string{"x", "Subsystem:Harbor"}) || !strings.Contains(p.Body, "- [ ] #2") {
+		t.Fatalf("child=%+v parent=%q", child, p.Body)
+	}
+	got, _ := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	if got.ChildrenClosed {
+		t.Fatal("child is open")
+	}
+	child.State = "closed"
+	if got, _ = tr.ReadTask(context.Background(), core.TaskRef{ID: "1"}); !got.ChildrenClosed {
+		t.Fatal("child closed")
+	}
+
+	mustApply(t, tr, eff(core.EffectBlockerPark, p.Number, map[string]any{"title": "creds", "reason": "need token"}))
+	mustApply(t, tr, eff(core.EffectBlockerPark, p.Number, map[string]any{"title": "creds", "reason": "need token"}))
+	if len(f.issues) != 3 || !strings.Contains(p.Body, "Blocked by #3") || !contains(p.Labels, "factory:blocked") {
+		t.Fatalf("issues=%d body=%q labels=%v", len(f.issues), p.Body, p.Labels)
+	}
+	if got, _ = tr.ReadTask(context.Background(), core.TaskRef{ID: "1"}); got.BlockersClosed {
+		t.Fatal("blocker open")
+	}
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAssignAndLesson(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "")
+	mustApply(t, tr, eff(core.EffectAssign, i.Number, map[string]any{"value": "carol"}))
+	l := map[string]any{"scope": "project", "target": "AGENTS.md", "text": "run tests"}
+	mustApply(t, tr, eff(core.EffectLessonRecord, i.Number, l))
+	mustApply(t, tr, eff(core.EffectLessonRecord, i.Number, l))
+	if i.Assignees[0] != "carol" || len(f.comments[i.Number]) != 1 || !contains(i.Labels, "factory:lesson") {
+		t.Fatalf("assignees=%v comments=%d labels=%v", i.Assignees, len(f.comments[i.Number]), i.Labels)
+	}
+}
+
+func TestErrorsAndPlugin(t *testing.T) {
+	_, tr := newFake(t)
+	if err := tr.Apply(context.Background(), eff("bogus", 1, nil)); err == nil {
+		t.Fatal("unsupported effect must error")
+	}
+	if _, err := NewTracker("x", core.TrackerConfig{Adapter: trackerAdapter}); err == nil {
+		t.Fatal("repo required")
+	}
+	r := core.NewRegistry()
+	if err := r.Register(Plugin()); err != nil || !r.HasTracker("github-issues") {
+		t.Fatalf("register: %v", err)
+	}
+}

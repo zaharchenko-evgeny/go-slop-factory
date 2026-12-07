@@ -1,0 +1,445 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+type fPR struct {
+	Number    int
+	Branch    string
+	Base      string
+	Head      string
+	State     string
+	Merged    bool
+	Mergeable *bool
+	MState    string
+	Files     []string
+	Reviews   []map[string]any
+	Labels    []string
+}
+
+type fakeGHVCS struct {
+	mu       sync.Mutex
+	prs      []*fPR
+	runs     []map[string]string
+	statuses string
+	nStatus  int
+	calls    []string
+	bodies   map[string]map[string]any
+	auth     string
+}
+
+func newFakeVCS(t *testing.T) (*fakeGHVCS, *VCS) {
+	f := &fakeGHVCS{bodies: map[string]map[string]any{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = r.Header.Get("Authorization")
+		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.bodies[r.Method+" "+r.URL.Path] = body
+		f.route(w, r, body)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Setenv("GH_VCS_TOKEN", "tok")
+	v, err := NewVCS("gh", core.VCSConfig{Adapter: vcsAdapter, URL: srv.URL, TokenEnv: "GH_VCS_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, v
+}
+
+func jw(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (p *fPR) json() map[string]any {
+	m := map[string]any{"number": p.Number, "state": p.State, "html_url": "https://gh/pr/" + string(rune('0'+p.Number)),
+		"user": map[string]string{"login": "factory"}, "head": map[string]string{"sha": p.Head}, "base": map[string]string{"ref": p.Base},
+		"mergeable_state": p.MState}
+	if p.Mergeable != nil {
+		m["mergeable"] = *p.Mergeable
+	}
+	if p.Merged {
+		m["merged_at"] = time.Now().UTC()
+	}
+	return m
+}
+
+func (f *fakeGHVCS) pr(path string) *fPR {
+	parts := strings.Split(strings.TrimPrefix(path, "/repos/o/r/"), "/")
+	for _, p := range f.prs {
+		if (parts[0] == "pulls" || parts[0] == "issues") && len(parts) > 1 && parts[1] == string(rune('0'+p.Number)) {
+			return p
+		}
+	}
+	return nil
+}
+
+func (f *fakeGHVCS) route(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	p, q := r.URL.Path, r.URL.Query()
+	switch {
+	case r.Method == "GET" && p == "/repos/o/r/pulls":
+		want := strings.TrimPrefix(q.Get("head"), "o:")
+		out := []map[string]any{}
+		for _, pr := range f.prs {
+			if pr.Branch == want && (q.Get("state") == "all" || q.Get("state") == pr.State) {
+				out = append(out, pr.json())
+			}
+		}
+		jw(w, 200, out)
+	case r.Method == "POST" && p == "/repos/o/r/pulls":
+		f.prs = append(f.prs, &fPR{Number: len(f.prs) + 1, Branch: body["head"].(string), Base: body["base"].(string), Head: "sha1", State: "open"})
+		jw(w, 201, map[string]any{})
+	case r.Method == "GET" && p == "/repos/o/r":
+		jw(w, 200, map[string]string{"default_branch": "trunk"})
+	case r.Method == "GET" && strings.HasSuffix(p, "/reviews"):
+		jw(w, 200, f.pr(p).Reviews)
+	case r.Method == "POST" && strings.HasSuffix(p, "/reviews"):
+		pr := f.pr(p)
+		pr.Reviews = append(pr.Reviews, map[string]any{"id": len(pr.Reviews) + 1, "body": body["body"], "state": "COMMENTED", "commit_id": body["commit_id"],
+			"user": map[string]string{"login": "factory", "type": "User"}, "submitted_at": time.Now().UTC()})
+		jw(w, 200, map[string]any{})
+	case r.Method == "GET" && strings.HasSuffix(p, "/files"):
+		out := []map[string]string{}
+		for _, fl := range f.pr(p).Files {
+			out = append(out, map[string]string{"filename": fl})
+		}
+		jw(w, 200, out)
+	case r.Method == "GET" && strings.HasSuffix(p, "/check-runs"):
+		jw(w, 200, map[string]any{"total_count": len(f.runs), "check_runs": f.runs})
+	case r.Method == "GET" && strings.HasSuffix(p, "/status"):
+		jw(w, 200, map[string]any{"state": f.statuses, "total_count": f.nStatus})
+	case r.Method == "GET" && strings.HasPrefix(p, "/repos/o/r/pulls/"):
+		jw(w, 200, f.pr(p).json())
+	case r.Method == "GET" && strings.HasPrefix(p, "/repos/o/r/issues/"):
+		ls := []map[string]string{}
+		for _, l := range f.pr(p).Labels {
+			ls = append(ls, map[string]string{"name": l})
+		}
+		jw(w, 200, map[string]any{"labels": ls})
+	case r.Method == "PUT" && strings.HasSuffix(p, "/labels"):
+		pr := f.pr(p)
+		pr.Labels = nil
+		for _, l := range body["labels"].([]any) {
+			pr.Labels = append(pr.Labels, l.(string))
+		}
+		jw(w, 200, []any{})
+	case r.Method == "PUT" && strings.HasSuffix(p, "/merge"):
+		pr := f.pr(p)
+		if body["sha"] != pr.Head {
+			jw(w, 409, map[string]string{"message": "Head branch was modified"})
+			return
+		}
+		pr.State, pr.Merged = "closed", true
+		jw(w, 200, map[string]any{"merged": true})
+	case r.Method == "PUT" && strings.HasSuffix(p, "/update-branch"):
+		jw(w, 202, map[string]string{"message": "Updating pull request branch."})
+	case r.Method == "POST" && strings.HasSuffix(p, "/requested_reviewers"):
+		jw(w, 201, map[string]any{})
+	default:
+		jw(w, 404, map[string]string{"message": "not found " + p})
+	}
+}
+
+func (f *fakeGHVCS) called(s string) int {
+	n := 0
+	for _, c := range f.calls {
+		if c == s {
+			n++
+		}
+	}
+	return n
+}
+
+var repoSpec = core.RepoSpec{Name: "o/r", URL: "https://github.com/o/r.git"}
+
+func target(branch string) core.Ref { return core.Ref{Kind: "pr", Repo: "o/r", Branch: branch} }
+
+func (f *fakeGHVCS) add(branch, head string) *fPR {
+	p := &fPR{Number: len(f.prs) + 1, Branch: branch, Base: "main", Head: head, State: "open", Files: []string{"main.go"}}
+	f.prs = append(f.prs, p)
+	return p
+}
+
+func TestReadPRReturnsNilWithoutPR(t *testing.T) {
+	_, v := newFakeVCS(t)
+	pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
+	if err != nil || pr != nil {
+		t.Fatalf("pr=%v err=%v", pr, err)
+	}
+}
+
+func TestReadPRFactsFromReviewMarkersAndFiles(t *testing.T) {
+	f, v := newFakeVCS(t)
+	p := f.add("feat", "h2")
+	f.runs = []map[string]string{{"status": "completed", "conclusion": "success"}}
+	p.Reviews = []map[string]any{
+		{"id": 1, "body": "ok\n" + marker("correctness", "h1", "approve"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
+		{"id": 2, "body": "ok\n" + marker("security", "h2", "approve"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
+		{"id": 3, "body": "", "state": "PENDING", "commit_id": "h2", "user": map[string]string{"login": "x", "type": "User"}},
+	}
+	pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Number != 1 || pr.Head != "h2" || pr.Base != "main" || pr.CI != "green" || !pr.ApprovedAtHead || pr.ChangesRequestedAtHead ||
+		!pr.ProductChanged || pr.Merged || len(pr.Reviews) != 2 || pr.Reviews[0].Focus != "correctness" || pr.Reviews[0].Head != "h1" || !pr.Reviews[0].IsBot {
+		t.Fatalf("facts %+v", pr)
+	}
+	if f.auth != "Bearer tok" {
+		t.Fatalf("auth %q", f.auth)
+	}
+	p.Reviews = append(p.Reviews, map[string]any{"id": 4, "body": marker("perf", "h2", "request_changes"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}})
+	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.ApprovedAtHead || !pr.ChangesRequestedAtHead {
+		t.Fatalf("facts %+v", pr)
+	}
+}
+
+func TestReadPRHumanNativeReviewStates(t *testing.T) {
+	f, v := newFakeVCS(t)
+	p := f.add("feat", "h1")
+	p.Reviews = []map[string]any{{"id": 1, "body": "lgtm", "state": "APPROVED", "commit_id": "h1", "user": map[string]string{"login": "alice", "type": "User"}}}
+	pr, _ := v.ReadPR(context.Background(), repoSpec, "feat")
+	if !pr.ApprovedAtHead || pr.Reviews[0].IsBot || pr.Reviews[0].Author != "alice" {
+		t.Fatalf("facts %+v", pr)
+	}
+	p.Reviews[0]["commit_id"] = "old"
+	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.ApprovedAtHead {
+		t.Fatal("stale approval counted")
+	}
+}
+
+func TestCIDerivation(t *testing.T) {
+	f, v := newFakeVCS(t)
+	f.add("feat", "h")
+	cases := []struct {
+		runs     []map[string]string
+		status   string
+		nStatus  int
+		want     string
+		scenario string
+	}{
+		{nil, "", 0, "none", "nothing"},
+		{[]map[string]string{{"status": "completed", "conclusion": "success"}, {"status": "completed", "conclusion": "skipped"}}, "", 0, "green", "all ok"},
+		{[]map[string]string{{"status": "completed", "conclusion": "success"}, {"status": "in_progress"}}, "", 0, "pending", "running"},
+		{[]map[string]string{{"status": "completed", "conclusion": "failure"}, {"status": "queued"}}, "", 0, "red", "failed beats pending"},
+		{nil, "success", 1, "green", "status only"},
+		{nil, "failure", 1, "red", "status failure"},
+		{[]map[string]string{{"status": "completed", "conclusion": "success"}}, "pending", 1, "pending", "status pending"},
+	}
+	for _, c := range cases {
+		f.runs, f.statuses, f.nStatus = c.runs, c.status, c.nStatus
+		pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
+		if err != nil || pr.CI != c.want {
+			t.Fatalf("%s: ci=%v err=%v want %s", c.scenario, pr, err, c.want)
+		}
+	}
+}
+
+func TestReadPRMergeabilityAndMergedAndFactoryOnlyFiles(t *testing.T) {
+	f, v := newFakeVCS(t)
+	p := f.add("feat", "h")
+	no := false
+	p.Mergeable, p.MState = &no, "dirty"
+	pr, _ := v.ReadPR(context.Background(), repoSpec, "feat")
+	if !pr.Conflicting || pr.Behind {
+		t.Fatalf("%+v", pr)
+	}
+	yes := true
+	p.Mergeable, p.MState = &yes, "behind"
+	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.Conflicting || !pr.Behind {
+		t.Fatalf("%+v", pr)
+	}
+	p.Files = []string{".factory/x.md"}
+	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.ProductChanged {
+		t.Fatal("factory-only files")
+	}
+	p.State, p.Merged = "closed", true
+	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); !pr.Merged {
+		t.Fatalf("%+v", pr)
+	}
+	if _, err := v.ReadPR(context.Background(), core.RepoSpec{Name: "bad"}, "x"); err == nil {
+		t.Fatal("repo slug required")
+	}
+}
+
+func TestPROpenIsIdempotentAndDefaultsBase(t *testing.T) {
+	f, v := newFakeVCS(t)
+	eff := core.Effect{Key: "k", Kind: core.EffectPROpen, Target: target("feat"), Args: map[string]any{"title": "T", "body": "B"}}
+	for i := 0; i < 2; i++ {
+		if err := v.Apply(context.Background(), eff); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.prs) != 1 || f.prs[0].Base != "trunk" || f.called("POST /repos/o/r/pulls") != 1 {
+		t.Fatalf("prs=%+v calls=%v", f.prs, f.calls)
+	}
+	b := f.bodies["POST /repos/o/r/pulls"]
+	if b["title"] != "T" || b["head"] != "feat" || b["body"] != "B" {
+		t.Fatalf("body %v", b)
+	}
+}
+
+func TestReviewPutDedupesAtHeadAndFocusAndChecksHead(t *testing.T) {
+	f, v := newFakeVCS(t)
+	f.add("feat", "h1")
+	put := func(focus, head string) error {
+		return v.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectReviewPut, Target: target("feat"),
+			Args: map[string]any{"focus": focus, "verdict": "approve", "body": "fine"}, Expect: map[string]any{"head": head}})
+	}
+	for i := 0; i < 2; i++ {
+		if err := put("correctness", "h1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := put("security", "h1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.called("POST /repos/o/r/pulls/1/reviews"); n != 2 {
+		t.Fatalf("review posts = %d", n)
+	}
+	b := f.bodies["POST /repos/o/r/pulls/1/reviews"]
+	if b["event"] != "COMMENT" || b["commit_id"] != "h1" || !strings.Contains(b["body"].(string), "<!-- factory:review focus=security head=h1 verdict=approve -->") {
+		t.Fatalf("body %v", b)
+	}
+	var pe *core.PreconditionError
+	if err := put("x", "stale"); !errors.As(err, &pe) {
+		t.Fatalf("want precondition, got %v", err)
+	}
+	f.prs[0].Head = "h2" // new push: same focus is allowed again
+	if err := put("correctness", "h2"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.called("POST /repos/o/r/pulls/1/reviews"); n != 3 {
+		t.Fatalf("review posts = %d", n)
+	}
+}
+
+func TestMergeUsesExpectedShaAndMergeMethod(t *testing.T) {
+	f, v := newFakeVCS(t)
+	f.add("feat", "h1")
+	eff := core.Effect{Key: "k", Kind: core.EffectMerge, Target: target("feat"), Expect: map[string]any{"head": "h1"}}
+	if err := v.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectMerge, Target: target("feat")}); err == nil {
+		t.Fatal("expect.head required")
+	}
+	var pe *core.PreconditionError
+	stale := eff
+	stale.Expect = map[string]any{"head": "old"}
+	if err := v.Apply(context.Background(), stale); !errors.As(err, &pe) || f.called("PUT /repos/o/r/pulls/1/merge") != 0 {
+		t.Fatalf("err=%v", err)
+	}
+	if err := v.Apply(context.Background(), eff); err != nil {
+		t.Fatal(err)
+	}
+	b := f.bodies["PUT /repos/o/r/pulls/1/merge"]
+	if b["sha"] != "h1" || b["merge_method"] != "merge" || !f.prs[0].Merged {
+		t.Fatalf("body %v", b)
+	}
+	if err := v.Apply(context.Background(), eff); err == nil {
+		t.Fatal("no open PR left")
+	}
+}
+
+func TestBranchUpdateReviewersAndMirrorStage(t *testing.T) {
+	f, v := newFakeVCS(t)
+	p := f.add("feat", "h1")
+	p.Labels = []string{"keep", "stage:old"}
+	ctx := context.Background()
+	if err := v.Apply(ctx, core.Effect{Kind: core.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "h1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b := f.bodies["PUT /repos/o/r/pulls/1/update-branch"]; b["expected_head_sha"] != "h1" {
+		t.Fatalf("body %v", b)
+	}
+	var pe *core.PreconditionError
+	if err := v.Apply(ctx, core.Effect{Kind: core.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "zzz"}}); !errors.As(err, &pe) {
+		t.Fatalf("err %v", err)
+	}
+	if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRRequestReviewers, Target: target("feat"), Args: map[string]any{"reviewers": []any{"alice", "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := f.bodies["POST /repos/o/r/pulls/1/requested_reviewers"]["reviewers"].([]any); len(rs) != 2 {
+		t.Fatalf("reviewers %v", rs)
+	}
+	if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRRequestReviewers, Target: target("feat")}); err == nil {
+		t.Fatal("reviewers required")
+	}
+	for i := 0; i < 2; i++ {
+		if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRMirrorStage, Target: target("feat"), Args: map[string]any{"value": "in-review"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(p.Labels, ",") != "keep,stage:in-review" || f.called("PUT /repos/o/r/issues/1/labels") != 1 {
+		t.Fatalf("labels %v calls %v", p.Labels, f.calls)
+	}
+}
+
+func TestApplyErrors(t *testing.T) {
+	_, v := newFakeVCS(t)
+	ctx := context.Background()
+	for _, e := range []core.Effect{
+		{Kind: "bogus", Target: target("feat")},
+		{Kind: core.EffectMerge, Target: core.Ref{Repo: "norepo", Branch: "b"}},
+		{Kind: core.EffectMerge, Target: core.Ref{Repo: "o/r"}},
+		{Kind: core.EffectReviewPut, Target: target("none")},
+	} {
+		if err := v.Apply(ctx, e); err == nil {
+			t.Fatalf("%+v: want error", e)
+		}
+	}
+	r := core.NewRegistry()
+	if err := r.Register(Plugin()); err != nil || !r.HasVCS("github") {
+		t.Fatalf("register: %v", err)
+	}
+}
+
+func TestPushBranchRunsRealGitPush(t *testing.T) {
+	dir := t.TempDir()
+	git := func(wd string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = wd
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_GLOBAL=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(dir, "init", "--bare", "-b", "main", "origin.git")
+	work := filepath.Join(dir, "work")
+	git(dir, "clone", "origin.git", work)
+	git(work, "checkout", "-b", "feat")
+	_ = os.WriteFile(filepath.Join(work, "a"), []byte("x"), 0o644)
+	git(work, "add", ".")
+	git(work, "commit", "-m", "x")
+	_, v := newFakeVCS(t)
+	sha, err := v.PushBranch(context.Background(), work, "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(filepath.Join(dir, "origin.git"), "rev-parse", "refs/heads/feat"); got != sha {
+		t.Fatalf("origin=%s returned=%s", got, sha)
+	}
+	if _, err := v.PushBranch(context.Background(), work, "missing"); err == nil {
+		t.Fatal("want error")
+	}
+}

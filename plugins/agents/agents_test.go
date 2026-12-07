@@ -1,0 +1,192 @@
+package agents
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+func baseSpec(t *testing.T) core.AgentRunSpec {
+	t.Helper()
+	return core.AgentRunSpec{
+		RunID:      "run-1",
+		Node:       "implement",
+		Model:      "claude-sonnet-5-5",
+		Reasoning:  "high",
+		PromptText: "do the thing",
+		PromptFile: "/tmp/prompt.md",
+		WorkDir:    "/tmp/work",
+		SkillsDir:  "/tmp/skills",
+		ConfigDir:  t.TempDir(),
+		OutDir:     "/tmp/out",
+		Env:        map[string]string{"EXTRA": "1", "FACTORY_NODE": "overridden"},
+	}
+}
+
+func TestPluginRegistersAllHarnesses(t *testing.T) {
+	r := core.NewRegistry()
+	if err := r.Register(Plugin()); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	want := []string{"claude", "codex", "junie", "pi", "shell"}
+	if got := r.ListAgents(); !slices.Equal(got, want) {
+		t.Fatalf("agents = %v, want %v", got, want)
+	}
+}
+
+func TestBuildCommandPerHarness(t *testing.T) {
+	tests := []struct {
+		agent      core.Agent
+		wantBinary string
+		wantArgs   []string
+	}{
+		{claude, "claude", []string{"-p", "--model", "claude-sonnet-5-5", "--effort", "high"}},
+		{codex, "codex", []string{"exec", "--model", "claude-sonnet-5-5", "-c", "model_reasoning_effort=high", "-"}},
+		{pi, "pi", []string{"-p", "--model", "claude-sonnet-5-5", "--thinking", "high"}},
+		{junie, "junie", []string{"--task=do the thing"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.agent.Name(), func(t *testing.T) {
+			spec := baseSpec(t)
+			// No MCPs here, so each command is exactly its harness flags.
+			cmd, err := tt.agent.BuildCommand(spec)
+			if err != nil {
+				t.Fatalf("BuildCommand: %v", err)
+			}
+			if cmd.Binary != tt.wantBinary {
+				t.Errorf("Binary = %q, want %q", cmd.Binary, tt.wantBinary)
+			}
+			if !slices.Equal(cmd.Args, tt.wantArgs) {
+				t.Errorf("Args = %v, want %v", cmd.Args, tt.wantArgs)
+			}
+			if cmd.WorkDir != "/tmp/work" || cmd.PromptFile != "/tmp/prompt.md" {
+				t.Errorf("WorkDir/PromptFile = %q/%q", cmd.WorkDir, cmd.PromptFile)
+			}
+			if cmd.ConfigFile != "" {
+				t.Errorf("ConfigFile = %q, want empty without MCPs", cmd.ConfigFile)
+			}
+		})
+	}
+}
+
+func TestBuildCommandOmitsUnsetModelAndReasoning(t *testing.T) {
+	spec := baseSpec(t)
+	spec.Model, spec.Reasoning = "", ""
+	cmd, err := pi.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if want := []string{"-p"}; !slices.Equal(cmd.Args, want) {
+		t.Fatalf("Args = %v, want %v", cmd.Args, want)
+	}
+}
+
+func TestBuildCommandEnv(t *testing.T) {
+	spec := baseSpec(t)
+	cmd, err := claude.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	want := map[string]string{
+		"FACTORY_OUT":        "/tmp/out",
+		"FACTORY_RUN_ID":     "run-1",
+		"FACTORY_NODE":       "implement", // factory value beats spec.Env
+		"FACTORY_SKILLS_DIR": "/tmp/skills",
+		"EXTRA":              "1",
+	}
+	for k, v := range want {
+		if got := cmd.Env[k]; got != v {
+			t.Errorf("Env[%s] = %q, want %q", k, got, v)
+		}
+	}
+}
+
+func TestClaudeMCPConfig(t *testing.T) {
+	spec := baseSpec(t)
+	spec.MCPs = map[string]core.LocalMCPBinding{
+		"youtrack": {Command: "npx", Args: []string{"-y", "yt-mcp"}, Env: []string{"TOKEN=abc"}},
+	}
+	cmd, err := claude.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if cmd.ConfigFile == "" || filepath.Dir(cmd.ConfigFile) != spec.ConfigDir {
+		t.Fatalf("ConfigFile = %q, want a file in %s", cmd.ConfigFile, spec.ConfigDir)
+	}
+	tail := cmd.Args[len(cmd.Args)-2:]
+	if !slices.Equal(tail, []string{"--mcp-config", cmd.ConfigFile}) {
+		t.Fatalf("Args tail = %v, want --mcp-config %s", tail, cmd.ConfigFile)
+	}
+	data, err := os.ReadFile(cmd.ConfigFile)
+	if err != nil {
+		t.Fatalf("read MCP config: %v", err)
+	}
+	var got struct {
+		MCPServers map[string]struct {
+			Command string            `json:"command"`
+			Args    []string          `json:"args"`
+			Env     map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("parse MCP config: %v", err)
+	}
+	yt := got.MCPServers["youtrack"]
+	if yt.Command != "npx" || !slices.Equal(yt.Args, []string{"-y", "yt-mcp"}) || yt.Env["TOKEN"] != "abc" {
+		t.Fatalf("youtrack server = %+v", yt)
+	}
+}
+
+func TestCodexWritesMCPConfigWithoutFlag(t *testing.T) {
+	spec := baseSpec(t)
+	spec.MCPs = map[string]core.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
+	cmd, err := codex.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if cmd.ConfigFile == "" {
+		t.Fatal("ConfigFile empty, want MCP config written")
+	}
+	if slices.Contains(cmd.Args, "--mcp-config") || cmd.Args[len(cmd.Args)-1] != "-" {
+		t.Fatalf("Args = %v, want no MCP flag and prompt stdin marker last", cmd.Args)
+	}
+}
+
+func TestMCPWithoutConfigDirFails(t *testing.T) {
+	spec := baseSpec(t)
+	spec.ConfigDir = ""
+	spec.MCPs = map[string]core.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
+	if _, err := claude.BuildCommand(spec); err == nil {
+		t.Fatal("BuildCommand succeeded without ConfigDir, want error")
+	}
+}
+
+func TestJunieRequiresPromptText(t *testing.T) {
+	spec := baseSpec(t)
+	spec.PromptText = ""
+	if _, err := junie.BuildCommand(spec); err == nil {
+		t.Fatal("BuildCommand succeeded without PromptText, want error")
+	}
+}
+
+func TestShellRunsSettingsCommand(t *testing.T) {
+	spec := baseSpec(t)
+	spec.Settings = map[string]any{"command": "echo hi > $FACTORY_OUT/x"}
+	cmd, err := shell.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	if cmd.Binary != "sh" || !slices.Equal(cmd.Args, []string{"-c", "echo hi > $FACTORY_OUT/x"}) {
+		t.Fatalf("command = %s %v", cmd.Binary, cmd.Args)
+	}
+}
+
+func TestShellRequiresCommand(t *testing.T) {
+	if _, err := shell.BuildCommand(baseSpec(t)); err == nil {
+		t.Fatal("BuildCommand succeeded without settings.command, want error")
+	}
+}
