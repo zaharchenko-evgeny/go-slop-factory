@@ -1,0 +1,246 @@
+# go-slop-factory workflow (core.WorkflowConfig). Stages, limits, deterministic rules, then agent nodes.
+# A node compiles into a start rule (its `on` + `when`) and one outcome rule per outcome.
+# Rules decide in pure Go + CEL; agents only report an outcome.
+stages:
+  final: [done, not-actionable]
+  waiting:
+    draft:
+      wait: 'hasLabel("factory:ready")'          # the owner marks a draft ready
+    blocked:
+      wait: 'task.last_human_comment_after_bot'  # a person replied
+    needs-answers:
+      wait: 'task.last_human_comment_after_bot'
+    ready:
+      wait: 'task.blockers_closed'               # every blocker is closed
+  working:
+    triage:
+      node: intake
+      timeout: 30m
+      evidence: 'run.outcome != ""'
+    in-dev:
+      node: implement-medium
+      timeout: 90m
+      evidence: 'pr != null && pr.head != ""'
+      next_on_evidence: in-review
+    in-review:
+      node: review-high
+      timeout: 45m
+      evidence: 'pr != null && pr.approved_at_head'
+      next_on_evidence: approved
+    changes-requested:
+      node: fix
+      timeout: 60m
+      evidence: 'pr != null && pr.head != "" && !pr.changes_requested_at_head'
+      next_on_evidence: in-review
+    approved:
+      node: automerge
+      timeout: 30m
+      evidence: 'pr != null && pr.merged'
+      next_on_evidence: done
+
+settings:
+  environments: [engine]             # every node inherits this unless it names its own
+  limits:
+    agent_runs_per_ticket: 8
+    fix_rounds: 3
+    run_timeout_minutes: 30
+    stale_hours: 2
+    prompt_lines: { role: 160, lessons: 150, agents_md: 150 }
+
+rules:
+  - id: start-ready                  # a ready ticket whose blockers are closed goes to development
+    on: [stage.changed, schedule.tick]
+    when: 'task.stage == "ready" && task.blockers_closed'
+    do:
+      - stage.set: in-dev
+
+  - id: merge-ready
+    on: [ci.updated, pr.reviewed, label.added, schedule.tick]
+    when: 'task.stage == "approved" && hasLabel("factory:merge") && pr != null && pr.approved_at_head && pr.ci == "green" && !pr.conflicting && !pr.behind'
+    do:
+      - label.unset: "factory:merge"
+      - merge: { expect: { head: "$pr.head" } }
+
+  - id: merge-behind
+    on: [ci.updated, pr.pushed, schedule.tick]
+    when: 'task.stage == "approved" && pr != null && pr.behind && !pr.conflicting'
+    do:
+      - branch.update: {}
+
+  - id: merge-conflict
+    on: [pr.pushed, ci.updated, schedule.tick]
+    when: 'task.stage == "approved" && pr != null && pr.conflicting'
+    do:
+      - stage.set: changes-requested
+
+  - id: ci-failed                    # red CI after review or approval goes back to the developer
+    on: [ci.updated]
+    when: '(task.stage == "in-review" || task.stage == "approved") && pr != null && pr.ci == "red"'
+    do:
+      - label.unset: "factory:merge"
+      - stage.set: changes-requested
+
+  - id: finish-merged
+    on: [pr.merged]
+    when: 'pr != null && pr.merged && task.stage != "done"'
+    do:
+      - stage.set: done
+
+  - id: mirror-stage
+    on: [stage.changed]
+    when: 'pr != null'
+    do:
+      - pr.mirror_stage: "$task.stage"
+
+nodes:
+  intake:                            # triage: scope, size, risk; or ask; or reject
+    agent: router
+    environment: intake
+    on: [stage.changed, label.added, comment.by_person]
+    when: 'task.stage == "triage"'
+    output: read-only
+    outcomes:
+      small:
+        do: [{ label.set: "complexity:small" }, { label.set: "risk:low" }, { stage.set: ready }]
+      medium:
+        do: [{ label.set: "complexity:medium" }, { label.set: "risk:low" }, { stage.set: ready }]
+      medium-high:
+        do: [{ label.set: "complexity:medium" }, { label.set: "risk:high" }, { stage.set: ready }]
+      large:
+        do: [{ label.set: "complexity:large" }, { label.set: "risk:high" }, { stage.set: ready }]
+      ask:
+        do: [{ comment.put: { slot: questions, body: "$run.questions" } }, { stage.set: needs-answers }]
+      reject:
+        do: [{ comment.put: { slot: reason, body: "$run.reason" } }, { stage.set: not-actionable }]
+
+  implement-small:
+    agent: dev-cheap
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && hasLabel("complexity:small")'
+    output: create-pr
+    outcomes:
+      done: { do: [{ stage.set: in-review }] }
+      ask: { do: [{ stage.set: needs-answers }] }
+      blocked: { do: [{ stage.set: blocked }] }
+      retry: { do: [{ label.set: "complexity:medium" }] }   # a stronger developer takes it
+
+  implement-medium:
+    agent: dev
+    on: [stage.changed, label.added]
+    when: 'task.stage == "in-dev" && !hasLabel("complexity:small") && !hasLabel("complexity:large")'
+    output: create-pr
+    outcomes:
+      done: { do: [{ stage.set: in-review }] }
+      ask: { do: [{ stage.set: needs-answers }] }
+      blocked: { do: [{ stage.set: blocked }] }
+      retry: { do: [{ label.set: "complexity:large" }] }
+
+  implement-large:
+    agent: dev-strong
+    on: [stage.changed, label.added]
+    when: 'task.stage == "in-dev" && hasLabel("complexity:large")'
+    output: create-pr
+    outcomes:
+      done: { do: [{ stage.set: in-review }] }
+      ask: { do: [{ stage.set: needs-answers }] }
+      blocked: { do: [{ stage.set: blocked }] }
+
+  review-low:
+    agent: reviewer-cheap
+    on: [stage.changed]
+    when: 'task.stage == "in-review" && !hasLabel("risk:high")'
+    output: read-only
+    outcomes:
+      approve:
+        if: 'pr != null && pr.ci in ["green", "pending", "none"]'   # never approve on red CI
+        else: changes
+        do:
+          - review.put: { verdict: approve, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: approved
+      changes:
+        do:
+          - review.put: { verdict: request_changes, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: changes-requested
+
+  review-high:
+    agent: reviewer
+    on: [stage.changed]
+    when: 'task.stage == "in-review" && hasLabel("risk:high")'
+    output: read-only
+    outcomes:
+      approve:
+        if: 'pr != null && pr.ci in ["green", "pending", "none"]'
+        else: changes
+        do:
+          - review.put: { verdict: approve, focus: full, expect: { head: "$pr.head" } }
+          - stage.set: approved
+      changes:
+        do:
+          - review.put: { verdict: request_changes, focus: full, expect: { head: "$pr.head" } }
+          - stage.set: changes-requested
+
+  fix:                               # review findings and red CI; bounded by limits.fix_rounds
+    agent: dev
+    on: [stage.changed, label.added]
+    when: 'task.stage == "changes-requested" && !(pr != null && pr.conflicting)'
+    output: push-to-source
+    settings: { mode: fix }
+    outcomes:
+      done: { do: [{ stage.set: in-review }] }
+      ask: { do: [{ stage.set: needs-answers }] }
+      blocked: { do: [{ stage.set: blocked }] }
+
+  update:                            # a merge conflict
+    agent: dev-cheap
+    on: [stage.changed, pr.pushed]
+    when: 'task.stage == "changes-requested" && pr != null && pr.conflicting'
+    output: push-to-source
+    settings: { mode: update }
+    outcomes:
+      resolved: { do: [{ stage.set: in-review }] }
+      unresolvable: { do: [{ stage.set: blocked }] }
+
+  automerge:                         # an approved PR merges by itself only when low risk
+    agent: approver
+    on: [stage.changed]
+    when: 'task.stage == "approved" && !hasLabel("factory:merge") && !hasLabel("factory:needs-human")'
+    output: read-only
+    outcomes:
+      merge:
+        if: 'hasLabel("risk:low")'
+        else: needs-human
+        do: [{ label.set: "factory:merge" }]
+      needs-human:
+        do: [{ label.set: "factory:needs-human" }, { comment.put: { slot: approver, body: "$run.reason" } }]
+
+  notify:                            # a state that needs the owner: one Slack message, or skip
+    agent: notify
+    environment: intake
+    on: [stage.changed]
+    when: 'task.stage == "blocked" || task.stage == "needs-answers"'
+    output: read-only
+    outcomes:
+      sent:
+        do: [{ notify: { channel: slack, recipient: "$task.assignee", title: "Factory needs you", text: "$run.message" } }]
+      skip: {}
+
+  retro:                             # nightly: lessons from closed tickets into lessons/ via one PR
+    agent: retro
+    schedule: "0 2 * * *"
+    when: 'true'
+    output: as-instructed
+    outcomes:
+      proposed: { do: [{ label.set: "factory:knowledge-review" }] }
+      nothing: {}
+
+  knowledge-review:                  # reviews the retro PR; a person accepts it
+    agent: reviewer
+    on: [label.added]
+    when: 'hasLabel("factory:knowledge-review")'
+    output: read-only
+    settings: { focus: [knowledge] }
+    outcomes:
+      approve:
+        do: [{ review.put: { verdict: approve, focus: knowledge, expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
+      changes:
+        do: [{ review.put: { verdict: request_changes, focus: knowledge, expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]

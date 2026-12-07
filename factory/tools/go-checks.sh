@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Go checks the developer and reviewer run before they report an outcome.
+set -euo pipefail
+export PATH="/opt/homebrew/bin:$PATH"
+go vet ./...
+go test -race ./...

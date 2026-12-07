@@ -1,0 +1,132 @@
+# go-slop-factory develops, reviews, merges and improves itself (core.FactoryConfig).
+# workflow.yaml says how these parts connect. Modeled on slop-eval-factory.
+name: go-slop-factory
+owner: zaharchenko-evgeny            # the GitHub login that person-waits are assigned to
+surface: local                       # default surface; `--surface air` deploys to Air
+logs: [jsonl, air]
+
+trackers:
+  issues:
+    adapter: github-issues
+    repo: zaharchenko-evgeny/go-slop-factory
+    token_env: GH_TOKEN
+    label_prefix: "factory:"         # a stage is the label <label_prefix><stage>
+    scoped_prefixes: ["risk:", "complexity:", "tier:"]   # one value each
+
+vcs:
+  gh:
+    adapter: github
+    token_env: GH_TOKEN
+
+notifications:
+  default_channel: slack
+  channels:
+    slack: {}
+
+# Model aliases: the only place a model ID appears.
+models:
+  luna: "codex/gpt-6-luna"
+  haiku: "claude/claude-haiku-5-5"
+  sonnet: "claude/claude-sonnet-5-5[1m]"
+  opus: "claude/claude-opus-5-5[1m]"
+
+# Inherited by every node. Merge order: defaults -> environment -> role -> agent -> workflow settings -> node.
+defaults:
+  model: luna
+  harness: claude                    # agents on codex models override this
+  skills: [simplified-technical-english]
+  env:
+    GH_TOKEN: { required: true, secret: true, description: "gh as the factory bot, set by the surface" }
+  settings:
+    branch_pattern: "ez/{ticket}-{slug}"
+    commit_prefix: "#{ticket} "
+    bot_login: "jetbrains-air[bot]"
+
+# Skills are local and self-contained; sha256 pins each directory (internal/runtime HashPath).
+skills:
+  simplified-technical-english: { path: skills/simplified-technical-english, sha256: 65b2fe503301927c3634d634f160a6572737cf7c267534674256c3c3a1f651c8 }
+  go-tdd: { path: skills/go-tdd, sha256: 2b27fb3452e25b1385c1b0088648edd3214f31b7a247e18accd89014daac4edb }
+  code-review: { path: skills/code-review, sha256: 152c8f06faca31be2ed46b132afd79619b3a890d759a0b6cf83c70dd328a3d5c }
+  retro: { path: skills/retro, sha256: 4cdf70c40bda7ab29c30507c6cfc12e49c2d211f74befb1247da9fed98ff84fc }
+  to-tickets: { path: skills/to-tickets, sha256: b208826bf15bfd0045392d72fc76a9a3207e7a122ed30daf12eb345a2238a75a }
+
+tools:
+  go-checks: { script: tools/go-checks.sh }   # go vet + go test -race
+
+roles:
+  router:
+    description: Scopes a ticket, sets risk and complexity, or asks, or rejects it
+    prompt: roles/router/role.md
+    skills: [to-tickets]
+  developer:
+    description: Implements a ticket, fixes review findings, resolves merge conflicts
+    prompt: roles/developer/role.md
+    skills: [go-tdd]
+    tools: [go-checks]
+  reviewer:
+    description: Reviews a PR at its head and pins the verdict to that head
+    prompt: roles/reviewer/role.md
+    skills: [code-review]
+    tools: [go-checks]
+  approver:
+    description: Decides whether an approved PR merges automatically or goes to a person
+    prompt: roles/approver/role.md
+  notify:
+    description: Tells the owner about a state that needs them, in Slack
+    prompt: roles/notify/role.md
+    env:
+      SLACK_WEBHOOK_URL: { required: true, secret: true, description: "Slack webhook for owner notices" }
+  retro:
+    description: Collects lessons from closed tickets and proposes them to the knowledge base
+    prompt: roles/retro/role.md
+    skills: [retro]
+
+agents:
+  human: { harness: human }
+  router: { role: router, model: sonnet }
+  dev-cheap: { role: developer, model: luna, harness: codex }
+  dev: { role: developer, model: sonnet, reasoning: high }
+  dev-strong: { role: developer, model: opus, reasoning: high }
+  reviewer-cheap: { role: reviewer, model: haiku }
+  reviewer: { role: reviewer, model: opus }
+  approver: { role: approver, model: haiku }
+  notify: { role: notify, model: luna, harness: codex }
+  retro: { role: retro, model: sonnet }
+
+environments:
+  engine:                            # the engine's own tickets and PRs
+    tracker: issues
+    vcs: gh
+    repos:
+      - { name: go-slop-factory, url: https://github.com/zaharchenko-evgeny/go-slop-factory, branch: main, write: true }
+    ci: { mode: workflow, workflow: CI }
+    tools: [go-checks]
+  intake:                            # triage and notices: reads everything, writes nothing
+    tracker: issues
+    vcs: gh
+    repos:
+      - { name: go-slop-factory, url: https://github.com/zaharchenko-evgeny/go-slop-factory, branch: main }
+
+surfaces:
+  local:
+    type: local
+    executor: worktree
+    max_parallel: 3
+  local-sbx:
+    type: local
+    executor: sbx
+    max_parallel: 3
+  air:
+    type: air
+
+executors:
+  worktree:
+    type: worktree
+  sbx:
+    type: docker-sandbox
+    cpus: 2
+    memory: 4g
+    timeout: 3600
+    network:
+      mode: allowlist
+      allow: [github.com, api.github.com, proxy.golang.org, sum.golang.org]
