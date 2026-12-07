@@ -1,22 +1,31 @@
 ---
 name: factory-step
-description: Run one factory step by hand with run, begin, and outcome. Use when the user wants to execute a single task or node, test a workflow change without a full deploy, or report a run's outcome.
+description: How a factory role starts a step, inspects the current node's valid outcomes and effects, and reports its outcome through the `factory` CLI. Use whenever a role file asks to start a step, check allowed outcomes, record lessons, or report an outcome.
 ---
 
-# factory-step
+# Factory step
 
-Drive one node run from the command line, for testing or for manual recovery.
+Never change labels, stages, reviews, or comments directly. Inspect the current node's declared outcomes and report one outcome through `factory`; the engine checks preconditions and applies the effects.
 
-## Steps
+| Intention | Command |
+| --- | --- |
+| Start a step and read fresh facts, branch, and valid outcomes with their effects and flags | `factory begin --env <env> --task <id> --node <node>` |
+| Inspect a node's possible outcomes, effects, guards, and CLI flags without reading a task | `factory describe --node <node>` (add `--json` for machine output) |
+| Report an outcome inside an engine-managed run (`FACTORY_OUT` set) | `factory outcome <outcome> [flags]` |
+| Report and immediately apply a verified transition in agent-driven CLI mode | `factory outcome <outcome> --apply --env <env> --task <id> --node <node> [flags]` |
+| Preview `--apply` effects without writing | `factory outcome <outcome> --apply --dry-run --env <env> --task <id> --node <node> [flags]` |
+| Run a reconcile sweep or single tick | `factory reconcile [--dry-run]` or `factory tick --task <id> --env <env> [--dry-run]` |
+| Expose outcome and status tools over stdio MCP | `factory mcp` |
 
-1. `go-slop-factory run` executes one task or node against the current definition. Use `--help` for the task reference and any dry-run option.
-2. `go-slop-factory begin` starts a run record for the node you are working in. Pass the run id the factory gives you.
-3. Do the work the node's role asks for. Work only in the write repo the environment names.
-4. `go-slop-factory outcome <name>` reports the outcome. The name must be one of the node's `outcomes` in `workflow.yaml`, such as `done` or `blocked`.
+## Procedure
 
-## Rules
-
-- An outcome name that the workflow does not declare is rejected. Check `workflow.yaml` first.
-- Report exactly one outcome per run. Report `blocked` with a reason instead of guessing.
-- Do not push or merge from a step unless the node's `output` allows it.
-- Run `go-slop-factory <command> --help` for flags. Do not guess them.
+1. Run `factory begin --env <env> --task <id> --node <node>`.
+   - Exit 10 means the node is not eligible on fresh facts. Stop immediately without editing code or reporting an outcome.
+   - Read `branch`, `output`, `task`, `pr`, and `outcomes` from the JSON output. Each entry in `outcomes` lists its `if`/`else` guard, `effects`, required `inputs` (exact flags), and `example_cmd`.
+2. If you need the list of possible outcomes and effects for a node at any time, run `factory describe --node <node>`.
+3. Complete the role's work in the environment's writable repository (never write `.factory/` files and never edit read-only sibling repositories).
+4. Report exactly one declared outcome using `factory outcome <outcome>` with the required flags from `begin` / `describe`:
+   - Text fields: `--note`, `--summary`, `--reason`, `--verdict`, `--questions`, `--walkthrough`, `--message`, `--failing-check` (`@path` reads from a file for `--note`).
+   - Structured fields: `--size-estimate <int>`, `--reviewers <a,b>`, `--children-file <path.json>`.
+   - Actionable lessons for later runs: repeatable `--lesson "<scope>:<target>:<text>"` (`project`, `factory`, or `engine`).
+5. An undeclared outcome is rejected with the valid outcome list. Fix the outcome or flags and retry; never bypass the gate.

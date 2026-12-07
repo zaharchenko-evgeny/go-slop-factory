@@ -131,13 +131,32 @@ nodes:
 		t.Fatalf("deploy: %v\n%s", err, out)
 	}
 
-	// Agent-driven begin: eligible for implement, exit 10 for review!
+	// Agent-driven begin: eligible for implement (includes branch and outcomes), exit 10 for review!
 	out, _, err = runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "implement")
 	if err != nil {
 		t.Fatalf("begin implement failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, `"eligible": true`) {
-		t.Fatalf("expected eligible true, got:\n%s", out)
+	for _, want := range []string{`"eligible": true`, `"branch":`, `"outcomes":`, `--summary`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in begin output, got:\n%s", want, out)
+		}
+	}
+
+	// Describe prints valid outcomes, effects, and CLI flags without needing a task.
+	descOut, _, err := runCLI(t, "-C", dir, "describe", "--node", "implement")
+	if err != nil {
+		t.Fatalf("describe implement: %v\n%s", err, descOut)
+	}
+	for _, want := range []string{"node=implement", "effect: comment.put", "effect: stage.set", "--summary"} {
+		if !strings.Contains(descOut, want) {
+			t.Fatalf("expected %q in describe output, got:\n%s", want, descOut)
+		}
+	}
+
+	// Undeclared outcome is rejected with valid choices.
+	_, _, err = runCLI(t, "-C", dir, "outcome", "not-real", "--apply", "--env", "main", "--task", "T-1", "--node", "implement")
+	if err == nil || !strings.Contains(err.Error(), "valid: done") {
+		t.Fatalf("expected unknown outcome rejection listing valid outcomes, got %v", err)
 	}
 
 	_, _, err = runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "review")

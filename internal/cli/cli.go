@@ -104,6 +104,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "begin":
 		return a.cmdBegin(ctx, *dir, subArgs)
+	case "describe":
+		return a.cmdDescribe(*dir, subArgs, *jsonOut)
 	case "outcome":
 		return a.cmdOutcome(ctx, *dir, subArgs, *jsonOut)
 	case "tick":
@@ -136,7 +138,8 @@ Lifecycle commands:
 
 Agent & automation commands:
   begin --env E --task ID --node N [--tracker T]
-                                  Verify node eligibility on fresh facts (exits 10 if ineligible)
+                                  Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
+  describe [--node N | N]         Print a node's possible outcomes, effects, guards, and CLI flags
   outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
   tick [--all | --env E --task ID | --env E --node N] [--dry-run]
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
@@ -481,10 +484,17 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		}
 	}
 
+	desc, err := core.DescribeNode(cw, *nodeName)
+	if err != nil {
+		return err
+	}
 	out := map[string]any{
 		"eligible":    eligible,
 		"node":        *nodeName,
 		"environment": envResolved,
+		"branch":      eng.BranchFor(facts.Task),
+		"output":      desc.Output,
+		"outcomes":    desc.Outcomes,
 		"task":        facts.Task,
 		"pr":          facts.PR,
 		"env":         facts.Env,
@@ -494,6 +504,80 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	}
 	if !eligible {
 		return &ExitError{Code: ExitIneligible, Err: fmt.Errorf("node %q is not eligible for %s in stage %q", *nodeName, ref, facts.Task.Stage)}
+	}
+	return nil
+}
+
+// cmdDescribe prints a node's declared outcomes, effects, guards, and required CLI flags.
+func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	target := *nodeName
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		return err
+	}
+	if target == "" {
+		names := make([]string, 0, len(def.Workflow.Nodes))
+		for k := range def.Workflow.Nodes {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		if jsonOut {
+			return writeJSON(a.Stdout, map[string]any{"nodes": names})
+		}
+		fmt.Fprintf(a.Stdout, "nodes: %s\n", strings.Join(names, ", "))
+		return nil
+	}
+	desc, err := core.DescribeNode(cw, target)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, desc)
+	}
+	fmt.Fprintf(a.Stdout, "node=%s agent=%s output=%s envs=%s\n",
+		desc.Node, desc.Agent, desc.Output, strings.Join(desc.Environments, ","))
+	if desc.When != "" {
+		fmt.Fprintf(a.Stdout, "when: %s\n", desc.When)
+	}
+	fmt.Fprintln(a.Stdout, "outcomes:")
+	for _, o := range desc.Outcomes {
+		guard := ""
+		if o.If != "" {
+			guard = fmt.Sprintf(" (if: %s", o.If)
+			if o.Else != "" {
+				guard += ", else: " + o.Else
+			}
+			guard += ")"
+		}
+		fmt.Fprintf(a.Stdout, "  %s%s\n", o.Name, guard)
+		for _, ef := range o.Effects {
+			tgt := ""
+			if ef.Target != "" {
+				tgt = " on=" + ef.Target
+			}
+			fmt.Fprintf(a.Stdout, "    effect: %s%s args=%v\n", ef.Kind, tgt, ef.Args)
+		}
+		if len(o.Inputs) > 0 {
+			flags := make([]string, 0, len(o.Inputs))
+			for _, in := range o.Inputs {
+				flags = append(flags, in.Flag)
+			}
+			fmt.Fprintf(a.Stdout, "    inputs: %s\n", strings.Join(flags, ", "))
+		}
+		fmt.Fprintf(a.Stdout, "    cmd:    %s\n", o.ExampleCmd)
 	}
 	return nil
 }
@@ -522,6 +606,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	failingCheck := fs.String("failing-check", "", "failing check name")
 	sizeEstimate := fs.Int("size-estimate", 0, "estimated changed lines")
 	reviewers := fs.String("reviewers", "", "comma-separated reviewer logins")
+	childrenFile := fs.String("children-file", "", "path to JSON file of child issues ([]ChildIssueSpec)")
 	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
 	applyNow := fs.Bool("apply", false, "apply verified transition directly via Engine.Tick (agent-driven CLI mode)")
 	dryRun := fs.Bool("dry-run", false, "preview --apply effects without writing")
@@ -560,6 +645,15 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 			}
 		}
 	}
+	if *childrenFile != "" {
+		raw, err := os.ReadFile(*childrenFile)
+		if err != nil {
+			return fmt.Errorf("read --children-file: %w", err)
+		}
+		if err := json.Unmarshal(raw, &rep.Children); err != nil {
+			return fmt.Errorf("parse --children-file: %w", err)
+		}
+	}
 	for _, raw := range lessonsFlag {
 		parts := strings.SplitN(raw, ":", 3)
 		if len(parts) == 3 {
@@ -595,6 +689,9 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	}
 	cw, err := core.Compile(def)
 	if err != nil {
+		return err
+	}
+	if err := core.ValidateOutcome(cw, rep.Node, rep.Outcome); err != nil {
 		return err
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
