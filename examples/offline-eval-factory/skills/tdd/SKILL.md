@@ -1,0 +1,8 @@
+---
+name: tdd
+description: Stub for the offline-eval example. Replace with the real skill text.
+---
+
+# tdd
+
+Stub. The example checks that this skill exists and resolves. It has no instructions.

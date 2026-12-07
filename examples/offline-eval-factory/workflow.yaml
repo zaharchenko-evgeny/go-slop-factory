@@ -1,0 +1,199 @@
+# Offline eval workflow (core.WorkflowConfig). Stages, shared settings, deterministic rules, then agent nodes.
+# A node compiles into a start rule (its triggers + `when`) and one outcome rule per outcome.
+# Deterministic rules live in `rules` and in `when`; agents only report an outcome.
+stages:
+  final: [done, failed, not-actionable]
+  waiting:
+    needs-answers:
+      wait: 'task.last_human_comment_after_bot'        # a person replied
+    approved:
+      wait: 'pr != null && (pr.merged || pr.behind || pr.conflicting)'
+  working:
+    triage:
+      node: intake
+      timeout: 30m
+      evidence: 'run.outcome != ""'
+    in-dev:
+      node: implement-medium
+      timeout: 90m
+      evidence: 'pr != null && pr.head != ""'
+      next_on_evidence: in-review
+    in-review:
+      node: review-high
+      timeout: 45m
+      evidence: 'pr != null && pr.approved_at_head'
+      next_on_evidence: approved
+    changes-requested:
+      node: fix
+      timeout: 60m
+      evidence: 'pr != null && pr.head != ""'
+      next_on_evidence: in-review
+
+settings:
+  environments: [jbeval, harbor-infra, corpus, docs, team]   # every node inherits this unless it names its own
+  limits:
+    agent_runs_per_ticket: 8
+    fix_rounds: 2
+    run_timeout_minutes: 30
+    stale_hours: 2
+    prompt_lines: { role: 160, lessons: 150, agents_md: 150 }
+
+# Deterministic rules: no agent involved. Each fires on the listed events when `when` holds.
+rules:
+  - id: merge-ready
+    on: [ci.updated, pr.reviewed]
+    when: 'task.stage == "approved" && pr != null && pr.approved_at_head && pr.ci == "green"'
+    do:
+      - merge: {}                          # the merge effect checks head, approval and CI itself
+
+  - id: merge-behind
+    on: [ci.updated, pr.pushed]
+    when: 'task.stage == "approved" && pr != null && pr.behind'
+    do:
+      - branch.update: {}
+
+  - id: merge-conflict
+    on: [pr.pushed, ci.updated]
+    when: 'task.stage == "approved" && pr != null && pr.conflicting'
+    do:
+      - stage.set: changes-requested
+
+  - id: ci-failed
+    on: [ci.updated]
+    when: 'task.stage == "in-review" && pr != null && pr.ci == "red"'
+    do:
+      - stage.set: changes-requested
+
+  - id: finish-merged
+    on: [pr.merged]
+    when: 'pr != null && pr.merged'
+    do:
+      - stage.set: done
+
+  - id: mirror-stage
+    on: [stage.changed]
+    when: 'pr != null'
+    do:
+      - pr.mirror_stage: "$task.stage"     # "$" values resolve from facts (decide.go resolveValue)
+
+nodes:
+  intake:                                  # triage: scope the ticket, estimate it, or ask or reject
+    agent: router
+    environments: [intake, team]
+    on: [label.added, comment.by_person]
+    when: 'task.stage == "triage" || (task.stage == "needs-answers" && task.last_human_comment_after_bot)'
+    output: read-only
+    outcomes:
+      ready:
+        do:
+          - stage.set: in-dev
+      ask:
+        do:
+          - stage.set: needs-answers
+      reject:
+        do:
+          - stage.set: not-actionable
+
+  implement-small:                         # estimate 1-2: the cheap developer
+    agent: dev-cheap
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && run.size_estimate > 0 && run.size_estimate <= 2'
+    output: create-pr
+    outcomes:
+      done:
+        do:
+          - stage.set: in-review
+      ask:
+        do:
+          - stage.set: needs-answers
+      fail:
+        do:
+          - stage.set: failed
+
+  implement-medium:                        # every other estimate: the mid-tier developer
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && !(run.size_estimate > 0 && run.size_estimate <= 2)'
+    output: create-pr
+    outcomes:
+      done:
+        do:
+          - stage.set: in-review
+      ask:
+        do:
+          - stage.set: needs-answers
+      fail:
+        do:
+          - stage.set: failed
+
+  review-low:                              # estimate 1-2: the cheap reviewer
+    agent: reviewer-cheap
+    on: [stage.changed]
+    when: 'task.stage == "in-review" && run.size_estimate > 0 && run.size_estimate <= 2'
+    output: read-only
+    outcomes:
+      approve:
+        if: 'pr != null && pr.ci in ["green", "pending", "none"]'
+        else: changes
+        do:
+          - review.put: { verdict: approve, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: approved
+      changes:
+        do:
+          - review.put: { verdict: request_changes, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: changes-requested
+
+  review-high:                             # every other estimate: the strong reviewer
+    agent: reviewer
+    on: [stage.changed]
+    when: 'task.stage == "in-review" && !(run.size_estimate > 0 && run.size_estimate <= 2)'
+    output: read-only
+    outcomes:
+      approve:
+        if: 'pr != null && pr.ci in ["green", "pending", "none"]'
+        else: changes
+        do:
+          - review.put: { verdict: approve, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: approved
+      changes:
+        do:
+          - review.put: { verdict: request_changes, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: changes-requested
+
+  fix:                                     # review findings, CI failures, merge conflicts; bounded by limits.fix_rounds
+    agent: dev-strong
+    on: [stage.changed]
+    when: 'task.stage == "changes-requested"'
+    output: push-to-source
+    settings: { mode: fix }
+    outcomes:
+      done:
+        do:
+          - stage.set: in-review
+      ask:
+        do:
+          - stage.set: needs-answers
+      fail:
+        do:
+          - stage.set: failed
+
+  notify:                                  # a state that needs the owner: one Slack message, or skip
+    agent: notify
+    environments: [intake, team]
+    on: [stage.changed]
+    when: 'task.stage == "needs-answers" || task.stage == "failed"'
+    output: read-only
+    outcomes:
+      sent:
+        do:
+          - notify: { channel: slack, recipient: "$task.assignee", title: "Factory needs you", text: "$run.message" }
+      skip: {}
+
+  retro:                                   # nightly: lessons from closed tickets into the knowledge base
+    agent: retro
+    environments: [team]
+    schedule: "0 2 * * *"
+    when: 'true'
+    output: create-pr
+    outcomes:
+      done: {}
