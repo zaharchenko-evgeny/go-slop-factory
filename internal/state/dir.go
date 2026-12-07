@@ -1,0 +1,225 @@
+// Package state manages the out-of-checkout state directory of one factory:
+// owner marker, daemon lock, SQLite journal and per-run directories.
+package state
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// BaseDir returns the directory holding all factory state directories.
+func BaseDir() (string, error) {
+	if v := os.Getenv("FACTORY_STATE"); v != "" {
+		return v, nil
+	}
+	if v := os.Getenv("XDG_STATE_HOME"); v != "" {
+		return filepath.Join(v, "factory"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve state dir: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "factory"), nil
+}
+
+// StateDir is the state directory of one named factory.
+type StateDir struct {
+	root string
+	name string
+}
+
+// NewStateDir resolves the state directory for factory name from the environment.
+func NewStateDir(name string) (*StateDir, error) {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid factory name %q", name)
+	}
+	base, err := BaseDir()
+	if err != nil {
+		return nil, err
+	}
+	return &StateDir{root: filepath.Join(base, name), name: name}, nil
+}
+
+// NewStateDirAt builds a StateDir at an explicit root (used by tools and tests).
+func NewStateDirAt(root, name string) *StateDir { return &StateDir{root: root, name: name} }
+
+func (s *StateDir) Name() string           { return s.name }
+func (s *StateDir) Root() string           { return s.root }
+func (s *StateDir) JournalPath() string    { return filepath.Join(s.root, "journal.sqlite") }
+func (s *StateDir) OwnerPath() string      { return filepath.Join(s.root, "owner") }
+func (s *StateDir) LockPath() string       { return filepath.Join(s.root, "lock") }
+func (s *StateDir) MirrorsDir() string     { return filepath.Join(s.root, "mirrors") }
+func (s *StateDir) SkillsCacheDir() string { return filepath.Join(s.root, "skills-cache") }
+func (s *StateDir) ToolsDir() string       { return filepath.Join(s.root, "tools") }
+func (s *StateDir) LogsDir() string        { return filepath.Join(s.root, "logs") }
+
+func (s *StateDir) runsDir() string { return filepath.Join(s.root, "runs") }
+
+func (s *StateDir) RunDir(runID string) string       { return filepath.Join(s.runsDir(), runID) }
+func (s *StateDir) RunOutDir(runID string) string    { return filepath.Join(s.RunDir(runID), "out") }
+func (s *StateDir) RunSkillsDir(runID string) string { return filepath.Join(s.RunDir(runID), "skills") }
+func (s *StateDir) RunConfigDir(runID string) string { return filepath.Join(s.RunDir(runID), "config") }
+
+// WorktreeRoot returns override if set, otherwise <root>/worktrees.
+func (s *StateDir) WorktreeRoot(override string) string {
+	if override != "" {
+		return override
+	}
+	return filepath.Join(s.root, "worktrees")
+}
+
+// Init creates the directory layout and claims the state directory for ownerID
+// (the location of the factory definition). A different existing owner is an error.
+func (s *StateDir) Init(ownerID string) error {
+	if ownerID == "" {
+		return errors.New("owner id must not be empty")
+	}
+	for _, d := range []string{s.root, s.MirrorsDir(), s.SkillsCacheDir(), s.ToolsDir(), s.LogsDir(), s.runsDir()} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	existing, err := os.ReadFile(s.OwnerPath())
+	if err == nil {
+		return s.checkOwner(strings.TrimSpace(string(existing)), ownerID)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Write atomically; link() fails if a concurrent Init created owner first.
+	tmp, err := os.CreateTemp(s.root, "owner-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(ownerID + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), s.OwnerPath()); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			existing, rerr := os.ReadFile(s.OwnerPath())
+			if rerr != nil {
+				return rerr
+			}
+			return s.checkOwner(strings.TrimSpace(string(existing)), ownerID)
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *StateDir) checkOwner(existing, requested string) error {
+	if existing == requested {
+		return nil
+	}
+	return fmt.Errorf("state directory %s is owned by %q; requested owner %q differs (pick another factory name or remove %s)",
+		s.root, existing, requested, s.OwnerPath())
+}
+
+// ReadOwner returns the recorded owner.
+func (s *StateDir) ReadOwner() (string, error) {
+	b, err := os.ReadFile(s.OwnerPath())
+	return strings.TrimSpace(string(b)), err
+}
+
+// Lock is an exclusive daemon lock on the state directory.
+type Lock struct{ f *os.File }
+
+// ErrLocked is returned when another process holds the lock.
+var ErrLocked = errors.New("state directory is locked by another process")
+
+// AcquireLock takes the exclusive flock and records the current PID in it.
+func (s *StateDir) AcquireLock() (*Lock, error) {
+	f, err := os.OpenFile(s.LockPath(), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			if pid, ok := s.ReadLockPID(); ok {
+				return nil, fmt.Errorf("%w (pid %d)", ErrLocked, pid)
+			}
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	if err := f.Truncate(0); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if _, err := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &Lock{f: f}, nil
+}
+
+// Release clears the PID and drops the lock. Safe to call twice.
+func (l *Lock) Release() error {
+	if l == nil || l.f == nil {
+		return nil
+	}
+	f := l.f
+	l.f = nil
+	_ = f.Truncate(0)
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// ReadLockPID returns the PID of the live lock holder; ok is false when no process holds the lock.
+func (s *StateDir) ReadLockPID() (int, bool) {
+	f, err := os.OpenFile(s.LockPath(), os.O_RDWR, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return 0, false // nobody holds it
+	}
+	b, err := os.ReadFile(s.LockPath())
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+// ListFactories returns the names of initialised factories under baseDir, sorted.
+func ListFactories(baseDir string) ([]string, error) {
+	entries, err := os.ReadDir(baseDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(baseDir, e.Name(), "owner")); err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}

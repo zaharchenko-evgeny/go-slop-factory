@@ -1,0 +1,37 @@
+name: {{.Factory}}
+surface: {{.Surface}}
+
+trackers:
+  main:
+    adapter: {{.Tracker}}
+
+models:
+  fast: claude-haiku-5-5
+  strong: claude-sonnet-5-5
+
+defaults:
+  model: fast
+  harness: claude
+
+roles:
+  dev:
+    description: Changes the write repo for one task, using the read-only repo as reference.
+    prompt: roles/dev.md
+  reviewer:
+    description: Reviews the pull request without changing it.
+    prompt: roles/reviewer.md
+
+agents:
+  dev:
+    role: dev
+    model: strong
+  reviewer:
+    role: reviewer
+    model: strong
+
+environments:
+  main:
+    tracker: main
+    repos:
+      - { name: app, url: "https://example.com/your-org/app.git", write: true }
+      - { name: shared-lib, url: "https://example.com/your-org/shared-lib.git" }

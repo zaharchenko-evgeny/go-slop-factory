@@ -1,0 +1,30 @@
+stages:
+  final: [done, blocked]
+  working:
+    in-progress:
+      node: implement
+      timeout: 60m
+      evidence: 'pr != null && pr.head != ""'
+      next_on_evidence: done
+
+rules:
+  - id: start-ready
+    on: [label.added]
+    when: 'hasLabel("factory:ready")'
+    do:
+      - stage.set: in-progress
+
+nodes:
+  implement:
+    agent: dev
+    environment: main
+    on: [stage.changed]
+    when: 'task.stage == "in-progress"'
+    output: create-pr
+    outcomes:
+      done:
+        do:
+          - stage.set: done
+      blocked:
+        do:
+          - stage.set: blocked

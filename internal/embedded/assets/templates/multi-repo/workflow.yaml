@@ -1,0 +1,53 @@
+stages:
+  final: [done, blocked]
+  working:
+    in-dev:
+      node: implement
+      timeout: 60m
+      evidence: 'pr != null && pr.head != ""'
+      next_on_evidence: in-review
+    in-review:
+      node: review
+      timeout: 30m
+      evidence: 'pr != null && pr.approved_at_head'
+      next_on_evidence: done
+
+rules:
+  - id: start-ready
+    on: [label.added]
+    when: 'hasLabel("factory:ready")'
+    do:
+      - stage.set: in-dev
+
+nodes:
+  implement:
+    agent: dev
+    environment: main
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    output: create-pr
+    outcomes:
+      done:
+        do:
+          - stage.set: in-review
+      blocked:
+        do:
+          - stage.set: blocked
+
+  review:
+    agent: reviewer
+    environment: main
+    on: [stage.changed]
+    when: 'task.stage == "in-review"'
+    output: read-only
+    outcomes:
+      approve:
+        if: 'pr.ci in ["green", "pending", "none"]'
+        else: changes
+        do:
+          - review.put: { verdict: approve, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: done
+      changes:
+        do:
+          - review.put: { verdict: request_changes, focus: behaviour, expect: { head: "$pr.head" } }
+          - stage.set: blocked

@@ -1,0 +1,29 @@
+name: {{.Factory}}
+surface: {{.Surface}}
+
+trackers:
+  main:
+    adapter: {{.Tracker}}
+
+models:
+  default: claude-sonnet-5-5
+
+defaults:
+  model: default
+  harness: claude
+
+roles:
+  dev:
+    description: Implements one task in the write repo and reports done or blocked.
+    prompt: roles/dev.md
+
+agents:
+  dev:
+    role: dev
+    model: default
+
+environments:
+  main:
+    tracker: main
+    repos:
+      - { name: app, url: "https://example.com/your-org/app.git", write: true }

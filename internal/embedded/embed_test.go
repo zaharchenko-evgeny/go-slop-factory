@@ -1,0 +1,152 @@
+package embedded
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+var wantSkills = []string{"factory-deploy", "factory-setup", "factory-step", "factory-troubleshoot"}
+
+func TestSkillFilesContainAllSkills(t *testing.T) {
+	files, err := SkillFiles()
+	if err != nil {
+		t.Fatalf("SkillFiles: %v", err)
+	}
+	var names []string
+	for rel, body := range files {
+		if !strings.HasSuffix(rel, "/SKILL.md") {
+			t.Errorf("unexpected skill file %q", rel)
+			continue
+		}
+		name := strings.TrimSuffix(rel, "/SKILL.md")
+		names = append(names, name)
+		if !bytes.HasPrefix(body, []byte("---\nname: "+name+"\n")) {
+			t.Errorf("%s: frontmatter name does not match directory", rel)
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, wantSkills) {
+		t.Fatalf("skills = %v, want %v", names, wantSkills)
+	}
+}
+
+func TestInstallSkillsWritesAllSkills(t *testing.T) {
+	dest := t.TempDir()
+	paths, err := InstallSkills("claude", dest)
+	if err != nil {
+		t.Fatalf("InstallSkills: %v", err)
+	}
+	if len(paths) != len(wantSkills) {
+		t.Fatalf("wrote %d files, want %d: %v", len(paths), len(wantSkills), paths)
+	}
+	files, err := SkillFiles()
+	if err != nil {
+		t.Fatalf("SkillFiles: %v", err)
+	}
+	for rel, body := range files {
+		p := filepath.Join(dest, ".claude", "skills", filepath.FromSlash(rel))
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read installed %s: %v", p, err)
+		}
+		if !bytes.Equal(got, body) {
+			t.Errorf("%s content differs from embedded copy", p)
+		}
+	}
+
+	// A second install overwrites in place and reports the same paths.
+	again, err := InstallSkills("claude", dest)
+	if err != nil || !slices.Equal(again, paths) {
+		t.Fatalf("reinstall = %v, %v; want %v", again, err, paths)
+	}
+}
+
+func TestInstallSkillsRejectsUnknownAgent(t *testing.T) {
+	if _, err := InstallSkills("shell", t.TempDir()); err == nil {
+		t.Fatal("InstallSkills(shell) succeeded, want error")
+	}
+}
+
+func TestTemplatesScaffoldAndCompile(t *testing.T) {
+	for _, name := range []string{"minimal", "multi-repo"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			written, err := InitTemplate(name, dir, "demo-factory", "youtrack", "local")
+			if err != nil {
+				t.Fatalf("InitTemplate: %v", err)
+			}
+			if len(written) == 0 {
+				t.Fatal("InitTemplate wrote no files")
+			}
+
+			def, err := core.LoadDefinition(dir)
+			if err != nil {
+				t.Fatalf("LoadDefinition: %v", err)
+			}
+			if def.Factory.Name != "demo-factory" || def.Factory.Surface != "local" {
+				t.Fatalf("factory = %q surface %q", def.Factory.Name, def.Factory.Surface)
+			}
+			if _, ok := def.Factory.Trackers["main"]; !ok {
+				t.Fatal("tracker main not rendered")
+			}
+			if _, err := core.Compile(def); err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			for _, p := range written {
+				data, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatalf("read %s: %v", p, err)
+				}
+				if bytes.Contains(data, []byte("{{")) {
+					t.Errorf("%s still has template placeholders", p)
+				}
+			}
+		})
+	}
+}
+
+func TestInitTemplateDefaultsTrackerAndSurface(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InitTemplate("minimal", dir, "demo", "", ""); err != nil {
+		t.Fatalf("InitTemplate: %v", err)
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	if def.Factory.Surface != "local" || def.Factory.Trackers["main"].Adapter != "github" {
+		t.Fatalf("defaults = surface %q adapter %q", def.Factory.Surface, def.Factory.Trackers["main"].Adapter)
+	}
+}
+
+func TestInitTemplateRefusesOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InitTemplate("minimal", dir, "first", "", ""); err != nil {
+		t.Fatalf("first InitTemplate: %v", err)
+	}
+	if _, err := InitTemplate("minimal", dir, "second", "", ""); err == nil {
+		t.Fatal("second InitTemplate succeeded, want overwrite error")
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	if def.Factory.Name != "first" {
+		t.Fatalf("factory name = %q, want the first scaffold preserved", def.Factory.Name)
+	}
+}
+
+func TestInitTemplateValidatesInput(t *testing.T) {
+	if _, err := InitTemplate("nope", t.TempDir(), "demo", "", ""); err == nil {
+		t.Fatal("unknown template accepted")
+	}
+	if _, err := InitTemplate("minimal", t.TempDir(), " ", "", ""); err == nil {
+		t.Fatal("blank factory name accepted")
+	}
+}
