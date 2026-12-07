@@ -1,0 +1,315 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// OutboxStore is an optional journal seam used by orchestrated surfaces to persist pending effects across crashes.
+type OutboxStore interface {
+	RecordPending(ctx context.Context, effects []Effect) error
+	MarkApplied(ctx context.Context, effectKey string) error
+}
+
+// RunStarter is called by Engine when applying a run.start effect.
+type RunStarter func(ctx context.Context, eff Effect, facts Facts) error
+
+// TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
+type TickResult struct {
+	Event    Event       `json:"event"`
+	Facts    Facts       `json:"facts"`
+	Traces   []RuleTrace `json:"traces"`
+	Effects  []Effect    `json:"effects"`
+	Applied  int         `json:"applied"`
+	DryRun   bool        `json:"dry_run"`
+}
+
+// Engine executes the core read -> decide -> apply loop using registered plugins.
+type Engine struct {
+	Workflow   *CompiledWorkflow
+	Trackers   map[string]Tracker
+	VCS        map[string]VCS
+	Handlers   map[string]EffectHandler // keyed by effect kind
+	Outbox     OutboxStore
+	RunStarter RunStarter
+	Now        func() time.Time
+}
+
+// NewEngine constructs an Engine from a CompiledWorkflow and Registry.
+func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
+	e := &Engine{
+		Workflow: cw,
+		Trackers: map[string]Tracker{},
+		VCS:      map[string]VCS{},
+		Handlers: map[string]EffectHandler{},
+		Now:      time.Now,
+	}
+	for name, tc := range cw.Definition.Factory.Trackers {
+		tr, err := reg.NewTracker(name, tc)
+		if err != nil {
+			return nil, fmt.Errorf("init tracker %q: %w", name, err)
+		}
+		e.Trackers[name] = tr
+	}
+	for name, vc := range cw.Definition.Factory.VCS {
+		v, err := reg.NewVCS(name, vc)
+		if err != nil {
+			return nil, fmt.Errorf("init vcs %q: %w", name, err)
+		}
+		e.VCS[name] = v
+	}
+	for _, logName := range cw.Definition.Factory.Logs {
+		if reg.HasEffectHandler(logName) {
+			h, err := reg.NewEffectHandler(logName, nil)
+			if err != nil {
+				return nil, fmt.Errorf("init log handler %q: %w", logName, err)
+			}
+			e.RegisterHandler(h)
+		}
+	}
+	return e, nil
+}
+
+// RegisterHandler binds an EffectHandler for all of its declared Kinds.
+func (e *Engine) RegisterHandler(h EffectHandler) {
+	if h == nil {
+		return
+	}
+	for _, kind := range h.Kinds() {
+		e.Handlers[kind] = h
+	}
+}
+
+// ReadFacts gathers fresh TaskFacts, PRFacts, and EnvFacts for one (environment, task).
+func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, runFacts *RunFacts) (Facts, error) {
+	facts := Facts{
+		Run:    runFacts,
+		Extras: map[string]any{},
+	}
+	envSpec, hasEnv := e.Workflow.Definition.Factory.Environments[envName]
+	if hasEnv {
+		facts.Env.Name = envName
+		facts.Env.CIMode = envSpec.CI.Mode
+		if facts.Env.CIMode == "" {
+			if len(envSpec.CI.Checks) > 0 {
+				facts.Env.CIMode = "checks"
+			} else if envSpec.CI.Workflow != "" {
+				facts.Env.CIMode = "workflow"
+			} else {
+				facts.Env.CIMode = "none"
+			}
+		}
+		if wr, ok := envSpec.WriteRepo(); ok {
+			facts.Env.WriteRepo = wr.Name
+		}
+		if ref.Tracker == "" {
+			ref.Tracker = envSpec.Tracker
+		}
+	}
+
+	if ref.ID != "" {
+		tr, ok := e.Trackers[ref.Tracker]
+		if !ok {
+			return Facts{}, fmt.Errorf("tracker %q not configured", ref.Tracker)
+		}
+		tf, err := tr.ReadTask(ctx, ref)
+		if err != nil {
+			return Facts{}, fmt.Errorf("read task %s: %w", ref, err)
+		}
+		facts.Task = tf
+	}
+
+	if hasEnv && facts.Task.ID != "" {
+		if wr, ok := envSpec.WriteRepo(); ok {
+			vcsName := envSpec.VCS
+			if vcsName == "" {
+				for k := range e.VCS {
+					vcsName = k
+					break
+				}
+			}
+			if vcs, ok := e.VCS[vcsName]; ok {
+				pattern := ""
+				if s, ok := e.Workflow.Definition.Factory.Defaults.Settings["branch_pattern"].(string); ok {
+					pattern = s
+				}
+				branch := FormatBranch(pattern, facts.Task.ID, facts.Task.Title)
+				pr, err := vcs.ReadPR(ctx, wr, branch)
+				if err != nil {
+					return Facts{}, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
+				}
+				facts.PR = pr
+			}
+		}
+	}
+
+	return facts, nil
+}
+
+// Tick executes one read -> decide -> apply cycle. When dryRun is true, no effects are applied.
+func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun bool) (*TickResult, error) {
+	if ev.At.IsZero() {
+		ev.At = e.Now()
+	}
+	facts, err := e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts)
+	if err != nil {
+		return nil, err
+	}
+
+	var effects []Effect
+	var traces []RuleTrace
+	if ev.Kind == EventScheduleTick && ev.Task.ID != "" {
+		effects, traces = ReconcileDecide(e.Workflow, facts, ev.Environment, ev.At)
+	} else {
+		effects, traces = Decide(e.Workflow, facts, ev)
+	}
+
+	res := &TickResult{
+		Event:   ev,
+		Facts:   facts,
+		Traces:  traces,
+		Effects: effects,
+		DryRun:  dryRun,
+	}
+	if dryRun || len(effects) == 0 {
+		return res, nil
+	}
+
+	applied, err := e.ApplyEffects(ctx, ev.Environment, facts, effects)
+	res.Applied = applied
+	return res, err
+}
+
+// ApplyEffects validates Expect preconditions and applies effects in order (stage.set last).
+func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect) (int, error) {
+	if e.Outbox != nil {
+		if err := e.Outbox.RecordPending(ctx, effects); err != nil {
+			return 0, fmt.Errorf("record outbox: %w", err)
+		}
+	}
+	applied := 0
+	for _, eff := range effects {
+		if err := checkPreconditions(eff, facts); err != nil {
+			return applied, err
+		}
+		if err := e.applyOne(ctx, envName, facts, eff); err != nil {
+			return applied, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, err)
+		}
+		if e.Outbox != nil {
+			if err := e.Outbox.MarkApplied(ctx, eff.Key); err != nil {
+				return applied + 1, fmt.Errorf("mark outbox applied %s: %w", eff.Key, err)
+			}
+		}
+		applied++
+	}
+	return applied, nil
+}
+
+func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect) error {
+	// Custom/registered EffectHandler takes precedence for its declared kinds.
+	if h, ok := e.Handlers[eff.Kind]; ok {
+		return h.Apply(ctx, eff)
+	}
+	switch eff.Kind {
+	case EffectStageSet, EffectLabelSet, EffectLabelUnset, EffectFieldSet,
+		EffectCommentPut, EffectCommentUpsert, EffectAssign, EffectIssueCreate,
+		EffectLessonRecord, EffectBlockerPark:
+		if eff.Target.Kind == "pr" {
+			return e.applyVCS(ctx, envName, eff)
+		}
+		tr, ok := e.Trackers[eff.Target.Tracker]
+		if !ok {
+			return fmt.Errorf("no tracker %q for effect %s", eff.Target.Tracker, eff.Kind)
+		}
+		return tr.Apply(ctx, eff)
+
+	case EffectPROpen, EffectReviewPut, EffectPRRequestReviewers, EffectPRMirrorStage, EffectBranchUpdate, EffectMerge:
+		return e.applyVCS(ctx, envName, eff)
+
+	case EffectRunStart:
+		if e.RunStarter == nil {
+			return fmt.Errorf("no RunStarter configured for run.start")
+		}
+		return e.RunStarter(ctx, eff, facts)
+
+	case EffectLogPut, EffectNotify:
+		// Optional handlers: no-op if no sink/notifier configured.
+		return nil
+
+	default:
+		return fmt.Errorf("unhandled effect kind %q", eff.Kind)
+	}
+}
+
+func (e *Engine) applyVCS(ctx context.Context, envName string, eff Effect) error {
+	envSpec := e.Workflow.Definition.Factory.Environments[envName]
+	vcsName := envSpec.VCS
+	if vcsName == "" {
+		for k := range e.VCS {
+			vcsName = k
+			break
+		}
+	}
+	v, ok := e.VCS[vcsName]
+	if !ok {
+		return fmt.Errorf("no vcs %q for effect %s", vcsName, eff.Kind)
+	}
+	return v.Apply(ctx, eff)
+}
+
+func checkPreconditions(eff Effect, facts Facts) error {
+	for field, want := range eff.Expect {
+		switch field {
+		case "head":
+			got := ""
+			if facts.PR != nil {
+				got = facts.PR.Head
+			}
+			if fmt.Sprintf("%v", want) != got {
+				return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: got}
+			}
+		case "stage":
+			if fmt.Sprintf("%v", want) != facts.Task.Stage {
+				return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: facts.Task.Stage}
+			}
+		}
+	}
+	return nil
+}
+
+// ReconcileAll sweeps every active task across all configured environments.
+func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool) ([]*TickResult, error) {
+	var results []*TickResult
+	now := e.Now()
+	for envName, envSpec := range e.Workflow.Definition.Factory.Environments {
+		if envSpec.Tracker == "" {
+			continue
+		}
+		tr, ok := e.Trackers[envSpec.Tracker]
+		if !ok {
+			continue
+		}
+		tasks, err := tr.ListActive(ctx, envSpec.Scope)
+		if err != nil {
+			return results, fmt.Errorf("list active tasks for env %q: %w", envName, err)
+		}
+		for _, ref := range tasks {
+			ev := Event{
+				Key:         EffectKey("reconcile", envName, ref.Tracker, ref.ID),
+				Kind:        EventScheduleTick,
+				Environment: envName,
+				Task:        ref,
+				At:          now,
+			}
+			res, err := e.Tick(ctx, ev, nil, dryRun)
+			if err != nil {
+				return results, err
+			}
+			if len(res.Effects) > 0 {
+				results = append(results, res)
+			}
+		}
+	}
+	return results, nil
+}
