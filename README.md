@@ -5,9 +5,7 @@ isolated multi-repo checkouts, open pull requests, and move each ticket through 
 A factory is defined by two YAML files, `factory.yaml` (what exists) and `workflow.yaml` (how it connects).
 Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
-> **Status.** This tree has the engine (`core/`), provider plugins (`plugins/`), and internal packages
-> (`internal/`). It does not yet have `cmd/factory`, so the build command below fails until that package lands.
-> The CLI commands in this README are the target set.
+`factory/` in this repo is the canonical example: the factory that delivers `go-slop-factory` itself.
 
 ## Build and test
 
@@ -25,7 +23,7 @@ go test ./...
 | `core/` | Config structs (`config.go`), provider interfaces and registry (`interfaces.go`), types (`types.go`), CEL compiler (`compiler.go`), pure decision function (`decide.go`), engine (`engine.go`). No I/O of its own. |
 | `plugins/github` | Tracker `github-issues` and VCS `github`. |
 | `plugins/youtrack` | Tracker `youtrack`. |
-| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` and `markdown`. |
+| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` and `markdown`. `plugins/sqlite` also provides the `sqlite` journal. |
 | `plugins/trackerkit` | Shared helpers for tracker adapters (HTTP client, base tracker, string helpers). |
 | `plugins/localgit` | VCS `local-git`. |
 | `plugins/notifications` | `notify` effect handler and the `notifications.channel` slot. |
@@ -36,13 +34,17 @@ go test ./...
 | `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
 | `plugins/executors/common` | Helpers shared by executors: workspace bookkeeping, logs, environment, network policy. Not yet committed. |
 | `internal/ui` | Read-only progress UI: HTML page, JSON API, multi-factory overview. Not yet committed. |
-| `internal/state` | State directory, lock, and the run Journal (SQLite). |
+| `internal/state` | State directory and lock. The SQLite journal is `state.OpenJournal`. |
+| `core.Journal` | Pluggable run-record seam, selected per surface by `SurfaceConfig.Journal`: `sqlite` (`plugins/sqlite/`) for `local`, `none` (`plugins/journals/none/`) for `air`. |
 | `internal/workspace` | Multi-repo workspace preparation. |
 | `internal/runtime` | Prompt rendering, skills, MCP config, tools, outcome files. |
 | `internal/embedded` | Templates and skill docs shipped inside the binary. |
 
 Executors: only `worktree` exists. `docker` and `docker-sandbox` are named in config and are not in the tree.
 Surfaces: none. The `Registry` accepts them (`RegisterSurface`), but no provider registers one yet.
+
+Extension points: `core.Journal` is pluggable like the other providers. `SurfaceConfig.Journal` picks the
+implementation per surface: `sqlite` for `local`, `none` for `air`.
 
 ## Execution modes
 
@@ -62,7 +64,7 @@ Lifecycle:
 
 | Command | Action |
 | --- | --- |
-| `deploy` | Plan (`Surface.Plan`), then apply (`Surface.Apply`) the definition to a surface. |
+| `deploy` | Plan (`Surface.Plan`), then apply (`Surface.Apply`) the definition to a surface. `deploy --plan` prints the diff and writes nothing. |
 | `undeploy` | Remove the factory from its surface (`Surface.Remove`). |
 | `start` | Start the engine loop on a surface (`Surface.Start`). |
 | `stop` | Stop the engine loop (`Surface.Stop`). |
@@ -73,7 +75,7 @@ Support:
 | Command | Action |
 | --- | --- |
 | `init` | Create a new definition from an embedded template. |
-| `doctor` | Check the definition. |
+| `doctor` | Check the definition. Run it as `factory -C factory doctor`. |
 | `tick` | Run one engine pass. |
 | `mcp` | Serve the local MCP tool server over stdio (`internal/runtime`). |
 | `skills` | Verify and materialize skills for a role. |
@@ -146,25 +148,26 @@ notifications:
 
 The snippet compiles against this tree (checked with `go build`, not with `go test`).
 
-## Example: multi-repo parity
+## Example: the factory for go-slop-factory
 
-[examples/offline-eval-factory/](examples/offline-eval-factory/) is a full multi-repo definition. It has two
-trackers, seven environments, MCP bindings, skills, tools, five roles, and eight nodes. It is a
-translation of an earlier Air-hosted definition. `go test ./examples/offline-eval-factory/...` loads it and
-compiles it, and checks that every role prompt renders and every skill and prompt budget passes.
+`factory/` is a self-delivering factory: it delivers tickets for this repo.
 
-Parity notes: keys that the Go schema does not have were dropped, and some were folded into other keys.
+| Path | Contents |
+| --- | --- |
+| `factory/factory.yaml` | What exists: surfaces, trackers, environments, roles, and skills. |
+| `factory/workflow.yaml` | How nodes and outcomes connect. |
+| `factory/roles/` | Role prompts. |
+| `factory/skills/` | Skills the roles load. |
+| `factory/lessons/` | Shared lessons. |
+| `factory/validate_test.go` | Checks that the definition loads and compiles. |
 
-- Per-repo `tracker: { scope: ... }` became one `tracker` and `scope` per environment. Repos marked `tracker: none` are read-only context in the source, and in the example they share the environment's tracker.
-- `repositories` became `repos`. `repo` became `url`, and `default_branch` became `branch`.
-- Role `mcp:` became `mcps`, and the bindings moved to the top-level `mcps`. `log` became `logs`.
-- `targets:` was folded into `surfaces.air.project_id`. The `engine` pin and the setup and Dockerfile paths were dropped.
-- The source's `clerk`, `plugins: [comments]`, and `mentionable` have no schema keys. They were dropped.
-- Local MCP endpoints and the tool bundles are placeholders. The source defines neither.
-- Agent harness is `codex` for `cheap` models and `claude` otherwise. The source does not set it.
-- Only the five skills the example lists are carried over. Roles that used other skills were trimmed.
-- A `retro` role and agent were added, so the `retro` node has an agent.
+Check the definition and plan a local deploy without writing anything:
 
-`Compile` checks the structure and the CEL expressions. It does not check registry references (plugins,
-surfaces, executors). Those need `ValidateAgainstRegistry` with the providers registered, and the example
-names the `air` surface and the `sbx` executor, which this tree does not provide.
+```sh
+go build -o factory ./cmd/factory
+./factory -C factory doctor
+./factory -C factory --surface local deploy --plan
+```
+
+`factory -C factory doctor` runs the definition checks. `deploy --plan` prints the planned diff for the
+`local` surface, which uses the `sqlite` journal.
