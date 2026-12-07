@@ -1,0 +1,329 @@
+package worktree
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// bareRepo creates a bare repo on branch main with one committed file.
+func bareRepo(t *testing.T, root, name string) string {
+	t.Helper()
+	seed := filepath.Join(root, name+"-seed")
+	bare := filepath.Join(root, name+".git")
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, seed, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte(name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, seed, "add", ".")
+	gitRun(t, seed, "commit", "-m", "init")
+	gitRun(t, root, "clone", "--bare", seed, bare)
+	return bare
+}
+
+func newSpec(t *testing.T, id string, repos ...core.RepoSpec) core.WorkspaceSpec {
+	t.Helper()
+	state := t.TempDir()
+	run := filepath.Join(state, "runs", id)
+	return core.WorkspaceSpec{
+		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
+		Environment: core.EnvironmentSpec{Repos: repos},
+		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+	}
+}
+
+func shell(script string, env map[string]string) core.AgentCmd {
+	return core.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Env: env}
+}
+
+func mustNew(t *testing.T, cfg core.ExecutorConfig) *Executor {
+	t.Helper()
+	e, err := New("fx", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestCapsAndName(t *testing.T) {
+	e := mustNew(t, core.ExecutorConfig{Type: Type})
+	if e.Name() != "fx" {
+		t.Fatalf("name = %q", e.Name())
+	}
+	if c := e.Caps(); c.Isolation != "host" || c.NetworkPolicy || c.ReadOnlyMount {
+		t.Fatalf("caps = %+v", c)
+	}
+}
+
+func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	spec := newSpec(t, "r1")
+	ws, err := e.Prepare(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.Status(ctx, "r1"); st != core.RunStatePending {
+		t.Fatalf("status before start = %s", st)
+	}
+	script := `echo out-line; echo err-line >&2; pwd -P; printf '{"node":"dev","outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
+	h, err := e.Start(ctx, ws, shell(script, map[string]string{"FACTORY_OUT": ws.OutDir}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.RunID != "r1" || h.ExternalID == "" {
+		t.Fatalf("handle = %+v", h)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != core.RunStateSucceeded || out.ExitCode != 0 {
+		t.Fatalf("state=%s exit=%d", out.State, out.ExitCode)
+	}
+	wd, _ := filepath.EvalSymlinks(ws.WorkDir)
+	if !strings.Contains(out.Stdout, "out-line") || !strings.Contains(out.Stdout, wd) {
+		t.Fatalf("stdout = %q (want cwd %s)", out.Stdout, wd)
+	}
+	if strings.Contains(out.Stdout, "err-line") || !strings.Contains(out.Stderr, "err-line") {
+		t.Fatalf("streams mixed: stdout=%q stderr=%q", out.Stdout, out.Stderr)
+	}
+	if out.Outcome == nil || out.Outcome.Outcome != "done" {
+		t.Fatalf("outcome = %+v", out.Outcome)
+	}
+	log, err := os.ReadFile(filepath.Join(spec.StateDir, "logs", "r1", "output.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "out-line") || !strings.Contains(string(log), "err-line") {
+		t.Fatalf("log = %q", log)
+	}
+	if st, _ := e.Status(ctx, "r1"); st != core.RunStateSucceeded {
+		t.Fatalf("status after = %s", st)
+	}
+}
+
+func TestFailureExitCodeAndMissingOutcome(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	ws, err := e.Prepare(ctx, newSpec(t, "r2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(ctx, ws, shell("exit 3", nil)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != core.RunStateFailed || out.ExitCode != 3 || out.Outcome != nil {
+		t.Fatalf("out = %+v", out)
+	}
+}
+
+func TestMalformedOutcomeIsAnError(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	ws, _ := e.Prepare(ctx, newSpec(t, "r3"))
+	if _, err := e.Start(ctx, ws, shell(`echo '{' > "$FACTORY_OUT/outcome.json"`, map[string]string{"FACTORY_OUT": ws.OutDir})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Collect(ctx, ws); err == nil {
+		t.Fatal("want parse error for malformed outcome.json")
+	}
+}
+
+func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("LEAKED_TOKEN", "hunter2")
+	t.Setenv("PASSED_VAR", "yes")
+	t.Setenv("HOST_SECRET_SRC", "s3cret")
+	e := mustNew(t, core.ExecutorConfig{Env: []string{"PASSED_VAR", "LITERAL=1"}, Secrets: map[string]string{"API_KEY": "HOST_SECRET_SRC"}})
+	spec := newSpec(t, "r4")
+	toolDir := t.TempDir()
+	spec.ToolBinDirs = []string{toolDir}
+	ws, err := e.Prepare(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(toolDir, "mytool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho tool-ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(ctx, ws, shell("env; mytool", map[string]string{"AGENT_VAR": "a"})); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.Stdout, "LEAKED_TOKEN") || strings.Contains(out.Stdout, "hunter2") {
+		t.Fatalf("host env leaked:\n%s", out.Stdout)
+	}
+	for _, want := range []string{"PASSED_VAR=yes", "LITERAL=1", "API_KEY=s3cret", "AGENT_VAR=a", "tool-ran", "PATH=" + toolDir + ":"} {
+		if !strings.Contains(out.Stdout, want) {
+			t.Errorf("missing %q in:\n%s", want, out.Stdout)
+		}
+	}
+}
+
+func TestPromptFileIsStdin(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	ws, _ := e.Prepare(ctx, newSpec(t, "r5"))
+	pf := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(pf, []byte("hello prompt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := core.AgentCmd{Binary: "cat", PromptFile: pf}
+	if _, err := e.Start(ctx, ws, cmd); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := e.Collect(ctx, ws)
+	if out.Stdout != "hello prompt" {
+		t.Fatalf("stdout = %q", out.Stdout)
+	}
+}
+
+func TestStartErrors(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	if _, err := e.Start(ctx, core.Workspace{RunID: "nope"}, shell("true", nil)); err == nil {
+		t.Fatal("want error for unprepared run")
+	}
+	ws, _ := e.Prepare(ctx, newSpec(t, "r6"))
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "definitely-not-a-binary-xyz"}); err == nil {
+		t.Fatal("want error for missing binary")
+	}
+	if _, err := e.Start(ctx, ws, shell("sleep 5", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(ctx, ws, shell("true", nil)); err == nil {
+		t.Fatal("want error for second concurrent start")
+	}
+	_ = e.Teardown(ctx, "r6")
+}
+
+func TestStopKillsProcessGroup(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{})
+	ws, _ := e.Prepare(ctx, newSpec(t, "r7"))
+	if _, err := e.Start(ctx, ws, shell("sleep 30 & sleep 30; wait", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.Status(ctx, "r7"); st != core.RunStateRunning {
+		t.Fatalf("status = %s", st)
+	}
+	began := time.Now()
+	if err := e.Stop(ctx, "r7"); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(began) > 10*time.Second {
+		t.Fatal("Stop took too long")
+	}
+	if st, _ := e.Status(ctx, "r7"); st != core.RunStateCancelled {
+		t.Fatalf("status after stop = %s", st)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil || out.State != core.RunStateCancelled {
+		t.Fatalf("collect = %+v, %v", out, err)
+	}
+	if err := e.Stop(ctx, "r7"); err != nil {
+		t.Fatalf("second stop: %v", err)
+	}
+}
+
+func TestTimeoutFailsTheRun(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, core.ExecutorConfig{TimeoutSec: 1})
+	ws, _ := e.Prepare(ctx, newSpec(t, "r8"))
+	if _, err := e.Start(ctx, ws, shell("sleep 30", nil)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != core.RunStateFailed || !strings.Contains(out.Stderr, "timed out") {
+		t.Fatalf("out = %+v", out)
+	}
+}
+
+func TestCollectHonoursContext(t *testing.T) {
+	e := mustNew(t, core.ExecutorConfig{})
+	ws, _ := e.Prepare(context.Background(), newSpec(t, "r9"))
+	if _, err := e.Start(context.Background(), ws, shell("sleep 30", nil)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := e.Collect(ctx, ws); err == nil {
+		t.Fatal("want context error")
+	}
+	_ = e.Teardown(context.Background(), "r9")
+}
+
+func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	rw, ro := bareRepo(t, src, "rw"), bareRepo(t, src, "ro")
+	e := mustNew(t, core.ExecutorConfig{})
+	spec := newSpec(t, "r10",
+		core.RepoSpec{Name: "rw-repo", URL: rw, Branch: "main", Write: true},
+		core.RepoSpec{Name: "ro-repo", URL: ro, Branch: "main"})
+	ws, err := e.Prepare(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.WriteRepo != "rw-repo" || !ws.ReadOnlySet["ro-repo"] || filepath.Base(ws.WorkDir) != "rw-repo" {
+		t.Fatalf("ws = %+v", ws)
+	}
+	if _, err := e.Start(ctx, ws, shell("cat ../ro-repo/README.md; git rev-parse --abbrev-ref HEAD", nil)); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := e.Collect(ctx, ws)
+	if !strings.Contains(out.Stdout, "ro\n") || !strings.Contains(out.Stdout, "factory/t-1") {
+		t.Fatalf("stdout = %q (exit %d, stderr %q)", out.Stdout, out.ExitCode, out.Stderr)
+	}
+	ids, _ := e.List(ctx)
+	if len(ids) != 1 || ids[0] != "r10" {
+		t.Fatalf("list = %v", ids)
+	}
+	if err := e.Teardown(ctx, "r10"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ws.RootDir); !os.IsNotExist(err) {
+		t.Fatalf("workspace root still exists: %v", err)
+	}
+	if ids, _ := e.List(ctx); len(ids) != 0 {
+		t.Fatalf("list after teardown = %v", ids)
+	}
+	if st, _ := e.Status(ctx, "r10"); st != core.RunStateLost {
+		t.Fatalf("status of torn-down run = %s", st)
+	}
+	if err := e.Teardown(ctx, "r10"); err != nil {
+		t.Fatalf("teardown is not idempotent: %v", err)
+	}
+}

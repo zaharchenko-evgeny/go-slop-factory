@@ -1,0 +1,284 @@
+// Package common holds helpers shared by the worktree, docker and docker-sandbox executors:
+// workspace bookkeeping, log files, environment assembly and network policy resolution.
+package common
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+)
+
+// Entry is one prepared run: the spec it was prepared from and the resulting workspace.
+type Entry struct {
+	Spec core.WorkspaceSpec
+	WS   core.Workspace
+}
+
+// Book prepares workspaces through workspace.Manager and remembers them by run id,
+// so Teardown and log lookups work from a bare RunID.
+type Book struct {
+	mu      sync.Mutex
+	entries map[core.RunID]*Entry
+}
+
+// Manager returns the workspace manager that serves spec.
+func Manager(spec core.WorkspaceSpec) *workspace.Manager {
+	return workspace.New(state.NewStateDirAt(spec.StateDir, spec.FactoryName), spec.WorkDirRoot)
+}
+
+// Prepare builds the multi-repo workspace and records it. Tool bin dirs travel in Meta["tool_path"].
+func (b *Book) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+	if spec.StateDir == "" {
+		return core.Workspace{}, fmt.Errorf("workspace spec for run %q has no state dir", spec.RunID)
+	}
+	ws, err := Manager(spec).Prepare(ctx, spec)
+	if err != nil {
+		return ws, err
+	}
+	if len(spec.ToolBinDirs) > 0 {
+		ws.Meta["tool_path"] = strings.Join(spec.ToolBinDirs, string(os.PathListSeparator))
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[core.RunID]*Entry{}
+	}
+	b.entries[spec.RunID] = &Entry{Spec: spec, WS: ws}
+	return ws, nil
+}
+
+// Get returns the recorded entry of a run.
+func (b *Book) Get(id core.RunID) (Entry, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.entries[id]
+	if !ok {
+		return Entry{}, false
+	}
+	return *e, true
+}
+
+// IDs lists the recorded run ids in sorted order.
+func (b *Book) IDs() []core.RunID {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]core.RunID, 0, len(b.entries))
+	for id := range b.entries {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// Teardown removes the run's workspace and forgets it. Unknown runs are a no-op.
+func (b *Book) Teardown(ctx context.Context, id core.RunID) error {
+	b.mu.Lock()
+	e, ok := b.entries[id]
+	delete(b.entries, id)
+	b.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return Manager(e.Spec).Teardown(ctx, e.WS)
+}
+
+// LogPath is <state>/logs/<runID>/output.log.
+func LogPath(stateDir string, id core.RunID) string {
+	return filepath.Join(stateDir, "logs", string(id), "output.log")
+}
+
+// OpenLog creates the run's output.log (and its directory) for appending.
+func OpenLog(stateDir string, id core.RunID) (*os.File, error) {
+	p := LogPath(stateDir, id)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+}
+
+// ReadOutcome loads outcome.json from outDir; a missing file yields (nil, nil).
+func ReadOutcome(outDir string) (*core.OutcomeReport, error) {
+	if outDir == "" {
+		return nil, nil
+	}
+	r, err := runtime.ReadOutcome(outDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// SafeWriter serializes writes from several goroutines (stdout and stderr share one log file).
+type SafeWriter struct {
+	mu sync.Mutex
+	w  interface{ Write([]byte) (int, error) }
+}
+
+// NewSafeWriter wraps w.
+func NewSafeWriter(w interface{ Write([]byte) (int, error) }) *SafeWriter { return &SafeWriter{w: w} }
+
+func (s *SafeWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// LimitedBuffer keeps at most Max bytes (the head) and drops the rest.
+type LimitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	Max int
+}
+
+func (l *LimitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if room := l.Max - l.buf.Len(); room > 0 {
+		l.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// String returns the captured text.
+func (l *LimitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// ExplicitEnv is the environment an executor adds on purpose: cfg.Env pass-through entries
+// ("NAME" copies the host value, "NAME=value" sets it), cfg.Secrets (NAME -> host variable),
+// then the agent command's own env, which wins.
+func ExplicitEnv(cfg core.ExecutorConfig, cmd core.AgentCmd, getenv func(string) string) map[string]string {
+	out := map[string]string{}
+	for _, e := range cfg.Env {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			out[k] = v
+		} else if v := getenv(e); v != "" {
+			out[e] = v
+		}
+	}
+	for name, hostVar := range cfg.Secrets {
+		if hostVar == "" {
+			hostVar = name
+		}
+		if v := getenv(hostVar); v != "" {
+			out[name] = v
+		}
+	}
+	for k, v := range cmd.Env {
+		out[k] = v
+	}
+	return out
+}
+
+var hostPass = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
+	"TMPDIR": true, "TERM": true, "LANG": true, "TZ": true,
+}
+
+// HostEnv is the filtered host environment a host executor hands to the agent: a short
+// allowlist of harmless variables, nothing else.
+func HostEnv(environ []string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && (hostPass[k] || strings.HasPrefix(k, "LC_")) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// PrependPath puts dirs (an os.PathListSeparator list) in front of path.
+func PrependPath(dirs, path string) string {
+	switch {
+	case dirs == "":
+		return path
+	case path == "":
+		return dirs
+	}
+	return dirs + string(os.PathListSeparator) + path
+}
+
+// FormatEnv renders a map as sorted KEY=VALUE entries.
+func FormatEnv(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// NetworkMode resolves the effective policy: the environment's wins, else the executor's.
+func NetworkMode(spec core.WorkspaceSpec, cfg core.ExecutorConfig) core.NetworkPolicy {
+	if spec.Environment.Network.Mode != "" {
+		return spec.Environment.Network
+	}
+	return cfg.Network
+}
+
+// Sanitize makes s safe for container and sandbox names.
+func Sanitize(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// RepoMount is one host path to expose to a container.
+type RepoMount struct {
+	Path     string
+	ReadOnly bool
+}
+
+// Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs.
+func Mounts(ws core.Workspace) []RepoMount {
+	names := make([]string, 0, len(ws.RepoDirs))
+	for n := range ws.RepoDirs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []RepoMount
+	for _, n := range names {
+		out = append(out, RepoMount{Path: ws.RepoDirs[n], ReadOnly: ws.ReadOnlySet[n]})
+	}
+	for _, p := range []string{ws.OutDir, ws.SkillsDir, ws.ConfigDir} {
+		if p != "" {
+			out = append(out, RepoMount{Path: p})
+		}
+	}
+	return out
+}
+
+// MirrorsDir is where git object stores of the worktrees live; containers need it for git to work.
+func MirrorsDir(spec core.WorkspaceSpec) string {
+	return state.NewStateDirAt(spec.StateDir, spec.FactoryName).MirrorsDir()
+}
+
+// WrapPrompt builds the command line that feeds promptFile to the agent's stdin without a pipe:
+// sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>.
+func WrapPrompt(cmd core.AgentCmd) []string {
+	if cmd.PromptFile == "" {
+		return append([]string{cmd.Binary}, cmd.Args...)
+	}
+	return append([]string{"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
+}

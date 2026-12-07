@@ -1,0 +1,39 @@
+// Package plugins bundles every built-in plugin of the factory.
+package plugins
+
+import (
+	"errors"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
+	logair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/air"
+	logjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/jsonl"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/slack"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
+	surfaceair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
+	surfacelocal "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/youtrack"
+)
+
+// All returns every built-in plugin. notifications comes before slack, the channel it hosts.
+func All() []core.Plugin {
+	return []core.Plugin{
+		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), localgit.Plugin(),
+		agents.Plugin(), notifications.Plugin(), slack.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
+	}
+}
+
+// RegisterAll registers every built-in plugin into r and reports all failures.
+func RegisterAll(r *core.Registry) error {
+	var errs []error
+	for _, p := range All() {
+		errs = append(errs, r.Register(p))
+	}
+	return errors.Join(errs...)
+}

@@ -1,0 +1,70 @@
+package plugins_test
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+)
+
+func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
+	r := core.NewRegistry()
+	if err := plugins.RegisterAll(r); err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		what      string
+		got, want []string
+	}{
+		{"trackers", r.ListTrackers(), []string{"github-issues", "markdown", "sqlite", "youtrack"}},
+		{"vcs", r.ListVCS(), []string{"github", "local-git"}},
+		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
+		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
+		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
+		{"effect handlers", r.ListEffectHandlers(), []string{"air", "jsonl", "notifications"}},
+		{"notification channels", notifications.ListChannels(r), []string{"slack"}},
+	}
+	for _, c := range checks {
+		if !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("%s = %v, want %v", c.what, c.got, c.want)
+		}
+	}
+	if got := len(r.ListPlugins()); got != len(plugins.All()) {
+		t.Errorf("registered %d plugins, bundle has %d", got, len(plugins.All()))
+	}
+}
+
+func TestPluginNamesAreUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for _, p := range plugins.All() {
+		if seen[p.Name()] {
+			t.Errorf("duplicate plugin name %q", p.Name())
+		}
+		seen[p.Name()] = true
+	}
+}
+
+func TestRegisterAllTwiceReportsDuplicates(t *testing.T) {
+	r := core.NewRegistry()
+	if err := plugins.RegisterAll(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := plugins.RegisterAll(r); err == nil {
+		t.Fatal("registering the bundle twice must fail")
+	}
+}
+
+func TestSurfacesAndExecutorsAreConstructible(t *testing.T) {
+	r := core.NewRegistry()
+	if err := plugins.RegisterAll(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"local", "air"} {
+		s, err := r.NewSurface(typ, core.SurfaceConfig{Type: typ})
+		if err != nil || s.Name() != typ {
+			t.Errorf("surface %s: %v", typ, err)
+		}
+	}
+}

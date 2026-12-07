@@ -1,0 +1,621 @@
+package local_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+)
+
+const (
+	devScript = `set -e
+cp ../ro-repo/README.md from-ro.txt
+echo 'package main' > main.go
+git add main.go from-ro.txt
+git commit -q -m 'feat: add main'
+printf '{"outcome":"done","summary":"added main.go"}' > "$FACTORY_OUT/outcome.json"`
+
+	// The reviewer only approves when its checkout is the pushed branch.
+	reviewScript = `set -e
+git log -1 --format=%s | grep -q 'feat: add main'
+test -f main.go
+printf '{"outcome":"approve","summary":"lgtm"}' > "$FACTORY_OUT/outcome.json"`
+)
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func bareRepo(t *testing.T, dir, name string) string {
+	t.Helper()
+	seed := filepath.Join(dir, name+"-seed")
+	bare := filepath.Join(dir, name+".git")
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, seed, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte(name+" readme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, seed, "add", ".")
+	git(t, seed, "commit", "-m", "init")
+	git(t, dir, "clone", "--bare", seed, bare)
+	return bare
+}
+
+func writeYAML(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fixture struct {
+	t        *testing.T
+	root     string
+	def      core.Definition
+	reg      *core.Registry
+	surf     core.Surface
+	tasksDir string
+	vcsDir   string
+}
+
+type effects = []map[string]any
+
+func newFixture(t *testing.T, dev string) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("FACTORY_STATE", filepath.Join(root, "state"))
+	f := &fixture{t: t, root: root, tasksDir: filepath.Join(root, "tasks"), vcsDir: filepath.Join(root, "vcs")}
+	if err := os.MkdirAll(f.vcsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app, ro := bareRepo(t, f.vcsDir, "app"), bareRepo(t, f.vcsDir, "ro-repo")
+	f.writeTask("T-1", "Add main", "in-dev")
+
+	defDir := filepath.Join(root, "def")
+	for role, body := range map[string]string{"dev": "Implement {{.task.title}} on {{.branch}} in {{.write_repo}}.\n", "reviewer": "Review {{.task.title}}.\n"} {
+		p := filepath.Join(defDir, "roles", role, "role.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeYAML(t, filepath.Join(defDir, "factory.yaml"), core.FactoryConfig{
+		Name:     "testfactory",
+		Defaults: core.DefaultsConfig{Harness: "shell", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}"}},
+		Trackers: map[string]core.TrackerConfig{"tasks": {Adapter: "markdown", Path: f.tasksDir}},
+		VCS:      map[string]core.VCSConfig{"git": {Adapter: "local-git", BaseDir: f.vcsDir}},
+		Roles:    map[string]core.RoleSpec{"dev": {Prompt: "roles/dev/role.md"}, "reviewer": {Prompt: "roles/reviewer/role.md"}},
+		Agents: map[string]core.AgentSpec{
+			"dev":      {Role: "dev", Harness: "shell", Settings: map[string]any{"command": dev}},
+			"reviewer": {Role: "reviewer", Harness: "shell", Settings: map[string]any{"command": reviewScript}},
+		},
+		Environments: map[string]core.EnvironmentSpec{"main": {
+			Tracker: "tasks", VCS: "git",
+			Repos: []core.RepoSpec{
+				{Name: "app", URL: app, Branch: "main", Write: true},
+				{Name: "ro-repo", URL: ro, Branch: "main"},
+			},
+		}},
+		Executors: map[string]core.ExecutorConfig{"host": {Type: "worktree"}},
+		Surfaces:  map[string]core.SurfaceConfig{"local": {Type: "local", Executor: "host", PollInterval: "50ms", MaxParallel: 2}},
+	})
+	writeYAML(t, filepath.Join(defDir, "workflow.yaml"), core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Waiting: map[string]core.WaitingStageSpec{"in-review": {Wait: "false"}},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "dev", Timeout: "1h"}},
+		},
+		Rules: []core.RawRule{{
+			ID: "merge-ready", On: []string{core.EventStageChanged, core.EventScheduleTick},
+			When: "task.stage == 'in-review' && pr != null && pr.approved_at_head && !pr.merged && !pr.conflicting",
+			Do:   effects{{"merge": map[string]any{"expect": map[string]any{"head": "$pr.head"}}}, {"stage.set": "done"}},
+		}},
+		Nodes: map[string]core.NodeSpec{
+			"dev": {Agent: "dev", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Output: "create-pr",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "in-review"}}}}},
+			"review": {Agent: "reviewer", On: []string{core.EventStageChanged}, Output: "read-only",
+				When: "task.stage == 'in-review' && pr != null && !pr.approved_at_head && !pr.changes_requested_at_head",
+				Outcomes: map[string]core.OutcomeSpec{"approve": {Do: effects{
+					{"review.put": map[string]any{"verdict": "approve", "expect": map[string]any{"head": "$pr.head"}}}}}}},
+		},
+	})
+
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), local.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def, err := core.LoadDefinition(defDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	surf, err := reg.NewSurface("local", def.Factory.Surfaces["local"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.def, f.reg, f.surf = def, reg, surf
+	return f
+}
+
+func (f *fixture) writeTask(id, title, stage string) {
+	f.t.Helper()
+	body := "---\nid: " + id + "\ntitle: " + title + "\nstage: " + stage + "\n---\n\nDo the thing.\n"
+	if err := os.MkdirAll(f.tasksDir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.tasksDir, id+".md"), []byte(body), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) ref() core.TaskRef { return core.TaskRef{Tracker: "tasks", ID: "T-1"} }
+
+func (f *fixture) task() core.TaskFacts {
+	f.t.Helper()
+	tr, err := f.reg.NewTracker("tasks", f.def.Factory.Trackers["tasks"])
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tf, err := tr.ReadTask(context.Background(), f.ref())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return tf
+}
+
+func (f *fixture) pr() *core.PRFacts {
+	f.t.Helper()
+	v, err := f.reg.NewVCS("git", f.def.Factory.VCS["git"])
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	pr, err := v.ReadPR(context.Background(), f.def.Factory.Environments["main"].Repos[0], "factory/t-1-add-main")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return pr
+}
+
+func (f *fixture) runs() []state.RunRecord {
+	f.t.Helper()
+	sd, err := state.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	j, err := state.OpenJournal(sd.JournalPath())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer j.Close()
+	runs, err := j.ListRuns(context.Background(), 50)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return runs
+}
+
+func (f *fixture) appGit(args ...string) string {
+	f.t.Helper()
+	return git(f.t, filepath.Join(f.vcsDir, "app.git"), args...)
+}
+
+func (f *fixture) worktreeLeftovers() []string {
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	entries, _ := os.ReadDir(filepath.Join(sd.WorktreeRoot(""), f.def.Factory.Name))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestFullFlowDevReviewMerge(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+
+	res, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res == nil {
+		t.Fatal("nil TickResult")
+	}
+	task := f.task()
+	if task.Stage != "done" || !task.Closed {
+		t.Fatalf("task = stage %q closed %v", task.Stage, task.Closed)
+	}
+	var stages []string
+	for _, h := range task.History {
+		stages = append(stages, h.Stage)
+	}
+	if strings.Join(stages, ",") != "in-review,done" {
+		t.Fatalf("stage history = %v", stages)
+	}
+	pr := f.pr()
+	if pr == nil || !pr.Merged || pr.Number != 1 {
+		t.Fatalf("pr = %+v", pr)
+	}
+	if got := f.appGit("show", "main:main.go"); got != "package main" {
+		t.Fatalf("main.go on base = %q", got)
+	}
+	if got := f.appGit("show", "main:from-ro.txt"); got != "ro-repo readme" {
+		t.Fatalf("agent must have read the read-only sibling, got %q", got)
+	}
+	if got := f.appGit("log", "main", "--format=%s"); !strings.Contains(got, "feat: add main") || !strings.Contains(got, "Merge pull request #1") {
+		t.Fatalf("base log:\n%s", got)
+	}
+	runs := f.runs()
+	if len(runs) != 2 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	nodes := map[string]state.RunRecord{}
+	for _, r := range runs {
+		nodes[r.Node] = r
+		if r.State != core.RunStateSucceeded || r.TaskID != "T-1" || r.Environment != "main" || r.Executor != "host" || r.FinishedAt.IsZero() {
+			t.Errorf("run %+v", r)
+		}
+	}
+	if nodes["dev"].Outcome != "done" || nodes["review"].Outcome != "approve" {
+		t.Fatalf("outcomes: %+v", nodes)
+	}
+	if left := f.worktreeLeftovers(); len(left) != 0 {
+		t.Fatalf("worktrees not torn down: %v", left)
+	}
+	st, err := f.surf.Status(ctx, f.def)
+	if err != nil || !st.Deployed || st.Running || st.ActiveRuns != 0 {
+		t.Fatalf("status = %+v, %v", st, err)
+	}
+	// A finished task is a no-op to drive again.
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.runs()) != 2 {
+		t.Fatal("re-driving a final task must not start runs")
+	}
+}
+
+func TestStepStopsAfterOneIteration(t *testing.T) {
+	f := newFixture(t, devScript)
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatal(err)
+	}
+	if task := f.task(); task.Stage != "in-review" {
+		t.Fatalf("stage = %q", task.Stage)
+	}
+	pr := f.pr()
+	if pr == nil || pr.Merged || pr.ApprovedAtHead {
+		t.Fatalf("pr = %+v", pr)
+	}
+	if got := len(f.runs()); got != 1 {
+		t.Fatalf("runs = %d", got)
+	}
+}
+
+func TestDryRunMutatesNothing(t *testing.T) {
+	f := newFixture(t, devScript)
+	res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.DryRun || res.Applied != 0 || len(res.Effects) != 1 || res.Effects[0].Kind != core.EffectRunStart {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.Effects[0].Args["node"] != "dev" {
+		t.Fatalf("effect = %+v", res.Effects[0])
+	}
+	if task := f.task(); task.Stage != "in-dev" {
+		t.Fatalf("stage = %q", task.Stage)
+	}
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	if _, err := os.Stat(sd.Root()); !os.IsNotExist(err) {
+		t.Fatalf("dry run created the state dir: %v", err)
+	}
+	if f.pr() != nil {
+		t.Fatal("dry run opened a PR")
+	}
+}
+
+func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatal(err)
+	}
+	if f.task().Stage != "in-review" || f.pr() == nil {
+		t.Fatal("precondition: dev step must have opened the PR and moved to in-review")
+	}
+
+	// The journal is lost while the factory is idle.
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(sd.JournalPath() + suffix); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+
+	// A fresh daemon reconciles purely from tracker and PR facts.
+	surf, err := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for !f.task().Closed {
+		if time.Now().After(deadline) {
+			t.Fatalf("task did not recover; stage %q, pr %+v", f.task().Stage, f.pr())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st, err := surf.Status(ctx, f.def)
+	if err != nil || !st.Running || st.PID != os.Getpid() {
+		t.Fatalf("status while running = %+v, %v", st, err)
+	}
+	if err := surf.Start(ctx, f.def, core.StartOpts{}); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("second Start must fail on the lock, got %v", err)
+	}
+	if err := surf.Stop(ctx, f.def, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start returned %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Start did not return after Stop")
+	}
+	if pr := f.pr(); pr == nil || !pr.Merged {
+		t.Fatalf("pr = %+v", pr)
+	}
+	if st, _ := surf.Status(ctx, f.def); st.Running || st.ActiveRuns != 0 {
+		t.Fatalf("status after stop = %+v", st)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].Node != "review" || runs[0].State != core.RunStateSucceeded {
+		t.Fatalf("runs after recovery = %+v (only the review should have run)", runs)
+	}
+}
+
+func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	if err := f.surf.Apply(ctx, f.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	j, err := state.OpenJournal(sd.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := j.ClaimRun(ctx, state.RunRecord{RunID: "run-stale", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-9", Node: "dev", State: core.RunStateRunning})
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	j.Close()
+	if st, _ := f.surf.Status(ctx, f.def); st.ActiveRuns != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
+	cctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{}) }()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		st, _ := f.surf.Status(ctx, f.def)
+		if st.ActiveRuns == 0 && st.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale run not cleaned: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range f.runs() {
+		if r.RunID == "run-stale" {
+			found = r.State == core.RunStateLost
+		}
+	}
+	if !found {
+		t.Fatalf("run-stale not lost: %+v", f.runs())
+	}
+}
+
+func TestHygieneFailureDoesNotPush(t *testing.T) {
+	cases := map[string]string{
+		"factory-dir": `set -e
+echo x > feature.txt
+mkdir -p .factory && echo oops > .factory/bad
+git add feature.txt
+git commit -q -m 'feat: x'
+printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`,
+		"read-only-sibling-edit": `set -e
+echo hacked >> ../ro-repo/README.md
+echo x > feature.txt
+git add feature.txt
+git commit -q -m 'feat: x'
+printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`,
+	}
+	for name, script := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, script)
+			res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res == nil {
+				t.Fatal("nil result")
+			}
+			runs := f.runs()
+			if len(runs) != 1 {
+				t.Fatalf("runs = %+v (a failed run must not be retried within one drive)", runs)
+			}
+			if r := runs[0]; r.State != core.RunStateFailed || r.Outcome != "failed" || !strings.Contains(r.Note, "hygiene") {
+				t.Fatalf("run = %+v", r)
+			}
+			if got := f.appGit("branch", "--list", "factory/*"); got != "" {
+				t.Fatalf("branch was pushed:\n%s", got)
+			}
+			if f.pr() != nil {
+				t.Fatal("a PR was opened")
+			}
+			if task := f.task(); task.Stage != "in-dev" {
+				t.Fatalf("stage = %q", task.Stage)
+			}
+			if left := f.worktreeLeftovers(); len(left) != 0 {
+				t.Fatalf("worktrees not torn down: %v", left)
+			}
+		})
+	}
+}
+
+func TestAgentWithoutOutcomeFails(t *testing.T) {
+	f := newFixture(t, `echo nothing`)
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateFailed || !strings.Contains(runs[0].Note, "outcome") {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestPlanApplyRemoveStatus(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+
+	if got := f.surf.SupportedEffects(); len(got) != 20 {
+		t.Fatalf("effects = %v", got)
+	}
+	if st, err := f.surf.Status(ctx, f.def); err != nil || st.Deployed {
+		t.Fatalf("status before apply = %+v, %v", st, err)
+	}
+	plan, err := f.surf.Plan(ctx, f.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]string{}
+	for _, it := range plan.Items {
+		kinds[it.Kind] = it.Action
+	}
+	if plan.Surface != "local" || kinds["state-dir"] != "create" || kinds["journal"] != "create" || kinds["tracker-stages"] != "update" {
+		t.Fatalf("plan = %+v", plan)
+	}
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	if _, err := os.Stat(sd.Root()); !os.IsNotExist(err) {
+		t.Fatal("Plan must not write anything")
+	}
+	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := sd.ReadOwner(); err != nil || owner != f.def.Dir {
+		t.Fatalf("owner = %q, %v", owner, err)
+	}
+	if _, err := os.Stat(sd.JournalPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
+		t.Fatalf("apply must be idempotent: %v", err)
+	}
+	if plan2, _ := f.surf.Plan(ctx, f.def); plan2.Items[0].Action != "noop" || plan2.Items[1].Action != "noop" {
+		t.Fatalf("plan after apply = %+v", plan2)
+	}
+	if st, _ := f.surf.Status(ctx, f.def); !st.Deployed || st.Running || !strings.Contains(st.Detail, f.def.Dir) {
+		t.Fatalf("status = %+v", st)
+	}
+
+	other := f.def
+	other.Dir = filepath.Join(f.root, "other-checkout")
+	if err := f.surf.Apply(ctx, other, plan); err == nil || !strings.Contains(err.Error(), "owned by") {
+		t.Fatalf("a different owner must be rejected, got %v", err)
+	}
+	if _, err := f.surf.Plan(ctx, other); err == nil {
+		t.Fatal("plan must reject a different owner")
+	}
+
+	// Remove keeps the journal and logs; purge deletes everything.
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.surf.Remove(ctx, f.def, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sd.JournalPath()); err != nil {
+		t.Fatalf("journal must survive Remove: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sd.RunDir("x"), "..")); !os.IsNotExist(err) {
+		t.Fatalf("runs dir must be removed: %v", err)
+	}
+	if err := f.surf.Remove(ctx, f.def, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sd.Root()); !os.IsNotExist(err) {
+		t.Fatalf("purge left the state dir: %v", err)
+	}
+	if err := f.surf.Remove(ctx, f.def, true); err != nil {
+		t.Fatalf("removing nothing must succeed: %v", err)
+	}
+}
+
+func TestPlanRejectsInvalidDefinition(t *testing.T) {
+	f := newFixture(t, devScript)
+	bad := f.def
+	bad.Factory.Environments = map[string]core.EnvironmentSpec{"main": {Tracker: "nope"}}
+	if _, err := f.surf.Plan(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "unknown tracker") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStopWithoutDaemonIsNoop(t *testing.T) {
+	f := newFixture(t, devScript)
+	if err := f.surf.Stop(context.Background(), f.def, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunTaskUnknownEnvironment(t *testing.T) {
+	f := newFixture(t, devScript)
+	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Environment: "nope", DryRun: true})
+	if err == nil {
+		t.Fatal("want error for unknown environment")
+	}
+}

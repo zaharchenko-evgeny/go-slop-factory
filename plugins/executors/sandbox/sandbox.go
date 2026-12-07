@@ -1,0 +1,352 @@
+// Package sandbox runs the agent in a Docker Sandbox (microVM) through the `sbx` CLI.
+// Host worktrees are bind-mounted at their own paths (extra repos read-only, `PATH:ro`).
+// sbx has no label flag, so the factory.name / factory.run labels are encoded in the
+// sandbox name "factory-<name>-<run>" and exported as FACTORY_NAME / FACTORY_RUN.
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+)
+
+// Type is the executor type name in factory.yaml.
+const Type = "docker-sandbox"
+
+// agent is the sbx built-in agent that just gives a shell; the factory runs its own command via `sbx exec`.
+const agent = "shell"
+
+// Result is what one sbx invocation printed. ExitCode is the exit status of the process
+// (sbx exec returns the command's own status).
+type Result struct {
+	Stdout, Stderr string
+	ExitCode       int
+}
+
+// Runner runs `sbx <args...>`. A non-zero exit returns a non-nil error together with ExitCode.
+type Runner func(ctx context.Context, args ...string) (Result, error)
+
+// DefaultRunner shells out to the sbx CLI.
+func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
+	cmd := exec.CommandContext(ctx, "sbx", args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	res := Result{Stdout: strings.TrimSpace(out.String()), Stderr: strings.TrimSpace(errb.String())}
+	if err != nil {
+		res.ExitCode = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			res.ExitCode = ee.ExitCode()
+		}
+		return res, fmt.Errorf("sbx %s: %w: %s", strings.Join(args, " "), err, res.Stderr)
+	}
+	return res, nil
+}
+
+type execRun struct {
+	cancel   context.CancelFunc
+	done     chan struct{}
+	res      Result
+	err      error
+	stopped  bool
+	timedOut bool
+	mu       sync.Mutex
+}
+
+// Executor implements core.Executor with Docker Sandboxes.
+type Executor struct {
+	name   string
+	cfg    core.ExecutorConfig
+	sbx    Runner
+	book   common.Book
+	getenv func(string) string
+
+	mu   sync.Mutex
+	runs map[core.RunID]*execRun
+}
+
+var _ core.Executor = (*Executor)(nil)
+
+// New builds a sandbox executor that shells out to sbx.
+func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
+	return NewWithRunner(name, cfg, DefaultRunner)
+}
+
+// NewWithRunner builds a sandbox executor with a custom sbx runner.
+func NewWithRunner(name string, cfg core.ExecutorConfig, sbx Runner) (*Executor, error) {
+	return &Executor{name: name, cfg: cfg, sbx: sbx, getenv: os.Getenv, runs: map[core.RunID]*execRun{}}, nil
+}
+
+func (e *Executor) Name() string { return e.name }
+
+func (e *Executor) Caps() core.Caps {
+	return core.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}
+}
+
+func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name) + "-" }
+
+func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
+
+func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+	return e.book.Prepare(ctx, spec)
+}
+
+// authFiles lists cfg.AuthFiles (comma separated host paths), each mounted read-only.
+func (e *Executor) authFiles() []string {
+	var out []string
+	for _, p := range strings.Split(e.cfg.AuthFiles, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// createArgs builds `sbx create`: the writable repo is the primary workspace, everything else
+// is an extra path, read-only unless it must be written (out dir).
+func (e *Executor) createArgs(entry common.Entry, ws core.Workspace) []string {
+	args := []string{"create", "--name", e.sandboxName(ws.RunID)}
+	if e.cfg.CPUs > 0 {
+		args = append(args, "--cpus", strconv.Itoa(e.cfg.CPUs))
+	}
+	if e.cfg.Memory != "" {
+		args = append(args, "--memory", e.cfg.Memory)
+	}
+	args = append(args, "-e", "FACTORY_NAME="+e.name, "-e", "FACTORY_RUN="+string(ws.RunID))
+	if m := common.NetworkMode(entry.Spec, e.cfg).Mode; m == "none" || m == "allowlist" {
+		args = append(args, "--deny-network", "**") // allowlist hosts are re-allowed after create
+	}
+	args = append(args, agent)
+	mounts := common.Mounts(ws)
+	// Primary workspace first: the writable repo, or the first mount.
+	sortPrimary(mounts, ws.WorkDir)
+	for _, m := range mounts {
+		suffix := ""
+		if m.ReadOnly || m.Path == ws.SkillsDir || m.Path == ws.ConfigDir {
+			suffix = ":ro"
+		}
+		args = append(args, m.Path+suffix)
+	}
+	if len(ws.RepoDirs) > 0 {
+		args = append(args, common.MirrorsDir(entry.Spec))
+	}
+	for _, f := range e.authFiles() {
+		args = append(args, f+":ro")
+	}
+	return args
+}
+
+func sortPrimary(m []common.RepoMount, primary string) {
+	for i := range m {
+		if m[i].Path == primary {
+			m[0], m[i] = m[i], m[0]
+			return
+		}
+	}
+}
+
+// execArgs builds `sbx exec` for the agent command.
+func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd) []string {
+	args := []string{"exec", "-w", ws.WorkDir}
+	for _, kv := range common.FormatEnv(common.ExplicitEnv(e.cfg, cmd, e.getenv)) {
+		args = append(args, "-e", kv)
+	}
+	args = append(args, e.sandboxName(ws.RunID))
+	return append(args, common.WrapPrompt(cmd)...)
+}
+
+func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+	entry, ok := e.book.Get(ws.RunID)
+	if !ok {
+		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
+	}
+	e.mu.Lock()
+	if r := e.runs[ws.RunID]; r != nil {
+		select {
+		case <-r.done:
+		default:
+			e.mu.Unlock()
+			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+		}
+	}
+	e.mu.Unlock()
+
+	name := e.sandboxName(ws.RunID)
+	if _, err := e.sbx(ctx, e.createArgs(entry, ws)...); err != nil {
+		return core.RunHandle{}, err
+	}
+	if p := common.NetworkMode(entry.Spec, e.cfg); p.Mode == "allowlist" && len(p.Allow) > 0 {
+		if _, err := e.sbx(ctx, "policy", "allow", "network", "--sandbox", name, strings.Join(p.Allow, ",")); err != nil {
+			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
+			return core.RunHandle{}, err
+		}
+	}
+
+	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r := &execRun{cancel: cancel, done: make(chan struct{})}
+	e.mu.Lock()
+	e.runs[ws.RunID] = r
+	e.mu.Unlock()
+	args := e.execArgs(ws, cmd)
+	go func() {
+		defer close(r.done)
+		defer cancel()
+		execCtx := runCtx
+		if e.cfg.TimeoutSec > 0 {
+			var c context.CancelFunc
+			execCtx, c = context.WithTimeout(runCtx, time.Duration(e.cfg.TimeoutSec)*time.Second)
+			defer c()
+		}
+		res, err := e.sbx(execCtx, args...)
+		r.mu.Lock()
+		r.res, r.err = res, err
+		r.timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
+		r.mu.Unlock()
+		if r.timedOut {
+			_, _ = e.sbx(context.Background(), "stop", name)
+		}
+	}()
+	return core.RunHandle{RunID: ws.RunID, ExternalID: name, StartedAt: time.Now()}, nil
+}
+
+func (e *Executor) run(id core.RunID) *execRun {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.runs[id]
+}
+
+// state must only be called once r.done is closed.
+func (r *execRun) state() core.RunState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.stopped:
+		return core.RunStateCancelled
+	case r.timedOut || r.err != nil || r.res.ExitCode != 0:
+		return core.RunStateFailed
+	}
+	return core.RunStateSucceeded
+}
+
+func (e *Executor) Status(ctx context.Context, id core.RunID) (core.RunState, error) {
+	r := e.run(id)
+	if r == nil {
+		if _, ok := e.book.Get(id); ok {
+			return core.RunStatePending, nil
+		}
+		return core.RunStateLost, nil
+	}
+	select {
+	case <-r.done:
+		return r.state(), nil
+	default:
+		return core.RunStateRunning, nil
+	}
+}
+
+func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
+	out := core.RunOutput{RunID: ws.RunID}
+	r := e.run(ws.RunID)
+	if r == nil {
+		out.State = core.RunStateLost
+		var err error
+		out.Outcome, err = common.ReadOutcome(ws.OutDir)
+		return out, err
+	}
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+		return out, ctx.Err()
+	}
+	out.State = r.state()
+	r.mu.Lock()
+	out.Stdout, out.Stderr, out.ExitCode = r.res.Stdout, r.res.Stderr, r.res.ExitCode
+	if r.err != nil && r.res.ExitCode == 0 { // sbx itself failed to run the command
+		out.ExitCode = -1
+		out.Stderr += "\n" + r.err.Error()
+	}
+	if r.timedOut {
+		out.Stderr += fmt.Sprintf("\nrun timed out after %ds", e.cfg.TimeoutSec)
+	}
+	r.mu.Unlock()
+	if entry, ok := e.book.Get(ws.RunID); ok {
+		if f, err := common.OpenLog(entry.Spec.StateDir, ws.RunID); err == nil {
+			_, _ = f.WriteString(out.Stdout + out.Stderr)
+			f.Close()
+		}
+	}
+	var err error
+	out.Outcome, err = common.ReadOutcome(ws.OutDir)
+	return out, err
+}
+
+func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
+	if r := e.run(id); r != nil {
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		r.cancel()
+	}
+	if _, err := e.sbx(ctx, "stop", e.sandboxName(id)); err != nil && !isNoSuch(err) {
+		return err
+	}
+	return nil
+}
+
+func isNoSuch(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "no such") || strings.Contains(m, "not found")
+}
+
+// Teardown removes the sandbox and the host worktrees.
+func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
+	var rerr error
+	if r := e.run(id); r != nil {
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		r.cancel()
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			rerr = ctx.Err()
+		}
+	}
+	if _, err := e.sbx(ctx, "rm", "-f", e.sandboxName(id)); err != nil && !isNoSuch(err) {
+		rerr = errors.Join(rerr, err)
+	}
+	e.mu.Lock()
+	delete(e.runs, id)
+	e.mu.Unlock()
+	return errors.Join(rerr, e.book.Teardown(ctx, id))
+}
+
+// List returns the run ids of this executor's sandboxes.
+func (e *Executor) List(ctx context.Context) ([]core.RunID, error) {
+	res, err := e.sbx(ctx, "ls", "-q")
+	if err != nil {
+		return nil, err
+	}
+	var ids []core.RunID
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, e.prefix()) && len(line) > len(e.prefix()) {
+			ids = append(ids, core.RunID(strings.TrimPrefix(line, e.prefix())))
+		}
+	}
+	return ids, nil
+}

@@ -1,0 +1,300 @@
+// Package worktree is the host executor: it prepares git worktrees on the host and runs the
+// agent as a child process of the factory, with a filtered environment.
+package worktree
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+)
+
+const (
+	// Type is the executor type name in factory.yaml.
+	Type       = "worktree"
+	stopGrace  = 3 * time.Second
+	maxCapture = 1 << 20
+)
+
+// Executor implements core.Executor on the host.
+type Executor struct {
+	name   string
+	cfg    core.ExecutorConfig
+	book   common.Book
+	getenv func(string) string
+	env    func() []string
+
+	mu    sync.Mutex
+	procs map[core.RunID]*proc
+}
+
+var _ core.Executor = (*Executor)(nil)
+
+type proc struct {
+	cmd      *exec.Cmd
+	done     chan struct{}
+	started  time.Time
+	stdout   *common.LimitedBuffer
+	stderr   *common.LimitedBuffer
+	logFile  *os.File
+	mu       sync.Mutex
+	stopped  bool
+	timedOut bool
+	exit     int
+	waitErr  error
+}
+
+// New builds a host executor.
+func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
+	return &Executor{name: name, cfg: cfg, getenv: os.Getenv, env: os.Environ, procs: map[core.RunID]*proc{}}, nil
+}
+
+func (e *Executor) Name() string { return e.name }
+
+func (e *Executor) Caps() core.Caps { return core.Caps{Isolation: "host"} }
+
+func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+	return e.book.Prepare(ctx, spec)
+}
+
+// buildEnv is the child environment: allowlisted host variables, explicit config, then the
+// agent's own env, with the tool bin dirs in front of PATH.
+func (e *Executor) buildEnv(ws core.Workspace, cmd core.AgentCmd) map[string]string {
+	env := common.HostEnv(e.env())
+	for k, v := range common.ExplicitEnv(e.cfg, cmd, e.getenv) {
+		env[k] = v
+	}
+	env["PATH"] = common.PrependPath(ws.Meta["tool_path"], env["PATH"])
+	return env
+}
+
+// lookPath finds binary in the child's PATH (exec.LookPath would use the parent's).
+func lookPath(binary, path string) (string, error) {
+	if strings.Contains(binary, "/") {
+		return binary, nil
+	}
+	for _, dir := range filepath.SplitList(path) {
+		p := filepath.Join(dir, binary)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("executable %q not found in PATH", binary)
+}
+
+func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+	entry, ok := e.book.Get(ws.RunID)
+	if !ok {
+		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
+	}
+	e.mu.Lock()
+	if p := e.procs[ws.RunID]; p != nil {
+		select {
+		case <-p.done:
+		default:
+			e.mu.Unlock()
+			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+		}
+	}
+	e.mu.Unlock()
+
+	env := e.buildEnv(ws, cmd)
+	bin, err := lookPath(cmd.Binary, env["PATH"])
+	if err != nil {
+		return core.RunHandle{}, err
+	}
+	logFile, err := common.OpenLog(entry.Spec.StateDir, ws.RunID)
+	if err != nil {
+		return core.RunHandle{}, err
+	}
+	p := &proc{done: make(chan struct{}), logFile: logFile,
+		stdout: &common.LimitedBuffer{Max: maxCapture}, stderr: &common.LimitedBuffer{Max: maxCapture}}
+	log := common.NewSafeWriter(logFile)
+	c := exec.Command(bin, cmd.Args...)
+	c.Dir = ws.WorkDir
+	c.Env = common.FormatEnv(env)
+	c.Stdout = teeWriter{log, p.stdout}
+	c.Stderr = teeWriter{log, p.stderr}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd.PromptFile != "" {
+		in, err := os.Open(cmd.PromptFile)
+		if err != nil {
+			logFile.Close()
+			return core.RunHandle{}, fmt.Errorf("open prompt file: %w", err)
+		}
+		defer in.Close() // the child has its own descriptor once started
+		c.Stdin = in
+	}
+	if err := c.Start(); err != nil {
+		logFile.Close()
+		return core.RunHandle{}, fmt.Errorf("start %s: %w", cmd.Binary, err)
+	}
+	p.cmd, p.started = c, time.Now()
+	e.mu.Lock()
+	e.procs[ws.RunID] = p
+	e.mu.Unlock()
+
+	var timer *time.Timer
+	if e.cfg.TimeoutSec > 0 {
+		timer = time.AfterFunc(time.Duration(e.cfg.TimeoutSec)*time.Second, func() {
+			p.mu.Lock()
+			p.timedOut = true
+			p.mu.Unlock()
+			killGroup(c, syscall.SIGKILL)
+		})
+	}
+	go func() {
+		err := c.Wait()
+		if timer != nil {
+			timer.Stop()
+		}
+		p.mu.Lock()
+		p.waitErr, p.exit = err, c.ProcessState.ExitCode()
+		p.mu.Unlock()
+		logFile.Close()
+		close(p.done)
+	}()
+	return core.RunHandle{RunID: ws.RunID, ExternalID: fmt.Sprint(c.Process.Pid), StartedAt: p.started}, nil
+}
+
+type teeWriter struct {
+	a *common.SafeWriter
+	b *common.LimitedBuffer
+}
+
+func (t teeWriter) Write(p []byte) (int, error) {
+	t.b.Write(p)
+	return t.a.Write(p)
+}
+
+func killGroup(c *exec.Cmd, sig syscall.Signal) {
+	if c.Process != nil {
+		_ = syscall.Kill(-c.Process.Pid, sig) // negative pid: the whole process group
+	}
+}
+
+func (e *Executor) proc(id core.RunID) *proc {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.procs[id]
+}
+
+// state derives the run state; it must only be called after p.done is closed.
+func (p *proc) state() core.RunState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.stopped:
+		return core.RunStateCancelled
+	case p.timedOut, p.exit != 0:
+		return core.RunStateFailed
+	}
+	return core.RunStateSucceeded
+}
+
+func (e *Executor) Status(ctx context.Context, id core.RunID) (core.RunState, error) {
+	p := e.proc(id)
+	if p == nil {
+		if _, ok := e.book.Get(id); ok {
+			return core.RunStatePending, nil
+		}
+		return core.RunStateLost, nil
+	}
+	select {
+	case <-p.done:
+		return p.state(), nil
+	default:
+		return core.RunStateRunning, nil
+	}
+}
+
+// Collect waits for the run to finish, then returns its exit status, captured output and outcome.json.
+func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
+	out := core.RunOutput{RunID: ws.RunID}
+	p := e.proc(ws.RunID)
+	if p == nil {
+		out.State = core.RunStateLost
+		if dir := stateDirOf(e, ws.RunID); dir != "" {
+			if b, err := os.ReadFile(common.LogPath(dir, ws.RunID)); err == nil {
+				out.Stdout = string(b)
+			}
+		}
+		var err error
+		out.Outcome, err = common.ReadOutcome(ws.OutDir)
+		return out, err
+	}
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		return out, ctx.Err()
+	}
+	out.State, out.Stdout, out.Stderr = p.state(), p.stdout.String(), p.stderr.String()
+	p.mu.Lock()
+	out.ExitCode = p.exit
+	if p.timedOut {
+		out.Stderr += fmt.Sprintf("\nrun timed out after %ds", e.cfg.TimeoutSec)
+	}
+	p.mu.Unlock()
+	var err error
+	out.Outcome, err = common.ReadOutcome(ws.OutDir)
+	return out, err
+}
+
+func stateDirOf(e *Executor, id core.RunID) string {
+	if entry, ok := e.book.Get(id); ok {
+		return entry.Spec.StateDir
+	}
+	return ""
+}
+
+// Stop terminates the run's process group: SIGTERM, then SIGKILL after a short grace period.
+func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
+	p := e.proc(id)
+	if p == nil {
+		return nil
+	}
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
+	killGroup(p.cmd, syscall.SIGTERM)
+	select {
+	case <-p.done:
+	case <-time.After(stopGrace):
+		killGroup(p.cmd, syscall.SIGKILL)
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+// Teardown stops the run if needed and removes its worktrees. Logs are kept.
+func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
+	serr := e.Stop(ctx, id)
+	e.mu.Lock()
+	delete(e.procs, id)
+	e.mu.Unlock()
+	return errors.Join(serr, e.book.Teardown(ctx, id))
+}
+
+func (e *Executor) List(ctx context.Context) ([]core.RunID, error) {
+	return e.book.IDs(), nil
+}

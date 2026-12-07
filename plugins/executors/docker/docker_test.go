@@ -1,0 +1,463 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+type fakeRunner struct {
+	mu    sync.Mutex
+	calls [][]string
+	fn    func(args []string) (Result, error)
+}
+
+func (f *fakeRunner) run(ctx context.Context, args ...string) (Result, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, append([]string(nil), args...))
+	fn := f.fn
+	f.mu.Unlock()
+	if fn == nil {
+		return Result{}, nil
+	}
+	return fn(args)
+}
+
+func (f *fakeRunner) last() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[len(f.calls)-1]
+}
+
+func (f *fakeRunner) count(verb string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if len(c) > 0 && c[0] == verb {
+			n++
+		}
+	}
+	return n
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func bareRepo(t *testing.T, root, name string) string {
+	t.Helper()
+	seed, bare := filepath.Join(root, name+"-seed"), filepath.Join(root, name+".git")
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, seed, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seed, "f"), []byte(name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, seed, "add", ".")
+	gitRun(t, seed, "commit", "-m", "init")
+	gitRun(t, root, "clone", "--bare", seed, bare)
+	return bare
+}
+
+func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpec) core.WorkspaceSpec {
+	t.Helper()
+	state := t.TempDir()
+	run := filepath.Join(state, "runs", id)
+	return core.WorkspaceSpec{
+		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
+		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
+		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+	}
+}
+
+func newExec(t *testing.T, cfg core.ExecutorConfig, fr *fakeRunner) *Executor {
+	t.Helper()
+	e, err := NewWithRunner("fx", cfg, fr.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestNewRequiresImageOrDockerfile(t *testing.T) {
+	if _, err := New("x", core.ExecutorConfig{Type: Type}); err == nil {
+		t.Fatal("want error without image")
+	}
+}
+
+func TestCaps(t *testing.T) {
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, &fakeRunner{})
+	want := core.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+	if e.Caps() != want {
+		t.Fatalf("caps = %+v", e.Caps())
+	}
+}
+
+func TestStartBuildsExactDockerRunArgs(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	rw, ro := bareRepo(t, src, "rw"), bareRepo(t, src, "ro")
+	fr := &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid123"}, nil }}
+	t.Setenv("HOST_TOKEN", "tok")
+	e := newExec(t, core.ExecutorConfig{Image: "factory/agent:1", CPUs: 2, Memory: "4g", Env: []string{"EXTRA=1"},
+		Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}, fr)
+	sp := spec(t, "run-1", core.NetworkPolicy{Mode: "none"},
+		core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true},
+		core.RepoSpec{Name: "docs", URL: ro, Branch: "main"})
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := core.AgentCmd{Binary: "claude", Args: []string{"-p", "--model", "m"}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
+	h, err := e.Start(ctx, ws, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ExternalID != "cid123" || h.RunID != "run-1" {
+		t.Fatalf("handle = %+v", h)
+	}
+	secrets, err := os.ReadFile(filepath.Join(ws.ConfigDir, "secrets.env"))
+	if err != nil || string(secrets) != "API_KEY=tok\n" {
+		t.Fatalf("secrets.env = %q, %v", secrets, err)
+	}
+	if st, _ := os.Stat(filepath.Join(ws.ConfigDir, "secrets.env")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("secrets.env mode = %v", st.Mode())
+	}
+	mirrors := filepath.Join(sp.StateDir, "mirrors")
+	want := []string{"run", "-d",
+		"--name", "factory-fx-run-1",
+		"--label", "factory.name=fx",
+		"--label", "factory.run=run-1",
+		"--network=none",
+		"--cpus", "2", "--memory", "4g",
+		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+		"-v", ws.RepoDirs["app"] + ":" + ws.RepoDirs["app"] + ":rw",
+		"-v", ws.RepoDirs["docs"] + ":" + ws.RepoDirs["docs"] + ":ro",
+		"-v", ws.OutDir + ":" + ws.OutDir + ":rw",
+		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":rw",
+		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":rw",
+		"-v", mirrors + ":" + mirrors + ":rw",
+		"-w", ws.RepoDirs["app"],
+		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
+		"-e", "EXTRA=1",
+		"-e", "FACTORY_OUT=" + ws.OutDir,
+		"factory/agent:1",
+		"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, "claude", "-p", "--model", "m",
+	}
+	if got := fr.last(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("docker args differ\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestStartOmitsOptionalFlags(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	ws, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Args: []string{"-c", "true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ExternalID != "factory-fx-r" {
+		t.Fatalf("fallback external id = %q", h.ExternalID)
+	}
+	joined := strings.Join(fr.last(), " ")
+	for _, bad := range []string{"--network", "--cpus", "--memory", "--env-file", "mirrors"} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("unexpected %q in %s", bad, joined)
+		}
+	}
+	if !strings.HasSuffix(joined, " img sh -c true") {
+		t.Errorf("command not appended without prompt wrapper: %s", joined)
+	}
+}
+
+func TestExecutorNetworkPolicyApplies(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img", Network: core.NetworkPolicy{Mode: "none"}}, fr)
+	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(fr.last(), "--network=none") {
+		t.Fatalf("args = %q", fr.last())
+	}
+}
+
+func contains(args []string, s string) bool {
+	for _, a := range args {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAllowlistIsRefused(t *testing.T) {
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, &fakeRunner{})
+	_, err := e.Prepare(context.Background(), spec(t, "r", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}))
+	if err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStartRequiresPrepareAndPropagatesRunnerErrors(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{fn: func([]string) (Result, error) { return Result{}, errors.New("daemon down") }}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	if _, err := e.Start(ctx, core.Workspace{RunID: "x"}, core.AgentCmd{}); err == nil {
+		t.Fatal("want error for unprepared run")
+	}
+	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "daemon down") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDockerfileIsBuiltOnce(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	df := filepath.Join(t.TempDir(), "Dockerfile")
+	e := newExec(t, core.ExecutorConfig{Dockerfile: df}, fr)
+	ws, _ := e.Prepare(ctx, spec(t, "r1", core.NetworkPolicy{}))
+	for i := 0; i < 2; i++ {
+		if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fr.count("build") != 1 {
+		t.Fatalf("builds = %d", fr.count("build"))
+	}
+	if !contains(fr.last(), "factory-fx:latest") {
+		t.Fatalf("run args = %q", fr.last())
+	}
+}
+
+func TestStatusMapsContainerStates(t *testing.T) {
+	ctx := context.Background()
+	state := "running 0"
+	fr := &fakeRunner{fn: func(args []string) (Result, error) {
+		if args[0] == "inspect" {
+			if state == "" {
+				return Result{}, errors.New("Error: No such object: factory-fx-r")
+			}
+			return Result{Stdout: state}, nil
+		}
+		return Result{}, nil
+	}}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	cases := []struct {
+		state string
+		want  core.RunState
+	}{
+		{"running 0", core.RunStateRunning}, {"created 0", core.RunStateRunning},
+		{"exited 0", core.RunStateSucceeded}, {"exited 2", core.RunStateFailed},
+		{"", core.RunStateLost}, {"weird 0", core.RunStateLost},
+	}
+	for _, c := range cases {
+		state = c.state
+		got, err := e.Status(ctx, "r")
+		if err != nil || got != c.want {
+			t.Errorf("state %q: got %s, %v; want %s", c.state, got, err, c.want)
+		}
+	}
+	if !reflect.DeepEqual(fr.last()[:3], []string{"inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}"}) {
+		t.Errorf("inspect args = %q", fr.last())
+	}
+	state = ""
+	if _, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{})); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.Status(ctx, "r"); got != core.RunStatePending {
+		t.Errorf("prepared but not started = %s", got)
+	}
+	fr.fn = func([]string) (Result, error) { return Result{}, errors.New("cannot connect to daemon") }
+	if _, err := e.Status(ctx, "r"); err == nil {
+		t.Error("want daemon error")
+	}
+}
+
+func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	sp := spec(t, "r", core.NetworkPolicy{})
+	ws, _ := e.Prepare(ctx, sp)
+	if err := os.WriteFile(filepath.Join(ws.OutDir, "outcome.json"), []byte(`{"node":"dev","outcome":"done"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fr.fn = func(args []string) (Result, error) {
+		switch args[0] {
+		case "wait":
+			return Result{Stdout: "0"}, nil
+		case "logs":
+			return Result{Stdout: "hello", Stderr: "warn"}, nil
+		}
+		return Result{}, nil
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != core.RunStateSucceeded || out.Stdout != "hello" || out.Stderr != "warn" || out.Outcome == nil || out.Outcome.Outcome != "done" {
+		t.Fatalf("out = %+v", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(sp.StateDir, "logs", "r", "output.log")); string(b) != "hellowarn" {
+		t.Fatalf("output.log = %q", b)
+	}
+	if got := fr.calls[0]; !reflect.DeepEqual(got, []string{"wait", "factory-fx-r"}) {
+		t.Fatalf("first call = %q", got)
+	}
+
+	fr.fn = func(args []string) (Result, error) {
+		if args[0] == "wait" {
+			return Result{Stdout: "137"}, nil
+		}
+		return Result{}, nil
+	}
+	out, err = e.Collect(ctx, ws)
+	if err != nil || out.State != core.RunStateFailed || out.ExitCode != 137 {
+		t.Fatalf("failed run: %+v, %v", out, err)
+	}
+}
+
+func TestCollectErrorPaths(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
+
+	fr.fn = func(args []string) (Result, error) { return Result{Stdout: "not-a-number"}, nil }
+	if _, err := e.Collect(ctx, ws); err == nil {
+		t.Error("want error for garbage exit code")
+	}
+	fr.fn = func(args []string) (Result, error) {
+		return Result{}, errors.New("Error: No such container: factory-fx-r")
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil || out.State != core.RunStateLost {
+		t.Errorf("missing container: %+v, %v", out, err)
+	}
+	fr.fn = func(args []string) (Result, error) { return Result{}, errors.New("boom") }
+	if _, err := e.Collect(ctx, ws); err == nil {
+		t.Error("want runner error")
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	fr.fn = func(args []string) (Result, error) { return Result{}, cctx.Err() }
+	if _, err := e.Collect(cctx, ws); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCollectTimeoutStopsContainer(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img", TimeoutSec: 1}, fr)
+	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
+	// wait blocks like `docker wait` until the 1s timeout context fires.
+	slow := func(ctx context.Context, args ...string) (Result, error) {
+		fr.mu.Lock()
+		fr.calls = append(fr.calls, append([]string(nil), args...))
+		fr.mu.Unlock()
+		if args[0] == "wait" {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		return Result{}, nil
+	}
+	e.run = slow
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != core.RunStateFailed || !strings.Contains(out.Stderr, "timed out") || fr.count("stop") != 1 {
+		t.Fatalf("out = %+v, stops = %d", out, fr.count("stop"))
+	}
+}
+
+func TestStopTeardownAndList(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	sp := spec(t, "r", core.NetworkPolicy{})
+	ws, _ := e.Prepare(ctx, sp)
+
+	if err := e.Stop(ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fr.last(); !reflect.DeepEqual(got, []string{"stop", "-t", "10", "factory-fx-r"}) {
+		t.Fatalf("stop args = %q", got)
+	}
+	fr.fn = func(args []string) (Result, error) {
+		if args[0] == "inspect" {
+			return Result{Stdout: "exited 143"}, nil
+		}
+		return Result{}, nil
+	}
+	if got, _ := e.Status(ctx, "r"); got != core.RunStateCancelled {
+		t.Fatalf("status after stop = %s", got)
+	}
+	fr.fn = func([]string) (Result, error) {
+		return Result{}, errors.New("Error response from daemon: No such container")
+	}
+	if err := e.Stop(ctx, "gone"); err != nil {
+		t.Fatalf("stop of missing container: %v", err)
+	}
+
+	fr.fn = func(args []string) (Result, error) {
+		if args[0] == "ps" {
+			return Result{Stdout: "r1\n\nr2\n"}, nil
+		}
+		return Result{}, nil
+	}
+	ids, err := e.List(ctx)
+	if err != nil || !reflect.DeepEqual(ids, []core.RunID{"r1", "r2"}) {
+		t.Fatalf("list = %v, %v", ids, err)
+	}
+	if got := fr.last(); !reflect.DeepEqual(got, []string{"ps", "-a", "--filter", "label=factory.name=fx", "--format", `{{.Label "factory.run"}}`}) {
+		t.Fatalf("ps args = %q", got)
+	}
+
+	if err := e.Teardown(ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	var sawRm bool
+	for _, c := range fr.calls {
+		if reflect.DeepEqual(c, []string{"rm", "-f", "factory-fx-r"}) {
+			sawRm = true
+		}
+	}
+	if !sawRm {
+		t.Fatalf("no docker rm -f: %q", fr.calls)
+	}
+	if _, err := os.Stat(ws.RootDir); !os.IsNotExist(err) {
+		t.Fatalf("workspace root remains: %v", err)
+	}
+
+	fr.fn = func([]string) (Result, error) { return Result{}, errors.New("permission denied") }
+	if err := e.Teardown(ctx, "r"); err == nil {
+		t.Fatal("teardown must surface docker errors")
+	}
+}
