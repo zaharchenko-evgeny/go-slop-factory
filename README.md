@@ -157,7 +157,7 @@ Support:
 
 Any CLI or script can be an agent through the `command` harness. No Go code is needed. Arguments take
 placeholders (`{model}`, `{reasoning}`, `{prompt_file}`, `{prompt}`, `{mcp_config}`, `{run_id}`, `{node}`,
-`{out_dir}`). A list inside `args` is optional: it is dropped whole when a placeholder in it is empty.
+`{out_dir}`, `{skills_dir}`). A list inside `args` is optional: it is dropped whole when a placeholder in it is empty.
 
 ```yaml
 agents:
@@ -168,7 +168,7 @@ agents:
       binary: mycli
       args: [run, ["--model", "{model}"], ["--mcp-config", "{mcp_config}"], "--out={out_dir}"]
       stdin: true          # send the rendered prompt on stdin
-      mcp_format: claude   # write the MCP config file in this format
+      mcp_format: typed    # write the MCP config file in this format (standard or typed)
 ```
 
 The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins agents command` for the full guide.
