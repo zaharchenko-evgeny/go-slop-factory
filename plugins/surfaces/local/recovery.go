@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
@@ -100,6 +101,9 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 	}
 	var ready []resume
 	for _, r := range candidates {
+		if _, err := d.readCompletion(ctx, r.RunID); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err := d.previousAgentExited(ctx, r.RunID); err != nil {
 			if errors.Is(err, common.ErrAgentProcessActive) {
 				continue
@@ -135,8 +139,9 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 	}
 	launched := false
 	for _, r := range ready {
-		if rs.launch(r.meta.Node, r.meta.Stage, func(runCtx context.Context) (core.RunID, *core.Delivery, error) {
-			return d.runAgent(runCtx, r.meta, facts, r.checkpoint)
+		if rs.launch(r.meta.RunID, r.meta.Node, r.meta.Stage, func(runCtx context.Context) (*core.Delivery, error) {
+			_, fin, err := d.runAgent(runCtx, r.meta, facts, r.checkpoint)
+			return fin, err
 		}) {
 			launched = true
 		}

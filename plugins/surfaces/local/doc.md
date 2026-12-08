@@ -36,6 +36,7 @@ It applies every standard effect kind.
 - For tasks using the worktree executor, Claude Code, Codex, Pi, Junie, and configured command harnesses can resume an interrupted run in its original checkout. Factory saves the session ID in the journal and reuses the run ID. Recovery waits while the old agent process still holds the run lock.
 - A task must still be in the run's launch stage and available for automation. An accepted `run.finished` delivery takes precedence over resuming the session. A saved agent outcome lets Factory finish publication without launching the agent again.
 - Sessions must remain available to the same CLI on the same host. Runs without saved sessions, including interrupted shell or container runs, use the existing lost-run recovery after a crash.
+- Local checkpoints terminal results before publication and journal settlement. The daemon and manual task runs can finish a checkpointed attempt after a restart or a journal write failure. Cleanup is retried independently.
 
 ## Example
 

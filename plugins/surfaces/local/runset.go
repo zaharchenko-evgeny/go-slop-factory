@@ -9,7 +9,7 @@ import (
 
 // runFunc executes one agent run and must finish teardown before returning. A finished run
 // returns its accepted run.finished delivery.
-type runFunc func(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error)
+type runFunc func(ctx context.Context, id core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error)
 
 var errRunCancelled = errors.New("run cancelled by task driver")
 
@@ -23,7 +23,7 @@ type runCompletion struct {
 }
 
 type activeRun struct {
-	node       string
+	id         core.RunID
 	stage      string
 	cancel     context.CancelCauseFunc
 	superseded bool
@@ -55,21 +55,22 @@ func newRunSet(parent context.Context, run runFunc) *runSet {
 // Launch starts eff in a goroutine unless its node is already active in this runSet.
 func (rs *runSet) Launch(envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) bool {
 	nodeName, _ := eff.Args["node"].(string)
-	return rs.launch(nodeName, facts.Task.Stage, func(ctx context.Context) (core.RunID, *core.Delivery, error) {
-		return rs.run(ctx, envName, ref, eff, facts)
+	runID := core.RunID(newRunID())
+	return rs.launch(runID, nodeName, facts.Task.Stage, func(ctx context.Context) (*core.Delivery, error) {
+		return rs.run(ctx, runID, envName, ref, eff, facts)
 	})
 }
 
-func (rs *runSet) launch(nodeName, stage string, execute func(context.Context) (core.RunID, *core.Delivery, error)) bool {
+func (rs *runSet) launch(runID core.RunID, nodeName, stage string, execute func(context.Context) (*core.Delivery, error)) bool {
 	if _, busy := rs.running[nodeName]; busy {
 		return false
 	}
 	runCtx, cancel := context.WithCancelCause(rs.parent)
-	rs.running[nodeName] = &activeRun{node: nodeName, stage: stage, cancel: cancel}
+	rs.running[nodeName] = &activeRun{id: runID, stage: stage, cancel: cancel}
 
 	go func() {
 		defer cancel(nil)
-		runID, fin, err := execute(runCtx)
+		fin, err := execute(runCtx)
 		rs.doneCh <- runCompletion{
 			node:      nodeName,
 			stage:     stage,
@@ -146,6 +147,16 @@ func (rs *runSet) Cancel(node string) bool {
 		}
 	}
 	return found
+}
+
+func (rs *runSet) cancelRun(id core.RunID) bool {
+	for _, run := range rs.running {
+		if run.id == id {
+			run.cancel(errRunCancelled)
+			return true
+		}
+	}
+	return false
 }
 
 // Active reports the number of in-flight runs.

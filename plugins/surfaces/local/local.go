@@ -430,7 +430,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	active.Store(sd.Root(), cancel)
 	defer active.Delete(sd.Root())
 
-	d.recoverStale(ctx, true)
+	d.recoverStale(ctx)
 	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Delivery{}, since: map[string]time.Time{}}
 	l.startSources(ctx)
 	l.pass(ctx)
@@ -576,6 +576,14 @@ func (l *loop) recover(ctx context.Context) {
 		return
 	}
 	for _, dl := range pending {
+		ready, err := l.d.completionReady(ctx, dl)
+		if err != nil {
+			l.d.s.logf("check delivery %s: %v", dl.Event.Key, err)
+		}
+		if err != nil || !ready {
+			l.d.dl.Release(dl.Event.Key)
+			continue
+		}
 		l.dispatch(ctx, dl)
 	}
 }
@@ -655,7 +663,10 @@ func (l *loop) pass(ctx context.Context) {
 	if err := d.checkHalt(ctx, ""); err != nil {
 		return
 	}
-	d.recoverStale(ctx, false)
+	if err := d.recoverCompletions(ctx, nil); err != nil {
+		d.s.logf("recover completions: %v", err)
+	}
+	d.recoverStale(ctx)
 	l.recover(ctx)
 	runs, err := d.j.ListActiveRuns(ctx)
 	if err != nil {
@@ -905,6 +916,9 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer lock.Release()
+	if err := d.recoverCompletions(ctx, &ref); err != nil {
+		return nil, err
+	}
 	last, err := d.drivePending(ctx, envName, ref, opts.Step)
 	if err != nil {
 		return last, err
@@ -930,6 +944,17 @@ func (d *driver) drivePending(ctx context.Context, envName string, ref core.Task
 	}
 	var last *core.TickResult
 	for i, dl := range mine {
+		ready, err := d.recoverAcceptedCompletion(ctx, ref, dl)
+		if !ready {
+			d.dl.Release(dl.Event.Key)
+			if err != nil {
+				for _, left := range mine[i+1:] {
+					d.dl.Release(left.Event.Key)
+				}
+				return last, err
+			}
+			continue
+		}
 		res, err := d.drive(ctx, envName, ref, step, &dl)
 		d.settle(ctx, dl.Event.Key, err)
 		last = cmp.Or(res, last)

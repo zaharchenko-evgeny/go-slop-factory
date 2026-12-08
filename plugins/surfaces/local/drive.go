@@ -154,7 +154,7 @@ func newRunID() string {
 func runFinishedKey(id core.RunID) string { return core.EffectKey(core.EventRunFinished, string(id)) }
 
 // recoverStale settles interrupted runs that already have a durable outcome or cannot resume.
-func (d *driver) recoverStale(ctx context.Context, startup bool) {
+func (d *driver) recoverStale(ctx context.Context) {
 	runs, err := d.j.ListActiveRuns(ctx)
 	if err != nil {
 		d.s.logf("list stale runs: %v", err)
@@ -164,13 +164,7 @@ func (d *driver) recoverStale(ctx context.Context, startup bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.TaskID == "" {
-			if startup {
-				d.settleStaleRun(ctx, r.RunID)
-			}
-			continue
-		}
-		lock, err := d.sd.AcquireTaskLock(r.Tracker, r.TaskID)
+		lock, err := d.lockRun(ctx, r)
 		if err != nil {
 			if !errors.Is(err, state.ErrTaskLocked) {
 				d.s.logf("lock %s/%s: %v", r.Tracker, r.TaskID, err)
@@ -185,6 +179,9 @@ func (d *driver) recoverStale(ctx context.Context, startup bool) {
 func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) {
 	r, err := d.j.GetRun(ctx, id)
 	if err != nil || !r.Active() {
+		return
+	}
+	if _, err := d.readCompletion(ctx, id); !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	finished, err := d.pendingRunFinishes(ctx)
@@ -226,6 +223,9 @@ func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[s
 		}
 		d.removeStaleWorkspace(bg, r.RunID)
 		return nil
+	}
+	if err := d.ex.Stop(bg, r.RunID); err != nil {
+		return fmt.Errorf("stop stale run %s: %w", r.RunID, err)
 	}
 	lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
 		Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
@@ -303,29 +303,18 @@ func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, fa
 	if err != nil {
 		return err
 	}
-	bg := context.WithoutCancel(ctx)
+	current := core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	for _, r := range active {
 		if runID != "" && string(r.RunID) != runID ||
 			runID == "" && (r.Tracker != facts.Task.Tracker || r.TaskID != facts.Task.ID) ||
 			node != "" && r.Node != node {
 			continue
 		}
-		ours := rs != nil && rs.Cancel(r.Node)
-		if err := d.ex.Stop(bg, r.RunID); err != nil {
-			return fmt.Errorf("stop %s: %w", r.RunID, err)
+		if rs != nil && rs.cancelRun(r.RunID) {
+			continue
 		}
-		if !ours {
-			if r.Recovery != nil {
-				if err := d.previousAgentExited(bg, r.RunID); err != nil {
-					return err
-				}
-			}
-			if err := d.j.FinishRun(bg, r.RunID, core.RunStateCancelled, "", "cancelled by run.cancel"); err != nil {
-				return err
-			}
-			if r.Recovery != nil && r.Tracker == facts.Task.Tracker && r.TaskID == facts.Task.ID {
-				d.removeStaleWorkspace(bg, r.RunID)
-			}
+		if err := d.cancelRun(ctx, r, current); err != nil {
+			return err
 		}
 	}
 	if runID == "" && rs != nil {
@@ -416,7 +405,10 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			case errors.Is(done.err, errTaskLeased):
 				return last, nil
 			case done.err != nil:
-				return last, done.err
+				failed = cmp.Or(failed, done.err)
+				continue
+			case done.fin == nil:
+				continue
 			}
 			noAgentProbes = 0
 			pr, err := d.processDelivery(ctx, *done.fin, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
@@ -572,7 +564,10 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		case errors.Is(done.err, errStarted):
 			continue
 		case done.err != nil:
-			return done.err
+			failed = cmp.Or(failed, done.err)
+			continue
+		case done.fin == nil:
+			continue
 		}
 		pr, err = d.processDelivery(ctx, *done.fin, core.ProcessOpts{}, rs)
 		consumed = append(consumed, result{done.fin.Event.Key, err})
@@ -598,19 +593,20 @@ func firstNonEmpty(ss ...string) string {
 // lost returns errStarted, also after a restart, so no key runs its agent twice.
 // The run.finished delivery is accepted before FinishRun, so a run that leaves the active state
 // always has its outcome durable; it is returned claimed.
-func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error) {
+func (d *driver) execRun(runCtx context.Context, runID core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	id := d.identify(nodeName)
 	meta := core.RunMeta{
-		RunID: core.RunID(newRunID()), Factory: d.def.Factory.Name, Environment: envName, Task: ref,
+		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, StartKey: eff.Key,
 	}
-	return d.runAgent(runCtx, meta, facts, nil)
+	_, fin, err := d.runAgent(runCtx, meta, facts, nil)
+	return fin, err
 }
 
 func (d *driver) runAgent(runCtx context.Context, meta core.RunMeta, facts core.Facts, recovery *core.RunRecovery) (core.RunID, *core.Delivery, error) {
-	runID, envName, ref, nodeName := meta.RunID, meta.Environment, meta.Task, meta.Node
+	runID, ref, nodeName := meta.RunID, meta.Task, meta.Node
 	select {
 	case d.sem <- struct{}{}:
 		defer func() { <-d.sem }()
@@ -631,92 +627,39 @@ func (d *driver) runAgent(runCtx context.Context, meta core.RunMeta, facts core.
 	if d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
 		return "", nil, errTaskLeased
 	}
-	var sess *core.RunSession
-	if recovery != nil {
-		sess = core.ObserveRun(runCtx, d.j, d.obs, meta)
-	} else {
-		meta.StartedAt = time.Now()
-		var err error
-		sess, err = core.BeginRun(runCtx, d.j, d.obs, meta)
-		if errors.Is(err, core.ErrRunAlreadyActive) {
-			return "", nil, d.refused(runCtx, ref, nodeName)
-		}
+	if ref.ID == "" {
+		lock, err := d.lockRun(runCtx, meta.Record())
 		if err != nil {
 			return "", nil, err
 		}
+		defer lock.Release()
 	}
-	bg := context.WithoutCancel(runCtx)
-	cleanup := false
-	defer func() {
-		if cleanup {
-			d.cleanupRun(bg, runID)
+	if recovery == nil {
+		meta.StartedAt = time.Now()
+		claimed, err := d.j.ClaimRun(runCtx, meta.Record())
+		if err != nil {
+			return "", nil, fmt.Errorf("claim run %s: %w", runID, err)
 		}
-	}()
-
-	out, runErr := d.execute(sess.Ctx, meta, facts, sess.Env, recovery)
-
-	exitCode := 0
-	var usage core.RunUsage
-	if out != nil {
-		exitCode = out.ExitCode
-		usage = out.Usage
-	}
-	if runCtx.Err() != nil {
-		stopErr := d.ex.Stop(bg, runID)
-		if !errors.Is(context.Cause(runCtx), errRunCancelled) {
-			record, readErr := d.j.GetRun(bg, runID)
-			if readErr != nil || record.Recovery != nil && recoverable(record.Recovery) {
-				sess.Interrupt(core.RunResult{State: core.RunStateRunning, Note: "execution interrupted", Err: runCtx.Err()})
-				return runID, nil, errors.Join(runCtx.Err(), readErr, stopErr)
-			}
+		if !claimed {
+			return "", nil, d.refused(runCtx, ref, nodeName)
 		}
-		cleanup = stopErr == nil
-		finishErr := sess.Finish(bg, core.RunResult{
-			State: core.RunStateCancelled, ExitCode: exitCode, Usage: usage, Note: "run cancelled", Err: runCtx.Err(), At: time.Now(),
-		})
-		return runID, nil, errors.Join(runCtx.Err(), stopErr, finishErr)
 	}
+	sess := core.ObserveRun(runCtx, nil, d.obs, meta)
+	out, publication, runErr := d.execute(sess.Ctx, meta, facts, sess.Env, recovery)
 	if errors.Is(runErr, errRecoveryDeferred) || errors.Is(runErr, common.ErrAgentProcessActive) {
 		sess.Interrupt(core.RunResult{State: core.RunStateRunning, Note: "recovery deferred", Err: runErr})
 		return runID, nil, runErr
 	}
-	final := core.RunStateSucceeded
-	var rep *core.OutcomeReport
-	if runErr != nil {
-		final = core.RunStateFailed
-		rep = &core.OutcomeReport{Outcome: failedOutcome, Note: runErr.Error()}
-	} else {
-		rep = out.Outcome
-	}
-	rep.Node = nodeName
-	fin := &core.Delivery{
-		Event: core.Event{
-			Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: time.Now().UTC(),
-			Data: map[string]any{"node": nodeName, "outcome": rep.Outcome, "run_id": string(runID),
-				"launch_stage": facts.Task.Stage, "run_state": string(final)},
-		},
-		Run: d.runFacts(bg, ref, runID, rep),
-	}
-	if _, err := d.dl.Accept(bg, *fin); err != nil {
-		record, readErr := d.j.GetRun(bg, runID)
-		if readErr != nil || record.Recovery != nil && recoverable(record.Recovery) {
-			sess.Interrupt(core.RunResult{State: core.RunStateRunning, Note: "record run.finished", Err: err})
-			return runID, nil, errors.Join(err, readErr)
+	if runCtx.Err() != nil && runErr != nil && !errors.Is(context.Cause(runCtx), errRunCancelled) {
+		bg := context.WithoutCancel(runCtx)
+		record, err := d.j.GetRun(bg, runID)
+		if err != nil || record.Recovery != nil && recoverable(record.Recovery) {
+			stopErr := d.ex.Stop(bg, runID)
+			sess.Interrupt(core.RunResult{State: core.RunStateRunning, Note: "execution interrupted", Err: runCtx.Err()})
+			return runID, nil, errors.Join(runCtx.Err(), err, stopErr)
 		}
-		cleanup = true
-		_ = sess.Finish(bg, core.RunResult{
-			State: core.RunStateFailed, Outcome: failedOutcome, ExitCode: exitCode, Usage: usage, Note: "record run.finished: " + err.Error(), Err: err, At: time.Now(),
-		})
-		return runID, nil, err
 	}
-	if err := sess.Finish(bg, core.RunResult{
-		State: final, Outcome: rep.Outcome, ExitCode: exitCode, Usage: usage, Note: runNote(rep.Note, rep.Data), Err: runErr, At: time.Now(),
-	}); err != nil {
-		d.dl.Release(fin.Event.Key)
-		return runID, nil, err
-	}
-	cleanup = true
-	return runID, fin, nil
+	return d.completeAgent(runCtx, sess, meta, facts, out, publication, runErr)
 }
 
 // refused explains a refused ClaimRun: an active run of the task and node, else errStarted.
@@ -760,38 +703,38 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// execute prepares the workspace, runs the agent, checks hygiene and publishes the branch.
+// execute prepares the workspace, runs the agent, checks hygiene and prepares its result for publication.
 // A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
 // returned once the agent was collected, also on a later failure, so the exit code and usage are known.
 // obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
-func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *core.RunRecovery) (*core.RunOutput, error) {
+func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *core.RunRecovery) (*core.RunOutput, *runPublication, error) {
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
 	if !ok {
-		return nil, fmt.Errorf("unknown node %q", nodeName)
+		return nil, nil, fmt.Errorf("unknown node %q", nodeName)
 	}
 	agentSpec, ok := fc.Agents[node.Agent]
 	if !ok {
-		return nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
+		return nil, nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
 	}
 	harnessName := meta.Harness
 	if harnessName == core.HarnessHuman {
-		return nil, fmt.Errorf("node %q is run by a human", nodeName)
+		return nil, nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
 	_, ok = d.s.reg.Agent(harnessName)
 	if !ok {
-		return nil, fmt.Errorf("node %q: unknown harness %q", nodeName, harnessName)
+		return nil, nil, fmt.Errorf("node %q: unknown harness %q", nodeName, harnessName)
 	}
 	// An agent without a role is a scripted node: it gets no prompt, skills or MCP servers.
 	roleName := agentSpec.Role
 	_, ok = fc.Roles[roleName]
 	if !ok && roleName != "" {
-		return nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, roleName)
+		return nil, nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, roleName)
 	}
 	caps := d.ex.Caps()
 	if node.MinIsolation != "" && core.IsolationRank(node.MinIsolation) > core.IsolationRank(caps.Isolation) {
-		return nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, node.MinIsolation, d.exName, caps.Isolation)
+		return nil, nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, node.MinIsolation, d.exName, caps.Isolation)
 	}
 
 	envSpec := fc.Environments[envName]
@@ -805,7 +748,7 @@ func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Fact
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 	for _, p := range []string{outDir, skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var toolDirs []string
@@ -814,7 +757,7 @@ func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Fact
 		bin, err := runtime.EnsureHostTools(ctx, d.def, envName, roleName, d.sd.ToolsDir())
 		d.toolsMu.Unlock()
 		if err != nil {
-			return nil, fmt.Errorf("install tools: %w", err)
+			return nil, nil, fmt.Errorf("install tools: %w", err)
 		}
 		toolDirs = []string{bin}
 	}
@@ -824,7 +767,7 @@ func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Fact
 		ToolBinDirs: toolDirs, ToolHash: runtime.ToolsHash(d.def, envName, roleName),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("prepare workspace: %w", err)
+		return nil, nil, fmt.Errorf("prepare workspace: %w", err)
 	}
 	var out core.RunOutput
 	var publish bool
@@ -835,32 +778,31 @@ func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Fact
 		var checkpoint *core.RunRecovery
 		out, checkpoint, err = d.executeAgent(ctx, meta, facts, obsEnv, recovery, ws, branch)
 		if err != nil {
-			return &out, err
+			return &out, nil, err
 		}
 		bg := context.WithoutCancel(ctx)
 		if hasWrite && (node.Output == core.OutputCreatePR || node.Output == core.OutputPushToSource || node.Output == core.OutputPushToNewBranch) {
 			ahead, err := gitOut(bg, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
 			if err != nil {
-				return &out, err
+				return &out, nil, err
 			}
 			publish = ahead != "0"
 		}
 		if checkpoint != nil {
 			checkpoint.Completion = &core.AgentCompletion{Outcome: *out.Outcome, Usage: out.Usage, Publish: publish}
 			if err := d.checkpoint(bg, runID, checkpoint); err != nil {
-				return &out, fmt.Errorf("%w: %w", errRecoveryDeferred, err)
+				return &out, nil, fmt.Errorf("%w: %w", errRecoveryDeferred, err)
 			}
 		}
 	}
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
-		return &out, err
+		return &out, nil, err
 	}
 	if publish {
-		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == core.OutputCreatePR, facts, out.Outcome); err != nil {
-			return &out, err
-		}
+		publication, err := d.runPublication(envName, writeRepo, ws, branch, node.Output == core.OutputCreatePR, facts, out.Outcome)
+		return &out, publication, err
 	}
-	return &out, nil
+	return &out, nil, nil
 }
 
 func (d *driver) executeAgent(ctx context.Context, meta core.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *core.RunRecovery, ws core.Workspace, branch string) (core.RunOutput, *core.RunRecovery, error) {
@@ -1001,15 +943,24 @@ func (d *driver) executeAgent(ctx context.Context, meta core.RunMeta, facts core
 	if err := runCtx.Err(); err != nil {
 		return out, recovery, fmt.Errorf("start agent: %w", err)
 	}
+	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+		return out, recovery, err
+	}
 	handle, err := d.ex.Start(runCtx, ws, cmd)
 	if err != nil {
 		return out, recovery, fmt.Errorf("start agent: %w", err)
+	}
+	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+		return out, recovery, err
 	}
 	if err := d.j.UpdateRun(context.WithoutCancel(ctx), runID, core.RunUpdate{State: core.RunStateRunning, ExternalID: handle.ExternalID}); err != nil {
 		stopErr := d.ex.Stop(context.WithoutCancel(ctx), runID)
 		return out, recovery, errors.Join(err, stopErr)
 	}
-	out, err = d.ex.Collect(runCtx, ws)
+	collectCtx, stopCollect := context.WithCancel(runCtx)
+	defer stopCollect()
+	go d.watchRunCancellation(collectCtx, runID, stopCollect)
+	out, err = d.ex.Collect(collectCtx, ws)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
@@ -1070,35 +1021,75 @@ func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, err
 	return env, nil
 }
 
-// publish pushes the run branch when the agent committed something, and opens the PR for create-pr.
-func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) error {
-	vcsName, adapter, ok := vcs.Resolve(d.eng, envName)
+type runPublication struct {
+	VCS     string
+	Repo    core.RepoSpec
+	WorkDir string
+	Branch  string
+	OpenPR  bool
+	Title   string
+	Body    string
+}
+
+func (d *driver) runPublication(envName string, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
+	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
-		return fmt.Errorf("no vcs %q configured to push %s", vcsName, branch)
-	}
-	if _, err := adapter.PushBranch(ctx, ws.WorkDir, branch); err != nil {
-		return fmt.Errorf("push %s: %w", branch, err)
-	}
-	if !openPR {
-		return nil
-	}
-	pr, err := adapter.ReadPR(ctx, repo, branch)
-	if err != nil {
-		return err
-	}
-	if pr != nil && !pr.Merged {
-		return nil
+		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
 	}
 	body := rep.DataString("summary")
 	if facts.Task.URL != "" {
 		body += "\n\nTask: " + facts.Task.URL
 	}
-	args := map[string]any{"title": facts.Task.Title, "body": strings.TrimSpace(body)}
-	if repo.Branch != "" {
-		args["base"] = repo.Branch
+	return &runPublication{
+		VCS: name, Repo: repo, WorkDir: ws.WorkDir, Branch: branch, OpenPR: openPR,
+		Title: facts.Task.Title, Body: strings.TrimSpace(body),
+	}, nil
+}
+
+func (d *driver) publish(ctx context.Context, run core.RunRecord, p runPublication) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := d.checkHalt(ctx, run.StartKey); err != nil {
+		return err
+	}
+	if run.TaskID != "" {
+		tracker := d.eng.Trackers[run.Tracker]
+		if tracker == nil {
+			return fmt.Errorf("tracker %q unavailable for publication", run.Tracker)
+		}
+		task, err := tracker.ReadTask(ctx, core.TaskRef{Tracker: run.Tracker, ID: run.TaskID})
+		if err != nil {
+			return fmt.Errorf("read task %s for publication: %w", run.TaskID, err)
+		}
+		if task.Closed || task.Stage != run.Stage {
+			return nil
+		}
+	}
+	rt, ok := vcs.RuntimeFromEngine(d.eng)
+	if !ok || rt.Adapters()[p.VCS] == nil {
+		return fmt.Errorf("vcs %q unavailable for publication", p.VCS)
+	}
+	adapter := rt.Adapters()[p.VCS]
+	if _, err := adapter.PushBranch(ctx, p.WorkDir, p.Branch); err != nil {
+		return fmt.Errorf("push %s: %w", p.Branch, err)
+	}
+	if !p.OpenPR {
+		return nil
+	}
+	pr, err := adapter.ReadPR(ctx, p.Repo, p.Branch)
+	if err != nil {
+		return fmt.Errorf("read PR for %s: %w", p.Branch, err)
+	}
+	if pr != nil && !pr.Merged {
+		return nil
+	}
+	args := map[string]any{"title": p.Title, "body": p.Body}
+	if p.Repo.Branch != "" {
+		args["base"] = p.Repo.Branch
 	}
 	return adapter.Apply(ctx, core.Effect{
-		Key: core.EffectKey(vcs.EffectPROpen, repo.Name, branch), Kind: vcs.EffectPROpen,
-		Target: vcs.PRTarget(envName, repo.Name, branch), Args: args,
+		Key: core.EffectKey(vcs.EffectPROpen, p.Repo.Name, p.Branch), Kind: vcs.EffectPROpen,
+		Target: vcs.PRTarget(run.Environment, p.Repo.Name, p.Branch), Args: args,
 	})
 }
