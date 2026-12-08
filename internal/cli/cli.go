@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
@@ -27,6 +28,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/decisions"
 )
 
 // ExitIneligible is returned by `factory begin` when the gate rejects the node on fresh facts.
@@ -118,6 +120,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdTick(ctx, *dir, subArgs, *jsonOut)
 	case "reconcile": // alias for `tick --all`
 		return a.cmdTick(ctx, *dir, append([]string{"--all"}, subArgs...), *jsonOut)
+	case "replay":
+		return a.cmdReplay(ctx, *dir, subArgs, *jsonOut)
 	case "mcp":
 		return a.cmdMCP(ctx, subArgs)
 	case "ui":
@@ -167,6 +171,8 @@ Setup & observability commands:
                                   Aggregate run and telemetry stats and suggest improvements
   eval <export|run|compare> [args]
                                   Run optional evaluation plugin (disabled by default unless enabled)
+  replay [--db path] [--since 168h] [--limit N]
+                                  Replay recorded decisions against the current workflow and show diffs
   plugins                         List all registered plugins and extension slots`)
 }
 
@@ -432,6 +438,69 @@ func (a *App) cmdResume(dir string, jsonOut bool) error {
 		return writeJSON(a.Stdout, core.HaltState{Halted: false})
 	}
 	fmt.Fprintf(a.Stdout, "resumed %s\n", def.Factory.Name)
+	return nil
+}
+
+func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dbPath := fs.String("db", "", "path to decisions SQLite store")
+	sinceDur := fs.Duration("since", 0, "replay decisions within this lookback duration (e.g. 168h)")
+	limit := fs.Int("limit", 0, "maximum number of decisions to replay (0 = all)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		return err
+	}
+	path := *dbPath
+	if path == "" {
+		for _, obs := range def.Factory.Observers {
+			if obs.EffectiveAdapter() == decisions.Name {
+				if p, ok := obs.Config["path"].(string); ok && p != "" {
+					path = p
+					break
+				}
+			}
+		}
+	}
+	if path == "" {
+		sd, err := state.NewStateDir(def.Factory.Name)
+		if err != nil {
+			return err
+		}
+		path = sd.DecisionsPath()
+	}
+	store, err := decisions.OpenStore(path)
+	if err != nil {
+		return err
+	}
+	defer store.Close(ctx)
+	var since time.Time
+	if *sinceDur > 0 {
+		since = time.Now().UTC().Add(-*sinceDur)
+	}
+	records, err := store.List(ctx, since, *limit)
+	if err != nil {
+		return err
+	}
+	diffs := decisions.Replay(cw, records)
+	if jsonOut {
+		return writeJSON(a.Stdout, map[string]any{
+			"replayed": len(records),
+			"changed":  len(diffs),
+			"diffs":    diffs,
+		})
+	}
+	fmt.Fprintf(a.Stdout, "replayed=%d changed=%d\n", len(records), len(diffs))
+	for _, d := range diffs {
+		fmt.Fprintf(a.Stdout, "  #%d task=%s event=%s old=%v new=%v\n", d.Seq, d.Task, d.EventKind, d.OldEffects, d.NewEffects)
+	}
 	return nil
 }
 

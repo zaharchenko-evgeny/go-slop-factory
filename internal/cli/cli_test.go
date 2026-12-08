@@ -398,3 +398,87 @@ rules:
 		t.Fatalf("tick after resume should succeed: %v", err)
 	}
 }
+
+func TestCLIReplayDetectsWorkflowRuleChanges(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "decisions.sqlite")
+	factoryYAML := `
+name: replay-cli-factory
+surface: local
+observers:
+  - name: decisions
+    path: ` + dbPath + `
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+environments:
+  main:
+    tracker: md
+surfaces:
+  local:
+    type: local
+    executor: worktree
+`
+	wfV1 := `
+stages:
+  final: [done, not-actionable]
+  waiting:
+    ready:
+      wait: "true"
+rules:
+  - id: route
+    on: [stage.changed]
+    when: 'task.stage == "ready"'
+    do:
+      - stage.set: done
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(wfV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte("---\nid: \"1\"\ntitle: Demo\nstage: ready\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1", "--event", "stage.changed"); err != nil {
+		t.Fatalf("tick v1: %v", err)
+	}
+
+	// Replay against v1: zero diffs.
+	out, _, err := runCLI(t, "-C", dir, "--json", "replay")
+	if err != nil {
+		t.Fatalf("replay v1: %v", err)
+	}
+	var rep1 struct {
+		Replayed int `json:"replayed"`
+		Changed  int `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep1); err != nil || rep1.Replayed != 1 || rep1.Changed != 0 {
+		t.Fatalf("want replayed=1 changed=0, got %s (err=%v)", out, err)
+	}
+
+	// Update workflow to route to not-actionable and replay: 1 diff.
+	wfV2 := strings.ReplaceAll(wfV1, "stage.set: done", "stage.set: not-actionable")
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(wfV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runCLI(t, "-C", dir, "--json", "replay")
+	if err != nil {
+		t.Fatalf("replay v2: %v", err)
+	}
+	var rep2 struct {
+		Replayed int `json:"replayed"`
+		Changed  int `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep2); err != nil || rep2.Replayed != 1 || rep2.Changed != 1 {
+		t.Fatalf("want replayed=1 changed=1, got %s (err=%v)", out, err)
+	}
+}

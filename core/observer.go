@@ -32,6 +32,8 @@ type TickObservation struct {
 	Duration     time.Duration `json:"duration_ns"`
 	Err          string        `json:"error,omitempty"`
 	At           time.Time     `json:"at"`
+	// Result carries the full TickResult for observers that persist decision snapshots (omitted from default JSON).
+	Result *TickResult `json:"-"`
 }
 
 // EffectObservation captures one applied or rejected effect.

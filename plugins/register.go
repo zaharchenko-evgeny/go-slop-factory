@@ -16,6 +16,7 @@ import (
 	logjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/jsonl"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/decisions"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 	obsotel "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/otel"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/slack"
@@ -30,7 +31,7 @@ func All() []core.Plugin {
 	return []core.Plugin{
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), slack.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
-		obsotel.Plugin(), obsjsonl.Plugin(), evalharbor.Plugin(),
+		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
 	}
 }

@@ -245,6 +245,7 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 		Effects: effects,
 		DryRun:  dryRun,
 	}
+	obs.Result = res
 	if dryRun || len(effects) == 0 {
 		obs.Duration = e.Now().Sub(started)
 		e.observer().ObserveTick(ctx, obs)
