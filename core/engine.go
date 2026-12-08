@@ -351,8 +351,8 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 // applyEffects counts a ledger hit as applied, so follow-up events still derive from it on replay.
 // The ledger is read before preconditions because an applied effect's Expect no longer holds.
 // run.start bypasses the ledger: applying it only hands the start to the surface, which may not
-// launch it before a crash, so a replay hands it over again and ClaimRun keeps one active run per
-// task and node.
+// launch it before a crash, so a replay hands it over again. ClaimRun starts each run.start key
+// once and keeps one active run per task and node.
 func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string) (int, error) {
 	applied := 0
 	for _, eff := range effects {

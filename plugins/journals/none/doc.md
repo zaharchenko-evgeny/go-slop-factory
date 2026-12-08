@@ -18,7 +18,7 @@ Set the journal name at `surfaces.<name>.journal`.
 
 - It is the default journal of the `air` surface, where Air keeps the state.
 - Run lookups return not found. Run and pending event lists are empty, and run counts are zero.
-- Nothing stops two runs of the same task and node. Duplicate events are not filtered. Accepted events are not replayed after a crash. The effect ledger and the stored decisions hold nothing, so every tick is decided from fresh facts.
+- Nothing stops two runs of the same task and node, or two runs of one `run.start` key. On a `local` surface a node whose run failed runs again in every drive. Duplicate events are not filtered. Accepted events are not replayed after a crash. The effect ledger and the stored decisions hold nothing, so every tick is decided from fresh facts.
 - Do not use it on a `local` surface unless losing that state is fine.
 
 ## Example

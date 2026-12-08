@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	task_id     TEXT NOT NULL DEFAULT '',
 	node        TEXT NOT NULL DEFAULT '',
 	executor    TEXT NOT NULL DEFAULT '',
+	start_key   TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
 	started_at  TEXT NOT NULL,
@@ -35,6 +36,8 @@ DROP INDEX IF EXISTS runs_one_active_per_task_node;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
 	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running') AND task_id != '';
 CREATE INDEX IF NOT EXISTS runs_task ON runs (tracker, task_id);
+CREATE UNIQUE INDEX IF NOT EXISTS runs_one_run_per_start_key
+	ON runs (start_key) WHERE start_key != '' AND state NOT IN ('cancelled', 'lost');
 CREATE TABLE IF NOT EXISTS events (
 	event_key    TEXT PRIMARY KEY,
 	kind         TEXT NOT NULL,
@@ -103,7 +106,7 @@ const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
-		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'events_pending')) = 7
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending')) = 8
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -139,7 +142,21 @@ func initSchema(ctx context.Context, db *sql.DB) error {
 	}
 }
 
+// addStartKey adds the start_key column to a runs table from before it, ahead of its index.
+const addStartKey = `
+SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'
+	AND NOT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'start_key')`
+
 func migrate(ctx context.Context, conn *sql.Conn) error {
+	var old int
+	if err := conn.QueryRowContext(ctx, addStartKey).Scan(&old); err != nil {
+		return err
+	}
+	if old > 0 {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN start_key TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add runs.start_key: %w", err)
+		}
+	}
 	if _, err := conn.ExecContext(ctx, schema); err != nil {
 		return err
 	}
@@ -165,8 +182,8 @@ func parseTS(s string) time.Time {
 	return t
 }
 
-// ClaimRun inserts rec unless its (task, node) already has an active run (or the run id exists).
-// It reports whether the claim succeeded.
+// ClaimRun inserts rec unless its (task, node) already has an active run, a run that was neither
+// cancelled nor lost holds its start key, or the run id exists. It reports whether it claimed.
 func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error) {
 	if rec.RunID == "" {
 		return false, errors.New("run id must not be empty")
@@ -181,9 +198,9 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 		rec.StartedAt = time.Now()
 	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, node, executor, state, external_id, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Node, rec.Executor,
+		(run_id, factory, environment, tracker, task_id, node, executor, start_key, state, external_id, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Node, rec.Executor, rec.StartKey,
 		string(rec.State), rec.ExternalID, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
@@ -218,7 +235,7 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, node, executor, state, external_id, started_at, finished_at, outcome, note`
+const runCols = `run_id, factory, environment, tracker, task_id, node, executor, start_key, state, external_id, started_at, finished_at, outcome, note`
 
 type scanner interface{ Scan(...any) error }
 
@@ -226,7 +243,7 @@ func scanRun(s scanner) (core.RunRecord, error) {
 	var r core.RunRecord
 	var id, st, started string
 	var fin sql.NullString
-	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Node, &r.Executor,
+	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Node, &r.Executor, &r.StartKey,
 		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note)
 	if err != nil {
 		return r, err

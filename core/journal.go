@@ -18,6 +18,7 @@ type RunRecord struct {
 	TaskID      string
 	Node        string
 	Executor    string
+	StartKey    string // key of the run.start effect that launched the run
 	State       RunState
 	ExternalID  string
 	StartedAt   time.Time
@@ -63,7 +64,8 @@ type EffectLedger interface {
 // Journal is the durable record of runs, accepted events and the effects decided and applied for them.
 type Journal interface {
 	EffectLedger
-	// ClaimRun inserts rec unless its (task, node) already has an active run; reports whether it claimed.
+	// ClaimRun inserts rec unless its (task, node) already has an active run or a run that was
+	// neither cancelled nor lost holds rec.StartKey; reports whether it claimed.
 	ClaimRun(ctx context.Context, rec RunRecord) (bool, error)
 	UpdateRunState(ctx context.Context, id RunID, st RunState, externalID string) error
 	FinishRun(ctx context.Context, id RunID, st RunState, outcome, note string) error

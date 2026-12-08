@@ -32,6 +32,9 @@ const failedOutcome = "failed"
 
 var errTaskLeased = errors.New("task is leased locally")
 
+// errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
+var errStarted = errors.New("run.start key already ran")
+
 // driver holds everything one RunTask call or one daemon needs to move tasks along.
 type driver struct {
 	s        *Surface
@@ -47,9 +50,7 @@ type driver struct {
 	embedded map[string][]byte
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
-	toolsMu sync.Mutex              // serializes cold host tool installation
-	mu      sync.Mutex              // guards started
-	started map[string]core.TaskRef // run.start effect keys already executed by this driver, with their task
+	toolsMu sync.Mutex // serializes cold host tool installation
 }
 
 func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *state.StateDir) (*driver, error) {
@@ -74,7 +75,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	}
 	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, dl: core.NewDeliveries(j), ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
-		sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), started: map[string]core.TaskRef{}}, nil
+		sem: make(chan struct{}, max(1, s.cfg.MaxParallel))}, nil
 }
 
 func (d *driver) close() {
@@ -92,35 +93,6 @@ func (d *driver) settle(ctx context.Context, key string, err error) {
 	if retired {
 		d.s.logf("event %s retired after %d failed attempts: %v", key, core.MaxDeliveryAttempts, err)
 	}
-}
-
-// markStarted records a run.start key of ref; it reports false when the key was already executed.
-func (d *driver) markStarted(key string, ref core.TaskRef) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, ok := d.started[key]; ok {
-		return false
-	}
-	d.started[key] = ref
-	return true
-}
-
-// forgetTask drops the keys of a task that reached a final stage. Its keys cannot recur: a run.start
-// key carries the stage attempt, which grows when the task re-enters a stage.
-func (d *driver) forgetTask(ref core.TaskRef) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for k, r := range d.started {
-		if r == ref {
-			delete(d.started, k)
-		}
-	}
-}
-
-func (d *driver) unmarkStarted(key string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.started, key)
 }
 
 func newRunID() string {
@@ -325,14 +297,9 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 		if len(pr.Starts) > 0 && !(step && waveLaunched) {
 			for _, eff := range pr.Starts {
-				if !d.markStarted(eff.Key, ref) {
-					continue
+				if rs.Launch(envName, ref, eff, pr.Tick.Facts) {
+					waveLaunched = true
 				}
-				if !rs.Launch(envName, ref, eff, pr.Tick.Facts) {
-					d.unmarkStarted(eff.Key)
-					continue
-				}
-				waveLaunched = true
 			}
 		}
 	}
@@ -346,10 +313,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		for len(pending) > 0 {
 			done := pending[0]
 			pending = pending[1:]
-			if done.err != nil {
-				if errors.Is(done.err, errTaskLeased) {
-					return last, nil
-				}
+			switch {
+			case errors.Is(done.err, errStarted):
+				continue
+			case errors.Is(done.err, errTaskLeased):
+				return last, nil
+			case done.err != nil:
 				return last, done.err
 			}
 			noAgentProbes = 0
@@ -390,7 +359,6 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, err
 		}
 		if facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal {
-			d.forgetTask(ref)
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
@@ -466,16 +434,18 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		}
 		if pr != nil && pr.Tick != nil {
 			for _, eff := range pr.Starts {
-				if d.markStarted(eff.Key, core.TaskRef{}) && !rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts) {
-					d.unmarkStarted(eff.Key)
-				}
+				rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts)
 			}
 		}
 		done, ok := rs.Next(ctx)
 		if !ok {
 			return ctx.Err()
 		}
-		if done.err != nil {
+		pr = nil
+		switch {
+		case errors.Is(done.err, errStarted):
+			continue
+		case done.err != nil:
 			return done.err
 		}
 		consumed = append(consumed, done.fin.Event.Key)
@@ -494,38 +464,33 @@ func firstNonEmpty(ss ...string) string {
 
 // execRun is the production runFunc adapter for runSet: acquires a semaphore slot, claims the run
 // in the journal, executes the agent, finishes teardown before returning, and records the outcome.
+// The journal owns which run.start keys ran: a key held by a run that was neither cancelled nor
+// lost returns errStarted, also after a restart, so no key runs its agent twice.
 // The run.finished delivery is accepted before FinishRun, so a run that leaves the active state
 // always has its outcome durable; it is returned claimed.
 func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error) {
 	nodeName, _ := eff.Args["node"].(string)
-	if ref.ID == "" {
-		defer d.unmarkStarted(eff.Key) // a taskless key is per event: nothing replays it, so do not keep it
-	}
 	select {
 	case d.sem <- struct{}{}:
 		defer func() { <-d.sem }()
 	case <-runCtx.Done():
-		d.unmarkStarted(eff.Key)
 		return "", nil, runCtx.Err()
 	}
 	// Re-check local human leases after acquiring a slot so a lease taken while queued is respected.
 	if d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
-		d.unmarkStarted(eff.Key)
 		return "", nil, errTaskLeased
 	}
 
 	runID := core.RunID(newRunID())
 	claimed, err := d.j.ClaimRun(runCtx, core.RunRecord{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
-		Node: nodeName, Executor: d.exName, State: core.RunStatePending,
+		Node: nodeName, Executor: d.exName, StartKey: eff.Key, State: core.RunStatePending,
 	})
 	if err != nil {
-		d.unmarkStarted(eff.Key)
 		return "", nil, err
 	}
 	if !claimed {
-		d.unmarkStarted(eff.Key)
-		return "", nil, fmt.Errorf("task %s node %s already has an active run", ref, nodeName)
+		return "", nil, d.refused(runCtx, ref, nodeName)
 	}
 
 	bg := context.WithoutCancel(runCtx)
@@ -535,7 +500,6 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 	if runCtx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
 		_ = d.j.FinishRun(bg, runID, core.RunStateCancelled, "", "run cancelled")
-		d.unmarkStarted(eff.Key)
 		return runID, nil, runCtx.Err()
 	}
 	final := core.RunStateSucceeded
@@ -561,6 +525,20 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 		return runID, nil, err
 	}
 	return runID, fin, nil
+}
+
+// refused explains a refused ClaimRun: an active run of the task and node, else errStarted.
+func (d *driver) refused(ctx context.Context, ref core.TaskRef, node string) error {
+	active, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range active {
+		if ref.ID != "" && r.Tracker == ref.Tracker && r.TaskID == ref.ID && r.Node == node {
+			return fmt.Errorf("task %s node %s already has an active run", ref, node)
+		}
+	}
+	return errStarted
 }
 
 // runFacts are the facts run.finished is decided with: the outcome and the task's run counts.

@@ -282,7 +282,7 @@ func TestSyntheticEventsBypassTheLedger(t *testing.T) {
 	}
 }
 
-func TestRunStartIsDecidedAgainOnReplay(t *testing.T) {
+func TestRunStartIsHandedOverAgainOnReplay(t *testing.T) {
 	ctx := context.Background()
 	cw := compile(t, core.Definition{
 		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}}},

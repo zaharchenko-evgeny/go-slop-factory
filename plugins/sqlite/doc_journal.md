@@ -21,6 +21,7 @@ The file path is not configurable. The surface passes `journal.sqlite` in its st
 - It is the default journal of the `local` surface.
 - The file opens in WAL mode with a 5 second busy timeout and one writer per process.
 - A task and node pair holds at most one active run.
+- A run records the key of the `run.start` effect that launched it. A second run with that key is refused unless the earlier run was cancelled or lost. A run that failed holds its key, so it is not run again for the same stage attempt.
 - An accepted event stays pending, with its full payload, until it is completed or retired after its last failed attempt.
 - The effect ledger records each effect applied for an event, keyed by event key and effect key.
 - The `decisions` table stores the effects each tick of an event's chain first decided, keyed by event key and tick key. A replay resumes them. They are deleted when the event is completed or retired.
