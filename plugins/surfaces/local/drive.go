@@ -2,6 +2,7 @@ package local
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -265,12 +266,21 @@ func effectSig(effs []core.Effect) string {
 // run.start effects concurrently, feed each completion back as run.finished (draining derived domain
 // events immediately), and repeat until quiescent. With step it stops after the first productive wave.
 // first is a claimed delivery the caller settles. The run.finished deliveries the drive consumes
-// are settled when it returns, with its error.
+// are settled when it returns, each with its own result; when ctx ended they stay pending. A
+// run.finished that fails to process does not stop the other runs: the drive returns its error
+// once no run is left.
 func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Delivery) (last *core.TickResult, err error) {
-	var consumed []string
+	type result struct {
+		key string
+		err error
+	}
+	var consumed []result
 	defer func() {
-		for _, k := range consumed {
-			d.settle(ctx, k, err)
+		for _, c := range consumed {
+			if c.err == nil {
+				c.err = ctx.Err()
+			}
+			d.settle(ctx, c.key, c.err)
 		}
 	}()
 	rs := d.newRunSet(ctx)
@@ -278,6 +288,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 
 	var (
 		pending       []runCompletion
+		failed        error
 		prevProbeSig  string
 		probeCount    int
 		noAgentProbes int
@@ -322,10 +333,14 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				return last, done.err
 			}
 			noAgentProbes = 0
-			consumed = append(consumed, done.fin.Event.Key)
 			pr, err := d.processDelivery(ctx, *done.fin, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
+			consumed = append(consumed, result{done.fin.Event.Key, err})
 			if err != nil {
-				return last, err
+				failed = cmp.Or(failed, err)
+				if pr != nil && pr.StageChanged {
+					pending = append(pending, rs.Supersede(pr.NewStage)...)
+				}
+				continue
 			}
 			if pr.Tick != nil && pr.Tick.Applied > 0 {
 				prevProbeSig = ""
@@ -347,6 +362,9 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 
 		// 3. Quiescent: stop on --step after wave 1, else probe for schedule/poll rules.
+		if failed != nil {
+			return last, failed
+		}
 		if step && waveLaunched {
 			return last, nil
 		}
