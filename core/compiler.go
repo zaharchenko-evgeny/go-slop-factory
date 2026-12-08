@@ -528,6 +528,30 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 			errs = append(errs, fmt.Errorf("executor %q: unknown type %q", name, ec.Type))
 		}
 	}
+	customEffectKinds := map[string]bool{}
+	for name, ep := range fc.Effects {
+		adapter := ep.Adapter
+		if adapter == "" {
+			adapter = name
+		}
+		if !reg.HasEffectHandler(adapter) {
+			errs = append(errs, fmt.Errorf("effect plugin %q: unknown adapter %q", name, adapter))
+		}
+		if rawKinds, ok := ep.Config["kinds"]; ok {
+			switch ks := rawKinds.(type) {
+			case []string:
+				for _, k := range ks {
+					customEffectKinds[k] = true
+				}
+			case []any:
+				for _, k := range ks {
+					if s, ok := k.(string); ok && s != "" {
+						customEffectKinds[s] = true
+					}
+				}
+			}
+		}
+	}
 	for envName, env := range fc.Environments {
 		if env.Tracker != "" {
 			if _, ok := fc.Trackers[env.Tracker]; !ok {
@@ -611,7 +635,7 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 				supported := toSet(surf.SupportedEffects())
 				if len(supported) > 0 {
 					for kind := range cw.EffectKinds {
-						if !supported[kind] {
+						if !supported[kind] && !customEffectKinds[kind] {
 							errs = append(errs, fmt.Errorf("effect %q is not supported on surface %q", kind, surfaceName))
 						}
 					}

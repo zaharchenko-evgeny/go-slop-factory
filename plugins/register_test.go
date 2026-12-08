@@ -18,14 +18,14 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		what      string
 		got, want []string
 	}{
-		{"trackers", r.ListTrackers(), []string{"github-issues", "markdown", "sqlite", "youtrack"}},
+		{"trackers", r.ListTrackers(), []string{"exec", "github-issues", "markdown", "sqlite", "youtrack"}},
 		{"journals", r.ListJournals(), []string{"none", "sqlite"}},
-		{"vcs", r.ListVCS(), []string{"github", "local-git"}},
+		{"vcs", r.ListVCS(), []string{"exec", "github", "local-git"}},
 		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
-		{"effect handlers", r.ListEffectHandlers(), []string{"air", "jsonl", "notifications"}},
-		{"notification channels", notifications.ListChannels(r), []string{"slack"}},
+		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications"}},
+		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack"}},
 	}
 	for _, c := range checks {
 		if !reflect.DeepEqual(c.got, c.want) {

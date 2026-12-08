@@ -75,6 +75,20 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			return nil, err
 		}
 	}
+	for effName, ec := range cw.Definition.Factory.Effects {
+		adapter := ec.Adapter
+		if adapter == "" {
+			adapter = effName
+		}
+		if !reg.HasEffectHandler(adapter) {
+			return nil, fmt.Errorf("effect plugin %q: unknown adapter %q", effName, adapter)
+		}
+		h, err := reg.NewEffectHandler(adapter, ec.Config)
+		if err != nil {
+			return nil, fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err)
+		}
+		e.RegisterHandler(h)
+	}
 	if nc := cw.Definition.Factory.Notifications; nc != nil {
 		cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
 		if err := bind("notifications", cfg); err != nil {

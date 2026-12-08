@@ -6,6 +6,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
@@ -25,7 +26,7 @@ import (
 func All() []core.Plugin {
 	return []core.Plugin{
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
-		agents.Plugin(), notifications.Plugin(), slack.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		agents.Plugin(), notifications.Plugin(), slack.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
 	}
 }

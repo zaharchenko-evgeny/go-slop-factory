@@ -24,6 +24,7 @@ type FactoryConfig struct {
 	Trackers      map[string]TrackerConfig       `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	VCS           map[string]VCSConfig           `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 	Logs          []LogSpec                      `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Effects       map[string]EffectPluginConfig  `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Notifications *NotificationsConfig           `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string              `yaml:"models,omitempty" json:"models,omitempty"`
 	Defaults     DefaultsConfig             `yaml:"defaults,omitempty" json:"defaults,omitempty"`
@@ -247,6 +248,12 @@ type ExecutorConfig struct {
 	Env        []string          `yaml:"env,omitempty" json:"env,omitempty"`
 	AuthFiles  string            `yaml:"auth_files,omitempty" json:"auth_files,omitempty"`
 	Network    NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
+}
+
+// EffectPluginConfig configures a custom or external EffectHandler plugin in factory.yaml.
+type EffectPluginConfig struct {
+	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // NotificationsConfig configures the notification plugin and its channel bindings (e.g. slack, email).
