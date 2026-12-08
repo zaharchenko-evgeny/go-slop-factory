@@ -159,7 +159,7 @@ type RunHandle struct {
 	StartedAt  time.Time
 }
 
-// RunOutput holds the collected exit status, logs, and parsed OutcomeReport from a finished run.
+// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
 type RunOutput struct {
 	RunID    RunID
 	State    RunState
@@ -167,6 +167,7 @@ type RunOutput struct {
 	Stdout   string
 	Stderr   string
 	Outcome  *OutcomeReport
+	Usage    RunUsage
 }
 
 // Executor prepares isolated workspaces and runs agent commands inside them.
@@ -209,34 +210,40 @@ type (
 	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
+	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)
+	EvaluatorFactory     func(name string, cfg EvalConfig) (Evaluator, error)
 )
 
 // Registry holds all registered pluggable providers and plugin-declared typed slots.
 type Registry struct {
-	mu       sync.RWMutex
-	plugins  map[string]Plugin
-	trackers map[string]TrackerFactory
-	vcs      map[string]VCSFactory
-	surfaces map[string]SurfaceFactory
-	execs    map[string]ExecutorFactory
-	agents   map[string]Agent
-	effects  map[string]EffectHandlerFactory
-	journals map[string]JournalFactory
-	slots    map[string]map[string]any
+	mu         sync.RWMutex
+	plugins    map[string]Plugin
+	trackers   map[string]TrackerFactory
+	vcs        map[string]VCSFactory
+	surfaces   map[string]SurfaceFactory
+	execs      map[string]ExecutorFactory
+	agents     map[string]Agent
+	effects    map[string]EffectHandlerFactory
+	journals   map[string]JournalFactory
+	observers  map[string]ObserverFactory
+	evaluators map[string]EvaluatorFactory
+	slots      map[string]map[string]any
 }
 
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		plugins:  map[string]Plugin{},
-		trackers: map[string]TrackerFactory{},
-		vcs:      map[string]VCSFactory{},
-		surfaces: map[string]SurfaceFactory{},
-		execs:    map[string]ExecutorFactory{},
-		agents:   map[string]Agent{},
-		effects:  map[string]EffectHandlerFactory{},
-		journals: map[string]JournalFactory{},
-		slots:    map[string]map[string]any{},
+		plugins:    map[string]Plugin{},
+		trackers:   map[string]TrackerFactory{},
+		vcs:        map[string]VCSFactory{},
+		surfaces:   map[string]SurfaceFactory{},
+		execs:      map[string]ExecutorFactory{},
+		agents:     map[string]Agent{},
+		effects:    map[string]EffectHandlerFactory{},
+		journals:   map[string]JournalFactory{},
+		observers:  map[string]ObserverFactory{},
+		evaluators: map[string]EvaluatorFactory{},
+		slots:      map[string]map[string]any{},
 	}
 }
 
@@ -459,6 +466,59 @@ func (r *Registry) HasEffectHandler(name string) bool {
 	return ok
 }
 
+func (r *Registry) RegisterObserver(adapter string, fn ObserverFactory) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observers[adapter] = fn
+}
+
+func (r *Registry) NewObserver(name, adapter string, cfg map[string]any) (Observer, error) {
+	if adapter == "" {
+		adapter = name
+	}
+	r.mu.RLock()
+	fn, ok := r.observers[adapter]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown observer adapter %q (registered: %v)", adapter, r.ListObservers())
+	}
+	return fn(name, cfg)
+}
+
+func (r *Registry) HasObserver(adapter string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.observers[adapter]
+	return ok
+}
+
+func (r *Registry) RegisterEvaluator(adapter string, fn EvaluatorFactory) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evaluators[adapter] = fn
+}
+
+func (r *Registry) NewEvaluator(name string, cfg EvalConfig) (Evaluator, error) {
+	adapter := cfg.Adapter
+	if adapter == "" {
+		adapter = name
+	}
+	r.mu.RLock()
+	fn, ok := r.evaluators[adapter]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown evaluator adapter %q (registered: %v)", adapter, r.ListEvaluators())
+	}
+	return fn(name, cfg)
+}
+
+func (r *Registry) HasEvaluator(adapter string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.evaluators[adapter]
+	return ok
+}
+
 func (r *Registry) ListTrackers() []string       { return sortedKeys(&r.mu, r.trackers) }
 func (r *Registry) ListVCS() []string            { return sortedKeys(&r.mu, r.vcs) }
 func (r *Registry) ListSurfaces() []string       { return sortedKeys(&r.mu, r.surfaces) }
@@ -466,6 +526,8 @@ func (r *Registry) ListExecutors() []string      { return sortedKeys(&r.mu, r.ex
 func (r *Registry) ListAgents() []string         { return sortedKeys(&r.mu, r.agents) }
 func (r *Registry) ListEffectHandlers() []string { return sortedKeys(&r.mu, r.effects) }
 func (r *Registry) ListJournals() []string       { return sortedKeys(&r.mu, r.journals) }
+func (r *Registry) ListObservers() []string      { return sortedKeys(&r.mu, r.observers) }
+func (r *Registry) ListEvaluators() []string     { return sortedKeys(&r.mu, r.evaluators) }
 func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.plugins) }
 
 func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {

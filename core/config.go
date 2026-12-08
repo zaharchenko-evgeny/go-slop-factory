@@ -24,6 +24,8 @@ type FactoryConfig struct {
 	Trackers      map[string]TrackerConfig       `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	VCS           map[string]VCSConfig           `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 	Logs          []LogSpec                      `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Observers     []ObserverSpec                 `yaml:"observers,omitempty" json:"observers,omitempty"`
+	Evaluators    map[string]EvalConfig          `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
 	Effects       map[string]EffectPluginConfig  `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Notifications *NotificationsConfig           `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string              `yaml:"models,omitempty" json:"models,omitempty"`
@@ -64,6 +66,68 @@ func (l *LogSpec) UnmarshalYAML(n *yaml.Node) error {
 	delete(m, "name")
 	*l = LogSpec{Name: name, Config: m}
 	return nil
+}
+
+// ObserverSpec configures one optional telemetry observer:
+// `observers: [otel, jsonl]` or `observers: [{name: otel, adapter: otel, enabled: true, endpoint: ...}]`.
+// Enabled defaults to true when omitted.
+type ObserverSpec struct {
+	Name    string         `yaml:"name" json:"name"`
+	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Enabled *bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Config  map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
+}
+
+// EffectiveAdapter returns Adapter when set, else Name.
+func (o ObserverSpec) EffectiveAdapter() string {
+	if o.Adapter != "" {
+		return o.Adapter
+	}
+	return o.Name
+}
+
+// IsEnabled reports whether the observer is enabled (true when omitted).
+func (o ObserverSpec) IsEnabled() bool {
+	return o.Enabled == nil || *o.Enabled
+}
+
+// UnmarshalYAML accepts the shorthand string and the mapping form.
+func (o *ObserverSpec) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*o = ObserverSpec{Name: n.Value}
+		return nil
+	}
+	var m map[string]any
+	if err := n.Decode(&m); err != nil {
+		return fmt.Errorf("observer: want a name or a mapping with a name: %w", err)
+	}
+	name, _ := m["name"].(string)
+	if name == "" {
+		return fmt.Errorf("line %d: observer needs a name", n.Line)
+	}
+	adapter, _ := m["adapter"].(string)
+	var enabled *bool
+	if raw, ok := m["enabled"]; ok {
+		b, ok := raw.(bool)
+		if !ok {
+			return fmt.Errorf("line %d: observer %q enabled must be a boolean", n.Line, name)
+		}
+		enabled = &b
+	}
+	delete(m, "name")
+	delete(m, "adapter")
+	delete(m, "enabled")
+	*o = ObserverSpec{Name: name, Adapter: adapter, Enabled: enabled, Config: m}
+	return nil
+}
+
+// EvalConfig configures an optional evaluation plugin (such as harbor).
+// Enabled defaults to false so evaluators remain opt-in.
+type EvalConfig struct {
+	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Enabled bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Suite   string         `yaml:"suite,omitempty" json:"suite,omitempty"`
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // TrackerConfig configures one named tracker adapter.

@@ -528,6 +528,21 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 			errs = append(errs, fmt.Errorf("executor %q: unknown type %q", name, ec.Type))
 		}
 	}
+	for _, obs := range fc.Observers {
+		adapter := obs.EffectiveAdapter()
+		if !reg.HasObserver(adapter) {
+			errs = append(errs, fmt.Errorf("observer %q: unknown adapter %q", obs.Name, adapter))
+		}
+	}
+	for name, ev := range fc.Evaluators {
+		adapter := ev.Adapter
+		if adapter == "" {
+			adapter = name
+		}
+		if !reg.HasEvaluator(adapter) {
+			errs = append(errs, fmt.Errorf("evaluator %q: unknown adapter %q", name, adapter))
+		}
+	}
 	customEffectKinds := map[string]bool{}
 	for name, ep := range fc.Effects {
 		adapter := ep.Adapter

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -31,6 +32,7 @@ type Engine struct {
 	Trackers   map[string]Tracker
 	VCS        map[string]VCS
 	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
+	Observer   Observer
 	Outbox     OutboxStore
 	RunStarter RunStarter
 	Now        func() time.Time
@@ -43,6 +45,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		Trackers: map[string]Tracker{},
 		VCS:      map[string]VCS{},
 		Handlers: map[string][]EffectHandler{},
+		Observer: NopObserver{},
 		Now:      time.Now,
 	}
 	for name, tc := range cw.Definition.Factory.Trackers {
@@ -95,7 +98,42 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			return nil, err
 		}
 	}
+	var observers []Observer
+	for _, spec := range cw.Definition.Factory.Observers {
+		if !spec.IsEnabled() {
+			continue
+		}
+		obs, err := reg.NewObserver(spec.Name, spec.EffectiveAdapter(), spec.Config)
+		if err != nil {
+			_ = NewMultiObserver(observers...).Close(context.Background())
+			return nil, fmt.Errorf("init observer %q (%s): %w", spec.Name, spec.EffectiveAdapter(), err)
+		}
+		observers = append(observers, obs)
+	}
+	e.Observer = NewMultiObserver(observers...)
 	return e, nil
+}
+
+// Close flushes and closes configured observers.
+func (e *Engine) Close(ctx context.Context) error {
+	if e == nil || e.Observer == nil {
+		return nil
+	}
+	return e.Observer.Close(ctx)
+}
+
+func (e *Engine) observer() Observer {
+	if e == nil || e.Observer == nil {
+		return NopObserver{}
+	}
+	return e.Observer
+}
+
+func (e *Engine) factoryName() string {
+	if e == nil || e.Workflow == nil {
+		return ""
+	}
+	return e.Workflow.Definition.Factory.Name
 }
 
 // RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
@@ -168,12 +206,29 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 
 // Tick executes one read -> decide -> apply cycle. When dryRun is true, no effects are applied.
 func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun bool) (*TickResult, error) {
+	started := e.Now()
 	if ev.At.IsZero() {
-		ev.At = e.Now()
+		ev.At = started
+	}
+	obs := TickObservation{
+		Factory:     e.factoryName(),
+		Environment: ev.Environment,
+		Task:        ev.Task,
+		EventKind:   ev.Kind,
+		EventKey:    ev.Key,
+		DryRun:      dryRun,
+		At:          started,
 	}
 	facts, err := e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
+		obs.Duration = e.Now().Sub(started)
+		obs.Err = err.Error()
+		e.observer().ObserveTick(ctx, obs)
 		return nil, err
+	}
+	obs.Stage = facts.Task.Stage
+	if facts.Task.ID != "" {
+		obs.Task = TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	}
 
 	var effects []Effect
@@ -183,6 +238,12 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 	} else {
 		effects, traces = Decide(e.Workflow, facts, ev)
 	}
+	for _, tr := range traces {
+		if tr.Matched {
+			obs.MatchedRules++
+		}
+	}
+	obs.Effects = len(effects)
 
 	res := &TickResult{
 		Event:   ev,
@@ -192,11 +253,19 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 		DryRun:  dryRun,
 	}
 	if dryRun || len(effects) == 0 {
+		obs.Duration = e.Now().Sub(started)
+		e.observer().ObserveTick(ctx, obs)
 		return res, nil
 	}
 
 	applied, err := e.ApplyEffects(ctx, ev.Environment, facts, effects)
 	res.Applied = applied
+	obs.Applied = applied
+	obs.Duration = e.Now().Sub(started)
+	if err != nil {
+		obs.Err = err.Error()
+	}
+	e.observer().ObserveTick(ctx, obs)
 	return res, err
 }
 
@@ -207,13 +276,58 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 			return 0, fmt.Errorf("record outbox: %w", err)
 		}
 	}
+	taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	applied := 0
 	for _, eff := range effects {
+		effStart := e.Now()
+		effObs := EffectObservation{
+			Factory:     e.factoryName(),
+			Environment: envName,
+			Task:        taskRef,
+			Key:         eff.Key,
+			Kind:        eff.Kind,
+			TargetKind:  eff.Target.Kind,
+			At:          effStart,
+		}
 		if err := checkPreconditions(eff, facts); err != nil {
+			effObs.Status = "precondition_failed"
+			effObs.Duration = e.Now().Sub(effStart)
+			effObs.Err = err.Error()
+			e.observer().ObserveEffect(ctx, effObs)
 			return applied, err
 		}
 		if err := e.applyOne(ctx, envName, facts, eff); err != nil {
+			var preErr *PreconditionError
+			if errors.As(err, &preErr) {
+				effObs.Status = "precondition_failed"
+			} else {
+				effObs.Status = "error"
+			}
+			effObs.Duration = e.Now().Sub(effStart)
+			effObs.Err = err.Error()
+			e.observer().ObserveEffect(ctx, effObs)
 			return applied, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, err)
+		}
+		effEnd := e.Now()
+		effObs.Status = "applied"
+		effObs.Duration = effEnd.Sub(effStart)
+		e.observer().ObserveEffect(ctx, effObs)
+		if eff.Kind == EffectStageSet {
+			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && toStage != facts.Task.Stage {
+				var stageAge time.Duration
+				if !facts.Task.StageSince.IsZero() && effEnd.After(facts.Task.StageSince) {
+					stageAge = effEnd.Sub(facts.Task.StageSince)
+				}
+				e.observer().ObserveStageTransition(ctx, StageTransitionObservation{
+					Factory:     e.factoryName(),
+					Environment: envName,
+					Task:        taskRef,
+					FromStage:   facts.Task.Stage,
+					ToStage:     toStage,
+					StageAge:    stageAge,
+					At:          effEnd,
+				})
+			}
 		}
 		if e.Outbox != nil {
 			if err := e.Outbox.MarkApplied(ctx, eff.Key); err != nil {

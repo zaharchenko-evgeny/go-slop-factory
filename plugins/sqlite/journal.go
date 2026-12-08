@@ -18,7 +18,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	environment TEXT NOT NULL DEFAULT '',
 	tracker     TEXT NOT NULL DEFAULT '',
 	task_id     TEXT NOT NULL DEFAULT '',
+	stage       TEXT NOT NULL DEFAULT '',
 	node        TEXT NOT NULL DEFAULT '',
+	agent       TEXT NOT NULL DEFAULT '',
+	model       TEXT NOT NULL DEFAULT '',
+	harness     TEXT NOT NULL DEFAULT '',
 	executor    TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
@@ -60,7 +64,43 @@ func openJournal(path string) (*Journal, error) {
 		db.Close()
 		return nil, fmt.Errorf("init journal %s: %w", path, err)
 	}
+	if err := migrateRunsTable(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate journal %s: %w", path, err)
+	}
 	return &Journal{db: db}, nil
+}
+
+// migrateRunsTable adds newer metadata columns to pre-existing journal databases.
+func migrateRunsTable(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(runs)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, col := range []string{"stage", "agent", "model", "harness"} {
+		if existing[col] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (j *Journal) Close() error { return j.db.Close() }
@@ -88,9 +128,9 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 		rec.StartedAt = time.Now()
 	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, node, executor, state, external_id, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Node, rec.Executor,
+		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, state, external_id, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor,
 		string(rec.State), rec.ExternalID, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
@@ -125,7 +165,7 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, node, executor, state, external_id, started_at, finished_at, outcome, note`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, state, external_id, started_at, finished_at, outcome, note`
 
 type scanner interface{ Scan(...any) error }
 
@@ -133,7 +173,7 @@ func scanRun(s scanner) (core.RunRecord, error) {
 	var r core.RunRecord
 	var id, st, started string
 	var fin sql.NullString
-	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Node, &r.Executor,
+	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor,
 		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note)
 	if err != nil {
 		return r, err

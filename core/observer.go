@@ -1,0 +1,224 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"time"
+)
+
+// RunUsage records optional token and dollar usage collected from an agent run.
+type RunUsage struct {
+	InputTokens  int64   `json:"input_tokens,omitempty"`
+	OutputTokens int64   `json:"output_tokens,omitempty"`
+	CacheTokens  int64   `json:"cache_tokens,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+// TickObservation captures one Engine.Tick cycle.
+type TickObservation struct {
+	Factory      string        `json:"factory"`
+	Environment  string        `json:"environment,omitempty"`
+	Task         TaskRef       `json:"task,omitempty"`
+	EventKind    string        `json:"event_kind"`
+	EventKey     string        `json:"event_key,omitempty"`
+	Stage        string        `json:"stage,omitempty"`
+	MatchedRules int           `json:"matched_rules"`
+	Effects      int           `json:"effects"`
+	Applied      int           `json:"applied"`
+	DryRun       bool          `json:"dry_run,omitempty"`
+	Duration     time.Duration `json:"duration_ns"`
+	Err          string        `json:"error,omitempty"`
+	At           time.Time     `json:"at"`
+}
+
+// EffectObservation captures one applied or rejected effect.
+type EffectObservation struct {
+	Factory     string        `json:"factory"`
+	Environment string        `json:"environment,omitempty"`
+	Task        TaskRef       `json:"task,omitempty"`
+	Key         string        `json:"key"`
+	Kind        string        `json:"kind"`
+	TargetKind  string        `json:"target_kind,omitempty"`
+	Status      string        `json:"status"` // "applied", "precondition_failed", "error"
+	Duration    time.Duration `json:"duration_ns"`
+	Err         string        `json:"error,omitempty"`
+	At          time.Time     `json:"at"`
+}
+
+// StageTransitionObservation captures a stage.set mutation with prior stage dwell time.
+type StageTransitionObservation struct {
+	Factory     string        `json:"factory"`
+	Environment string        `json:"environment,omitempty"`
+	Task        TaskRef       `json:"task,omitempty"`
+	FromStage   string        `json:"from_stage"`
+	ToStage     string        `json:"to_stage"`
+	StageAge    time.Duration `json:"stage_age_ns,omitempty"`
+	At          time.Time     `json:"at"`
+}
+
+// RunStartObservation captures the start of one agent execution.
+type RunStartObservation struct {
+	RunID       RunID     `json:"run_id"`
+	Factory     string    `json:"factory"`
+	Environment string    `json:"environment,omitempty"`
+	Task        TaskRef   `json:"task,omitempty"`
+	Stage       string    `json:"stage,omitempty"`
+	Node        string    `json:"node"`
+	Agent       string    `json:"agent,omitempty"`
+	Model       string    `json:"model,omitempty"`
+	Harness     string    `json:"harness,omitempty"`
+	Executor    string    `json:"executor,omitempty"`
+	At          time.Time `json:"at"`
+}
+
+// RunEndObservation captures the terminal result of one agent execution.
+type RunEndObservation struct {
+	RunID       RunID         `json:"run_id"`
+	Factory     string        `json:"factory"`
+	Environment string        `json:"environment,omitempty"`
+	Task        TaskRef       `json:"task,omitempty"`
+	Stage       string        `json:"stage,omitempty"`
+	Node        string        `json:"node"`
+	Agent       string        `json:"agent,omitempty"`
+	Model       string        `json:"model,omitempty"`
+	Harness     string        `json:"harness,omitempty"`
+	Executor    string        `json:"executor,omitempty"`
+	State       RunState      `json:"state"`
+	Outcome     string        `json:"outcome,omitempty"`
+	ExitCode    int           `json:"exit_code,omitempty"`
+	Note        string        `json:"note,omitempty"`
+	Duration    time.Duration `json:"duration_ns"`
+	Usage       RunUsage      `json:"usage,omitempty"`
+	Err         string        `json:"error,omitempty"`
+	At          time.Time     `json:"at"`
+}
+
+// EvalObservation captures one completed evaluation suite run.
+type EvalObservation struct {
+	Factory   string        `json:"factory"`
+	Evaluator string        `json:"evaluator"`
+	Suite     string        `json:"suite"`
+	Candidate string        `json:"candidate"`
+	Baseline  string        `json:"baseline,omitempty"`
+	Tasks     int           `json:"tasks"`
+	Passed    int           `json:"passed"`
+	PassRate  float64       `json:"pass_rate"`
+	DeltaRate float64       `json:"delta_rate,omitempty"`
+	CostUSD   float64       `json:"cost_usd,omitempty"`
+	Duration  time.Duration `json:"duration_ns"`
+	Err       string        `json:"error,omitempty"`
+	At        time.Time     `json:"at"`
+}
+
+// Observer receives read-only telemetry from Engine, Surfaces, CLI, and Evaluators.
+// Implementations must be safe for concurrent use and must never mutate workflow state.
+type Observer interface {
+	Name() string
+	ObserveTick(ctx context.Context, obs TickObservation)
+	ObserveEffect(ctx context.Context, obs EffectObservation)
+	ObserveStageTransition(ctx context.Context, obs StageTransitionObservation)
+	// StartRun opens a span for one agent run and may return extra environment variables
+	// (such as TRACEPARENT) to inject into the child agent process.
+	StartRun(ctx context.Context, obs RunStartObservation) (context.Context, map[string]string, func(RunEndObservation))
+	ObserveEval(ctx context.Context, obs EvalObservation)
+	Close(ctx context.Context) error
+}
+
+// NopObserver discards all observations.
+type NopObserver struct{}
+
+func (NopObserver) Name() string                                             { return "nop" }
+func (NopObserver) ObserveTick(context.Context, TickObservation)             {}
+func (NopObserver) ObserveEffect(context.Context, EffectObservation)         {}
+func (NopObserver) ObserveStageTransition(context.Context, StageTransitionObservation) {}
+func (NopObserver) StartRun(ctx context.Context, _ RunStartObservation) (context.Context, map[string]string, func(RunEndObservation)) {
+	return ctx, nil, func(RunEndObservation) {}
+}
+func (NopObserver) ObserveEval(context.Context, EvalObservation) {}
+func (NopObserver) Close(context.Context) error                  { return nil }
+
+// MultiObserver fans observations out to every child Observer in order.
+type MultiObserver struct {
+	observers []Observer
+}
+
+// NewMultiObserver composes observers, returning NopObserver when empty or the single observer directly.
+func NewMultiObserver(observers ...Observer) Observer {
+	filtered := make([]Observer, 0, len(observers))
+	for _, o := range observers {
+		if o != nil {
+			filtered = append(filtered, o)
+		}
+	}
+	switch len(filtered) {
+	case 0:
+		return NopObserver{}
+	case 1:
+		return filtered[0]
+	default:
+		return &MultiObserver{observers: filtered}
+	}
+}
+
+func (m *MultiObserver) Name() string { return "multi" }
+
+func (m *MultiObserver) ObserveTick(ctx context.Context, obs TickObservation) {
+	for _, o := range m.observers {
+		o.ObserveTick(ctx, obs)
+	}
+}
+
+func (m *MultiObserver) ObserveEffect(ctx context.Context, obs EffectObservation) {
+	for _, o := range m.observers {
+		o.ObserveEffect(ctx, obs)
+	}
+}
+
+func (m *MultiObserver) ObserveStageTransition(ctx context.Context, obs StageTransitionObservation) {
+	for _, o := range m.observers {
+		o.ObserveStageTransition(ctx, obs)
+	}
+}
+
+func (m *MultiObserver) StartRun(ctx context.Context, obs RunStartObservation) (context.Context, map[string]string, func(RunEndObservation)) {
+	var env map[string]string
+	ends := make([]func(RunEndObservation), 0, len(m.observers))
+	cur := ctx
+	for _, o := range m.observers {
+		nextCtx, childEnv, end := o.StartRun(cur, obs)
+		if nextCtx != nil {
+			cur = nextCtx
+		}
+		if len(childEnv) > 0 {
+			if env == nil {
+				env = map[string]string{}
+			}
+			maps.Copy(env, childEnv)
+		}
+		if end != nil {
+			ends = append(ends, end)
+		}
+	}
+	return cur, env, func(endObs RunEndObservation) {
+		for i := len(ends) - 1; i >= 0; i-- {
+			ends[i](endObs)
+		}
+	}
+}
+
+func (m *MultiObserver) ObserveEval(ctx context.Context, obs EvalObservation) {
+	for _, o := range m.observers {
+		o.ObserveEval(ctx, obs)
+	}
+}
+
+func (m *MultiObserver) Close(ctx context.Context) error {
+	var errs []error
+	for _, o := range m.observers {
+		if err := o.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

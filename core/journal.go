@@ -16,7 +16,11 @@ type RunRecord struct {
 	Environment string
 	Tracker     string
 	TaskID      string
+	Stage       string
 	Node        string
+	Agent       string
+	Model       string
+	Harness     string
 	Executor    string
 	State       RunState
 	ExternalID  string

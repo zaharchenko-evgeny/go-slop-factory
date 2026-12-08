@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -128,5 +129,42 @@ func TestJournalDeletedAndReopened(t *testing.T) {
 	}
 	if ok, _ := j.ClaimRun(ctx, core.RunRecord{RunID: "r9", Tracker: "t", TaskID: "1"}); !ok {
 		t.Fatal("claim after reset")
+	}
+}
+
+func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
+	s := jpath(t)
+	db, err := sql.Open("sqlite", "file:"+s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `CREATE TABLE runs (
+		run_id TEXT PRIMARY KEY, factory TEXT NOT NULL DEFAULT '', environment TEXT NOT NULL DEFAULT '',
+		tracker TEXT NOT NULL DEFAULT '', task_id TEXT NOT NULL DEFAULT '', node TEXT NOT NULL DEFAULT '',
+		executor TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '',
+		started_at TEXT NOT NULL, finished_at TEXT, outcome TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT ''
+	);`
+	if _, err := db.Exec(legacy); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	j := openJ(t, s)
+	defer j.Close()
+	ctx := context.Background()
+	want := core.RunRecord{
+		RunID: "r-meta", Factory: "f", Environment: "e", Tracker: "t", TaskID: "7",
+		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude", Executor: "worktree",
+	}
+	if ok, err := j.ClaimRun(ctx, want); !ok || err != nil {
+		t.Fatalf("ClaimRun: %v %v", ok, err)
+	}
+	got, err := j.GetRun(ctx, "r-meta")
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if got.Stage != want.Stage || got.Agent != want.Agent || got.Model != want.Model || got.Harness != want.Harness {
+		t.Fatalf("metadata mismatch: got %+v, want %+v", got, want)
 	}
 }
