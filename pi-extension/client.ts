@@ -17,6 +17,8 @@ import type {
   TasksInfo,
   TaskSubmission,
   TaskTarget,
+  TickResult,
+  TriggerResult,
 } from "./types.ts";
 
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
@@ -202,6 +204,33 @@ export class FactoryClient {
 
   openTask(ref: string, target?: TaskTarget): Promise<OpenedTask> {
     return this.runJson(["task", "open", ref, ...targetFlags(target)]);
+  }
+
+  /** Drives one task to a waiting or final stage (`--step`: at most one node); null when nothing ran. */
+  runTask(ref: string, opts: TaskTarget & { step?: boolean; dryRun?: boolean } = {}, run?: RunOptions): Promise<TickResult | null> {
+    return this.runJson(
+      ["run", ref, ...(opts.step ? ["--step"] : []), ...(opts.dryRun ? ["--dry-run"] : []), ...targetFlags(opts)],
+      run,
+    );
+  }
+
+  /** Fires a configured webhook: POSTed to `url` when given, otherwise processed by the local engine. */
+  triggerWebhook(
+    name: string,
+    opts: { payload?: unknown; url?: string; env?: string; dryRun?: boolean } = {},
+    run?: RunOptions,
+  ): Promise<TriggerResult> {
+    return this.runJson(
+      [
+        "trigger",
+        name,
+        ...flag("--payload", opts.payload === undefined ? undefined : JSON.stringify(opts.payload)),
+        ...flag("--url", opts.url),
+        ...flag("--env", opts.env),
+        ...(opts.dryRun ? ["--dry-run"] : []),
+      ],
+      run,
+    );
   }
 
   handbackTask(ref: string, opts: TaskTarget & { outcome?: string; note?: string; push?: boolean } = {}): Promise<HandbackResult> {

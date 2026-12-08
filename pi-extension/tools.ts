@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
+import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, formatTick, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
 import { handbackTask, openTaskLocally, renderLocalTaskWidget } from "./local-work.ts";
 
 const dirParam = Type.Optional(Type.String({ description: "Factory definition directory (default: the current directory)" }));
@@ -158,12 +158,23 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   rt.pi.registerTool({
     name: "factory_lifecycle",
     label: "Factory lifecycle",
-    description: "Start, stop, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations).",
-    promptSnippet: "Start, stop, undeploy or check a go-slop-factory",
+    description:
+      "Start, stop, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations); run drives one task (ref) to a waiting or final stage; trigger fires a configured webhook (POST to url, otherwise processed locally).",
+    promptSnippet: "Start, stop, undeploy or check a go-slop-factory; run one task or fire a webhook",
+    promptGuidelines: ["Use factory_lifecycle run or trigger with dryRun true first to preview the effects."],
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("status"), Type.Literal("start"), Type.Literal("stop"), Type.Literal("undeploy")], {
-        description: "Lifecycle action",
-      }),
+      action: Type.Union(
+        [Type.Literal("status"), Type.Literal("start"), Type.Literal("stop"), Type.Literal("undeploy"), Type.Literal("run"), Type.Literal("trigger")],
+        { description: "Lifecycle action" },
+      ),
+      ref: Type.Optional(Type.String({ description: "run: task reference" })),
+      step: Type.Optional(Type.Boolean({ description: "run: at most one node" })),
+      dryRun: Type.Optional(Type.Boolean({ description: "run/trigger: decide without applying effects" })),
+      env: envParam,
+      tracker: trackerParam,
+      webhook: Type.Optional(Type.String({ description: "trigger: webhook name from factory.yaml" })),
+      payload: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "trigger: JSON payload" })),
+      url: Type.Optional(Type.String({ description: "trigger: receiver base URL; omit to process locally" })),
       now: Type.Optional(Type.Boolean({ description: "stop: do not wait for active runs" })),
       purge: Type.Optional(
         Type.Boolean({ description: "undeploy: delete the entire state directory (journal, logs, and leased local checkouts)" }),
@@ -172,6 +183,21 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
     }),
     async execute(_id, params, signal, _onUpdate, ctx) {
       const client = clientFor(ctx, params.dir);
+      if (params.action === "run") {
+        if (!params.ref) throw new Error("run needs ref");
+        const tick = await client.runTask(params.ref, { step: params.step, dryRun: params.dryRun, env: params.env, tracker: params.tracker }, { signal });
+        if (!params.dryRun) void rt.refresh(ctx);
+        return result(formatTick(tick), tick);
+      }
+      if (params.action === "trigger") {
+        if (!params.webhook) throw new Error("trigger needs webhook");
+        const fired = await client.triggerWebhook(
+          params.webhook,
+          { payload: params.payload, url: params.url, env: params.env, dryRun: params.dryRun },
+          { signal },
+        );
+        return result(formatTick(fired), fired);
+      }
       if (params.action === "status") {
         const status = await client.status({ signal });
         return result(formatStatus(status), status);

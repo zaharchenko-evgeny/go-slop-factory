@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { openFactoryBoard, type BoardAction } from "./board.ts";
 import type { FactoryClient } from "./client.ts";
 import { handbackTask, openTaskLocally, renderLocalTaskWidget, type LocalTaskMode, type LocalTaskStore } from "./local-work.ts";
-import type { CreatedTask, DeployPlan, DoctorReport, FactoryStatus, Overview, TaskSubmission } from "./types.ts";
+import type { CreatedTask, DeployPlan, DoctorReport, FactoryStatus, Overview, TaskSubmission, TickResult, TriggerResult } from "./types.ts";
 
 export const SETTINGS_ENTRY = "factory:settings";
 
@@ -32,9 +32,11 @@ export const FACTORY_SUBCOMMANDS: Record<string, string> = {
   open: "Open a task locally: <ref> [--pane] [--env E] [--tracker T]",
   handback: "Hand the local task back: [--outcome O] [--note N] [--push]",
   status: "Deployed/running state of this factory",
+  run: "Run one task once: <ref> [--step] [--dry-run] [--env E] [--tracker T]",
+  trigger: "Fire a configured webhook: <name> [--payload JSON] [--url U] [--dry-run]",
 };
 
-const BOOLEAN_FLAGS = new Set(["pane", "push", "now", "purge"]);
+const BOOLEAN_FLAGS = new Set(["pane", "push", "now", "purge", "step", "dry-run"]);
 
 export interface ParsedArgs {
   positional: string[];
@@ -85,6 +87,16 @@ export function formatDoctor(report: DoctorReport): string {
 export function formatStatus(status: FactoryStatus): string {
   const running = status.running ? `running${status.pid ? ` (pid ${status.pid})` : ""}` : "not running";
   return `surface ${status.surface} · ${status.deployed ? "deployed" : "not deployed"} · ${running} · ${status.active_runs} active runs${status.detail ? ` · ${status.detail}` : ""}`;
+}
+
+/** One line per effect; a remote trigger reply (no `event`) is shown as JSON. */
+export function formatTick(res: TickResult | TriggerResult | null): string {
+  if (!res) return "nothing ran";
+  if (!res.event) return JSON.stringify(res, null, 2);
+  const effects = res.effects ?? [];
+  const task = res.facts?.task;
+  const head = `${res.dry_run ? "dry-run" : "applied"} ${res.applied ?? 0}/${effects.length} effects${task?.id ? ` · ${task.tracker}/${task.id} [${task.stage}]` : ""}`;
+  return [head, ...effects.map((e) => `  ${e.kind}${e.args ? ` ${JSON.stringify(e.args)}` : ""}`)].join("\n");
 }
 
 /** Parses the multi-task editor format: one task per line, `Title | optional body`. */
@@ -287,6 +299,27 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
       ctx.ui.notify(`${formatStatus(status)}${local}`, "info");
       return;
     }
+    case "run": {
+      const ref = args.positional[0] ?? (await ctx.ui.input("Task reference to run", ""));
+      if (!ref) return;
+      const dryRun = args.flags["dry-run"] === true;
+      ctx.ui.notify(formatTick(await client.runTask(ref, { ...target, step: args.flags.step === true, dryRun })), "info");
+      if (!dryRun) await rt.refresh(ctx);
+      return;
+    }
+    case "trigger": {
+      const name = args.positional[0];
+      if (!name) return ctx.ui.notify("usage: /factory trigger <name> [--payload JSON] [--url U] [--dry-run]", "warning");
+      const payload = str(args.flags.payload);
+      const fired = await client.triggerWebhook(name, {
+        payload: payload === undefined ? undefined : JSON.parse(payload),
+        url: str(args.flags.url),
+        env: target.env,
+        dryRun: args.flags["dry-run"] === true,
+      });
+      ctx.ui.notify(formatTick(fired), "info");
+      return;
+    }
     default:
       ctx.ui.notify(`unknown subcommand "${sub}"; one of: ${Object.keys(FACTORY_SUBCOMMANDS).join(", ")}`, "warning");
   }
@@ -294,7 +327,7 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
 
 export function registerFactoryCommand(rt: FactoryRuntime): void {
   rt.pi.registerCommand("factory", {
-    description: "go-slop-factory: board, setup, config, deploy, submit, start, stop, open, handback, status",
+    description: "go-slop-factory: board, setup, config, deploy, submit, start, stop, open, handback, status, run, trigger",
     getArgumentCompletions: (prefix: string) => {
       if (prefix.includes(" ")) return null;
       const items = Object.entries(FACTORY_SUBCOMMANDS)

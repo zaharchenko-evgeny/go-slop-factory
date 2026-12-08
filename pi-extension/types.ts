@@ -172,4 +172,34 @@ export interface HandbackResult {
   tick?: unknown;
 }
 
-export type PluginsInfo = Record<string, unknown>;
+export interface PluginsInfo {
+  plugins?: string[];
+  trackers?: string[];
+  vcs?: string[];
+  surfaces?: string[];
+  event_sources?: string[];
+  notification_channels?: string[];
+  [key: string]: unknown;
+}
+
+export interface TickEffect {
+  key: string;
+  kind: string;
+  target: { kind: string; id: string };
+  args?: Record<string, unknown>;
+}
+
+/** `factory run --json` (null when nothing ran) and local `factory trigger --json`. */
+export interface TickResult {
+  event: { key: string; kind: string; environment?: string; task?: { tracker: string; id: string }; data?: Record<string, unknown> };
+  facts: { task: TaskFacts; [key: string]: unknown };
+  traces: { rule_id: string; matched: boolean; reason?: string }[] | null;
+  effects: TickEffect[] | null;
+  applied: number;
+  dry_run: boolean;
+}
+
+/** `factory trigger --json`: a TickResult when processed locally, the receiver's JSON reply with `--url`. */
+export interface TriggerResult extends Partial<TickResult> {
+  [key: string]: unknown;
+}

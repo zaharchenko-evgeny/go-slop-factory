@@ -143,6 +143,9 @@ nodes:
     assert.deepEqual(doc.findings, []);
     assert.equal(formatDoctor(doc), "e2e-factory [local]: ok");
 
+    const plugins = await client.plugins();
+    assert.ok(Array.isArray(plugins.event_sources), JSON.stringify(plugins));
+
     // 2. Plan and apply deploy.
     const plan = await client.deploy({ plan: true });
     assert.equal(plan.surface, "local");
@@ -164,6 +167,13 @@ nodes:
       batch.created.map((t) => t.id),
       ["T-2", "T-3"],
     );
+
+    // A dry run previews T-1's next node and writes nothing.
+    const preview = await client.runTask("T-1", { dryRun: true });
+    assert.equal(preview?.dry_run, true, JSON.stringify(preview));
+    assert.equal(preview?.facts.task.id, "T-1");
+    assert.ok(preview?.effects?.some((e) => e.kind === "run.start" && e.args?.node === "implement"), JSON.stringify(preview));
+    assert.equal((await client.showTask("T-1")).runs?.length ?? 0, 0);
 
     // 4. Overview & board formatters work against real Go JSON.
     const ov = await client.overview();

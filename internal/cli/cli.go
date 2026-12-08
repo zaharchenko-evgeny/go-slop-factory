@@ -108,6 +108,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdTask(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "run":
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+	case "trigger":
+		return a.cmdTrigger(ctx, *dir, subArgs, *jsonOut)
 	case "begin":
 		return a.cmdBegin(ctx, *dir, subArgs)
 	case "describe":
@@ -145,6 +147,9 @@ Lifecycle commands:
                                   Submit, inspect, open locally, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
+  trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]
+                                  POST a configured webhook to U (or FACTORY_WEBHOOK_URL); without a URL,
+                                  process it locally (run.start is reported, not launched)
 
 Agent & automation commands:
   begin --env E --task ID --node N [--tracker T]
@@ -175,11 +180,12 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 		"agents":                a.Reg.ListAgents(),
 		"effect_handlers":       a.Reg.ListEffectHandlers(),
 		"notification_channels": notifications.ListChannels(a.Reg),
+		"event_sources":         core.ListEventSources(a.Reg),
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, info)
 	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels"}
+	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels", "event_sources"}
 	for _, k := range keys {
 		list, _ := info[k].([]string)
 		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))
@@ -421,6 +427,112 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 		printTickResult(a.Stdout, res)
 	}
 	return nil
+}
+
+// cmdTrigger fires a webhook declared in factory.yaml: over HTTP when a URL is given, else through the local engine.
+func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("trigger", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	baseURL := fs.String("url", os.Getenv("FACTORY_WEBHOOK_URL"), "webhook receiver base URL (default $FACTORY_WEBHOOK_URL)")
+	payload := fs.String("payload", "{}", "JSON payload")
+	tokenEnv := fs.String("token-env", "", "env var holding the API key (default: the webhook's api_key_env)")
+	envName := fs.String("env", "", "environment name (local mode)")
+	dryRun := fs.Bool("dry-run", false, "decide without applying effects (local mode)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	if fs.NArg() < 1 {
+		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]")}
+	}
+	name := fs.Arg(0)
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	wh, ok := def.Factory.Webhooks[name]
+	if !ok {
+		names := make([]string, 0, len(def.Factory.Webhooks))
+		for k := range def.Factory.Webhooks {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown webhook %q (configured: %s)", name, strings.Join(names, ", "))}
+	}
+	var body any
+	if err := json.Unmarshal([]byte(*payload), &body); err != nil {
+		return &ExitError{Code: 2, Err: fmt.Errorf("--payload is not valid JSON: %w", err)}
+	}
+	if *baseURL != "" {
+		keyEnv := *tokenEnv
+		if keyEnv == "" {
+			keyEnv = wh.APIKeyEnv
+		}
+		path := wh.Path
+		if path == "" {
+			path = "/events/" + name
+		}
+		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload)
+	}
+
+	cw, err := core.Compile(def)
+	if err != nil {
+		return err
+	}
+	eng, err := core.NewEngine(cw, a.Reg)
+	if err != nil {
+		return err
+	}
+	envResolved, _, err := bindTask(ctx, eng, *envName, core.TaskRef{})
+	if err != nil {
+		return err
+	}
+	pr, err := eng.ProcessEvent(ctx, core.Event{
+		Key:         core.EffectKey("webhook", envResolved, name, *payload),
+		Kind:        core.EventWebhook,
+		Environment: envResolved,
+		Data:        map[string]any{"webhook": name, "payload": body},
+	}, nil, core.ProcessOpts{DryRun: *dryRun})
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, pr.Tick)
+	}
+	printTickResult(a.Stdout, pr.Tick)
+	return nil
+}
+
+// postWebhook sends payload to url with the API key from keyEnv and prints the receiver's reply.
+func (a *App) postWebhook(ctx context.Context, url, keyEnv, payload string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if keyEnv != "" {
+		token := os.Getenv(keyEnv)
+		if token == "" {
+			return fmt.Errorf("webhook API key env %s is empty", keyEnv)
+		}
+		req.Header.Set("Authorization", "ApiKey "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("POST %s: %s: %s", url, resp.Status, strings.TrimSpace(string(raw)))
+	}
+	if !json.Valid(raw) {
+		return writeJSON(a.Stdout, map[string]any{"status": resp.StatusCode, "body": string(raw)})
+	}
+	_, err = fmt.Fprintln(a.Stdout, strings.TrimSpace(string(raw)))
+	return err
 }
 
 // cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
