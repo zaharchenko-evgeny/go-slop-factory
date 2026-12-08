@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,9 +38,22 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindSurface, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>",
 		Summary: "deploys env-configs and automations to JetBrains Air", Doc: doc,
+		CapsFunc: docCaps,
 	})
 	registerBuiltinMappers(r)
 	return nil
+}
+
+// docCaps reports the effects and the trigger mappers whose adapter is a registered tracker or VCS.
+func docCaps(r *core.Registry) map[string]any {
+	adapters := append(r.ListTrackers(), r.ListVCS()...)
+	mappers := []string{}
+	for _, m := range core.ListSlot(r, TriggerMapperSlot) {
+		if slices.Contains(adapters, m) {
+			mappers = append(mappers, m)
+		}
+	}
+	return map[string]any{"effects": (&Surface{}).SupportedEffects(), "trigger_mappers": mappers}
 }
 
 // Surface implements core.Surface on JetBrains Air.

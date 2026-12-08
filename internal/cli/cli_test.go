@@ -574,7 +574,7 @@ func TestTriggerDryRunProcessesWebhookLocally(t *testing.T) {
 	}
 }
 
-// docApp returns an app whose registry also holds a ProviderDoc for the markdown tracker.
+// docApp returns an app with the built-in registry and a buffer for its stdout.
 func docApp(t *testing.T) (*cli.App, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
@@ -644,6 +644,10 @@ func TestPluginsKindAndName(t *testing.T) {
 	if len(surfaces) < 2 || surfaces[0].Name != "air" || surfaces[0].Caps["effects"] == nil || surfaces[0].Caps["trigger_mappers"] == nil {
 		t.Errorf("surfaces json = %+v", surfaces)
 	}
+	// Only mappers for registered trackers/VCS: no gitlab or jira plugin is built in.
+	if got := fmt.Sprint(surfaces[0].Caps["trigger_mappers"]); got != "[github youtrack]" {
+		t.Errorf("air trigger_mappers = %s, want [github youtrack]", got)
+	}
 
 	text = runApp(t, app, out, "plugins", "executor")
 	if !strings.Contains(text, "worktree  ") || !strings.Contains(text, "isolation: host") || !strings.Contains(text, "isolation: microvm") {
@@ -655,6 +659,10 @@ func TestPluginsKindAndName(t *testing.T) {
 	}
 	if i := slices.IndexFunc(execs, func(d core.ProviderDoc) bool { return d.Name == "worktree" }); i < 0 || execs[i].Caps["isolation"] != "host" {
 		t.Errorf("executors json = %+v", execs)
+	}
+	// docker needs an image to run, but its caps come from the provider, not from a constructed instance.
+	if i := slices.IndexFunc(execs, func(d core.ProviderDoc) bool { return d.Name == "docker" }); i < 0 || execs[i].Caps["isolation"] != "container" {
+		t.Errorf("docker caps = %+v", execs)
 	}
 
 	text = runApp(t, app, out, "plugins", "trackers", "markdown")
@@ -675,6 +683,38 @@ func TestPluginsKindAndName(t *testing.T) {
 	text = runApp(t, app, out, "plugins", "executor", "undocumented-stub")
 	if !strings.Contains(text, "undocumented-stub (executor)") || !strings.Contains(text, "no config guide registered") {
 		t.Errorf("executor fallback:\n%s", text)
+	}
+}
+
+func TestPluginsHideOrphanDocs(t *testing.T) {
+	app, out := docApp(t)
+	core.RegisterProviderDoc(app.Reg, core.ProviderDoc{Kind: core.DocKindTracker, Name: "ghost", Summary: "doc only"})
+
+	if text := runApp(t, app, out, "plugins", "trackers"); strings.Contains(text, "ghost") {
+		t.Errorf("plugins trackers lists an orphan doc:\n%s", text)
+	}
+	var docs []core.ProviderDoc
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "trackers")), &docs); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(docs, func(d core.ProviderDoc) bool { return d.Name == "ghost" }) {
+		t.Errorf("plugins trackers --json lists an orphan doc: %+v", docs)
+	}
+	var info struct {
+		Docs []core.ProviderDoc `json:"docs"`
+	}
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins")), &info); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(info.Docs, func(d core.ProviderDoc) bool { return d.Name == "ghost" }) {
+		t.Errorf("plugins --json lists an orphan doc")
+	}
+
+	out.Reset()
+	err := app.Run(context.Background(), []string{"plugins", "tracker", "ghost"})
+	var ee *cli.ExitError
+	if !errors.As(err, &ee) || ee.Code != 2 || strings.Count(err.Error(), "ghost") != 1 {
+		t.Errorf("plugins tracker ghost: err = %v, out = %s", err, out)
 	}
 }
 
@@ -731,10 +771,13 @@ func TestPluginsCoreTopics(t *testing.T) {
 
 	core.RegisterEventSource(app.Reg, "probe", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
 	events := runApp(t, app, out, "plugins", "core", "events")
-	for _, want := range []string{core.EventStageChanged, core.EventManual, "probe", "Air trigger mappers: github"} {
+	for _, want := range []string{core.EventStageChanged, core.EventManual, "Registered event sources:", "probe"} {
 		if !strings.Contains(events, want) {
 			t.Errorf("events guide lacks %q:\n%s", want, events)
 		}
+	}
+	if strings.Contains(events, "trigger mapper") {
+		t.Errorf("core events guide names Air trigger mappers:\n%s", events)
 	}
 	var topic map[string]string
 	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "core", "events")), &topic); err != nil || topic["topic"] != "events" || topic["summary"] == "" || !strings.Contains(topic["doc"], "probe") {

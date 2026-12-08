@@ -47,6 +47,9 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindSurface, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>",
 		Summary: "runs the factory on this machine: daemon, one-shot runs, SQLite journal", Doc: doc,
+		CapsFunc: func(*core.Registry) map[string]any {
+			return map[string]any{"effects": (&Surface{}).SupportedEffects()}
+		},
 	})
 	return nil
 }

@@ -36,7 +36,7 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindExecutor, Name: worktree.Type, ConfigPath: configPath,
 		Summary: "host process in git worktrees, no isolation",
-		Caps:    map[string]any{"isolation": "host", "network_policy": false, "read_only_mount": false},
+		Caps:    core.CapsMap((&worktree.Executor{}).Caps()),
 		Doc:     docWorktree,
 	})
 	r.RegisterExecutor(docker.Type, func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
@@ -45,7 +45,7 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindExecutor, Name: docker.Type, ConfigPath: configPath,
 		Summary: "Docker container over host worktrees; needs image or dockerfile",
-		Caps:    map[string]any{"isolation": "container", "network_policy": true, "read_only_mount": true},
+		Caps:    core.CapsMap((&docker.Executor{}).Caps()),
 		Doc:     docDocker,
 	})
 	r.RegisterExecutor(sandbox.Type, func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
@@ -54,7 +54,7 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindExecutor, Name: sandbox.Type, ConfigPath: configPath,
 		Summary: "Docker Sandbox microVM via the sbx CLI, with network allowlists",
-		Caps:    map[string]any{"isolation": "microvm", "network_policy": true, "read_only_mount": true},
+		Caps:    core.CapsMap((&sandbox.Executor{}).Caps()),
 		Doc:     docSandbox,
 	})
 	return nil

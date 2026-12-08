@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -31,6 +32,33 @@ type ProviderDoc struct {
 	ConfigPath string         `json:"config_path"`
 	Caps       map[string]any `json:"caps,omitempty"`
 	Doc        string         `json:"doc"`
+	// CapsFunc adds capabilities that depend on what else is registered; DescribeProviderDoc merges them into Caps.
+	CapsFunc func(*Registry) map[string]any `json:"-"`
+}
+
+// CapsMap renders executor Caps as ProviderDoc caps.
+func CapsMap(c Caps) map[string]any {
+	return map[string]any{"isolation": c.Isolation, "network_policy": c.NetworkPolicy, "read_only_mount": c.ReadOnlyMount}
+}
+
+// DescribeProviderDoc returns the doc for kind and name with CapsFunc merged into a copy of Caps
+// and CapsFunc cleared; the stored doc is not changed.
+func DescribeProviderDoc(r *Registry, kind, name string) (ProviderDoc, bool) {
+	doc, ok := LookupProviderDoc(r, kind, name)
+	if !ok {
+		return ProviderDoc{}, false
+	}
+	doc.Caps = maps.Clone(doc.Caps)
+	if doc.CapsFunc != nil {
+		if extra := doc.CapsFunc(r); len(extra) > 0 {
+			if doc.Caps == nil {
+				doc.Caps = map[string]any{}
+			}
+			maps.Copy(doc.Caps, extra)
+		}
+	}
+	doc.CapsFunc = nil
+	return doc, true
 }
 
 // RegisterProviderDoc stores doc in r under "<kind>/<name>"; it ignores a nil registry or empty kind/name.

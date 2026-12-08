@@ -56,6 +56,50 @@ func TestProviderDocRegistry(t *testing.T) {
 	}
 }
 
+func TestCapsMap(t *testing.T) {
+	got := core.CapsMap(core.Caps{Isolation: "container", NetworkPolicy: true})
+	want := map[string]any{"isolation": "container", "network_policy": true, "read_only_mount": false}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CapsMap = %v, want %v", got, want)
+	}
+}
+
+func TestDescribeProviderDoc(t *testing.T) {
+	r := core.NewRegistry()
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindExecutor, Name: "static", Caps: map[string]any{"isolation": "host"}})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindSurface, Name: "dyn", Caps: map[string]any{"a": 1},
+		CapsFunc: func(reg *core.Registry) map[string]any { return map[string]any{"b": len(reg.ListTrackers())} }})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindSurface, Name: "only-func",
+		CapsFunc: func(*core.Registry) map[string]any { return map[string]any{"c": true} }})
+
+	if _, ok := core.DescribeProviderDoc(r, core.DocKindSurface, "missing"); ok {
+		t.Fatal("missing doc described")
+	}
+	if _, ok := core.DescribeProviderDoc(nil, core.DocKindSurface, "dyn"); ok {
+		t.Fatal("nil registry described a doc")
+	}
+	d, ok := core.DescribeProviderDoc(r, core.DocKindExecutor, "static")
+	if !ok || !reflect.DeepEqual(d.Caps, map[string]any{"isolation": "host"}) || d.CapsFunc != nil {
+		t.Fatalf("static = %+v, %v", d, ok)
+	}
+	d, ok = core.DescribeProviderDoc(r, core.DocKindSurface, "dyn")
+	if !ok || !reflect.DeepEqual(d.Caps, map[string]any{"a": 1, "b": 0}) || d.CapsFunc != nil {
+		t.Fatalf("dyn = %+v, %v", d, ok)
+	}
+	if d, _ = core.DescribeProviderDoc(r, core.DocKindSurface, "only-func"); !reflect.DeepEqual(d.Caps, map[string]any{"c": true}) {
+		t.Fatalf("only-func = %+v", d)
+	}
+
+	d.Caps["mutated"] = true
+	stored, _ := core.LookupProviderDoc(r, core.DocKindSurface, "dyn")
+	if !reflect.DeepEqual(stored.Caps, map[string]any{"a": 1}) || stored.CapsFunc == nil {
+		t.Fatalf("stored doc changed: %+v", stored)
+	}
+	if stored, _ = core.LookupProviderDoc(r, core.DocKindSurface, "only-func"); stored.Caps != nil {
+		t.Fatalf("stored only-func caps changed: %v", stored.Caps)
+	}
+}
+
 func TestNormalizeDocKind(t *testing.T) {
 	cases := map[string]string{
 		"tracker": core.DocKindTracker, "Trackers": core.DocKindTracker,
