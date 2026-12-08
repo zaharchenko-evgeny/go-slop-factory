@@ -16,6 +16,75 @@ go test ./...
 
 `CGO_ENABLED=0` works because the SQLite driver (`modernc.org/sqlite`) is pure Go.
 
+## Set up a factory
+
+You can run the guided `factory-setup` skill inside an agent, or scaffold and edit the files by hand.
+
+### With the `factory-setup` skill
+
+1. Install the embedded engine skills into your target repository:
+
+```sh
+./factory skills install --agent claude --dir /path/to/repo
+```
+
+Supported values for `--agent` are `claude`, `codex`, `pi`, and `junie`. The command writes
+`factory-setup/SKILL.md` (along with `factory-deploy`, `factory-step`, and `factory-troubleshoot`)
+under `.<agent>/skills/`.
+
+2. Invoke the `factory-setup` skill in your agent. The skill runs `factory plugins` to inspect every
+   tracker, VCS, surface, executor, agent, journal, and trigger compiled into the binary, interviews
+   you one round at a time, writes `factory.yaml`, `workflow.yaml`, and `roles/`, checks the
+   definition with `factory doctor`, and previews `factory deploy --plan` before applying anything.
+
+### By hand
+
+1. Inspect the providers and core config guides compiled into the binary:
+
+```sh
+./factory plugins
+./factory plugins tracker youtrack
+./factory plugins surface air
+./factory plugins core factory
+./factory plugins core workflow
+```
+
+2. Scaffold a starter directory (`--template minimal` or `--template multi-repo`):
+
+```sh
+./factory -C /path/to/factory init my-factory --tracker markdown --surface local --template minimal
+```
+
+3. Edit `factory.yaml`, `workflow.yaml`, and `roles/`. Reference secrets by environment variable
+   name, never as literal values.
+4. Validate the definition, preview the deploy diff, and apply once the plan looks right:
+
+```sh
+./factory -C /path/to/factory doctor
+./factory -C /path/to/factory deploy --plan
+./factory -C /path/to/factory deploy
+```
+
+## Open the progress UI
+
+Start the local progress UI explicitly whenever you want to inspect tickets, stages, runs, and logs:
+
+```sh
+./factory -C /path/to/factory ui
+```
+
+Open `http://127.0.0.1:8765` in a browser. Press `Ctrl-C` to stop the server.
+
+Options:
+
+- `--addr <host:port>` binds a different address or port (default `127.0.0.1:8765`).
+- `--all` adds an overview across every factory with state on this machine.
+- `--export <dir>` writes a self-contained static HTML snapshot into `<dir>` and exits without
+  starting a server.
+
+The UI is read-only. It serves `GET` endpoints only and never mutates trackers, pull requests, or
+factory files. Setup and deploy never start the UI automatically.
+
 ## Packages
 
 | Path | Contents |
@@ -34,7 +103,7 @@ go test ./...
 | `plugins/redact` | Secret redaction for messages and logs. |
 | `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
 | `plugins/executors/common` | Helpers shared by executors: workspace bookkeeping, logs, environment, network policy. Not yet committed. |
-| `internal/ui` | Read-only progress UI: HTML page, JSON API, multi-factory overview. Not yet committed. |
+| `internal/ui` | Read-only progress UI: embedded HTML page (`static/index.html`), JSON API, multi-factory overview, and static snapshot export. |
 | `internal/state` | State directory and lock. The SQLite journal is `state.OpenJournal`. |
 | `core.Journal` | Pluggable run-record seam, selected per surface by `SurfaceConfig.Journal`: `sqlite` (`plugins/sqlite/`) for `local`, `none` (`plugins/journals/none/`) for `air`. |
 | `internal/workspace` | Multi-repo workspace preparation. |
@@ -79,8 +148,9 @@ Support:
 | `doctor` | Check the definition. Run it as `factory -C factory doctor`. |
 | `tick` | Run one engine pass. |
 | `mcp` | Serve the local MCP tool server over stdio (`internal/runtime`). |
-| `skills` | Verify and materialize skills for a role. |
-| `ui` | Serve the read-only progress UI (`internal/ui`). |
+| `skills` | Install embedded engine skills (`factory skills install --agent <claude\|codex\|pi\|junie>`). |
+| `plugins` | List registered plugins, show a provider's config guide (`plugins <kind> <name>`), or show a core config guide (`plugins core <topic>`). |
+| `ui` | Serve the read-only progress UI or export a static snapshot (`internal/ui`). |
 
 ## Writing a plugin
 
