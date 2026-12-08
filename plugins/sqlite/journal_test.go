@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -253,5 +254,53 @@ func TestJournalDeletedAndReopened(t *testing.T) {
 	}
 	if ok, _ := j.ClaimRun(ctx, core.RunRecord{RunID: "r9", Tracker: "t", TaskID: "1"}); !ok {
 		t.Fatal("claim after reset")
+	}
+}
+
+func TestConcurrentOpensOfFreshJournalSucceed(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		p := jpath(t)
+		const n = 4
+		errs := make(chan error, n)
+		for k := 0; k < n; k++ {
+			go func() {
+				j, err := openJournal(p)
+				if err == nil {
+					_, err = j.ClaimRun(ctx, core.RunRecord{RunID: core.RunID(fmt.Sprint("r", k)), Tracker: "t", TaskID: fmt.Sprint(k)})
+					j.Close()
+				}
+				errs <- err
+			}()
+		}
+		for k := 0; k < n; k++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+		}
+	}
+}
+
+func TestOpeningCurrentJournalWritesNothing(t *testing.T) {
+	p := jpath(t)
+	j := openJ(t, p)
+	defer j.Close()
+	ctx := context.Background()
+	conn, err := j.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	version := func() int64 {
+		var v int64
+		if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	openJ(t, p).Close()
+	if after := version(); after != before {
+		t.Fatalf("reopening a current journal changed the database (data_version %d -> %d)", before, after)
 	}
 }

@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	msqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
@@ -73,36 +76,76 @@ var _ core.Journal = (*Journal)(nil)
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
 func openJournal(path string) (*Journal, error) {
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	// journal_mode is persistent: initSchema sets it once rather than on every connect.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // serialise writers inside the process
-	if err := initSchema(db); err != nil {
+	if err := initSchema(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init journal %s: %w", path, err)
 	}
 	return &Journal{db: db}, nil
 }
 
-// initSchema runs each statement on its own, so each waits out a concurrent writer: a deferred
-// transaction that upgrades to a write fails at once with SQLITE_BUSY. Every step is idempotent,
-// so an interrupted migration completes on the next open.
-func initSchema(db *sql.DB) error {
-	if _, err := db.Exec(schema); err != nil {
+// schemaCurrent reads whether the journal is in WAL mode with every current table and index and
+// none of the legacy ones; then opening it writes nothing.
+const schemaCurrent = `SELECT
+	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
+	AND (SELECT COUNT(*) FROM sqlite_master WHERE
+		type = 'table' AND name IN ('runs', 'events', 'applied_effects') OR
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'events_pending')) = 6
+	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
+
+// initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
+// in one BEGIN IMMEDIATE transaction, which waits out a concurrent opener through the busy timeout;
+// a deferred transaction that upgrades to a write would fail at once with SQLITE_BUSY.
+func initSchema(ctx context.Context, db *sql.DB) error {
+	var current bool
+	if err := db.QueryRowContext(ctx, schemaCurrent).Scan(&current); err != nil || current {
+		return err
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	if err := migrate(ctx, conn); err != nil {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	// Switching to WAL takes an exclusive lock without the busy handler, so retry it here.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, err = conn.ExecContext(ctx, `PRAGMA journal_mode = WAL`)
+		var se *msqlite.Error
+		if !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+func migrate(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, schema); err != nil {
 		return err
 	}
 	var legacy int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbox'`).Scan(&legacy); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbox'`).Scan(&legacy); err != nil {
 		return err
 	}
 	if legacy > 0 {
-		if _, err := db.Exec(migrateLegacy); err != nil {
+		if _, err := conn.ExecContext(ctx, migrateLegacy); err != nil {
 			return fmt.Errorf("migrate inbox: %w", err)
 		}
 	}
-	_, err := db.Exec(`DROP TABLE IF EXISTS outbox`)
+	_, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS outbox`)
 	return err
 }
 
