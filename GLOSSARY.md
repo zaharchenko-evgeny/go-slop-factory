@@ -31,7 +31,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Effect.** One idempotent mutation decided by `Decide`: `core.Effect` with a `Key`, a `Kind` (for example `stage.set`, `review.put`, `merge`), a `Target`, and `Args`. Effects are applied by the engine and each has a stable key.
 
-**Precondition (`Expect`).** An optimistic check on an effect, written as `expect:` in YAML. Core checks `stage` (`task.stage`) and any dotted fact path; plugins map shorthand keys via `EffectSpec.PreconditionPaths` (for example `plugins/vcs` maps `head` to `pr.head`). If the check fails, the engine returns a `PreconditionError` and does not apply the effect.
+**Precondition (`Expect`).** An optimistic check on an effect, written as `expect:` in YAML. Core checks `stage` (`task.stage`) and any dotted fact path; domain kits map shorthand keys via `core.Domain.PreconditionAliases` (for example `plugins/vcs` maps `head` to `pr.head`). If the check fails, the engine returns a `PreconditionError` and does not apply the effect.
 
 **Tracker.** An adapter for an issue or task system, `core.Tracker`. It reads core stage facts plus tracker-specific fields in `TaskFacts.Data`, applies effects, and polls for events. Rich issue-tracker types (`Comment`, `Lesson`, `ChildIssueSpec`), effect specs, `hasLabel`/`hasPrefix` CEL macros, and `state_rules` live in `plugins/trackerkit`. Adapters are named by `adapter`: `youtrack`, `github-issues`, `sqlite`, `markdown`.
 
