@@ -15,6 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
@@ -88,15 +89,44 @@ type Store struct {
 
 var _ core.Observer = (*Store)(nil)
 
-// New builds a decisions Observer from cfg["path"]. When omitted, it uses $FACTORY_STATE/decisions.sqlite.
+// DefaultPathFor returns the factory's StateDir decisions DB path when factoryName is valid,
+// otherwise falling back to DefaultPath.
+func DefaultPathFor(factoryName string) string {
+	if factoryName != "" {
+		if sd, err := state.NewStateDir(factoryName); err == nil {
+			return sd.DecisionsPath()
+		}
+	}
+	return DefaultPath()
+}
+
+// DefaultPath is decisions.sqlite under $FACTORY_STATE, or under the temp dir when unset.
+func DefaultPath() string {
+	dir := os.Getenv("FACTORY_STATE")
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "decisions.sqlite")
+}
+
+// ResolvePath returns the configured decisions observer path from def, or DefaultPathFor(def.Factory.Name).
+func ResolvePath(def core.Definition) string {
+	for _, obs := range def.Factory.Observers {
+		if obs.EffectiveAdapter() == Name {
+			if p, ok := obs.Config["path"].(string); ok && p != "" {
+				return p
+			}
+		}
+	}
+	return DefaultPathFor(def.Factory.Name)
+}
+
+// New builds a decisions Observer from cfg["path"], else DefaultPathFor(cfg["factory"]).
 func New(name string, cfg map[string]any) (core.Observer, error) {
 	path, _ := cfg["path"].(string)
 	if path == "" {
-		base := os.Getenv("FACTORY_STATE")
-		if base == "" {
-			base = os.TempDir()
-		}
-		path = filepath.Join(base, "decisions.sqlite")
+		factoryName, _ := cfg["factory"].(string)
+		path = DefaultPathFor(factoryName)
 	}
 	st, err := OpenStore(path)
 	if err != nil {

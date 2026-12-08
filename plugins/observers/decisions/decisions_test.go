@@ -158,3 +158,53 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 		t.Fatalf("want count=1, got %d", count)
 	}
 }
+
+func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	reg := core.NewRegistry()
+	if err := reg.Register(decisions.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name:         "default-path-demo",
+			Observers:    []core.ObserverSpec{{Name: "decisions"}},
+			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
+		},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{
+				Final:   []string{"done"},
+				Waiting: map[string]core.WaitingStageSpec{"ready": {Wait: "true"}},
+			},
+			Rules: []core.RawRule{{
+				ID:   "finish",
+				On:   []string{core.EventStageChanged},
+				When: `task.stage == "ready"`,
+				Do:   []map[string]any{{"stage.set": "done"}},
+			}},
+		},
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := core.NewEngine(cw, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Trackers["t"] = &stubTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "ready"}}
+	if _, err := eng.Tick(context.Background(), core.Event{Key: "e1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = eng.Close(context.Background())
+
+	store, err := decisions.OpenStore(decisions.ResolvePath(def))
+	if err != nil {
+		t.Fatalf("OpenStore(ResolvePath): %v", err)
+	}
+	defer store.Close(context.Background())
+	recs, err := store.List(context.Background(), time.Time{}, 0)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("expected ResolvePath to read 1 recorded decision, got len=%d err=%v", len(recs), err)
+	}
+}

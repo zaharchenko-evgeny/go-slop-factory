@@ -187,8 +187,9 @@ func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.
 func (j *Journal) Name() string { return adapter }
 
 // TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
+// FixRounds counts runs of the fix node only (not merge-conflict update runs on changes-requested).
 func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
-	q := `SELECT node, stage, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ?`
+	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ?`
 	args := []any{task.Tracker, task.ID}
 	if env != "" {
 		q += ` AND (environment = ? OR environment = '')`
@@ -201,14 +202,14 @@ func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) 
 	defer rows.Close()
 	var out core.TaskUsage
 	for rows.Next() {
-		var node, stage string
+		var node string
 		var inTok, outTok int64
 		var cost float64
-		if err := rows.Scan(&node, &stage, &inTok, &outTok, &cost); err != nil {
+		if err := rows.Scan(&node, &inTok, &outTok, &cost); err != nil {
 			return core.TaskUsage{}, err
 		}
 		out.AgentRuns++
-		if node == "fix" || stage == "changes-requested" {
+		if node == "fix" {
 			out.FixRounds++
 		}
 		out.TokensIn += inTok

@@ -62,21 +62,6 @@ func NewRunStats(name string, cfg core.RunStatsConfig) (*RunStatsProvider, error
 	}, nil
 }
 
-// RunStats constructs a RunStatsProvider using the Surface's project, base URL, token env, and HTTP client.
-func (s *Surface) RunStats() (*RunStatsProvider, error) {
-	extra := map[string]any{"project_id": s.cfg.ProjectID}
-	for k, v := range s.cfg.Extra {
-		extra[k] = v
-	}
-	rs, err := NewRunStats(Type, core.RunStatsConfig{Extra: extra})
-	if err != nil {
-		return nil, err
-	}
-	rs.client = s.client
-	rs.getenv = s.getenv
-	return rs, nil
-}
-
 func (p *RunStatsProvider) Name() string { return p.name }
 
 func (p *RunStatsProvider) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {

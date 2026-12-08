@@ -197,6 +197,13 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 	if err := j.FinishRun(ctx, "r2", core.RunStateSucceeded, "done", ""); err != nil {
 		t.Fatal(err)
 	}
+	// A merge-conflict update run on changes-requested must NOT count as a fix round.
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r3", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "update"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r3: %v %v", ok, err)
+	}
+	if err := j.FinishRun(ctx, "r3", core.RunStateSucceeded, "resolved", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	gotRun, err := j.GetRun(ctx, "r1")
 	if err != nil {
@@ -210,7 +217,7 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TaskUsage: %v", err)
 	}
-	if tu.AgentRuns != 2 || tu.FixRounds != 1 || tu.TokensIn != 1500 || tu.TokensOut != 300 || tu.CostUSD != 2.25 {
+	if tu.AgentRuns != 3 || tu.FixRounds != 1 || tu.TokensIn != 1500 || tu.TokensOut != 300 || tu.CostUSD != 2.25 {
 		t.Fatalf("unexpected TaskUsage: %+v", tu)
 	}
 

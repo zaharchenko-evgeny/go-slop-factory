@@ -103,23 +103,23 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "stop":
 		return a.cmdStop(ctx, *dir, *surfaceOverride, subArgs)
 	case "halt":
-		return a.cmdHalt(*dir, subArgs, *jsonOut)
+		return a.cmdHalt(*dir, *surfaceOverride, subArgs, *jsonOut)
 	case "resume":
-		return a.cmdResume(*dir, *jsonOut)
+		return a.cmdResume(*dir, *surfaceOverride, *jsonOut)
 	case "status":
 		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
 	case "run":
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "begin":
-		return a.cmdBegin(ctx, *dir, subArgs)
+		return a.cmdBegin(ctx, *dir, *surfaceOverride, subArgs)
 	case "describe":
 		return a.cmdDescribe(*dir, subArgs, *jsonOut)
 	case "outcome":
-		return a.cmdOutcome(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdOutcome(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "tick":
-		return a.cmdTick(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdTick(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "reconcile": // alias for `tick --all`
-		return a.cmdTick(ctx, *dir, append([]string{"--all"}, subArgs...), *jsonOut)
+		return a.cmdTick(ctx, *dir, *surfaceOverride, append([]string{"--all"}, subArgs...), *jsonOut)
 	case "replay":
 		return a.cmdReplay(ctx, *dir, subArgs, *jsonOut)
 	case "mcp":
@@ -392,7 +392,33 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	return nil
 }
 
-func (a *App) cmdHalt(dir string, args []string, jsonOut bool) error {
+func resolveSurfaceConfig(def core.Definition, surfaceOverride string) (string, core.SurfaceConfig) {
+	name := surfaceOverride
+	if name == "" {
+		name = def.Factory.Surface
+	}
+	if name == "" {
+		return "", core.SurfaceConfig{}
+	}
+	sc, ok := def.Factory.Surfaces[name]
+	if !ok {
+		return name, core.SurfaceConfig{Type: name}
+	}
+	if sc.Type == "" {
+		sc.Type = name
+	}
+	return name, sc
+}
+
+func requireLocalSurface(def core.Definition, surfaceOverride, cmd string) error {
+	name, sc := resolveSurfaceConfig(def, surfaceOverride)
+	if sc.Type != "" && sc.Type != "local" {
+		return fmt.Errorf("%s only applies to local surfaces (surface %q has type %q); use 'factory stop' to pause remote automations", cmd, name, sc.Type)
+	}
+	return nil
+}
+
+func (a *App) cmdHalt(dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("halt", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	reason := fs.String("reason", "", "reason for activating kill switch")
@@ -402,6 +428,9 @@ func (a *App) cmdHalt(dir string, args []string, jsonOut bool) error {
 	}
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
+		return err
+	}
+	if err := requireLocalSurface(def, surfaceOverride, "halt"); err != nil {
 		return err
 	}
 	sd, err := state.NewStateDir(def.Factory.Name)
@@ -423,9 +452,12 @@ func (a *App) cmdHalt(dir string, args []string, jsonOut bool) error {
 	return nil
 }
 
-func (a *App) cmdResume(dir string, jsonOut bool) error {
+func (a *App) cmdResume(dir, surfaceOverride string, jsonOut bool) error {
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
+		return err
+	}
+	if err := requireLocalSurface(def, surfaceOverride, "resume"); err != nil {
 		return err
 	}
 	sd, err := state.NewStateDir(def.Factory.Name)
@@ -461,21 +493,7 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 	}
 	path := *dbPath
 	if path == "" {
-		for _, obs := range def.Factory.Observers {
-			if obs.EffectiveAdapter() == decisions.Name {
-				if p, ok := obs.Config["path"].(string); ok && p != "" {
-					path = p
-					break
-				}
-			}
-		}
-	}
-	if path == "" {
-		sd, err := state.NewStateDir(def.Factory.Name)
-		if err != nil {
-			return err
-		}
-		path = sd.DecisionsPath()
+		path = decisions.ResolvePath(def)
 	}
 	store, err := decisions.OpenStore(path)
 	if err != nil {
@@ -505,10 +523,68 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 	return nil
 }
 
-func wireLocalHalt(def core.Definition, eng *core.Engine) {
-	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
-		eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
+// openEngine constructs an Engine with consistent surface-aware CheckHalt and RunStatsProvider wiring.
+func (a *App) openEngine(def core.Definition, cw *core.CompiledWorkflow, surfaceOverride string) (*core.Engine, func(), error) {
+	eng, err := core.NewEngine(cw, a.Reg)
+	if err != nil {
+		return nil, nil, err
 	}
+	var rsCloser io.Closer
+	cleanup := func() {
+		if rsCloser != nil {
+			_ = rsCloser.Close()
+		}
+		_ = eng.Close(context.Background())
+	}
+
+	_, sc := resolveSurfaceConfig(def, surfaceOverride)
+	if sc.Type == "" || sc.Type == "local" {
+		if sd, serr := state.NewStateDir(def.Factory.Name); serr == nil {
+			eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
+			provider := sc.RunStats
+			if provider == "" && sc.Journal != "none" {
+				if _, statErr := os.Stat(sd.JournalPath()); statErr == nil {
+					provider = "sqlite"
+				}
+			}
+			if provider != "" && a.Reg.HasRunStats(provider) {
+				rs, rerr := a.Reg.NewRunStats(provider, core.RunStatsConfig{Path: sd.JournalPath(), Extra: sc.Extra})
+				if rerr != nil {
+					cleanup()
+					return nil, nil, rerr
+				}
+				eng.RunStats = rs
+				if c, ok := rs.(io.Closer); ok {
+					rsCloser = c
+				}
+			}
+		}
+		return eng, cleanup, nil
+	}
+
+	provider := sc.RunStats
+	if provider == "" && sc.Type == "air" && sc.ProjectID != "" && cw.Definition.Workflow.Settings.Limits.HasUsageCaps() {
+		provider = "air"
+	}
+	if provider != "" && a.Reg.HasRunStats(provider) {
+		extra := map[string]any{}
+		for k, v := range sc.Extra {
+			extra[k] = v
+		}
+		if sc.ProjectID != "" {
+			extra["project_id"] = sc.ProjectID
+		}
+		rs, rerr := a.Reg.NewRunStats(provider, core.RunStatsConfig{Extra: extra})
+		if rerr != nil {
+			cleanup()
+			return nil, nil, rerr
+		}
+		eng.RunStats = rs
+		if c, ok := rs.(io.Closer); ok {
+			rsCloser = c
+		}
+	}
+	return eng, cleanup, nil
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
@@ -580,7 +656,7 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 
 // cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
 // Exits with ExitIneligible (10) if the gate rejects the node.
-func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
+func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
 	fs := flag.NewFlagSet("begin", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	envName := fs.String("env", "", "environment name")
@@ -606,11 +682,11 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
-	eng, err := core.NewEngine(cw, a.Reg)
+	eng, cleanup, err := a.openEngine(def, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer eng.Close(context.Background())
+	defer cleanup()
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -747,7 +823,7 @@ func (s *stringSliceFlag) Set(v string) error {
 
 // cmdOutcome writes FACTORY_OUT in orchestrated mode or directly applies a verified
 // transition through Engine.Tick when --apply (or --task + --node without FACTORY_OUT) is given.
-func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut bool) error {
+func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "node name")
@@ -850,12 +926,11 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
-	eng, err := core.NewEngine(cw, a.Reg)
+	eng, cleanup, err := a.openEngine(def, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer eng.Close(context.Background())
-	wireLocalHalt(def, eng)
+	defer cleanup()
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -922,7 +997,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	return nil
 }
 
-func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bool) error {
+func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("tick", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	all := fs.Bool("all", false, "reconcile all active tasks across all environments")
@@ -943,12 +1018,11 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
-	eng, err := core.NewEngine(cw, a.Reg)
+	eng, cleanup, err := a.openEngine(def, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer eng.Close(context.Background())
-	wireLocalHalt(def, eng)
+	defer cleanup()
 	// run.start is acknowledged, not launched: the calling session (an Air automation) is the agent run.
 	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
 	var results []*core.TickResult

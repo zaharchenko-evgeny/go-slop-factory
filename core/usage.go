@@ -63,13 +63,36 @@ func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason
 	return "", "", false
 }
 
+// TaskUsageOf aggregates run counts, fix rounds, tokens, and spend for one task using the canonical isFixNode rule.
+func TaskUsageOf(wf *CompiledWorkflow, runs []RunRecord, tracker, taskID, env string) TaskUsage {
+	var out TaskUsage
+	for _, r := range runs {
+		if r.Tracker != tracker || r.TaskID != taskID {
+			continue
+		}
+		if env != "" && r.Environment != "" && r.Environment != env {
+			continue
+		}
+		out.AgentRuns++
+		if isFixNode(wf, r.Node) {
+			out.FixRounds++
+		}
+		out.TokensIn += r.Usage.InputTokens
+		out.TokensOut += r.Usage.OutputTokens
+		out.CostUSD += r.Usage.CostUSD
+	}
+	return out
+}
+
 func isFixNode(wf *CompiledWorkflow, nodeName string) bool {
 	if nodeName == "fix" {
 		return true
 	}
-	if node, ok := wf.Definition.Workflow.Nodes[nodeName]; ok {
-		if mode, _ := node.Settings["mode"].(string); mode == "fix" {
-			return true
+	if wf != nil {
+		if node, ok := wf.Definition.Workflow.Nodes[nodeName]; ok {
+			if mode, _ := node.Settings["mode"].(string); mode == "fix" {
+				return true
+			}
 		}
 	}
 	return false

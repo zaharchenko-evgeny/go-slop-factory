@@ -12,7 +12,7 @@ var _ core.UsageParser = harness{}
 // ParseUsage extracts token counts and dollar spend from JSON or JSONL CLI output.
 // A final summary envelope (type == "result") wins over streamed turn events so usage is not double-counted.
 func (h harness) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
-	if out.Usage.InputTokens > 0 || out.Usage.OutputTokens > 0 || out.Usage.CacheTokens > 0 || out.Usage.CostUSD > 0 {
+	if !out.Usage.IsZero() {
 		return out.Usage, true
 	}
 	if h.name == "shell" {
@@ -106,8 +106,7 @@ func extractUsageJSON(raw []byte) (core.RunUsage, bool, bool) {
 		u.CacheTokens = firstInt64(top, "cache_read_input_tokens", "cached_input_tokens", "cache_tokens")
 	}
 
-	ok := u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheTokens > 0 || u.CostUSD > 0
-	return u, ok, isSummary
+	return u, !u.IsZero(), isSummary
 }
 
 func firstInt64(m map[string]any, keys ...string) int64 {

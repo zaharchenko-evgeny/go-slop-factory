@@ -482,3 +482,91 @@ rules:
 		t.Fatalf("want replayed=1 changed=1, got %s (err=%v)", out, err)
 	}
 }
+
+func TestCLIHaltRejectsAirSurfaceAndBeginEnforcesAirRunStats(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	t.Setenv("TEST_AIR_TOKEN", "tok")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(core.TaskUsage{AgentRuns: 2, CostUSD: 15.0})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "roles", "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles", "dev", "role.md"), []byte("# Dev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `
+name: air-cli-factory
+surface: air
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+models:
+  cheap: gpt-6-luna
+roles:
+  dev:
+    prompt: roles/dev/role.md
+agents:
+  dev: { role: dev, model: cheap, harness: shell }
+environments:
+  main:
+    tracker: md
+surfaces:
+  air:
+    type: air
+    project_id: proj-1
+    extra:
+      base_url: ` + srv.URL + `
+      token_env: TEST_AIR_TOKEN
+`
+	workflowYAML := `
+stages:
+  final: [done]
+  waiting:
+    blocked: { wait: "task.last_human_comment_after_bot" }
+  working:
+    in-dev: { node: dev, timeout: 30m }
+settings:
+  limits:
+    max_cost_usd_per_ticket: 10.0
+nodes:
+  dev:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte("---\nid: \"1\"\ntitle: Costly\nstage: in-dev\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// halt on an Air surface must fail and point to factory stop.
+	_, _, err := runCLI(t, "-C", dir, "halt", "--reason", "test")
+	if err == nil || !strings.Contains(err.Error(), "factory stop") {
+		t.Fatalf("expected halt on air surface to suggest factory stop, got %v", err)
+	}
+
+	// begin on Air must query the Air REST RunStatsProvider and exit 10 when over cost cap.
+	_, _, err = runCLI(t, "-C", dir, "begin", "--task", "1", "--node", "dev")
+	var exitErr *cli.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != cli.ExitIneligible {
+		t.Fatalf("expected ExitIneligible (10) from over-budget begin on Air, got %v", err)
+	}
+}

@@ -305,9 +305,11 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	}
 
 	out, runErr := d.execute(runCtx, envName, ref, nodeName, runID, id, facts, obsEnv)
-	if out != nil && (out.Usage.InputTokens > 0 || out.Usage.OutputTokens > 0 || out.Usage.CacheTokens > 0 || out.Usage.CostUSD > 0) {
+	if out != nil && !out.Usage.IsZero() {
 		if rec, ok := d.j.(core.UsageRecorder); ok {
-			_ = rec.RecordRunUsage(bg, runID, out.Usage)
+			if err := rec.RecordRunUsage(bg, runID, out.Usage); err != nil {
+				d.s.logf("record usage for %s: %v", runID, err)
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -333,7 +335,7 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, note); err != nil {
 		return nil, nil, err
 	}
-	rf := d.runFacts(ctx, ref, runID, rep)
+	rf := d.runFacts(runID, rep)
 	ev := core.Event{
 		Key: core.EffectKey(core.EventRunFinished, string(runID)), Kind: core.EventRunFinished, Environment: envName, Task: ref,
 		Data: map[string]any{"node": nodeName, "outcome": rep.Outcome, "run_id": string(runID)},
@@ -353,17 +355,9 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	return res, starts, err
 }
 
-func (d *driver) runFacts(ctx context.Context, ref core.TaskRef, runID core.RunID, rep *core.OutcomeReport) *core.RunFacts {
+func (d *driver) runFacts(runID core.RunID, rep *core.OutcomeReport) *core.RunFacts {
 	rf := rep.ToRunFacts()
 	rf.ActiveRunID = string(runID)
-	if runs, err := d.j.ListRuns(ctx, 1000); err == nil {
-		for _, r := range runs {
-			if r.Tracker == ref.Tracker && r.TaskID == ref.ID {
-				rf.AgentRuns++
-			}
-		}
-		rf.FixRounds = core.NodeFixRounds(runs, ref.Tracker, ref.ID, rep.Node)
-	}
 	return rf
 }
 

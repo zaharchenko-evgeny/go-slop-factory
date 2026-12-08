@@ -208,15 +208,9 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		if facts.Run != nil {
 			merged = *facts.Run
 		}
-		if usage.AgentRuns > merged.AgentRuns {
-			merged.AgentRuns = usage.AgentRuns
-		}
-		if usage.FixRounds > merged.FixRounds {
-			merged.FixRounds = usage.FixRounds
-		}
-		if usage.CostUSD > merged.CostUSD {
-			merged.CostUSD = usage.CostUSD
-		}
+		merged.AgentRuns = usage.AgentRuns
+		merged.FixRounds = usage.FixRounds
+		merged.CostUSD = usage.CostUSD
 		facts.Run = &merged
 	}
 
@@ -309,18 +303,8 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 			TargetKind:  eff.Target.Kind,
 			At:          effStart,
 		}
-		if e.CheckHalt != nil && eff.Kind != EffectLogPut {
-			hs, herr := e.CheckHalt(ctx)
-			if herr != nil {
-				haltErr := &HaltError{EffectKey: eff.Key, State: HaltState{Halted: true, Reason: "halt check failed: " + herr.Error()}}
-				effObs.Status = "halted"
-				effObs.Duration = e.Now().Sub(effStart)
-				effObs.Err = haltErr.Error()
-				e.observer().ObserveEffect(ctx, effObs)
-				return applied, haltErr
-			}
-			if hs.Halted {
-				haltErr := &HaltError{EffectKey: eff.Key, State: hs}
+		if eff.Kind != EffectLogPut {
+			if haltErr := e.checkHalt(ctx, eff.Key); haltErr != nil {
 				effObs.Status = "halted"
 				effObs.Duration = e.Now().Sub(effStart)
 				effObs.Err = haltErr.Error()
@@ -376,6 +360,20 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 		applied++
 	}
 	return applied, nil
+}
+
+func (e *Engine) checkHalt(ctx context.Context, effectKey string) error {
+	if e.CheckHalt == nil {
+		return nil
+	}
+	hs, err := e.CheckHalt(ctx)
+	if err != nil {
+		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}}
+	}
+	if hs.Halted {
+		return &HaltError{EffectKey: effectKey, State: hs}
+	}
+	return nil
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect) error {

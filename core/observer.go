@@ -9,11 +9,17 @@ import (
 )
 
 // RunUsage records optional token and dollar usage collected from an agent run.
+// shortcut: built-in claude/codex/pi adapters still invoke text mode; UsageParser extracts JSON when emitted, switch CLI flags once stdout outcome framing is isolated.
 type RunUsage struct {
 	InputTokens  int64   `json:"input_tokens,omitempty"`
 	OutputTokens int64   `json:"output_tokens,omitempty"`
 	CacheTokens  int64   `json:"cache_tokens,omitempty"`
 	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+// IsZero reports whether all token and dollar usage fields are zero.
+func (u RunUsage) IsZero() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheTokens == 0 && u.CostUSD == 0
 }
 
 // TickObservation captures one Engine.Tick cycle.
