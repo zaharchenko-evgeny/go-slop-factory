@@ -41,7 +41,7 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
-// Schedule and ParseSchedule are core's, the single parser for cron and Air "interval:" lines.
+// Schedule and ParseSchedule are core's, the single parser for cron and "interval:" lines.
 type Schedule = core.Schedule
 
 var ParseSchedule = core.ParseSchedule

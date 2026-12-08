@@ -9,7 +9,7 @@ Set on a workflow node in `workflow.yaml`.
 
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
-| `schedule` | string | yes | none | 5-field UNIX cron line, or an Air `interval:` line. |
+| `schedule` | string | yes | none | 5-field UNIX cron line, or an `interval:` line. |
 | `timezone` | string | no | `UTC` | IANA timezone for the schedule, for example `Europe/Berlin`. |
 
 ### Cron lines

@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Schedule is a parsed node schedule: either a 5-field UNIX cron expression or Air's
-// "interval: <minute> <hour> <day>" dialect, evaluated in Location.
+// Schedule is a parsed node schedule: either a 5-field UNIX cron expression or an
+// "interval: <minute> <hour> <day>" line, evaluated in Location.
 type Schedule struct {
 	Expr     string
 	Location *time.Location
@@ -17,13 +17,13 @@ type Schedule struct {
 	minute, hour, dom, month, dow uint64
 	domStar, dowStar              bool
 
-	// Air interval dialect: every n units (0=minute, 1=hour, 2=day) at the fixed fields before it.
+	// Interval form: every n units (0=minute, 1=hour, 2=day) at the fixed fields before it.
 	interval      bool
 	unit, n       int
 	atMin, atHour int
 }
 
-// ParseSchedule parses a 5-field UNIX cron or Air "interval: <minute> <hour> <day>" expression
+// ParseSchedule parses a 5-field UNIX cron or an "interval: <minute> <hour> <day>" expression
 // in the named IANA timezone (UTC when empty).
 func ParseSchedule(expr, timezone string) (*Schedule, error) {
 	loc := time.UTC
@@ -244,7 +244,7 @@ func (s *Schedule) matchDay(t time.Time) bool {
 	return domMatch || dowMatch
 }
 
-// MatchFilters evaluates Air-compatible node filters against ev.Data and fresh Facts.
+// MatchFilters evaluates node filters against ev.Data and fresh Facts.
 // Empty filters always match.
 func MatchFilters(filters map[string]string, ev Event, facts Facts) bool {
 	for k, want := range filters {
