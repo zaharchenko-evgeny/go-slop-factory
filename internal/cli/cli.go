@@ -188,12 +188,13 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 		"effect_handlers":       a.Reg.ListEffectHandlers(),
 		"observers":             a.Reg.ListObservers(),
 		"evaluators":            a.Reg.ListEvaluators(),
+		"run_stats":             a.Reg.ListRunStats(),
 		"notification_channels": notifications.ListChannels(a.Reg),
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, info)
 	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "observers", "evaluators", "notification_channels"}
+	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "observers", "evaluators", "run_stats", "notification_channels"}
 	for _, k := range keys {
 		list, _ := info[k].([]string)
 		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))

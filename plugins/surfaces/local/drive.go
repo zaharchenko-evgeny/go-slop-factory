@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -37,6 +38,7 @@ type driver struct {
 	eng      *core.Engine
 	sd       *state.StateDir
 	j        core.Journal
+	rsCloser io.Closer
 	ex       core.Executor
 	exName   string
 	wm       *workspace.Manager
@@ -58,24 +60,48 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 		_ = eng.Close(context.Background())
 		return nil, err
 	}
+	var rsCloser io.Closer
+	if s.cfg.RunStats != "" {
+		rs, rerr := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+		if rerr != nil {
+			j.Close()
+			_ = eng.Close(context.Background())
+			return nil, rerr
+		}
+		eng.RunStats = rs
+		if c, ok := rs.(io.Closer); ok {
+			rsCloser = c
+		}
+	} else if rs, ok := j.(core.RunStatsProvider); ok {
+		eng.RunStats = rs
+	}
 	ex, exName, err := s.newExecutor(def)
 	if err != nil {
+		if rsCloser != nil {
+			rsCloser.Close()
+		}
 		j.Close()
 		_ = eng.Close(context.Background())
 		return nil, err
 	}
 	skills, err := embedded.SkillFiles()
 	if err != nil {
+		if rsCloser != nil {
+			rsCloser.Close()
+		}
 		j.Close()
 		_ = eng.Close(context.Background())
 		return nil, err
 	}
-	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, ex: ex, exName: exName,
+	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, rsCloser: rsCloser, ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
 }
 
-// close releases the journal and flushes the observers.
+// close releases the journal, run stats provider, and flushes the observers.
 func (d *driver) close() {
+	if d.rsCloser != nil {
+		_ = d.rsCloser.Close()
+	}
 	_ = d.j.Close()
 	if err := d.eng.Close(context.Background()); err != nil {
 		d.s.logf("close observers: %v", err)
@@ -279,6 +305,11 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	}
 
 	out, runErr := d.execute(runCtx, envName, ref, nodeName, runID, id, facts, obsEnv)
+	if out != nil && (out.Usage.InputTokens > 0 || out.Usage.OutputTokens > 0 || out.Usage.CacheTokens > 0 || out.Usage.CostUSD > 0) {
+		if rec, ok := d.j.(core.UsageRecorder); ok {
+			_ = rec.RecordRunUsage(bg, runID, out.Usage)
+		}
+	}
 	if ctx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
 		end(core.RunStateCancelled, "", "factory shut down", out, ctx.Err())
@@ -466,6 +497,11 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 			return nil, errors.New("agent run timed out")
 		}
 		return nil, fmt.Errorf("collect agent output: %w", err)
+	}
+	if parser, ok := harness.(core.UsageParser); ok {
+		if parsed, ok := parser.ParseUsage(out); ok {
+			out.Usage = parsed
+		}
 	}
 	if out.State != core.RunStateSucceeded {
 		return &out, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))

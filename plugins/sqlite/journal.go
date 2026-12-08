@@ -29,7 +29,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	started_at  TEXT NOT NULL,
 	finished_at TEXT,
 	outcome     TEXT NOT NULL DEFAULT '',
-	note        TEXT NOT NULL DEFAULT ''
+	note        TEXT NOT NULL DEFAULT '',
+	input_tokens  INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_tokens  INTEGER NOT NULL DEFAULT 0,
+	cost_usd      REAL NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task
 	ON runs (tracker, task_id) WHERE state IN ('pending', 'running');
@@ -50,7 +54,11 @@ CREATE TABLE IF NOT EXISTS outbox (
 // Journal is the durable SQLite journal (runs, inbox, outbox).
 type Journal struct{ db *sql.DB }
 
-var _ core.Journal = (*Journal)(nil)
+var (
+	_ core.Journal          = (*Journal)(nil)
+	_ core.UsageRecorder    = (*Journal)(nil)
+	_ core.RunStatsProvider = (*Journal)(nil)
+)
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
 func openJournal(path string) (*Journal, error) {
@@ -97,6 +105,19 @@ func migrateRunsTable(db *sql.DB) error {
 			continue
 		}
 		if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cost_usd", "REAL NOT NULL DEFAULT 0"},
+	} {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
 			return err
 		}
 	}
@@ -155,6 +176,48 @@ func (j *Journal) FinishRun(ctx context.Context, id core.RunID, st core.RunState
 	return checkAffected(res, err)
 }
 
+// RecordRunUsage stores parsed token and dollar usage for a run.
+func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.RunUsage) error {
+	res, err := j.db.ExecContext(ctx,
+		`UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_tokens = ?, cost_usd = ? WHERE run_id = ?`,
+		usage.InputTokens, usage.OutputTokens, usage.CacheTokens, usage.CostUSD, string(id))
+	return checkAffected(res, err)
+}
+
+func (j *Journal) Name() string { return adapter }
+
+// TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
+func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
+	q := `SELECT node, stage, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ?`
+	args := []any{task.Tracker, task.ID}
+	if env != "" {
+		q += ` AND (environment = ? OR environment = '')`
+		args = append(args, env)
+	}
+	rows, err := j.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return core.TaskUsage{}, err
+	}
+	defer rows.Close()
+	var out core.TaskUsage
+	for rows.Next() {
+		var node, stage string
+		var inTok, outTok int64
+		var cost float64
+		if err := rows.Scan(&node, &stage, &inTok, &outTok, &cost); err != nil {
+			return core.TaskUsage{}, err
+		}
+		out.AgentRuns++
+		if node == "fix" || stage == "changes-requested" {
+			out.FixRounds++
+		}
+		out.TokensIn += inTok
+		out.TokensOut += outTok
+		out.CostUSD += cost
+	}
+	return out, rows.Err()
+}
+
 func checkAffected(res sql.Result, err error) error {
 	if err != nil {
 		return err
@@ -165,7 +228,7 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, state, external_id, started_at, finished_at, outcome, note`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, state, external_id, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
 
 type scanner interface{ Scan(...any) error }
 
@@ -174,7 +237,8 @@ func scanRun(s scanner) (core.RunRecord, error) {
 	var id, st, started string
 	var fin sql.NullString
 	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor,
-		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note)
+		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note,
+		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheTokens, &r.Usage.CostUSD)
 	if err != nil {
 		return r, err
 	}

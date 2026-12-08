@@ -9,7 +9,6 @@ import (
 )
 
 // RunUsage records optional token and dollar usage collected from an agent run.
-// shortcut: no built-in agent harness parses token/cost usage into RunOutput yet; wire per-harness JSON output parsing when cost tracking is needed.
 type RunUsage struct {
 	InputTokens  int64   `json:"input_tokens,omitempty"`
 	OutputTokens int64   `json:"output_tokens,omitempty"`

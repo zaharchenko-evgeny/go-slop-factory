@@ -168,3 +168,66 @@ func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
 		t.Fatalf("metadata mismatch: got %+v, want %+v", got, want)
 	}
 }
+
+func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
+	s := jpath(t)
+	j := openJ(t, s)
+	defer j.Close()
+	ctx := context.Background()
+
+	var rec core.UsageRecorder = j
+	var stats core.RunStatsProvider = j
+
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "in-dev", Node: "dev"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r1: %v %v", ok, err)
+	}
+	if err := rec.RecordRunUsage(ctx, "r1", core.RunUsage{InputTokens: 1000, OutputTokens: 200, CacheTokens: 50, CostUSD: 1.50}); err != nil {
+		t.Fatalf("RecordRunUsage r1: %v", err)
+	}
+	if err := j.FinishRun(ctx, "r1", core.RunStateSucceeded, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r2", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "fix"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r2: %v %v", ok, err)
+	}
+	if err := rec.RecordRunUsage(ctx, "r2", core.RunUsage{InputTokens: 500, OutputTokens: 100, CostUSD: 0.75}); err != nil {
+		t.Fatalf("RecordRunUsage r2: %v", err)
+	}
+	if err := j.FinishRun(ctx, "r2", core.RunStateSucceeded, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRun, err := j.GetRun(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRun.Usage.InputTokens != 1000 || gotRun.Usage.OutputTokens != 200 || gotRun.Usage.CacheTokens != 50 || gotRun.Usage.CostUSD != 1.50 {
+		t.Fatalf("GetRun usage mismatch: %+v", gotRun.Usage)
+	}
+
+	tu, err := stats.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	if err != nil {
+		t.Fatalf("TaskUsage: %v", err)
+	}
+	if tu.AgentRuns != 2 || tu.FixRounds != 1 || tu.TokensIn != 1500 || tu.TokensOut != 300 || tu.CostUSD != 2.25 {
+		t.Fatalf("unexpected TaskUsage: %+v", tu)
+	}
+
+	// Verify registry construction via RegisterRunStats.
+	reg := core.NewRegistry()
+	if err := reg.Register(Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := reg.NewRunStats("sqlite", core.RunStatsConfig{Path: s})
+	if err != nil {
+		t.Fatalf("NewRunStats: %v", err)
+	}
+	if closer, ok := prov.(interface{ Close() error }); ok {
+		defer closer.Close()
+	}
+	tu2, err := prov.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	if err != nil || tu2 != tu {
+		t.Fatalf("registry RunStatsProvider mismatch: %+v (err=%v)", tu2, err)
+	}
+}

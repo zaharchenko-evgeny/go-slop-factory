@@ -106,11 +106,14 @@ func TestCLIPluginsListsObserversAndEvaluators(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if strings.Join(payload["observers"], ",") != "jsonl,otel" {
+	if strings.Join(payload["observers"], ",") != "decisions,jsonl,otel" {
 		t.Fatalf("observers = %v", payload["observers"])
 	}
 	if strings.Join(payload["evaluators"], ",") != "harbor" {
 		t.Fatalf("evaluators = %v", payload["evaluators"])
+	}
+	if strings.Join(payload["run_stats"], ",") != "air,sqlite" {
+		t.Fatalf("run_stats = %v", payload["run_stats"])
 	}
 }
 

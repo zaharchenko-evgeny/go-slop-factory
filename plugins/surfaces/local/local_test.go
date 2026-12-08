@@ -822,3 +822,38 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 		t.Fatalf("observer closed %d times", rec.closed)
 	}
 }
+
+func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
+	f := newFixture(t, devScript+"\nprintf '{\"type\":\"result\",\"total_cost_usd\":2.50,\"usage\":{\"input_tokens\":500,\"output_tokens\":100}}\\n'\n")
+	rec := &recordingObserver{}
+	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
+	f.def.Factory.Observers = []core.ObserverSpec{{Name: "usage-spy"}}
+	f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
+	f.def.Workflow.Settings.Limits.MaxCostUSDPerTicket = 2.00
+
+	ctx := context.Background()
+	plan, err := f.surf.Plan(ctx, f.def)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+
+	// Dev ran once, emitted usage to observer, and spend cap blocked review by moving task to blocked.
+	rec.mu.Lock()
+	runs := append([]core.RunEndObservation(nil), rec.ends...)
+	rec.mu.Unlock()
+	if len(runs) != 1 {
+		t.Fatalf("expected exactly 1 run (review blocked by spend cap), got %d: %+v", len(runs), runs)
+	}
+	if runs[0].Usage.CostUSD != 2.50 || runs[0].Usage.InputTokens != 500 || runs[0].Usage.OutputTokens != 100 {
+		t.Fatalf("observer did not receive parsed usage: %+v", runs[0].Usage)
+	}
+	if got := f.task().Stage; got != "blocked" {
+		t.Fatalf("expected task moved to blocked after spend cap, got stage %q", got)
+	}
+}

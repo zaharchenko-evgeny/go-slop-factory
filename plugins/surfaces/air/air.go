@@ -53,6 +53,9 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterSurface(Type, func(name string, cfg core.SurfaceConfig, reg *core.Registry) (core.Surface, error) {
 		return New(name, cfg, reg)
 	})
+	r.RegisterRunStats(Type, func(name string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
+		return NewRunStats(name, cfg)
+	})
 	return nil
 }
 

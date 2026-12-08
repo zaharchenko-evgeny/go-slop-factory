@@ -31,6 +31,12 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.Journal, error) {
 		return openJournal(cfg.Path)
 	})
+	r.RegisterRunStats(adapter, func(_ string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
+		if cfg.Path == "" {
+			return nil, fmt.Errorf("run_stats %q: sqlite provider requires path", adapter)
+		}
+		return openJournal(cfg.Path)
+	})
 	return nil
 }
 

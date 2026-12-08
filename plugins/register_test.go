@@ -25,8 +25,9 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications"}},
-		{"observers", r.ListObservers(), []string{"jsonl", "otel"}},
+		{"observers", r.ListObservers(), []string{"decisions", "jsonl", "otel"}},
 		{"evaluators", r.ListEvaluators(), []string{"harbor"}},
+		{"run_stats", r.ListRunStats(), []string{"air", "sqlite"}},
 		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack"}},
 	}
 	for _, c := range checks {
