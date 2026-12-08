@@ -373,7 +373,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	defer active.Delete(sd.Root())
 
 	d.recoverStale(ctx)
-	l := &loop{d: d, sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), inflight: map[string]bool{}, since: map[string]time.Time{}}
+	l := &loop{d: d, inflight: map[string]bool{}, since: map[string]time.Time{}}
 	l.pass(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -452,9 +452,8 @@ func logTail(path string) string {
 
 // loop is the daemon's poll + reconcile state.
 type loop struct {
-	d   *driver
-	sem chan struct{}
-	wg  sync.WaitGroup
+	d  *driver
+	wg sync.WaitGroup
 
 	mu       sync.Mutex
 	inflight map[string]bool
@@ -507,7 +506,8 @@ func (l *loop) pass(ctx context.Context) {
 	}
 }
 
-// spawn drives one task in the background unless it is already being driven or every slot is busy.
+// spawn drives one task in the background unless it is leased or already being driven.
+// Concurrency across agent executions is bounded per-run by driver.sem.
 func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Event) {
 	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
 		return
@@ -518,12 +518,6 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 		l.mu.Unlock()
 		return
 	}
-	select {
-	case l.sem <- struct{}{}:
-	default:
-		l.mu.Unlock()
-		return // busy: the next pass retries
-	}
 	l.inflight[key] = true
 	l.mu.Unlock()
 	l.wg.Add(1)
@@ -533,7 +527,6 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 			l.mu.Lock()
 			delete(l.inflight, key)
 			l.mu.Unlock()
-			<-l.sem
 		}()
 		if _, err := l.d.drive(ctx, envName, ref, false, first); err != nil && ctx.Err() == nil {
 			l.d.s.logf("drive %s: %v", ref, err)
