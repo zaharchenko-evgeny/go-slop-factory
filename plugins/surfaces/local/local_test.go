@@ -2,11 +2,13 @@ package local_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +80,53 @@ func writeYAML(t *testing.T, path string, v any) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func newRegistry() (*core.Registry, error) {
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			return nil, err
+		}
+	}
+	return reg, nil
+}
+
+// helperDaemonEnv makes the test binary act as the factory CLI that a background Start spawns:
+// "run" serves `-C <dir> --surface <name> start --foreground`, "fail" exits at once.
+const helperDaemonEnv = "LOCAL_SURFACE_HELPER_DAEMON"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(helperDaemonEnv); mode != "" {
+		os.Exit(helperDaemon(mode, os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func helperDaemon(mode string, args []string) int {
+	if len(args) != 6 || args[0] != "-C" || args[2] != "--surface" || args[4] != "start" || args[5] != "--foreground" {
+		fmt.Fprintf(os.Stderr, "unexpected daemon args %q\n", args)
+		return 2
+	}
+	if mode == "fail" {
+		fmt.Fprintln(os.Stderr, "boom: helper daemon refused to start")
+		return 3
+	}
+	reg, err := newRegistry()
+	if err == nil {
+		var def core.Definition
+		if def, err = core.LoadDefinition(args[1]); err == nil {
+			var surf core.Surface
+			if surf, err = reg.NewSurface(args[3], def.Factory.Surfaces[args[3]]); err == nil {
+				err = surf.Start(context.Background(), def, core.StartOpts{Foreground: true})
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 type fixture struct {
@@ -154,11 +203,9 @@ func newFixture(t *testing.T, dev string) *fixture {
 		},
 	})
 
-	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
-		if err := reg.Register(p); err != nil {
-			t.Fatal(err)
-		}
+	reg, err := newRegistry()
+	if err != nil {
+		t.Fatal(err)
 	}
 	def, err := core.LoadDefinition(defDir)
 	if err != nil {
@@ -387,7 +434,7 @@ func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 	if err != nil || !st.Running || st.PID != os.Getpid() {
 		t.Fatalf("status while running = %+v, %v", st, err)
 	}
-	if err := surf.Start(ctx, f.def, core.StartOpts{}); err == nil || !strings.Contains(err.Error(), "locked") {
+	if err := surf.Start(ctx, f.def, core.StartOpts{Foreground: true}); err == nil || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("second Start must fail on the lock, got %v", err)
 	}
 	if err := surf.Stop(ctx, f.def, false); err != nil {
@@ -435,7 +482,7 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
 	cctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{}) }()
+	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{Foreground: true}) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		st, _ := f.surf.Status(ctx, f.def)
@@ -688,6 +735,59 @@ func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 	cfg.Journal = "nope"
 	f.def.Factory.Surfaces["local"] = cfg
 	if _, err := surf.Plan(ctx, f.def); err == nil || !strings.Contains(err.Error(), `unknown journal "nope"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "done") // keep the daemon idle
+	t.Setenv(helperDaemonEnv, "run")
+	ctx := context.Background()
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	t.Cleanup(func() {
+		if pid, ok := sd.ReadLockPID(); ok && pid != os.Getpid() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.surf.Status(ctx, f.def)
+	if err != nil || !st.Running || st.PID == os.Getpid() || st.PID == 0 {
+		t.Fatalf("status after background start = %+v, %v", st, err)
+	}
+	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+		t.Fatalf("second background start must be a no-op: %v", err)
+	}
+	if st2, _ := f.surf.Status(ctx, f.def); st2.PID != st.PID {
+		t.Fatalf("second start replaced daemon %d with %d", st.PID, st2.PID)
+	}
+	if _, err := os.Stat(filepath.Join(sd.LogsDir(), "daemon.log")); err != nil {
+		t.Fatalf("daemon log: %v", err)
+	}
+
+	if err := f.surf.Stop(ctx, f.def, false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if st, _ := f.surf.Status(ctx, f.def); !st.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not stop after SIGTERM")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestBackgroundStartReportsEarlyExit(t *testing.T) {
+	f := newFixture(t, devScript)
+	t.Setenv(helperDaemonEnv, "fail")
+	err := f.surf.Start(context.Background(), f.def, core.StartOpts{})
+	if err == nil || !strings.Contains(err.Error(), "boom: helper daemon refused") || !strings.Contains(err.Error(), "daemon.log") {
 		t.Fatalf("err = %v", err)
 	}
 }

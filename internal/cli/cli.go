@@ -100,6 +100,12 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdStop(ctx, *dir, *surfaceOverride, subArgs)
 	case "status":
 		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
+	case "overview":
+		return a.cmdOverview(ctx, *dir, *surfaceOverride, *jsonOut)
+	case "registry":
+		return a.cmdRegistry(subArgs, *jsonOut)
+	case "task":
+		return a.cmdTask(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "run":
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "begin":
@@ -133,6 +139,10 @@ Lifecycle commands:
   start [--foreground] [dirs...]  Start the factory loop or enable Air automations
   stop [--now] [dirs...]          Stop the factory loop or pause Air automations
   status                          Show deployed/running state
+  overview                        Show status and tasks across all registered factories
+  registry <list|add|remove>      Manage the local factory registry
+  task <submit|attach|list|show|open|handback> [args]
+                                  Submit, inspect, open locally, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
 
@@ -197,6 +207,7 @@ func (a *App) cmdInit(dir string, args []string) error {
 	for _, p := range written {
 		fmt.Fprintf(a.Stdout, "created %s\n", p)
 	}
+	a.maybeRegisterDir(dir)
 	return nil
 }
 
@@ -222,20 +233,7 @@ func (a *App) cmdSkills(dir string, args []string) error {
 }
 
 func (a *App) resolveSurface(def core.Definition, override string) (core.Surface, string, error) {
-	name := override
-	if name == "" {
-		name = def.Factory.Surface
-	}
-	if name == "" {
-		name = "local"
-	}
-	sc, ok := def.Factory.Surfaces[name]
-	if !ok {
-		sc = core.SurfaceConfig{Type: name}
-	}
-	if sc.Type == "" {
-		sc.Type = name
-	}
+	name, sc := resolveSurfaceConfig(def, override)
 	surf, err := a.Reg.NewSurface(name, sc)
 	if err != nil {
 		return nil, name, err
@@ -279,6 +277,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err := surf.Apply(ctx, def, plan); err != nil {
 		return err
 	}
+	_ = a.registerDefinition(def)
 	if jsonOut {
 		return writeJSON(a.Stdout, plan)
 	}
@@ -703,15 +702,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
-	runFacts := rep.ToRunFacts()
-	ev := core.Event{
-		Key:         core.EffectKey("outcome", envResolved, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
-		Kind:        core.EventRunFinished,
-		Environment: envResolved,
-		Task:        ref,
-		Data:        map[string]any{"node": rep.Node, "outcome": rep.Outcome},
-	}
-	res, err := eng.Tick(ctx, ev, runFacts, *dryRun)
+	res, err := eng.ApplyOutcome(ctx, envResolved, ref, rep, *dryRun)
 	if err != nil {
 		return err
 	}

@@ -114,16 +114,9 @@ func (s *Surface) stateDir(def core.Definition) (*state.StateDir, error) {
 	return state.NewStateDir(def.Factory.Name)
 }
 
-// ownerID identifies who may use the state directory: the git remote of the definition
-// (stable across checkouts), else the definition directory.
+// ownerID identifies who may use the state directory via state.OwnerID.
 func ownerID(def core.Definition) string {
-	cmd := exec.Command("git", "-C", def.Dir, "remote", "get-url", "origin")
-	if out, err := cmd.Output(); err == nil {
-		if u := strings.TrimSpace(string(out)); u != "" {
-			return u
-		}
-	}
-	return def.Dir
+	return state.OwnerID(def.Dir)
 }
 
 func fileExists(p string) bool {
@@ -254,10 +247,18 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 	errs = append(errs, s.cleanExecutor(ctx, def))
 	wm := common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot)
 	root := wm.FactoryRoot(def.Factory.Name)
+	var protected map[string]bool
+	if !purge {
+		protected = sd.LeasedWorktreeRoots()
+	}
 	if entries, err := os.ReadDir(root); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				errs = append(errs, wm.Teardown(ctx, core.Workspace{RootDir: filepath.Join(root, e.Name())}))
+				dir := filepath.Join(root, e.Name())
+				if protected[filepath.Clean(dir)] {
+					continue
+				}
+				errs = append(errs, wm.Teardown(ctx, core.Workspace{RootDir: dir}))
 			}
 		}
 	}
@@ -322,7 +323,15 @@ func (s *Surface) newExecutor(def core.Definition) (core.Executor, string, error
 // so Stop can end it without signalling (and killing) its own process.
 var active sync.Map
 
+// executablePath resolves the binary re-run as the background daemon.
+var executablePath = os.Executable
+
+// daemonStartTimeout bounds how long Start waits for the background daemon to take the lock.
+const daemonStartTimeout = 5 * time.Second
+
 // Start runs the poll + reconcile loop until ctx ends, SIGINT/SIGTERM arrives or Stop is called.
+// Without opts.Foreground it starts that loop in a detached `start --foreground` process instead
+// and returns once the process holds the state lock; a running daemon makes Start a no-op.
 func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.StartOpts) error {
 	cw, err := s.validate(def)
 	if err != nil {
@@ -340,6 +349,9 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	}
 	if err := sd.Init(ownerID(def)); err != nil {
 		return err
+	}
+	if !opts.Foreground {
+		return s.startDaemon(ctx, def, sd)
 	}
 	lock, err := sd.AcquireLock()
 	if err != nil {
@@ -376,6 +388,66 @@ loop:
 	}
 	l.wg.Wait()
 	return nil
+}
+
+// startDaemon spawns `<exe> -C <dir> --surface <name> start --foreground` in its own session,
+// logging to <state>/logs/daemon.log, and waits until it holds the state lock.
+func (s *Surface) startDaemon(ctx context.Context, def core.Definition, sd *state.StateDir) error {
+	if _, running := sd.ReadLockPID(); running {
+		return nil
+	}
+	exe, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("resolve factory executable: %w", err)
+	}
+	logPath := filepath.Join(sd.LogsDir(), "daemon.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+	cmd := exec.Command(exe, "-C", def.Dir, "--surface", s.name, "start", "--foreground")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start daemon: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }() // reaps the child whenever it exits
+	deadline := time.NewTimer(daemonStartTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, running := sd.ReadLockPID(); running {
+			return nil
+		}
+		select {
+		case err := <-exited:
+			if _, running := sd.ReadLockPID(); running {
+				return nil // another daemon won the lock race
+			}
+			return fmt.Errorf("daemon exited before taking the lock (%v); %s:\n%s", err, logPath, logTail(logPath))
+		case <-deadline.C:
+			return fmt.Errorf("daemon pid %d did not take the lock within %s; %s:\n%s", cmd.Process.Pid, daemonStartTimeout, logPath, logTail(logPath))
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// logTail returns the last 20 lines of the file at path.
+func logTail(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // loop is the daemon's poll + reconcile state.
@@ -437,6 +509,9 @@ func (l *loop) pass(ctx context.Context) {
 
 // spawn drives one task in the background unless it is already being driven or every slot is busy.
 func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Event) {
+	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
+		return
+	}
 	key := envName + "|" + ref.String()
 	l.mu.Lock()
 	if l.inflight[key] {

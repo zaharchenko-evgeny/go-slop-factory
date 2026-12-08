@@ -492,6 +492,27 @@ func (t *Tracker) createIssue(ctx context.Context, title, body string, labels []
 	return out.Number, err
 }
 
+// CreateTask opens a standalone issue; stage and fields become labels, as ReadTask reads them back.
+func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
+	if spec.Title == "" {
+		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
+	}
+	labels := append([]string(nil), spec.Labels...)
+	if spec.Stage != "" {
+		labels = append(labels, t.prefix+spec.Stage)
+	}
+	var fieldLabels []string
+	for k, v := range spec.Fields {
+		fieldLabels = append(fieldLabels, k+":"+v)
+	}
+	sort.Strings(fieldLabels)
+	n, err := t.createIssue(ctx, spec.Title, spec.Body, append(labels, fieldLabels...))
+	if err != nil {
+		return core.TaskRef{}, err
+	}
+	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
+}
+
 // appendBody adds line to the parent issue body unless present.
 func (t *Tracker) appendBody(ctx context.Context, id, line string) error {
 	is, err := t.issue(ctx, id)

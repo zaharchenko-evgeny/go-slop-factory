@@ -27,7 +27,7 @@ type DoctorReport struct {
 }
 
 func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
-	report := DoctorReport{OK: true}
+	report := DoctorReport{OK: true, Findings: []DoctorFinding{}}
 
 	def, err := core.LoadDefinition(dir)
 	if err != nil {

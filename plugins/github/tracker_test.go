@@ -532,3 +532,38 @@ func TestErrorsAndPlugin(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 }
+
+func TestCreateTaskOpensIssueWithStageAndFieldLabels(t *testing.T) {
+	f, tr := newFake(t)
+	ctx := context.Background()
+	var _ core.TaskCreator = tr
+	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
+		t.Fatal("expected error for empty title")
+	}
+	if len(f.issues) != 0 {
+		t.Fatalf("empty title must not create an issue: %v", f.issues)
+	}
+	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{
+		Title: "Root", Body: "do it", Stage: "todo", Labels: []string{"bug"},
+		Fields: map[string]string{"Subsystem": "Harbor", "Area": "core"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref != (core.TaskRef{Tracker: "gh", ID: "1"}) {
+		t.Fatalf("ref = %+v", ref)
+	}
+	if got, want := f.issues[1].Labels, []string{"bug", "stage:todo", "Area:core", "Subsystem:Harbor"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("labels = %v, want %v", got, want)
+	}
+	got, err := tr.ReadTask(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Root" || got.Body != "do it" || got.Stage != "todo" || got.Closed || got.Fields["Subsystem"] != "Harbor" || got.Fields["Area"] != "core" {
+		t.Fatalf("facts: %+v", got)
+	}
+	if refs, _ := tr.ListActive(ctx, map[string]string{"Subsystem": "Harbor"}); len(refs) != 1 || refs[0].ID != "1" {
+		t.Fatalf("active = %v", refs)
+	}
+}

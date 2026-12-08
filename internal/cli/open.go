@@ -1,0 +1,107 @@
+package cli
+
+import (
+	"os"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+)
+
+// openedFactory is the canonical loaded handle for one factory directory + effective surface,
+// unifying Definition, CompiledWorkflow, SurfaceConfig, Engine, StateDir, Journal, and Workspace Manager.
+type openedFactory struct {
+	Def         core.Definition
+	Workflow    *core.CompiledWorkflow
+	SurfaceName string
+	SurfaceCfg  core.SurfaceConfig
+	Engine      *core.Engine
+	StateDir    *state.StateDir
+	Workspaces  *workspace.Manager
+	Journal     core.Journal
+}
+
+func (f *openedFactory) Close() {
+	if f != nil && f.Journal != nil {
+		_ = f.Journal.Close()
+		f.Journal = nil
+	}
+}
+
+func (f *openedFactory) Reader() *ui.Reader {
+	return ui.NewReader(ui.Options{
+		Engine:   f.Engine,
+		Journal:  f.Journal,
+		StateDir: f.StateDir,
+	})
+}
+
+func resolveSurfaceConfig(def core.Definition, override string) (string, core.SurfaceConfig) {
+	name := override
+	if name == "" {
+		name = def.Factory.Surface
+	}
+	if name == "" {
+		name = "local"
+	}
+	sc, ok := def.Factory.Surfaces[name]
+	if !ok {
+		sc = core.SurfaceConfig{Type: name}
+	}
+	if sc.Type == "" {
+		sc.Type = name
+	}
+	return name, sc
+}
+
+// openFactory loads def, compiles workflow, constructs the Engine, resolves effective surface
+// config (honoring --surface), and opens the existing journal read-only if present.
+func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return nil, err
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		return nil, err
+	}
+	eng, err := core.NewEngine(cw, a.Reg)
+	if err != nil {
+		return nil, err
+	}
+	surfName, surfCfg := resolveSurfaceConfig(def, surfaceOverride)
+	f := &openedFactory{
+		Def:         def,
+		Workflow:    cw,
+		SurfaceName: surfName,
+		SurfaceCfg:  surfCfg,
+		Engine:      eng,
+	}
+	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
+		f.StateDir = sd
+		f.Workspaces = workspace.New(sd, surfCfg.WorktreeRoot)
+		if j, err := a.openExistingJournal(surfCfg, sd); err == nil {
+			f.Journal = j
+		}
+	}
+	return f, nil
+}
+
+func (a *App) openExistingJournal(surfCfg core.SurfaceConfig, sd *state.StateDir) (core.Journal, error) {
+	kind := surfCfg.Journal
+	if kind == "" {
+		if surfCfg.Type == "air" {
+			kind = "none"
+		} else {
+			kind = "sqlite"
+		}
+	}
+	if kind == "none" {
+		return nil, os.ErrNotExist
+	}
+	if _, err := os.Stat(sd.JournalPath()); err != nil {
+		return nil, err
+	}
+	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: surfCfg.Extra})
+}

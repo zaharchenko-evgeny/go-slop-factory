@@ -71,6 +71,21 @@ func LoadDefinition(dir string) (Definition, error) {
 	if strings.TrimSpace(fc.Name) == "" {
 		return Definition{}, fmt.Errorf("factory.yaml: name is required")
 	}
+	if len(fc.Trackers) == 0 {
+		fc.Trackers = map[string]TrackerConfig{"local": {Adapter: "sqlite", Path: filepath.Join(abs, ".factory", "tasks.sqlite")}}
+		for name, env := range fc.Environments {
+			if env.Tracker == "" {
+				env.Tracker = "local"
+				fc.Environments[name] = env
+			}
+		}
+	}
+	for name, tc := range fc.Trackers {
+		if (tc.Adapter == "sqlite" || tc.Adapter == "markdown") && tc.Path != "" && !filepath.IsAbs(tc.Path) {
+			tc.Path = filepath.Join(abs, tc.Path)
+			fc.Trackers[name] = tc
+		}
+	}
 	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
 	if err != nil {
 		return Definition{}, fmt.Errorf("read workflow.yaml: %w", err)

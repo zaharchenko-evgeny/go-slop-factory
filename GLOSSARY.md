@@ -10,6 +10,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `core.Workspace` is made by an `Executor` from a `WorkspaceSpec`.
 
+**Local Lease.** A human reservation on one task's persistent local checkout, stored outside the engine `Journal` under `<state>/<factory>/leases/`. While leased, the local daemon skips automated runs on that task and non-purge `undeploy` preserves the checkout; `task handback` releases the lease.
+
 **Stage.** The tracked state of one task, stored as a tracker label or field. `StagesConfig` puts each stage in one of three kinds:
 - **Final.** Terminal. No node runs and nothing moves the task out.
 - **Waiting.** Blocked until a `wait` CEL condition becomes true.

@@ -83,6 +83,49 @@ func (b *Base) EnsureStages(ctx context.Context, stages []string) error {
 	return b.store.Init()
 }
 
+// CreateTask creates a standalone root task with the first unused "T-<n>" id.
+func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
+	if spec.Title == "" {
+		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", b.name)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.store.Init(); err != nil {
+		return core.TaskRef{}, err
+	}
+	var id string
+	for n := 1; ; n++ {
+		id = fmt.Sprintf("T-%d", n)
+		_, err := b.store.Load(id)
+		if errors.Is(err, ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return core.TaskRef{}, fmt.Errorf("tracker %s task %q: %w", b.name, id, err)
+		}
+	}
+	now := b.Now()
+	t := &Task{
+		ID: id, Title: spec.Title, Body: spec.Body,
+		Labels: append([]string(nil), spec.Labels...), Fields: core.CloneMap(spec.Fields),
+		UpdatedAt: now,
+	}
+	if t.Fields == nil {
+		t.Fields = map[string]string{}
+	}
+	if spec.Stage != "" {
+		t.Stage, t.StageSince = spec.Stage, now
+		t.History = []Transition{{Stage: spec.Stage, At: now, By: "factory"}}
+		if st, ok := b.cfg.StateMirror[spec.Stage]; ok {
+			t.State = st
+		}
+	}
+	if err := b.store.Save(t); err != nil {
+		return core.TaskRef{}, err
+	}
+	return core.TaskRef{Tracker: b.name, ID: t.ID}, nil
+}
+
 func (b *Base) get(id string) (*Task, error) {
 	t, err := b.store.Load(id)
 	if err != nil {

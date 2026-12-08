@@ -291,3 +291,60 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 		t.Fatalf("expected 0 effects applied on stale head, got %d / %d", applied, len(st.applied))
 	}
 }
+
+func loadFactory(t *testing.T, factoryYAML string) core.Definition {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte("stages: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	return def
+}
+
+func TestLoadDefinitionFallsBackToLocalSQLiteTracker(t *testing.T) {
+	def := loadFactory(t, `
+name: f
+environments:
+  a: {}
+  b: { tracker: other }
+`)
+	local, ok := def.Factory.Trackers["local"]
+	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Path != filepath.Join(def.Dir, ".factory", "tasks.sqlite") {
+		t.Fatalf("trackers = %+v", def.Factory.Trackers)
+	}
+	if got := def.Factory.Environments["a"].Tracker; got != "local" {
+		t.Fatalf("env a tracker = %q, want local", got)
+	}
+	if got := def.Factory.Environments["b"].Tracker; got != "other" {
+		t.Fatalf("env b tracker = %q, want other kept", got)
+	}
+}
+
+func TestLoadDefinitionResolvesRelativeLocalTrackerPaths(t *testing.T) {
+	abs := filepath.Join(t.TempDir(), "abs.db")
+	def := loadFactory(t, `
+name: f
+trackers:
+  db: { adapter: sqlite, path: data/tasks.db }
+  md: { adapter: markdown, path: tasks }
+  fixed: { adapter: sqlite, path: `+abs+` }
+  gh: { adapter: github-issues, path: keep/relative }
+`)
+	tr := def.Factory.Trackers
+	if _, ok := tr["local"]; ok {
+		t.Fatal("local fallback must not be added when trackers are configured")
+	}
+	if tr["db"].Path != filepath.Join(def.Dir, "data", "tasks.db") || tr["md"].Path != filepath.Join(def.Dir, "tasks") {
+		t.Fatalf("relative paths not resolved: %+v", tr)
+	}
+	if tr["fixed"].Path != abs || tr["gh"].Path != "keep/relative" {
+		t.Fatalf("paths changed unexpectedly: %+v", tr)
+	}
+}

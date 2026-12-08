@@ -18,6 +18,20 @@ type Tracker interface {
 	Poll(ctx context.Context, scope map[string]string, since time.Time) ([]Event, error)
 }
 
+// NewTaskSpec describes a standalone root task to create in a tracker.
+type NewTaskSpec struct {
+	Title  string            `json:"title"`
+	Body   string            `json:"body,omitempty"`
+	Stage  string            `json:"stage,omitempty"`
+	Labels []string          `json:"labels,omitempty"`
+	Fields map[string]string `json:"fields,omitempty"`
+}
+
+// TaskCreator is implemented by trackers that can create standalone root tasks.
+type TaskCreator interface {
+	CreateTask(ctx context.Context, spec NewTaskSpec) (TaskRef, error)
+}
+
 // VCS reads pull request / branch state and applies git/PR mutations.
 type VCS interface {
 	Name() string

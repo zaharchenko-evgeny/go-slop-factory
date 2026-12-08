@@ -548,6 +548,33 @@ func (t *Tracker) recordLesson(ctx context.Context, id string, eff core.Effect) 
 	return t.replaceTag(ctx, is, trackerkit.LessonLabel, nil)
 }
 
+// CreateTask creates a standalone issue; stage maps to a tag and mirrored State like stageSet.
+func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
+	if spec.Title == "" {
+		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
+	}
+	fields := core.CloneMap(spec.Fields)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	labels := append([]string(nil), spec.Labels...)
+	if spec.Stage != "" {
+		labels = append(labels, t.prefix+spec.Stage)
+		state := t.cfg.StateMirror[spec.Stage]
+		if state == "" && spec.Stage == "done" {
+			state = t.cfg.DoneState
+		}
+		if state != "" {
+			fields["State"] = state
+		}
+	}
+	id, err := t.createIssue(ctx, spec.Title, spec.Body, fields, labels)
+	if err != nil {
+		return core.TaskRef{}, err
+	}
+	return core.TaskRef{Tracker: t.name, ID: id}, nil
+}
+
 // createIssue creates an issue with the given custom fields and returns its readable id.
 func (t *Tracker) createIssue(ctx context.Context, title, body string, fields map[string]string, tags []string) (string, error) {
 	var cfs []map[string]any

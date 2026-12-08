@@ -294,6 +294,61 @@ func checkPreconditions(eff Effect, facts Facts) error {
 	return nil
 }
 
+// ApplyOutcome validates an agent or human outcome for a node, applies its verified transition
+// via Tick, and runs one follow-up stage.changed pass when a stage.set effect was applied.
+func (e *Engine) ApplyOutcome(ctx context.Context, envName string, ref TaskRef, rep OutcomeReport, dryRun bool) (*TickResult, error) {
+	if err := ValidateOutcome(e.Workflow, rep.Node, rep.Outcome); err != nil {
+		return nil, err
+	}
+	eng := *e
+	if eng.RunStarter == nil {
+		eng.RunStarter = func(context.Context, Effect, Facts) error { return nil }
+	}
+	ev := Event{
+		Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
+		Kind:        EventRunFinished,
+		Environment: envName,
+		Task:        ref,
+		Data:        map[string]any{"node": rep.Node, "outcome": rep.Outcome},
+		At:          eng.Now(),
+	}
+	res, err := eng.Tick(ctx, ev, rep.ToRunFacts(), dryRun)
+	if err != nil || dryRun {
+		return res, err
+	}
+	stageChanged := false
+	for _, ef := range res.Effects {
+		if ef.Kind == EffectStageSet {
+			stageChanged = true
+			break
+		}
+	}
+	if stageChanged {
+		facts, ferr := eng.ReadFacts(ctx, envName, ref, nil)
+		if ferr != nil {
+			return res, fmt.Errorf("read facts for follow-up stage.changed: %w", ferr)
+		}
+		follow := Event{
+			Key:         EffectKey("followup", envName, ref.Tracker, ref.ID, EventStageChanged, facts.Task.Stage),
+			Kind:        EventStageChanged,
+			Environment: envName,
+			Task:        ref,
+			Data:        map[string]any{"stage": facts.Task.Stage},
+			At:          eng.Now(),
+		}
+		followRes, ferr := eng.Tick(ctx, follow, nil, false)
+		if ferr != nil {
+			return res, fmt.Errorf("follow-up stage.changed: %w", ferr)
+		}
+		if followRes != nil {
+			res.Traces = append(res.Traces, followRes.Traces...)
+			res.Effects = append(res.Effects, followRes.Effects...)
+			res.Applied += followRes.Applied
+		}
+	}
+	return res, nil
+}
+
 // ReconcileAll sweeps every active task across all configured environments.
 func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool) ([]*TickResult, error) {
 	var results []*TickResult
