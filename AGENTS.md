@@ -47,10 +47,10 @@ gofmt -l .
 
 1. On the `local` surface, every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
 2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
-3. The journal replays events. It never replays stored effects. A replayed event is decided again from fresh facts.
+3. The journal stores the effects that each tick of a durable delivery first decided, keyed by the delivery key and the environment and event key of the tick. A replay resumes them in order. Preconditions are checked against fresh facts. When a precondition fails for a resumed effect, the decision is stale, and that tick is decided again from fresh facts, once. The journal deletes the stored decisions when the delivery completes or is retired.
 4. The effect ledger skips an effect that was already applied for the same delivery key.
 5. Synthetic events, which are probes and reconcile ticks, do not use the ledger. Their keys repeat across drives.
-6. `run.start` does not use the ledger. `Journal.ClaimRun` keeps one active run for each task and node.
+6. `run.start` does not use the ledger. The run record stores its `run.start` key, and `Journal.ClaimRun` refuses a key that a run holds unless that run was cancelled or lost. `ClaimRun` also keeps one active run for each task and node. Do not track started runs in memory.
 7. An event is a wake hint. Read state from fact providers. Do not carry state in an event.
 8. An effect handler must tolerate a repeat of the same effect. A crash between the apply and the ledger write repeats one effect.
 
