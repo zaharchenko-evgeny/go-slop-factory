@@ -215,7 +215,7 @@ rules:
 var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
 	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs."},
-	{"env", "name, write_repo, ci_mode, main_red, plus surface data."},
+	{"env", "name, write_repo, ci_mode, plus surface data."},
 	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},
 	{"stage_age_minutes", "minutes since the task entered its stage."},

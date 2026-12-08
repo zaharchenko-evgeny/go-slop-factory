@@ -324,7 +324,7 @@ trackers:
 	}
 }
 
-func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
+func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "f",
@@ -360,8 +360,8 @@ func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
 	eng := &core.Engine{Workflow: cw}
 	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
 
-	if got := eng.PRBranch("main", task); got != "env/t-42-add-parallel-runs" {
-		t.Fatalf("PRBranch(main) = %q", got)
+	if got := core.CanonicalBranch(def, "main", task); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("CanonicalBranch(main) = %q", got)
 	}
 	if got := eng.RunBranch("main", "impl-opus", task); got != "env/t-42-add-parallel-runs--impl-opus" {
 		t.Fatalf("RunBranch(impl-opus) = %q", got)

@@ -623,7 +623,7 @@ func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string
 			continue
 		}
 		for _, ref := range refs {
-			if tf, err := tr.ReadTask(ctx, ref); err == nil && d.eng.PRBranch(envName, tf) == branch {
+			if tf, err := tr.ReadTask(ctx, ref); err == nil && core.CanonicalBranch(d.eng.Workflow.Definition, envName, tf) == branch {
 				return envName, ref, true
 			}
 		}

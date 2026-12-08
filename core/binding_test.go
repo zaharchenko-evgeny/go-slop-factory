@@ -59,10 +59,10 @@ func TestResolveEnvironmentPrefersScopedMatch(t *testing.T) {
 	}
 }
 
-func TestBranchForUsesDefaultsPattern(t *testing.T) {
+func TestCanonicalBranchUsesDefaultsPattern(t *testing.T) {
 	eng := scopedEngine(t, core.TaskFacts{})
-	if got := eng.BranchFor(core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
-		t.Fatalf("BranchFor = %q", got)
+	if got := core.CanonicalBranch(eng.Workflow.Definition, "", core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
+		t.Fatalf("CanonicalBranch = %q", got)
 	}
 }
 

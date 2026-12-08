@@ -144,11 +144,6 @@ func CanonicalBranch(def Definition, envName string, task TaskFacts) string {
 	return FormatBranch(pattern, task.ID, task.Title)
 }
 
-// PRBranch resolves the canonical branch for a task in envName.
-func (e *Engine) PRBranch(envName string, task TaskFacts) string {
-	return CanonicalBranch(e.Workflow.Definition, envName, task)
-}
-
 // RunBranch resolves the run branch for one node, honoring push-to-new-branch results_branch_prefix
 // and merged per-node branch_pattern with {node}.
 func (e *Engine) RunBranch(envName, nodeName string, task TaskFacts) string {
@@ -171,11 +166,6 @@ func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID
 	}
 	pattern, _ := NodeSettings(e.Workflow.Definition, envName, nodeName)["branch_pattern"].(string)
 	return FormatNodeBranch(pattern, task.ID, task.Title, nodeName)
-}
-
-// BranchFor is the canonical branch of a task, from defaults.settings.branch_pattern.
-func (e *Engine) BranchFor(task TaskFacts) string {
-	return e.PRBranch("", task)
 }
 
 // ProbeEvents builds one event per kind for a task. When kinds is empty, uses cw's registered
