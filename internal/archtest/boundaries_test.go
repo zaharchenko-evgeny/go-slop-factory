@@ -110,9 +110,7 @@ func TestImportBoundaries(t *testing.T) {
 var vendorName = regexp.MustCompile(`(?i)docker|github|youtrack|slack|claude|codex|junie|sqlite|\bair\b`)
 
 // coreVendorDebt lists the vendor names still in core code. Remove an entry when you remove the name. Do not add one.
-var coreVendorDebt = map[string]bool{
-	"config.go: docker": true, // ToolSpec.DockerLayer
-}
+var coreVendorDebt = map[string]bool{}
 
 // TestCoreNamesNoVendor scans identifiers and string literals of core. Comments and the embedded guides are not code.
 func TestCoreNamesNoVendor(t *testing.T) {

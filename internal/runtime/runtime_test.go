@@ -218,7 +218,7 @@ func TestToolsHashAndEnsureHostTools(t *testing.T) {
 	def.Factory.Tools = map[string]core.ToolSpec{
 		"a": {Bin: []core.BinToolSpec{{Name: "mytool", URL: "file://" + filepath.Join(def.Dir, "dl/mytool"),
 			SHA256: map[string]string{platform: hex.EncodeToString(sum[:])}}}, Script: "setup.sh", UV: []string{"ruff"}},
-		"b": {NPM: []string{"left-pad"}, DockerLayer: "RUN echo layer"},
+		"b": {NPM: []string{"left-pad"}},
 	}
 	def.Factory.Environments = map[string]core.EnvironmentSpec{"e": {Tools: []string{"b"}}}
 	def.Factory.Roles["dev"] = core.RoleSpec{Tools: []string{"a"}}
@@ -230,13 +230,7 @@ func TestToolsHashAndEnsureHostTools(t *testing.T) {
 	if ToolsHash(def, "", "dev") == h1 {
 		t.Fatal("hash should depend on environment tools")
 	}
-	snip := RenderDockerToolSnippet(def, "e", "dev")
-	if snip != RenderDockerToolSnippet(def, "e", "dev") || !strings.Contains(snip, "RUN npm install -g 'left-pad'") ||
-		!strings.Contains(snip, "RUN uv tool install 'ruff'") || !strings.Contains(snip, "RUN echo layer") {
-		t.Fatalf("snippet:\n%s", snip)
-	}
-
-	// uv/npm are only exercised in the snippet; use a host-installable subset.
+	// uv/npm need network; use a host-installable subset.
 	hostDef := def
 	hostDef.Factory.Tools = map[string]core.ToolSpec{"a": {Bin: def.Factory.Tools["a"].Bin, Script: "setup.sh"}}
 	hostDef.Factory.Environments = nil

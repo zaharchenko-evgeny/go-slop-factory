@@ -198,39 +198,3 @@ func extractTarGz(data []byte, member string) ([]byte, error) {
 		}
 	}
 }
-
-// RenderDockerToolSnippet renders deterministic Dockerfile lines for the resolved tools.
-// shortcut: bin entries pin linux/amd64 (else linux/arm64) only, add TARGETARCH switching for multi-arch images.
-func RenderDockerToolSnippet(def core.Definition, envName, roleName string) string {
-	var sb strings.Builder
-	for _, t := range resolveTools(def, envName, roleName) {
-		for _, p := range t.Spec.UV {
-			fmt.Fprintf(&sb, "RUN uv tool install %s\n", shellQuote(p))
-		}
-		for _, p := range t.Spec.NPM {
-			fmt.Fprintf(&sb, "RUN npm install -g %s\n", shellQuote(p))
-		}
-		for _, b := range t.Spec.Bin {
-			sum := b.SHA256["linux/amd64"]
-			if sum == "" {
-				sum = b.SHA256["linux/arm64"]
-			}
-			dst := "/usr/local/bin/" + b.Name
-			fmt.Fprintf(&sb, "RUN curl -fsSL %s -o /tmp/%s.dl && echo \"%s  /tmp/%s.dl\" | sha256sum -c -", shellQuote(b.URL), b.Name, sum, b.Name)
-			if b.Member != "" {
-				fmt.Fprintf(&sb, " && tar -xzOf /tmp/%s.dl %s > %s", b.Name, shellQuote(b.Member), dst)
-			} else {
-				fmt.Fprintf(&sb, " && cp /tmp/%s.dl %s", b.Name, dst)
-			}
-			fmt.Fprintf(&sb, " && chmod +x %s && rm /tmp/%s.dl\n", dst, b.Name)
-		}
-		if t.Spec.DockerLayer != "" {
-			sb.WriteString(strings.TrimRight(t.Spec.DockerLayer, "\n") + "\n")
-		}
-	}
-	return sb.String()
-}
-
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}

@@ -77,7 +77,7 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - skills: map name -> {source, path, sha256}; local path or pinned external source.
 - mcps: map name -> {local: {command, args, env, url, headers}, read_only, <surface type>: <binding>}.
   Agent harnesses start the local server; a surface reads the binding named after its type.
-- tools: map name -> {uv, npm, bin: [{name, version, url, member, sha256}], script, docker_layer}.
+- tools: map name -> {uv, npm, bin: [{name, version, url, member, sha256}], script}.
 - roles: map name -> {description, prompt, skills, mcps, tools, env, settings}.
 - agents: map name -> {role, model, harness, reasoning, settings}; harness "human" never auto-starts.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,

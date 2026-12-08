@@ -155,11 +155,10 @@ type BinToolSpec struct {
 
 // ToolSpec declares a reusable custom tool bundle.
 type ToolSpec struct {
-	UV          []string      `yaml:"uv,omitempty" json:"uv,omitempty"`
-	NPM         []string      `yaml:"npm,omitempty" json:"npm,omitempty"`
-	Bin         []BinToolSpec `yaml:"bin,omitempty" json:"bin,omitempty"`
-	Script      string        `yaml:"script,omitempty" json:"script,omitempty"`
-	DockerLayer string        `yaml:"docker_layer,omitempty" json:"docker_layer,omitempty"`
+	UV     []string      `yaml:"uv,omitempty" json:"uv,omitempty"`
+	NPM    []string      `yaml:"npm,omitempty" json:"npm,omitempty"`
+	Bin    []BinToolSpec `yaml:"bin,omitempty" json:"bin,omitempty"`
+	Script string        `yaml:"script,omitempty" json:"script,omitempty"`
 }
 
 // RoleSpec defines a role's prompt template, skills, MCPs, tools, and role-scoped env/secrets.
