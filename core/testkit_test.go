@@ -19,7 +19,7 @@ const (
 	evTicketDone = "ticket.closed"
 )
 
-// Domain effect kinds registered below through EffectSpecs.
+// Domain effect kinds registered below through the test Domain.
 const (
 	effLabelSet   = "label.set"
 	effLabelUnset = "label.unset"
@@ -73,51 +73,54 @@ func withLabel(t core.TaskFacts, l string) core.TaskFacts {
 func testRegistry() *core.Registry {
 	reg := core.NewRegistry()
 
-	reg.RegisterFactNamespace("pr")
-	reg.RegisterCELOption(
-		cel.Variable("labels", cel.ListType(cel.StringType)),
-		cel.Function("upper",
-			cel.Overload("upper_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					return types.String(strings.ToUpper(string(v.(types.String))))
-				}))),
-	)
-	reg.RegisterCELVarProvider(func(f core.Facts) map[string]any {
-		return map[string]any{"labels": taskLabels(f.Task)}
-	})
-
 	labelKey := func(eff core.Effect, _ core.Facts, _ core.Event) string {
 		return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, eff.Args["value"].(string))
 	}
-	reg.RegisterEffectSpec(core.EffectSpec{
-		Kind: effLabelSet, DefaultTarget: "task", NaturalKey: labelKey,
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			v, _ := eff.Args["value"].(string)
-			return []core.DerivedEventSpec{{Kind: evLabelAdded, DedupKey: evLabelAdded + ":" + v, Data: map[string]any{"label": v}}}
+	reg.RegisterDomain(core.Domain{
+		Name:           "test",
+		FactNamespaces: []string{"pr"},
+		CELOptions: []cel.EnvOption{
+			cel.Variable("labels", cel.ListType(cel.StringType)),
+			cel.Function("upper",
+				cel.Overload("upper_string", []*cel.Type{cel.StringType}, cel.StringType,
+					cel.UnaryBinding(func(v ref.Val) ref.Val {
+						return types.String(strings.ToUpper(string(v.(types.String))))
+					}))),
 		},
-	})
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: effLabelUnset, DefaultTarget: "task", NaturalKey: labelKey})
-	reg.RegisterPreconditionAlias("head", "pr.head")
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: effReviewPut, DefaultTarget: "pr"})
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: effMerge, DefaultTarget: "pr", CommitLast: true})
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: effCommentPut, DefaultTarget: "task"})
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: effLogPut, Optional: true})
-
-	// Tracker "state_rules" analogue: Data["state"] maps to a stage through the tracker config block.
-	reg.RegisterReconcileHook("state-rules", func(wf *core.CompiledWorkflow, facts core.Facts, envName string, _ time.Time) ([]core.Effect, []core.RuleTrace, bool) {
-		state, _ := facts.Task.Data["state"].(string)
-		rules, _ := wf.Definition.Factory.Trackers[facts.Task.Tracker].Config["state_rules"].(map[string]any)
-		action, _ := rules[state].(string)
-		stage := map[string]string{"stop": "not-actionable", "blocked": "blocked"}[action]
-		if stage == "" {
-			return nil, nil, false
-		}
-		return []core.Effect{{
-			Key:    core.EffectKey(core.EffectStageSet, facts.Task.Tracker, facts.Task.ID, stage),
-			Kind:   core.EffectStageSet,
-			Target: core.Ref{Kind: "task", Env: envName, Tracker: facts.Task.Tracker, ID: facts.Task.ID},
-			Args:   map[string]any{"value": stage},
-		}}, []core.RuleTrace{{RuleID: "state-rules:" + state, Matched: true}}, true
+		CELVars: func(f core.Facts) map[string]any {
+			return map[string]any{"labels": taskLabels(f.Task)}
+		},
+		PreconditionAliases: map[string]string{"head": "pr.head"},
+		Effects: []core.EffectSpec{
+			{
+				Kind: effLabelSet, DefaultTarget: "task", NaturalKey: labelKey,
+				Derived: func(eff core.Effect) []core.DerivedEventSpec {
+					v, _ := eff.Args["value"].(string)
+					return []core.DerivedEventSpec{{Kind: evLabelAdded, DedupKey: evLabelAdded + ":" + v, Data: map[string]any{"label": v}}}
+				},
+			},
+			{Kind: effLabelUnset, DefaultTarget: "task", NaturalKey: labelKey},
+			{Kind: effReviewPut, DefaultTarget: "pr"},
+			{Kind: effMerge, DefaultTarget: "pr", CommitLast: true},
+			{Kind: effCommentPut, DefaultTarget: "task"},
+			{Kind: effLogPut, Optional: true},
+		},
+		// Tracker "state_rules" analogue: Data["state"] maps to a stage through the tracker config block.
+		Reconcile: func(wf *core.CompiledWorkflow, facts core.Facts, envName string, _ time.Time) ([]core.Effect, []core.RuleTrace, bool) {
+			state, _ := facts.Task.Data["state"].(string)
+			rules, _ := wf.Definition.Factory.Trackers[facts.Task.Tracker].Config["state_rules"].(map[string]any)
+			action, _ := rules[state].(string)
+			stage := map[string]string{"stop": "not-actionable", "blocked": "blocked"}[action]
+			if stage == "" {
+				return nil, nil, false
+			}
+			return []core.Effect{{
+				Key:    core.EffectKey(core.EffectStageSet, facts.Task.Tracker, facts.Task.ID, stage),
+				Kind:   core.EffectStageSet,
+				Target: core.Ref{Kind: "task", Env: envName, Tracker: facts.Task.Tracker, ID: facts.Task.ID},
+				Args:   map[string]any{"value": stage},
+			}}, []core.RuleTrace{{RuleID: "state-rules:" + state, Matched: true}}, true
+		},
 	})
 	return reg
 }

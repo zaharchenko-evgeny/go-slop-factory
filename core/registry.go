@@ -1,58 +1,135 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"cel.dev/cel-go/cel"
 )
 
-// Registry holds all registered pluggable providers, domain specs, and typed slots.
+// Domain is everything one domain kit (for example plugins/vcs or plugins/trackerkit) contributes
+// to Compile, Decide, ValidateAgainstRegistry and NewEngine. Register it with RegisterDomain.
+type Domain struct {
+	// Name identifies the domain; NewEngine attaches the Extension's runtime under this name.
+	Name    string
+	Effects []EffectSpec
+	// TargetResolvers is keyed by target kind (e.g. "pr").
+	TargetResolvers map[string]TargetResolver
+	// PreconditionAliases maps a short Expect key (e.g. "head") to a dotted fact path (e.g. "pr.head").
+	PreconditionAliases map[string]string
+	// FactNamespaces are top-level CEL variables filled by the domain's FactProvider (e.g. "pr").
+	FactNamespaces []string
+	CELOptions     []cel.EnvOption
+	CELVars        CELVarProvider
+	Reconcile      ReconcileHook
+	Validate       ValidateHook
+	// ProbeKinds are event kinds surfaces probe to discover next work.
+	ProbeKinds []string
+	// WaitWakeEvents are emitted when a waiting stage's wait condition becomes true.
+	WaitWakeEvents []string
+	// RunKey appends a domain token (e.g. PR head SHA) to run.start natural idempotency keys.
+	RunKey    RunKeyFunc
+	Extension EngineExtensionFactory
+}
+
+// Registry holds all registered pluggable providers, domains, and typed slots.
+//
+// Every name is registered once. A duplicate or empty name is recorded as a conflict, and
+// Register returns it as an error for the plugin that caused it; the first registration stays.
+// A conflicting registration made outside Register panics.
 type Registry struct {
-	mu                  sync.RWMutex
-	plugins             map[string]Plugin
-	trackers            map[string]TrackerFactory
-	surfaces            map[string]SurfaceFactory
-	execs               map[string]ExecutorFactory
-	agents              map[string]Agent
-	effects             map[string]EffectHandlerFactory
-	journals            map[string]JournalFactory
-	slots               map[string]map[string]any
-	effectSpecs         map[string]EffectSpec
-	targetResolvers     map[string]TargetResolver
-	preconditionAliases map[string]string
-	factNamespaces      map[string]bool
-	celOptions          []cel.EnvOption
-	celVarProviders     []CELVarProvider
-	reconcileHooks      map[string]ReconcileHook
-	validateHooks       map[string]ValidateHook
-	probeKinds          []string
-	waitWakeEvents      []string
-	runKeyFuncs         []RunKeyFunc
-	engineExtensions    map[string]EngineExtensionFactory
+	regMu sync.Mutex // serializes Register so conflicts belong to one plugin
+
+	mu          sync.RWMutex
+	registering bool
+	conflicts   []string
+	plugins     map[string]Plugin
+	trackers    map[string]TrackerFactory
+	surfaces    map[string]SurfaceFactory
+	execs       map[string]ExecutorFactory
+	agents      map[string]Agent
+	effects     map[string]EffectHandlerFactory
+	journals    map[string]JournalFactory
+	slots       map[string]map[string]any
+	domains     map[string]Domain
 }
 
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		plugins:             map[string]Plugin{},
-		trackers:            map[string]TrackerFactory{},
-		surfaces:            map[string]SurfaceFactory{},
-		execs:               map[string]ExecutorFactory{},
-		agents:              map[string]Agent{},
-		effects:             map[string]EffectHandlerFactory{},
-		journals:            map[string]JournalFactory{},
-		slots:               map[string]map[string]any{},
-		effectSpecs:         map[string]EffectSpec{},
-		targetResolvers:     map[string]TargetResolver{},
-		preconditionAliases: map[string]string{},
-		factNamespaces:      map[string]bool{},
-		reconcileHooks:      map[string]ReconcileHook{},
-		validateHooks:       map[string]ValidateHook{},
-		engineExtensions:    map[string]EngineExtensionFactory{},
+		plugins:  map[string]Plugin{},
+		trackers: map[string]TrackerFactory{},
+		surfaces: map[string]SurfaceFactory{},
+		execs:    map[string]ExecutorFactory{},
+		agents:   map[string]Agent{},
+		effects:  map[string]EffectHandlerFactory{},
+		journals: map[string]JournalFactory{},
+		slots:    map[string]map[string]any{},
+		domains:  map[string]Domain{},
 	}
+}
+
+// Register installs a Plugin by invoking its Register method. It fails when the plugin name is
+// taken, when the plugin's Register fails, or when the plugin registered a duplicate or empty name.
+func (r *Registry) Register(p Plugin) error {
+	if p == nil {
+		return fmt.Errorf("plugin is nil")
+	}
+	r.regMu.Lock()
+	defer r.regMu.Unlock()
+	name := p.Name()
+	r.mu.Lock()
+	if _, exists := r.plugins[name]; exists {
+		r.mu.Unlock()
+		return fmt.Errorf("plugin %q already registered", name)
+	}
+	r.plugins[name] = p
+	r.registering, r.conflicts = true, nil
+	r.mu.Unlock()
+
+	err := p.Register(r)
+
+	r.mu.Lock()
+	conflicts := r.conflicts
+	r.registering, r.conflicts = false, nil
+	if err == nil && len(conflicts) > 0 {
+		err = errors.New(strings.Join(conflicts, "; "))
+	}
+	if err != nil {
+		delete(r.plugins, name)
+	}
+	r.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("register plugin %q: %w", name, err)
+	}
+	return nil
+}
+
+// conflict records a registration conflict; r.mu must be held.
+func (r *Registry) conflict(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if !r.registering {
+		panic("core.Registry: " + msg)
+	}
+	r.conflicts = append(r.conflicts, msg)
+}
+
+// put stores v under name in m unless the name is empty or taken; r.mu must be held.
+func put[V any](r *Registry, m map[string]V, what, name string, v V) {
+	if name == "" {
+		r.conflict("%s with empty name", what)
+		return
+	}
+	if _, ok := m[name]; ok {
+		r.conflict("%s %q already registered", what, name)
+		return
+	}
+	m[name] = v
 }
 
 // ProvideSlot registers a typed provider for a plugin-declared slot (for example,
@@ -60,369 +137,232 @@ func NewRegistry() *Registry {
 func ProvideSlot[T any](r *Registry, slot, name string, provider T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if slot == "" {
+		r.conflict("slot with empty name")
+		return
+	}
 	if r.slots[slot] == nil {
 		r.slots[slot] = map[string]any{}
 	}
-	r.slots[slot][name] = provider
+	put(r, r.slots[slot], "slot "+slot+" entry", name, any(provider))
 }
 
 // LookupSlot retrieves a typed provider registered under slot and name.
 func LookupSlot[T any](r *Registry, slot, name string) (T, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var zero T
-	m := r.slots[slot]
-	if m == nil {
-		return zero, false
-	}
-	raw, ok := m[name]
-	if !ok {
-		return zero, false
-	}
-	typed, ok := raw.(T)
-	if !ok {
-		return zero, false
-	}
-	return typed, true
+	typed, ok := r.slots[slot][name].(T)
+	return typed, ok
 }
 
 // ListSlot returns the sorted names of all providers registered for a slot.
 func ListSlot(r *Registry, slot string) []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	m := r.slots[slot]
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// Register installs a Plugin by invoking its Register method.
-func (r *Registry) Register(p Plugin) error {
-	if p == nil {
-		return fmt.Errorf("plugin is nil")
-	}
-	r.mu.Lock()
-	if _, exists := r.plugins[p.Name()]; exists {
-		r.mu.Unlock()
-		return fmt.Errorf("plugin %q already registered", p.Name())
-	}
-	r.plugins[p.Name()] = p
-	r.mu.Unlock()
-	if err := p.Register(r); err != nil {
-		r.mu.Lock()
-		delete(r.plugins, p.Name())
-		r.mu.Unlock()
-		return fmt.Errorf("register plugin %q: %w", p.Name(), err)
-	}
-	return nil
+	return keysOf(r.slots[slot])
 }
 
 func (r *Registry) RegisterTracker(adapter string, fn TrackerFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.trackers[adapter] = fn
+	put(r, r.trackers, "tracker", adapter, fn)
 }
 
 func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.surfaces[kind] = fn
+	put(r, r.surfaces, "surface", kind, fn)
 }
 
 func (r *Registry) RegisterExecutor(kind string, fn ExecutorFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.execs[kind] = fn
+	put(r, r.execs, "executor", kind, fn)
 }
 
 func (r *Registry) RegisterAgent(a Agent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.agents[a.Name()] = a
+	put(r, r.agents, "agent", a.Name(), a)
 }
 
 func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.effects[name] = fn
+	put(r, r.effects, "effect handler", name, fn)
 }
 
 // RegisterJournal registers a journal plugin under name.
 func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.journals[name] = fn
+	put(r, r.journals, "journal", name, fn)
 }
 
-// RegisterEffectSpec registers pure metadata for a domain effect kind.
-func (r *Registry) RegisterEffectSpec(spec EffectSpec) {
-	if spec.Kind == "" {
-		return
-	}
+// RegisterDomain registers a domain kit. Its name, effect kinds, target kinds, precondition
+// aliases and fact namespaces must be non-empty and unique across all domains; on a conflict
+// nothing of d is registered. Domains are read in name order, so registration order never matters.
+func (r *Registry) RegisterDomain(d Domain) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.effectSpecs[spec.Kind] = spec
+	if d.Name == "" {
+		r.conflict("domain with empty name")
+		return
+	}
+	if _, ok := r.domains[d.Name]; ok {
+		r.conflict("domain %q already registered", d.Name)
+		return
+	}
+	effects := map[string]string{}
+	namespaces := map[string]string{}
+	targets := map[string]string{}
+	aliases := map[string]string{}
+	for _, o := range r.domains {
+		for _, s := range o.Effects {
+			effects[s.Kind] = o.Name
+		}
+		for _, ns := range o.FactNamespaces {
+			namespaces[ns] = o.Name
+		}
+		for k := range o.TargetResolvers {
+			targets[k] = o.Name
+		}
+		for k := range o.PreconditionAliases {
+			aliases[k] = o.Name
+		}
+	}
+	n := len(r.conflicts)
+	claim := func(owners map[string]string, what, key string) {
+		if key == "" {
+			r.conflict("domain %q: %s with empty name", d.Name, what)
+			return
+		}
+		if owner, ok := owners[key]; ok {
+			r.conflict("domain %q: %s %q already registered by domain %q", d.Name, what, key, owner)
+			return
+		}
+		owners[key] = d.Name
+	}
+	for _, s := range d.Effects {
+		claim(effects, "effect kind", s.Kind)
+	}
+	for _, ns := range d.FactNamespaces {
+		claim(namespaces, "fact namespace", ns)
+	}
+	for _, k := range slices.Sorted(maps.Keys(d.TargetResolvers)) {
+		claim(targets, "target resolver", k)
+	}
+	for _, k := range slices.Sorted(maps.Keys(d.PreconditionAliases)) {
+		claim(aliases, "precondition alias", k)
+	}
+	if len(r.conflicts) > n {
+		return
+	}
+	r.domains[d.Name] = d
 }
 
-// EffectSpecs returns a snapshot copy of all registered EffectSpecs.
-func (r *Registry) EffectSpecs() map[string]EffectSpec {
+// sortedDomains returns the registered domains in name order.
+func (r *Registry) sortedDomains() []Domain {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make(map[string]EffectSpec, len(r.effectSpecs))
-	maps.Copy(out, r.effectSpecs)
+	out := make([]Domain, 0, len(r.domains))
+	for _, name := range keysOf(r.domains) {
+		out = append(out, r.domains[name])
+	}
 	return out
 }
 
-// ListEffectKinds returns sorted names of engine-built-in plus all plugin-registered effect kinds.
-func (r *Registry) ListEffectKinds() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	seen := map[string]bool{
-		EffectStageSet:  true,
-		EffectRunStart:  true,
-		EffectRunCancel: true,
+func (r *Registry) effectSpecs() map[string]EffectSpec {
+	out := map[string]EffectSpec{}
+	for _, d := range r.sortedDomains() {
+		for _, s := range d.Effects {
+			out[s.Kind] = s
+		}
 	}
-	for k := range r.effectSpecs {
-		seen[k] = true
+	return out
+}
+
+func (r *Registry) preconditionAliases() map[string]string {
+	out := map[string]string{}
+	for _, d := range r.sortedDomains() {
+		maps.Copy(out, d.PreconditionAliases)
 	}
-	out := make([]string, 0, len(seen))
-	for k := range seen {
-		out = append(out, k)
+	return out
+}
+
+func (r *Registry) factNamespaces() []string {
+	out := []string{}
+	for _, d := range r.sortedDomains() {
+		out = append(out, d.FactNamespaces...)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// RegisterTargetResolver registers a resolver invoked for any Effect targeting targetKind (e.g. "pr").
-func (r *Registry) RegisterTargetResolver(targetKind string, fn TargetResolver) {
-	if targetKind == "" || fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.targetResolvers[targetKind] = fn
-}
-
-// TargetResolvers returns a snapshot copy of all registered TargetResolvers.
-func (r *Registry) TargetResolvers() map[string]TargetResolver {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make(map[string]TargetResolver, len(r.targetResolvers))
-	maps.Copy(out, r.targetResolvers)
-	return out
-}
-
-// RegisterPreconditionAlias maps a short Expect key (e.g. "head") to a dotted fact path (e.g. "pr.head").
-func (r *Registry) RegisterPreconditionAlias(alias, path string) {
-	if alias == "" || path == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.preconditionAliases[alias] = path
-}
-
-// PreconditionAliases returns a snapshot copy of all registered precondition aliases.
-func (r *Registry) PreconditionAliases() map[string]string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make(map[string]string, len(r.preconditionAliases))
-	maps.Copy(out, r.preconditionAliases)
-	return out
-}
-
-// RegisterFactNamespace declares a top-level CEL variable namespace provided by a FactProvider (e.g. "pr").
-func (r *Registry) RegisterFactNamespace(namespace string) {
-	if namespace == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.factNamespaces[namespace] = true
-}
-
-// FactNamespaces returns the sorted list of registered fact namespaces.
-func (r *Registry) FactNamespaces() []string {
-	return sortedKeys(&r.mu, r.factNamespaces)
-}
-
-// RegisterCELOption adds a plugin CEL environment option (functions, macros, variables).
-func (r *Registry) RegisterCELOption(opts ...cel.EnvOption) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.celOptions = append(r.celOptions, opts...)
-}
-
-// CELOptions returns a snapshot of registered plugin CEL options.
-func (r *Registry) CELOptions() []cel.EnvOption {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]cel.EnvOption(nil), r.celOptions...)
-}
-
-// RegisterCELVarProvider registers a pure function that injects extra top-level CEL variables from Facts.
-func (r *Registry) RegisterCELVarProvider(fn CELVarProvider) {
-	if fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.celVarProviders = append(r.celVarProviders, fn)
-}
-
-// CELVarProviders returns a snapshot of registered CELVarProviders.
-func (r *Registry) CELVarProviders() []CELVarProvider {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]CELVarProvider(nil), r.celVarProviders...)
-}
-
-// RegisterReconcileHook registers a named pure pre-reconcile hook.
-func (r *Registry) RegisterReconcileHook(name string, fn ReconcileHook) {
-	if name == "" || fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.reconcileHooks[name] = fn
-}
-
-// ReconcileHooks returns registered reconcile hooks in deterministic name order.
-func (r *Registry) ReconcileHooks() []ReconcileHook {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	names := make([]string, 0, len(r.reconcileHooks))
-	for k := range r.reconcileHooks {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	out := make([]ReconcileHook, 0, len(names))
-	for _, n := range names {
-		out = append(out, r.reconcileHooks[n])
+func (r *Registry) celOptions() []cel.EnvOption {
+	var out []cel.EnvOption
+	for _, d := range r.sortedDomains() {
+		out = append(out, d.CELOptions...)
 	}
 	return out
 }
 
-// RegisterValidateHook registers a named plugin validator invoked during ValidateAgainstRegistry.
-func (r *Registry) RegisterValidateHook(name string, fn ValidateHook) {
-	if name == "" || fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.validateHooks[name] = fn
-}
-
-// ValidateHooks returns registered validate hooks in deterministic name order.
-func (r *Registry) ValidateHooks() []ValidateHook {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	names := make([]string, 0, len(r.validateHooks))
-	for k := range r.validateHooks {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	out := make([]ValidateHook, 0, len(names))
-	for _, n := range names {
-		out = append(out, r.validateHooks[n])
-	}
-	return out
-}
-
-// RegisterProbeKinds appends domain event kinds probed by surfaces to discover next work.
-func (r *Registry) RegisterProbeKinds(kinds ...string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, k := range kinds {
-		if k != "" {
-			r.probeKinds = append(r.probeKinds, k)
+func (r *Registry) validateHooks() []ValidateHook {
+	var out []ValidateHook
+	for _, d := range r.sortedDomains() {
+		if d.Validate != nil {
+			out = append(out, d.Validate)
 		}
 	}
+	return out
 }
 
-// ProbeKinds returns deduplicated probe event kinds in registration order, starting with stage.changed
-// and ending with schedule.tick.
-func (r *Registry) ProbeKinds() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	seen := map[string]bool{EventStageChanged: true}
-	out := []string{EventStageChanged}
-	for _, k := range r.probeKinds {
-		if k == EventScheduleTick || seen[k] {
-			continue
+// bindDomains copies the registered domains' Decide-time contributions into cw.
+func (r *Registry) bindDomains(cw *CompiledWorkflow) {
+	cw.EffectSpecs = r.effectSpecs()
+	cw.PreconditionAliases = r.preconditionAliases()
+	cw.FactNamespaces = r.factNamespaces()
+	cw.ProbeKinds = []string{EventStageChanged}
+	probeSeen := map[string]bool{EventStageChanged: true, EventScheduleTick: true}
+	wakeSeen := map[string]bool{}
+	for _, d := range r.sortedDomains() {
+		maps.Copy(cw.TargetResolvers, d.TargetResolvers)
+		if d.CELVars != nil {
+			cw.CELVarProviders = append(cw.CELVarProviders, d.CELVars)
 		}
+		if d.Reconcile != nil {
+			cw.ReconcileHooks = append(cw.ReconcileHooks, d.Reconcile)
+		}
+		if d.RunKey != nil {
+			cw.RunKeyFuncs = append(cw.RunKeyFuncs, d.RunKey)
+		}
+		for _, k := range d.ProbeKinds {
+			if k != "" && !probeSeen[k] {
+				probeSeen[k] = true
+				cw.ProbeKinds = append(cw.ProbeKinds, k)
+			}
+		}
+		for _, k := range d.WaitWakeEvents {
+			if k != "" && !wakeSeen[k] {
+				wakeSeen[k] = true
+				cw.WaitWakeEvents = append(cw.WaitWakeEvents, k)
+			}
+		}
+	}
+	cw.ProbeKinds = append(cw.ProbeKinds, EventScheduleTick)
+}
+
+// ListEffectKinds returns sorted names of engine-built-in plus all domain-registered effect kinds.
+func (r *Registry) ListEffectKinds() []string {
+	seen := map[string]bool{
+		EffectStageSet:  true,
+		EffectRunStart:  true,
+		EffectRunCancel: true,
+	}
+	for k := range r.effectSpecs() {
 		seen[k] = true
-		out = append(out, k)
 	}
-	out = append(out, EventScheduleTick)
-	return out
-}
-
-// RegisterWaitWakeEvents appends event kinds emitted when a waiting stage's wait condition becomes true.
-func (r *Registry) RegisterWaitWakeEvents(kinds ...string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, k := range kinds {
-		if k != "" {
-			r.waitWakeEvents = append(r.waitWakeEvents, k)
-		}
-	}
-}
-
-// WaitWakeEvents returns deduplicated wait-wake event kinds in registration order.
-func (r *Registry) WaitWakeEvents() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	seen := map[string]bool{}
-	var out []string
-	for _, k := range r.waitWakeEvents {
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// RegisterRunKeyFunc registers a pure function that appends a domain token (e.g. PR head SHA)
-// to run.start natural idempotency keys.
-func (r *Registry) RegisterRunKeyFunc(fn RunKeyFunc) {
-	if fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.runKeyFuncs = append(r.runKeyFuncs, fn)
-}
-
-// RunKeyFuncs returns a snapshot of registered RunKeyFuncs.
-func (r *Registry) RunKeyFuncs() []RunKeyFunc {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]RunKeyFunc(nil), r.runKeyFuncs...)
-}
-
-// RegisterEngineExtension registers a per-Engine extension factory instantiated by NewEngine.
-func (r *Registry) RegisterEngineExtension(name string, fn EngineExtensionFactory) {
-	if name == "" || fn == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.engineExtensions[name] = fn
-}
-
-func (r *Registry) engineExtensionNames() []string {
-	return sortedKeys(&r.mu, r.engineExtensions)
-}
-
-func (r *Registry) engineExtension(name string) EngineExtensionFactory {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.engineExtensions[name]
+	return keysOf(seen)
 }
 
 // NewJournal opens the journal plugin registered under name.
@@ -530,10 +470,12 @@ func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.pl
 func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {
 	mu.RLock()
 	defer mu.RUnlock()
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
+	return keysOf(m)
+}
+
+// keysOf returns the sorted keys of m, never nil.
+func keysOf[V any](m map[string]V) []string {
+	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
 	sort.Strings(keys)
 	return keys
 }

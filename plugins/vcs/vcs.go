@@ -202,46 +202,57 @@ type plugin struct{}
 func (plugin) Name() string { return "vcs" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterFactNamespace(FactNamespace)
-	r.RegisterProbeKinds(EventPRPush, EventPRReviewed, EventCIUpdated)
-	r.RegisterRunKeyFunc(func(f core.Facts) string {
-		if pr := PRFromFacts(f); pr != nil {
-			return pr.Head
-		}
-		return ""
+	r.RegisterDomain(core.Domain{
+		Name:                ExtensionName,
+		FactNamespaces:      []string{FactNamespace},
+		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
+		RunKey:              runKey,
+		Validate:            validateVCS,
+		Extension:           newRuntime,
+		PreconditionAliases: map[string]string{"head": "pr.head"},
+		TargetResolvers:     map[string]core.TargetResolver{"pr": resolvePR},
+		Effects:             effectSpecs,
 	})
-	r.RegisterValidateHook("vcs", validateVCS)
-	r.RegisterEngineExtension(ExtensionName, newRuntime)
-	r.RegisterPreconditionAlias("head", "pr.head")
-	r.RegisterTargetResolver("pr", func(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
-		if ref.Attrs == nil {
-			ref.Attrs = map[string]string{}
-		}
-		repo := facts.Env.WriteRepo
-		branch := ""
-		if pr := PRFromFacts(facts); pr != nil {
-			if pr.Repo != "" {
-				repo = pr.Repo
-			}
-			branch = pr.Branch
-		}
-		if repo != "" && ref.Attrs["repo"] == "" {
-			ref.Attrs["repo"] = repo
-		}
-		if branch != "" && ref.Attrs["branch"] == "" {
-			ref.Attrs["branch"] = branch
-		}
-		return ref
-	})
+	return nil
+}
 
-	r.RegisterEffectSpec(core.EffectSpec{
+func runKey(f core.Facts) string {
+	if pr := PRFromFacts(f); pr != nil {
+		return pr.Head
+	}
+	return ""
+}
+
+func resolvePR(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
+	if ref.Attrs == nil {
+		ref.Attrs = map[string]string{}
+	}
+	repo := facts.Env.WriteRepo
+	branch := ""
+	if pr := PRFromFacts(facts); pr != nil {
+		if pr.Repo != "" {
+			repo = pr.Repo
+		}
+		branch = pr.Branch
+	}
+	if repo != "" && ref.Attrs["repo"] == "" {
+		ref.Attrs["repo"] = repo
+	}
+	if branch != "" && ref.Attrs["branch"] == "" {
+		ref.Attrs["branch"] = branch
+	}
+	return ref
+}
+
+var effectSpecs = []core.EffectSpec{
+	{
 		Kind:          EffectPROpen,
 		DefaultTarget: "pr",
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
 			return []core.DerivedEventSpec{{Kind: EventPRPush}}
 		},
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	},
+	{
 		Kind:          EffectReviewPut,
 		DefaultTarget: "pr",
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
@@ -259,16 +270,16 @@ func (plugin) Register(r *core.Registry) error {
 			}
 			return []core.DerivedEventSpec{{Kind: EventPRReviewed, Data: data}}
 		},
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	},
+	{
 		Kind:          EffectPRRequestReviewers,
 		DefaultTarget: "pr",
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	},
+	{
 		Kind:          EffectPRMirrorStage,
 		DefaultTarget: "pr",
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	},
+	{
 		Kind:          EffectBranchUpdate,
 		DefaultTarget: "pr",
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
@@ -278,8 +289,8 @@ func (plugin) Register(r *core.Registry) error {
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
 			return []core.DerivedEventSpec{{Kind: EventPRPush}}
 		},
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	},
+	{
 		Kind:          EffectMerge,
 		DefaultTarget: "pr",
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
@@ -289,8 +300,7 @@ func (plugin) Register(r *core.Registry) error {
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
 			return []core.DerivedEventSpec{{Kind: EventPRMerged}}
 		},
-	})
-	return nil
+	},
 }
 
 func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []error {

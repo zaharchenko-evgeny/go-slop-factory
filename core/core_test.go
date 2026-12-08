@@ -722,12 +722,15 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 	reg.RegisterTracker("fake-tracker", func(name string, _ core.ProviderConfig) (core.Tracker, error) {
 		return &stubTracker{name: name, task: core.TaskFacts{ID: "T-1", Tracker: name, Stage: "s"}}, nil
 	})
-	reg.RegisterFactNamespace("deploy")
-	reg.RegisterPreconditionAlias("version", "deploy.version")
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: "deploy.start", DefaultTarget: "deploy"})
 	ext := &deployExt{}
-	reg.RegisterEngineExtension("deploy", func(*core.CompiledWorkflow, *core.Registry) (core.Extension, error) {
-		return core.Extension{Facts: ext, Target: ext, Value: ext}, nil
+	reg.RegisterDomain(core.Domain{
+		Name:                "deploy",
+		FactNamespaces:      []string{"deploy"},
+		PreconditionAliases: map[string]string{"version": "deploy.version"},
+		Effects:             []core.EffectSpec{{Kind: "deploy.start", DefaultTarget: "deploy"}},
+		Extension: func(*core.CompiledWorkflow, *core.Registry) (core.Extension, error) {
+			return core.Extension{Facts: ext, Target: ext, Value: ext}, nil
+		},
 	})
 
 	def := core.Definition{
@@ -763,7 +766,7 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 		t.Fatalf("effect = %+v", e)
 	}
 
-	// A stale precondition resolved through PreconditionPaths blocks the effect.
+	// A stale precondition resolved through a precondition alias blocks the effect.
 	_, err = eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{{Key: "k", Kind: "deploy.start", Target: core.Ref{Kind: "deploy"}, Expect: map[string]any{"version": "v0"}}})
 	var pe *core.PreconditionError
 	if !errors.As(err, &pe) || len(ext.got) != 1 {
@@ -773,7 +776,7 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 
 func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
 	reg := core.NewRegistry()
-	reg.RegisterEffectSpec(core.EffectSpec{
+	reg.RegisterDomain(core.Domain{Name: "svc", Effects: []core.EffectSpec{{
 		Kind: "ping", DefaultTarget: "svc", CommitLast: false,
 		ResolveTarget: func(r core.Ref, _ core.Facts, _ core.Event) core.Ref {
 			r.Attrs = map[string]string{"region": "eu"}
@@ -785,8 +788,7 @@ func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
 			return []core.DerivedEventSpec{{Kind: "pinged", Data: map[string]any{"v": eff.Args["value"]}}}
 		},
-	})
-	reg.RegisterEffectSpec(core.EffectSpec{Kind: "seal", CommitLast: true})
+	}, {Kind: "seal", CommitLast: true}}})
 	cw, err := core.Compile(core.Definition{
 		Factory: core.FactoryConfig{Name: "f"},
 		Workflow: core.WorkflowConfig{
@@ -814,11 +816,15 @@ func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
 
 func TestRegistryProbeAndWaitWakeKinds(t *testing.T) {
 	reg := core.NewRegistry()
-	reg.RegisterProbeKinds("pr.opened", core.EventScheduleTick, "pr.opened", "ci.updated")
-	got := reg.ProbeKinds()
-	want := []string{core.EventStageChanged, "pr.opened", "ci.updated", core.EventScheduleTick}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ProbeKinds = %v, want %v", got, want)
+	reg.RegisterDomain(core.Domain{Name: "b", ProbeKinds: []string{"pr.opened", core.EventScheduleTick, "pr.opened", "ci.updated"}})
+	reg.RegisterDomain(core.Domain{Name: "a", ProbeKinds: []string{"label.added", "ci.updated"}})
+	pcw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{core.EventStageChanged, "label.added", "ci.updated", "pr.opened", core.EventScheduleTick}
+	if !reflect.DeepEqual(pcw.ProbeKinds, want) {
+		t.Fatalf("ProbeKinds = %v, want %v (domains in name order)", pcw.ProbeKinds, want)
 	}
 	cw := compile(t, core.Definition{Factory: core.FactoryConfig{Name: "f"}})
 	evs := core.ProbeEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "1"}, "s", "n1")

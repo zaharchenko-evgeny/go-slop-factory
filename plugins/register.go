@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	logair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/air"
 	logjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/jsonl"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
@@ -27,11 +28,10 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/youtrack"
 )
 
-// All returns every built-in plugin. Domain kits (trackerkit, vcs, notifications) come before
-// the concrete adapters and channels they host.
+// All returns every built-in plugin. Registration order does not matter.
 func All() []core.Plugin {
 	return []core.Plugin{
-		trackerkit.Plugin(), vcs.Plugin(),
+		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		triggercron.Plugin(), triggerwebhook.Plugin(),

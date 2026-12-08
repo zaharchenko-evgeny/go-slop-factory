@@ -69,16 +69,21 @@ func TestFactoryGuideCoversEveryKey(t *testing.T) {
 // docRegistry stands in for the tracker and VCS kits, which core cannot import.
 func docRegistry() *Registry {
 	r := NewRegistry()
-	r.RegisterFactNamespace("pr")
-	r.RegisterPreconditionAlias("head", "pr.head")
-	r.RegisterEffectSpec(EffectSpec{Kind: "merge", DefaultTarget: "pr", CommitLast: true})
-	r.RegisterEffectSpec(EffectSpec{Kind: "notify", DefaultTarget: "task", Optional: true})
-	r.RegisterEffectSpec(EffectSpec{Kind: "blocker.park", DefaultTarget: "task"})
-	r.RegisterCELOption(
-		cel.Variable("labels", cel.ListType(cel.StringType)),
-		cel.Function("hasLabel", cel.Overload("hasLabel_list_string",
-			[]*cel.Type{cel.ListType(cel.StringType), cel.StringType}, cel.BoolType)),
-	)
+	r.RegisterDomain(Domain{
+		Name:                "doc",
+		FactNamespaces:      []string{"pr"},
+		PreconditionAliases: map[string]string{"head": "pr.head"},
+		Effects: []EffectSpec{
+			{Kind: "merge", DefaultTarget: "pr", CommitLast: true},
+			{Kind: "notify", DefaultTarget: "task", Optional: true},
+			{Kind: "blocker.park", DefaultTarget: "task"},
+		},
+		CELOptions: []cel.EnvOption{
+			cel.Variable("labels", cel.ListType(cel.StringType)),
+			cel.Function("hasLabel", cel.Overload("hasLabel_list_string",
+				[]*cel.Type{cel.ListType(cel.StringType), cel.StringType}, cel.BoolType)),
+		},
+	})
 	return r
 }
 
@@ -92,7 +97,7 @@ func TestEffectsGuideCoversEveryEffect(t *testing.T) {
 		ct, _ := DescribeCoreTopic(reg, "effects")
 		var specs map[string]EffectSpec
 		if reg != nil {
-			specs = reg.EffectSpecs()
+			specs = reg.effectSpecs()
 		}
 		for name, kind := range consts {
 			want := "| " + kind + " | " + resolveTarget(&CompiledWorkflow{EffectSpecs: specs}, CompiledEffect{Kind: kind}, Facts{}, Event{}).Kind + " |"

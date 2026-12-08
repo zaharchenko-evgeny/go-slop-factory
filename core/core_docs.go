@@ -234,7 +234,7 @@ func workflowGuide(r *Registry) string {
 	}
 	var namespaces []string
 	if r != nil {
-		namespaces = r.FactNamespaces()
+		namespaces = r.factNamespaces()
 		for _, ns := range namespaces {
 			fmt.Fprintf(&b, "- %s: plugin fact namespace; null when its provider has no facts.\n", ns)
 			core[ns] = true
@@ -284,7 +284,7 @@ func effectsGuide(r *Registry) string {
 	var specs map[string]EffectSpec
 	var aliases map[string]string
 	if r != nil {
-		specs, aliases = r.EffectSpecs(), r.PreconditionAliases()
+		specs, aliases = r.effectSpecs(), r.preconditionAliases()
 	}
 	var b strings.Builder
 	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do. \"target:\" overrides the default target.\n\n")

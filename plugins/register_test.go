@@ -69,6 +69,34 @@ func TestRegisterAllTwiceReportsDuplicates(t *testing.T) {
 	}
 }
 
+func TestRegistrationOrderDoesNotMatter(t *testing.T) {
+	snapshot := func(ps []core.Plugin) []string {
+		r := core.NewRegistry()
+		for _, p := range ps {
+			if err := r.Register(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := append(r.ListEffectKinds(), cw.ProbeKinds...)
+		out = append(out, cw.WaitWakeEvents...)
+		for _, topic := range []string{"workflow", "effects", "events"} {
+			ct, _ := core.DescribeCoreTopic(r, topic)
+			out = append(out, ct.Doc)
+		}
+		return out
+	}
+	all := plugins.All()
+	reversed := slices.Clone(all)
+	slices.Reverse(reversed)
+	if got, want := snapshot(reversed), snapshot(all); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reverse order differs:\n%v\nwant\n%v", got, want)
+	}
+}
+
 func TestSurfacesAndExecutorsAreConstructible(t *testing.T) {
 	r := core.NewRegistry()
 	if err := plugins.RegisterAll(r); err != nil {

@@ -231,90 +231,99 @@ type plugin struct{}
 func (plugin) Name() string { return "trackerkit" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterProbeKinds(EventLabelAdded)
-	r.RegisterWaitWakeEvents(EventHumanComment)
-	r.RegisterReconcileHook("tracker-state-rules", stateRulesReconcile)
-	r.RegisterValidateHook("trackerkit", validateTrackers)
-
-	r.RegisterCELVarProvider(func(facts core.Facts) map[string]any {
-		ls := Labels(facts.Task)
-		if ls == nil {
-			ls = []string{}
-		}
-		return map[string]any{"labels": ls}
+	r.RegisterDomain(core.Domain{
+		Name:           "trackerkit",
+		ProbeKinds:     []string{EventLabelAdded},
+		WaitWakeEvents: []string{EventHumanComment},
+		Reconcile:      stateRulesReconcile,
+		Validate:       validateTrackers,
+		CELVars:        labelsVar,
+		CELOptions:     celOptions,
+		Effects:        effectSpecs(),
 	})
+	return nil
+}
 
-	r.RegisterCELOption(
-		cel.Variable("labels", cel.ListType(cel.StringType)),
-		cel.Macros(
-			cel.GlobalMacro("hasLabel", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
-				return eh.NewCall("hasLabel", eh.NewIdent("labels"), args[0]), nil
-			}),
-			cel.GlobalMacro("hasPrefix", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
-				return eh.NewCall("hasPrefix", eh.NewIdent("labels"), args[0]), nil
-			}),
-		),
-		cel.Function("hasLabel",
-			cel.Overload("hasLabel_list_string",
-				[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
-				cel.BoolType,
-				cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
-					target, ok := rhs.Value().(string)
-					if !ok {
-						return types.False
-					}
-					switch v := lhs.Value().(type) {
-					case []string:
-						for _, s := range v {
-							if s == target {
-								return types.True
-							}
-						}
-					case []ref.Val:
-						for _, item := range v {
-							if s, ok := item.Value().(string); ok && s == target {
-								return types.True
-							}
-						}
-					}
-					return types.False
-				}),
-			),
-		),
-		cel.Function("hasPrefix",
-			cel.Overload("hasPrefix_list_string",
-				[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
-				cel.BoolType,
-				cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
-					prefix, ok := rhs.Value().(string)
-					if !ok {
-						return types.False
-					}
-					switch v := lhs.Value().(type) {
-					case []string:
-						for _, s := range v {
-							if strings.HasPrefix(s, prefix) {
-								return types.True
-							}
-						}
-					case []ref.Val:
-						for _, item := range v {
-							if s, ok := item.Value().(string); ok && strings.HasPrefix(s, prefix) {
-								return types.True
-							}
-						}
-					}
-					return types.False
-				}),
-			),
-		),
-	)
+func labelsVar(facts core.Facts) map[string]any {
+	ls := Labels(facts.Task)
+	if ls == nil {
+		ls = []string{}
+	}
+	return map[string]any{"labels": ls}
+}
 
+var celOptions = []cel.EnvOption{
+	cel.Variable("labels", cel.ListType(cel.StringType)),
+	cel.Macros(
+		cel.GlobalMacro("hasLabel", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
+			return eh.NewCall("hasLabel", eh.NewIdent("labels"), args[0]), nil
+		}),
+		cel.GlobalMacro("hasPrefix", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
+			return eh.NewCall("hasPrefix", eh.NewIdent("labels"), args[0]), nil
+		}),
+	),
+	cel.Function("hasLabel",
+		cel.Overload("hasLabel_list_string",
+			[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
+			cel.BoolType,
+			cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
+				target, ok := rhs.Value().(string)
+				if !ok {
+					return types.False
+				}
+				switch v := lhs.Value().(type) {
+				case []string:
+					for _, s := range v {
+						if s == target {
+							return types.True
+						}
+					}
+				case []ref.Val:
+					for _, item := range v {
+						if s, ok := item.Value().(string); ok && s == target {
+							return types.True
+						}
+					}
+				}
+				return types.False
+			}),
+		),
+	),
+	cel.Function("hasPrefix",
+		cel.Overload("hasPrefix_list_string",
+			[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
+			cel.BoolType,
+			cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
+				prefix, ok := rhs.Value().(string)
+				if !ok {
+					return types.False
+				}
+				switch v := lhs.Value().(type) {
+				case []string:
+					for _, s := range v {
+						if strings.HasPrefix(s, prefix) {
+							return types.True
+						}
+					}
+				case []ref.Val:
+					for _, item := range v {
+						if s, ok := item.Value().(string); ok && strings.HasPrefix(s, prefix) {
+							return types.True
+						}
+					}
+				}
+				return types.False
+			}),
+		),
+	),
+}
+
+func effectSpecs() []core.EffectSpec {
 	labelKey := func(eff core.Effect, _ core.Facts, _ core.Event) string {
 		return core.EffectKey(eff.Kind, eff.Target.Kind, eff.Target.Tracker, eff.Target.Attr("repo"), eff.Target.ID, ArgValue(eff))
 	}
 
-	r.RegisterEffectSpec(core.EffectSpec{
+	specs := []core.EffectSpec{{
 		Kind:          EffectLabelSet,
 		DefaultTarget: "task",
 		NaturalKey:    labelKey,
@@ -326,27 +335,22 @@ func (plugin) Register(r *core.Registry) error {
 				Data:     map[string]any{"label": eff.Args["value"]},
 			}}
 		},
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	}, {
 		Kind:          EffectLabelUnset,
 		DefaultTarget: "task",
 		NaturalKey:    labelKey,
-	})
-	r.RegisterEffectSpec(core.EffectSpec{
+	}, {
 		Kind:          EffectCommentUpsert,
 		DefaultTarget: "task",
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
 			slot := fmt.Sprintf("%v", eff.Args["slot"])
 			return core.EffectKey(eff.Kind, eff.Target.Kind, eff.Target.Tracker, eff.Target.ID, slot)
 		},
-	})
+	}}
 	for _, k := range []string{EffectFieldSet, EffectCommentPut, EffectAssign, EffectIssueCreate, EffectLessonRecord, EffectBlockerPark} {
-		r.RegisterEffectSpec(core.EffectSpec{
-			Kind:          k,
-			DefaultTarget: "task",
-		})
+		specs = append(specs, core.EffectSpec{Kind: k, DefaultTarget: "task"})
 	}
-	return nil
+	return specs
 }
 
 func validateTrackers(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {

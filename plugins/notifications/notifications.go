@@ -60,11 +60,6 @@ type plugin struct{}
 func (plugin) Name() string { return "notifications" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterEffectSpec(core.EffectSpec{
-		Kind:          EffectNotify,
-		DefaultTarget: "task",
-		Optional:      true,
-	})
 	r.RegisterEffectHandler("notifications", func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return New(name, cfg, r)
 	})
@@ -73,19 +68,25 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "Routes notify effects to named channels with redaction and dedup.",
 		Doc:     docMD,
 	})
-	r.RegisterEngineExtension("notifications", func(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
-		nc := cw.Definition.Factory.Notifications
-		if nc == nil {
-			return core.Extension{}, nil
-		}
-		cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
-		h, err := New("notifications", cfg, reg)
-		if err != nil {
-			return core.Extension{}, err
-		}
-		return core.Extension{Effects: h, Value: h}, nil
+	r.RegisterDomain(core.Domain{
+		Name:      "notifications",
+		Effects:   []core.EffectSpec{{Kind: EffectNotify, DefaultTarget: "task", Optional: true}},
+		Extension: newExtension,
 	})
 	return nil
+}
+
+func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
+	nc := cw.Definition.Factory.Notifications
+	if nc == nil {
+		return core.Extension{}, nil
+	}
+	cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
+	h, err := New("notifications", cfg, reg)
+	if err != nil {
+		return core.Extension{}, err
+	}
+	return core.Extension{Effects: h, Value: h}, nil
 }
 
 // Handler routes notify effects to configured Channel plugins with redaction and key dedup.

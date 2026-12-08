@@ -1,5 +1,23 @@
-// Package logs defines the shared run-log effect kind implemented by log sink plugins.
+// Package logs is the run-log domain kit: it owns the log.put effect kind that log sink plugins handle.
 package logs
+
+import "github.com/zaharchenko-evgeny/go-slop-factory/core"
 
 // EffectLogPut is the run-log effect kind handled by log sinks (jsonl, air, exec).
 const EffectLogPut = "log.put"
+
+// Plugin registers the "logs" domain with the log.put effect spec. Sinks register only handlers,
+// so several sinks can coexist without claiming the same effect kind.
+func Plugin() core.Plugin { return plugin{} }
+
+type plugin struct{}
+
+func (plugin) Name() string { return "logs" }
+
+func (plugin) Register(r *core.Registry) error {
+	r.RegisterDomain(core.Domain{
+		Name:    "logs",
+		Effects: []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true}},
+	})
+	return nil
+}
