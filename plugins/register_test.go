@@ -1,7 +1,13 @@
 package plugins_test
 
 import (
+	"cmp"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,21 +122,58 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 			if len(factoryBlocks)+len(workflowBlocks) == 0 {
 				t.Errorf("%s/%s: doc must include at least one ```yaml factory or ```yaml workflow example", kind, name)
 			}
+			exercised := map[string]bool{}
+			// stub collects what the doc's factory examples declare, so its workflow examples compile against them.
+			stub := core.FactoryConfig{Name: "stub", Agents: map[string]core.AgentSpec{}}
 			for i, src := range factoryBlocks {
+				label := fmt.Sprintf("%s/%s factory example #%d", kind, name, i+1)
 				var fc core.FactoryConfig
 				dec := yaml.NewDecoder(strings.NewReader(src))
 				dec.KnownFields(true)
 				if err := dec.Decode(&fc); err != nil {
-					t.Errorf("%s/%s factory example #%d invalid: %v\n%s", kind, name, i+1, err, src)
+					t.Errorf("%s invalid: %v\n%s", label, err, src)
+					continue
+				}
+				constructExample(t, r, label, core.Definition{Factory: fc}, exercised)
+				maps.Copy(stub.Agents, fc.Agents)
+				if len(fc.Webhooks) > 0 {
+					if stub.Webhooks == nil {
+						stub.Webhooks = map[string]core.WebhookConfig{}
+					}
+					maps.Copy(stub.Webhooks, fc.Webhooks)
+				}
+				if len(fc.Environments) > 0 {
+					if stub.Environments == nil {
+						stub.Environments = map[string]core.EnvironmentSpec{}
+					}
+					maps.Copy(stub.Environments, fc.Environments)
 				}
 			}
 			for i, src := range workflowBlocks {
+				label := fmt.Sprintf("%s/%s workflow example #%d", kind, name, i+1)
 				var wc core.WorkflowConfig
 				dec := yaml.NewDecoder(strings.NewReader(src))
 				dec.KnownFields(true)
 				if err := dec.Decode(&wc); err != nil {
-					t.Errorf("%s/%s workflow example #%d invalid: %v\n%s", kind, name, i+1, err, src)
+					t.Errorf("%s invalid: %v\n%s", label, err, src)
+					continue
 				}
+				fc := stub
+				fc.Agents = maps.Clone(stub.Agents)
+				for _, n := range wc.Nodes {
+					if _, ok := fc.Agents[n.Agent]; !ok && n.Agent != "" {
+						fc.Agents[n.Agent] = core.AgentSpec{Harness: "shell"}
+					}
+				}
+				def := core.Definition{Factory: fc, Workflow: wc}
+				if _, err := core.Compile(def); err != nil {
+					t.Errorf("%s does not compile: %v\n%s", label, err, src)
+					continue
+				}
+				constructEventSources(t, r, label, def, exercised)
+			}
+			if !exercised[kind+"/"+name] {
+				t.Errorf("%s/%s: no doc example configures this provider (exercised: %v)", kind, name, slices.Sorted(maps.Keys(exercised)))
 			}
 		}
 	}
@@ -139,5 +182,177 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 		if !expected[doc.Kind+"/"+doc.Name] {
 			t.Errorf("orphan ProviderDoc %s/%s has no matching registered provider", doc.Kind, doc.Name)
 		}
+	}
+}
+
+// constructExample builds every provider a factory example declares through the real registered
+// constructors, and records each (kind/name) it configured in exercised. Paths go under t.TempDir().
+func constructExample(t *testing.T, r *core.Registry, label string, def core.Definition, exercised map[string]bool) {
+	t.Helper()
+	fc := def.Factory
+	fail := func(what string, err error) { t.Errorf("%s: %s: %v", label, what, err) }
+	for name, cfg := range fc.Trackers {
+		exercised[core.DocKindTracker+"/"+cfg.Adapter] = true
+		if cfg.Path != "" {
+			cfg.Path = filepath.Join(t.TempDir(), cfg.Path)
+		}
+		tr, err := r.NewTracker(name, cfg)
+		if err != nil {
+			fail("tracker "+name, err)
+		}
+		closeLater(t, tr)
+	}
+	for name, cfg := range fc.VCS {
+		exercised[core.DocKindVCS+"/"+cfg.Adapter] = true
+		if cfg.BaseDir != "" {
+			cfg.BaseDir = filepath.Join(t.TempDir(), cfg.BaseDir)
+		}
+		v, err := r.NewVCS(name, cfg)
+		if err != nil {
+			fail("vcs "+name, err)
+		}
+		closeLater(t, v)
+	}
+	for name, cfg := range fc.Surfaces {
+		exercised[core.DocKindSurface+"/"+cfg.Type] = true
+		if cfg.Executor != "" {
+			if _, ok := fc.Executors[cfg.Executor]; !ok {
+				fail("surface "+name, fmt.Errorf("unknown executor %q", cfg.Executor))
+			}
+		}
+		s, err := r.NewSurface(name, cfg)
+		if err != nil {
+			fail("surface "+name, err)
+		}
+		closeLater(t, s)
+		if cfg.Journal != "" {
+			exercised[core.DocKindJournal+"/"+cfg.Journal] = true
+			j, err := r.NewJournal(cfg.Journal, core.JournalConfig{Path: filepath.Join(t.TempDir(), "journal.db"), Extra: cfg.Extra})
+			if err != nil {
+				fail("journal "+cfg.Journal, err)
+			}
+			closeLater(t, j)
+		}
+	}
+	if fc.Surface != "" {
+		if _, ok := fc.Surfaces[fc.Surface]; !ok && !r.HasSurface(fc.Surface) {
+			fail("surface", fmt.Errorf("unknown surface %q", fc.Surface))
+		}
+	}
+	for name, cfg := range fc.Executors {
+		exercised[core.DocKindExecutor+"/"+cfg.Type] = true
+		ex, err := r.NewExecutor(name, cfg)
+		if err != nil {
+			fail("executor "+name, err)
+		}
+		closeLater(t, ex)
+	}
+	if h := fc.Defaults.Harness; h != "" {
+		if _, ok := r.Agent(h); !ok {
+			fail("defaults.harness", fmt.Errorf("unknown harness %q", h))
+		}
+	}
+	for name, ag := range fc.Agents {
+		h := cmp.Or(ag.Harness, fc.Defaults.Harness)
+		if h == "" || h == "human" {
+			continue
+		}
+		exercised[core.DocKindAgent+"/"+h] = true
+		if ag.Role != "" {
+			if _, ok := fc.Roles[ag.Role]; !ok {
+				fail("agent "+name, fmt.Errorf("unknown role %q", ag.Role))
+			}
+		}
+		a, ok := r.Agent(h)
+		if !ok {
+			fail("agent "+name, fmt.Errorf("unknown harness %q", h))
+			continue
+		}
+		dir := t.TempDir()
+		spec := core.AgentRunSpec{
+			RunID: "doc-run", Node: name, Model: cmp.Or(fc.Models[ag.Model], ag.Model), Reasoning: ag.Reasoning,
+			PromptText: "doc example", WorkDir: dir, SkillsDir: filepath.Join(dir, "skills"),
+			ConfigDir: filepath.Join(dir, "config"), OutDir: filepath.Join(dir, "out"), Settings: ag.Settings,
+		}
+		if _, err := a.BuildCommand(spec); err != nil {
+			fail("agent "+name+" BuildCommand", err)
+		}
+	}
+	for name, cfg := range fc.Effects {
+		adapter := cmp.Or(cfg.Adapter, name)
+		exercised[core.DocKindEffectHandler+"/"+adapter] = true
+		h, err := r.NewEffectHandler(adapter, cfg.Config)
+		if err != nil {
+			fail("effect "+name, err)
+		}
+		closeLater(t, h)
+	}
+	for _, l := range fc.Logs {
+		exercised[core.DocKindEffectHandler+"/"+l.Name] = true
+		cfg := maps.Clone(l.Config)
+		if p, ok := cfg["path"].(string); ok {
+			cfg["path"] = filepath.Join(t.TempDir(), p)
+		} else {
+			cfg = map[string]any{"path": filepath.Join(t.TempDir(), "log")}
+			maps.Copy(cfg, l.Config)
+		}
+		h, err := r.NewEffectHandler(l.Name, cfg)
+		if err != nil {
+			fail("log "+l.Name, err)
+		}
+		closeLater(t, h)
+	}
+	if nc := fc.Notifications; nc != nil {
+		exercised[core.DocKindEffectHandler+"/notifications"] = true
+		for key, cfg := range nc.Channels {
+			adapter, _ := cfg["type"].(string)
+			exercised[core.DocKindNotificationChannel+"/"+cmp.Or(adapter, key)] = true
+		}
+		// The handler builds every channel through its registered ChannelFactory, the same way the engine does.
+		h, err := r.NewEffectHandler("notifications", map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels})
+		if err != nil {
+			fail("notifications", err)
+		}
+		closeLater(t, h)
+	}
+	constructEventSources(t, r, label, def, exercised)
+}
+
+// constructEventSources builds every registered event source for def, once per declared surface, and
+// records the sources the example actually drives.
+func constructEventSources(t *testing.T, r *core.Registry, label string, def core.Definition, exercised map[string]bool) {
+	t.Helper()
+	extras := []map[string]any{nil}
+	for _, s := range def.Factory.Surfaces {
+		extras = append(extras, s.Extra)
+	}
+	for _, name := range core.ListEventSources(r) {
+		fn, _ := core.LookupEventSource(r, name)
+		for _, extra := range extras {
+			src, err := fn(def, extra)
+			if err != nil {
+				t.Errorf("%s: event source %s: %v", label, name, err)
+			}
+			if src != nil && name == "github-vcs" {
+				exercised[core.DocKindEventSource+"/"+name] = true
+			}
+		}
+	}
+	if len(def.Factory.Webhooks) > 0 {
+		exercised[core.DocKindEventSource+"/webhook"] = true
+	}
+	for _, n := range def.Workflow.Nodes {
+		if n.Schedule != "" {
+			exercised[core.DocKindEventSource+"/cron"] = true
+		}
+		if n.Webhook != "" {
+			exercised[core.DocKindEventSource+"/webhook"] = true
+		}
+	}
+}
+
+func closeLater(t *testing.T, v any) {
+	if c, ok := v.(io.Closer); ok {
+		t.Cleanup(func() { _ = c.Close() })
 	}
 }
