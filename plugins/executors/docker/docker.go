@@ -130,7 +130,7 @@ func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.W
 func mount(path, mode string) []string { return []string{"-v", path + ":" + path + ":" + mode} }
 
 // runArgs builds the exact `docker run` argument list for a run.
-func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, cmd core.AgentCmd, envFile string) []string {
+func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, cmd core.AgentCmd, envFile string, envFlags []string) []string {
 	args := []string{"run", "-d",
 		"--name", e.containerName(ws.RunID),
 		"--label", "factory.name=" + e.name,
@@ -160,35 +160,40 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, 
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
-	for _, kv := range common.FormatEnv(common.ExplicitEnv(common.Config{Env: e.cfg.Env}, cmd, e.getenv)) {
+	for _, kv := range envFlags {
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
 	return append(args, common.WrapPrompt(cmd)...)
 }
 
-// writeSecrets stores cfg.Secrets in a 0600 env-file so they never show up in `ps`.
-func (e *Executor) writeSecrets(ws core.Workspace) (string, error) {
-	var lines []string
-	for name, hostVar := range e.cfg.Secrets {
-		if hostVar == "" {
-			hostVar = name
+// writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.
+// Without a config dir it returns them as -e flags instead, which is refused when secrets are set.
+func (e *Executor) writeEnv(ws core.Workspace, cmd core.AgentCmd) (envFile string, envFlags []string, err error) {
+	lines := common.FormatEnv(common.ExplicitEnv(e.cfg.Config, cmd, e.getenv))
+	if ws.ConfigDir == "" {
+		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, core.AgentCmd{}, e.getenv)) > 0 {
+			return "", nil, errors.New("secrets need a config dir")
 		}
-		if v := e.getenv(hostVar); v != "" {
-			lines = append(lines, name+"="+v)
-		}
+		return "", lines, nil
 	}
 	if len(lines) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	if ws.ConfigDir == "" {
-		return "", errors.New("secrets need a config dir")
+	for _, kv := range lines {
+		if strings.ContainsAny(kv, "\r\n") {
+			k, _, _ := strings.Cut(kv, "=")
+			return "", nil, fmt.Errorf("env %s: a docker env-file value cannot span lines", k)
+		}
 	}
 	p := filepath.Join(ws.ConfigDir, "secrets.env")
 	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("write docker env-file: %w", err)
 	}
-	return p, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return "", nil, fmt.Errorf("write docker env-file: %w", err)
+	}
+	return p, nil, nil
 }
 
 func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
@@ -200,11 +205,11 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if err != nil {
 		return core.RunHandle{}, err
 	}
-	envFile, err := e.writeSecrets(ws)
+	envFile, envFlags, err := e.writeEnv(ws, cmd)
 	if err != nil {
 		return core.RunHandle{}, err
 	}
-	res, err := e.run(ctx, e.runArgs(image, entry, ws, cmd, envFile)...)
+	res, err := e.run(ctx, e.runArgs(image, entry, ws, cmd, envFile, envFlags)...)
 	if err != nil {
 		return core.RunHandle{}, err
 	}

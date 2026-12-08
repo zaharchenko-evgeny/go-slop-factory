@@ -41,28 +41,13 @@ type Book struct {
 	entries map[core.RunID]*Entry
 }
 
-type managerKey struct{ stateDir, worktreeRoot string }
-
-var (
-	managersMu sync.Mutex
-	managers   = map[managerKey]*workspace.Manager{}
-)
-
-// ManagerFor returns the one workspace manager of a (state dir, worktree root) pair. Every
-// executor and surface in the process shares it, so the per-mirror locks really exclude each other.
+// ManagerFor returns a workspace manager for a (state dir, worktree root) pair. Managers keep no
+// state; mirror lock files exclude each other across managers and processes.
 func ManagerFor(stateDir, worktreeRoot string) *workspace.Manager {
-	managersMu.Lock()
-	defer managersMu.Unlock()
-	k := managerKey{stateDir, worktreeRoot}
-	m, ok := managers[k]
-	if !ok {
-		m = workspace.New(state.NewStateDirAt(stateDir, ""), worktreeRoot)
-		managers[k] = m
-	}
-	return m
+	return workspace.New(state.NewStateDirAt(stateDir, ""), worktreeRoot)
 }
 
-// Manager returns the shared workspace manager that serves spec.
+// Manager returns the workspace manager that serves spec.
 func Manager(spec core.WorkspaceSpec) *workspace.Manager {
 	return ManagerFor(spec.StateDir, spec.WorkDirRoot)
 }

@@ -2,10 +2,12 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -236,5 +238,65 @@ func TestReadOnlyEnvironmentWorkDir(t *testing.T) {
 	ws, err = m.Prepare(ctx, empty)
 	if err != nil || ws.WorkDir != ws.RootDir {
 		t.Fatalf("%+v %v", ws, err)
+	}
+}
+
+// Two managers share nothing in memory, like two factory processes on one state dir: the
+// mirror lock file alone must serialize their Prepare and Teardown against the same mirror.
+func TestSeparateManagersPrepareAndTeardownSameMirror(t *testing.T) {
+	ctx := context.Background()
+	sd := state.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
+	if err := sd.Init("owner"); err != nil {
+		t.Fatal(err)
+	}
+	remote := makeRemote(t, "app")
+	wt := filepath.Join(t.TempDir(), "wt")
+	managers := []*Manager{New(sd, wt), New(sd, wt)}
+	specFor := func(i int) core.WorkspaceSpec {
+		return core.WorkspaceSpec{
+			FactoryName: "f", RunID: core.RunID(fmt.Sprintf("run%d", i)), Branch: fmt.Sprintf("factory/%d-x", i),
+			Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: remote, Write: true}}},
+		}
+	}
+	const n = 4
+	old := make([]core.Workspace, n)
+	for i := range n {
+		ws, err := managers[i%2].Prepare(ctx, specFor(i))
+		if err != nil {
+			t.Fatalf("Prepare %d: %v", i, err)
+		}
+		old[i] = ws
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2*n)
+	for i := range n {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = managers[i%2].Prepare(ctx, specFor(n+i))
+		}()
+		go func() {
+			defer wg.Done()
+			errs[n+i] = managers[(i+1)%2].Teardown(ctx, old[i])
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("op %d: %v", i, err)
+		}
+	}
+	mirrors, _ := filepath.Glob(filepath.Join(sd.MirrorsDir(), "*.git"))
+	if len(mirrors) != 1 {
+		t.Fatalf("mirrors = %v, want exactly one", mirrors)
+	}
+	run(t, mirrors[0], "fsck")
+	if got := strings.Count(run(t, mirrors[0], "worktree", "list"), "\n") + 1; got != n+1 {
+		t.Fatalf("worktree list has %d entries, want the bare mirror plus %d runs", got, n)
+	}
+	for i := range n {
+		if _, err := os.Stat(old[i].RootDir); !os.IsNotExist(err) {
+			t.Fatalf("run %d root still present: %v", i, err)
+		}
 	}
 }

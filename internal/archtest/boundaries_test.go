@@ -187,3 +187,86 @@ func TestNoInitFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// mutableStateException is the one package-level sync value AGENTS.md allows: the daemon loop registry.
+const mutableStateException = "plugins/surfaces/local/local.go: active"
+
+// TestNoPackageMutableState enforces Go rule 4: no package-level sync.Mutex, sync.RWMutex or sync.Map.
+func TestNoPackageMutableState(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	seen := false
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, decl := range f.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if !usesSyncState(vs) {
+					continue
+				}
+				for _, name := range vs.Names {
+					if filepath.ToSlash(rel)+": "+name.Name == mutableStateException {
+						seen = true
+						continue
+					}
+					t.Errorf("%s: package-level var %s holds sync state", fset.Position(name.Pos()), name.Name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Errorf("exception %q no longer exists: delete it here and in AGENTS.md", mutableStateException)
+	}
+}
+
+// usesSyncState reports whether a var's type or initializer names sync.Mutex, sync.RWMutex or sync.Map,
+// ignoring function literals, whose locals are not package state.
+func usesSyncState(vs *ast.ValueSpec) bool {
+	found := false
+	check := func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "sync" &&
+				(sel.Sel.Name == "Mutex" || sel.Sel.Name == "RWMutex" || sel.Sel.Name == "Map") {
+				found = true
+			}
+		}
+		return !found
+	}
+	if vs.Type != nil {
+		ast.Inspect(vs.Type, check)
+	}
+	for _, v := range vs.Values {
+		ast.Inspect(v, check)
+	}
+	return found
+}

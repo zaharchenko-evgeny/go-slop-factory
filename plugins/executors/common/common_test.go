@@ -24,18 +24,8 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestManagerForIsShared(t *testing.T) {
-	a, b := ManagerFor("/s1", "/w"), ManagerFor("/s1", "/w")
-	if a != b {
-		t.Fatal("same (state dir, worktree root) must share one manager")
-	}
-	if a == ManagerFor("/s2", "/w") || a == ManagerFor("/s1", "/other") {
-		t.Fatal("different keys must not share a manager")
-	}
-}
-
 // Several runs prepare worktrees from the same bare mirror at once, through separate books
-// (one per executor): the shared manager's mirror lock must keep the mirror intact.
+// (one per executor): the mirror lock must keep the mirror intact.
 func TestConcurrentPrepareSharesMirrorLock(t *testing.T) {
 	base := t.TempDir()
 	remote := filepath.Join(base, "app.git")

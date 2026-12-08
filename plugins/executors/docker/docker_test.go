@@ -137,7 +137,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		t.Fatalf("handle = %+v", h)
 	}
 	secrets, err := os.ReadFile(filepath.Join(ws.ConfigDir, "secrets.env"))
-	if err != nil || string(secrets) != "API_KEY=tok\n" {
+	if want := "API_KEY=tok\nEXTRA=1\nFACTORY_OUT=" + ws.OutDir + "\n"; err != nil || string(secrets) != want {
 		t.Fatalf("secrets.env = %q, %v", secrets, err)
 	}
 	if st, _ := os.Stat(filepath.Join(ws.ConfigDir, "secrets.env")); st.Mode().Perm() != 0o600 {
@@ -159,13 +159,48 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
-		"-e", "EXTRA=1",
-		"-e", "FACTORY_OUT=" + ws.OutDir,
 		"factory/agent:1",
 		"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, "claude", "-p", "--model", "m",
 	}
 	if got := fr.last(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("docker args differ\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// Without a config dir there is no env-file: plain env falls back to -e, secrets are refused.
+func TestStartWithoutConfigDir(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	e := newExec(t, Config{Image: "img", Config: common.Config{Env: []string{"EXTRA=1"}}}, fr)
+	ws, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.ConfigDir = ""
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Env: map[string]string{"ROLE_TOKEN": "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(fr.last(), " ")
+	if strings.Contains(joined, "--env-file") || !strings.Contains(joined, "-e EXTRA=1 -e ROLE_TOKEN=x img") {
+		t.Fatalf("docker args = %s", joined)
+	}
+
+	t.Setenv("HOST_TOKEN", "tok")
+	e.cfg.Secrets = map[string]string{"API_KEY": "HOST_TOKEN"}
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh"}); err == nil || !strings.Contains(err.Error(), "secrets need a config dir") {
+		t.Fatalf("Start with secrets and no config dir: %v", err)
+	}
+}
+
+func TestStartRejectsMultilineEnvValue(t *testing.T) {
+	ctx := context.Background()
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
+	ws, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Env: map[string]string{"BAD": "a\nb"}}); err == nil || !strings.Contains(err.Error(), "env BAD") {
+		t.Fatalf("Start with multiline env: %v", err)
 	}
 }
 

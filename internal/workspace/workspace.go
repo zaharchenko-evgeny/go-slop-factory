@@ -15,7 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
@@ -27,14 +28,11 @@ const markerFile = ".workspace.json" // lives in RootDir, outside every repo dir
 type Manager struct {
 	state        *state.StateDir
 	worktreeRoot string
-
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex // per-mirror
 }
 
 // New returns a Manager; an empty worktreeRoot falls back to <state>/worktrees.
 func New(stateDir *state.StateDir, worktreeRoot string) *Manager {
-	return &Manager{state: stateDir, worktreeRoot: stateDir.WorktreeRoot(worktreeRoot), locks: map[string]*sync.Mutex{}}
+	return &Manager{state: stateDir, worktreeRoot: stateDir.WorktreeRoot(worktreeRoot)}
 }
 
 // FactoryRoot is the directory holding every run workspace of one factory.
@@ -68,16 +66,33 @@ func canonicalPath(p string) string {
 	}
 }
 
-func (m *Manager) mirrorLock(path string) *sync.Mutex {
-	key := canonicalPath(path)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l, ok := m.locks[key]
-	if !ok {
-		l = &sync.Mutex{}
-		m.locks[key] = l
+// lockMirror takes an exclusive flock on <mirror>.lock and returns its release. flock binds to the
+// open file description, so a fresh open per call excludes other goroutines and other processes alike.
+func lockMirror(ctx context.Context, mirror string) (func(), error) {
+	path := canonicalPath(mirror) + ".lock"
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open mirror lock %s: %w", path, err)
 	}
-	return l
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("lock mirror %s: %w", path, err)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, fmt.Errorf("lock mirror %s: %w", path, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -102,13 +117,15 @@ func mirrorName(url string) string {
 // Local branches in the mirror (refs/heads) belong to run worktrees and are never fetched into.
 func (m *Manager) ensureMirror(ctx context.Context, url string) (string, error) {
 	dir := filepath.Join(m.state.MirrorsDir(), mirrorName(url)+".git")
-	l := m.mirrorLock(dir)
-	l.Lock()
-	defer l.Unlock()
+	if err := os.MkdirAll(m.state.MirrorsDir(), 0o755); err != nil {
+		return "", err
+	}
+	unlock, err := lockMirror(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
-		if err := os.MkdirAll(m.state.MirrorsDir(), 0o755); err != nil {
-			return "", err
-		}
 		_ = os.RemoveAll(dir)
 		if _, err := git(ctx, "", "clone", "--bare", url, dir); err != nil {
 			_ = os.RemoveAll(dir)
@@ -204,16 +221,18 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 			return ws, merr
 		}
 		// Serialize worktree creation against the same bare mirror to avoid git config/packed-refs lock races.
-		l := m.mirrorLock(mirror)
-		l.Lock()
+		unlock, merr := lockMirror(ctx, mirror)
+		if merr != nil {
+			return ws, merr
+		}
 		base, merr := defaultBranch(ctx, mirror, r)
 		if merr != nil {
-			l.Unlock()
+			unlock()
 			return ws, merr
 		}
 		baseRef := "refs/remotes/origin/" + base
 		if !hasRef(ctx, mirror, baseRef) {
-			l.Unlock()
+			unlock()
 			return ws, fmt.Errorf("repo %s: branch %q not found on origin", r.Name, base)
 		}
 		dir := filepath.Join(root, r.Name)
@@ -231,7 +250,7 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 		} else {
 			_, err = git(ctx, mirror, "worktree", "add", "--detach", dir, baseRef)
 		}
-		l.Unlock()
+		unlock()
 		if err != nil {
 			return ws, err
 		}
@@ -347,11 +366,13 @@ func (m *Manager) Teardown(ctx context.Context, ws core.Workspace) error {
 		if err != nil {
 			continue // not a worktree; RemoveAll below handles it
 		}
-		l := m.mirrorLock(common)
-		l.Lock()
+		unlock, err := lockMirror(ctx, common)
+		if err != nil {
+			return err
+		}
 		_, _ = git(ctx, common, "worktree", "remove", "--force", dir)
 		_, _ = git(ctx, common, "worktree", "prune")
-		l.Unlock()
+		unlock()
 	}
 	if err := os.RemoveAll(ws.RootDir); err != nil {
 		return err
