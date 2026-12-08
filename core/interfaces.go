@@ -90,12 +90,14 @@ type Surface interface {
 	Submit(ctx context.Context, def Definition, d Delivery) (SubmitResult, error)
 }
 
-// ExecutorSurface is a Surface that runs agents through an entry of factory.yaml executors.
+// ExecutorSurface is a Surface that runs agents through an executor.
 // ValidateAgainstRegistry checks every node's min_isolation against that executor's caps.
 type ExecutorSurface interface {
 	Surface
 	// ExecutorName is the key in executors, or "" for the surface's built-in default.
 	ExecutorName() string
+	// DefaultExecutorType is the registered executor type used when ExecutorName is "".
+	DefaultExecutorType() string
 }
 
 // Caps declares what isolation and policy guarantees an Executor enforces.

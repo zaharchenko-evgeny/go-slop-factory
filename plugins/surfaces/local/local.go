@@ -93,6 +93,8 @@ func (s *Surface) Name() string { return s.name }
 
 func (s *Surface) ExecutorName() string { return s.cfg.Executor }
 
+func (s *Surface) DefaultExecutorType() string { return "worktree" }
+
 // SupportedEffects lists every standard effect kind: the local surface applies them all.
 func (s *Surface) SupportedEffects() []string {
 	return s.reg.ListEffectKinds()

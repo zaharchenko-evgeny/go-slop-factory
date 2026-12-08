@@ -686,7 +686,7 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 					}
 				}
 				if es, ok := surf.(ExecutorSurface); ok {
-					errs = append(errs, checkIsolation(cw, reg, es.ExecutorName())...)
+					errs = append(errs, checkIsolation(cw, reg, es.ExecutorName(), es.DefaultExecutorType())...)
 				}
 			}
 		}
@@ -698,10 +698,19 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 	return errs
 }
 
-// checkIsolation reports nodes whose min_isolation is above the caps of executor exName.
-func checkIsolation(cw *CompiledWorkflow, reg *Registry, exName string) []error {
-	ec, ok := cw.Definition.Factory.Executors[exName]
-	if exName == "" || !ok {
+// checkIsolation reports nodes whose min_isolation is above the caps of the surface's executor.
+func checkIsolation(cw *CompiledWorkflow, reg *Registry, exName, defaultType string) []error {
+	var ec ExecutorConfig
+	switch {
+	case exName != "":
+		var ok bool
+		if ec, ok = cw.Definition.Factory.Executors[exName]; !ok {
+			return nil
+		}
+	case defaultType != "" && reg.HasExecutor(defaultType):
+		exName = defaultType
+		ec = ExecutorConfig{Type: defaultType}
+	default:
 		return nil
 	}
 	ex, err := reg.NewExecutor(exName, ec)

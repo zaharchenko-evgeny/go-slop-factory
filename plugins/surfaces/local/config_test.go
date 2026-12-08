@@ -68,3 +68,28 @@ func TestValidateChecksMinIsolationAgainstTheSurfaceExecutor(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestValidateChecksMinIsolationAgainstDefaultExecutor(t *testing.T) {
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{Plugin(), executors.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name:     "f",
+			Agents:   map[string]core.AgentSpec{"a": {}},
+			Surfaces: map[string]core.SurfaceConfig{"local": {Type: Type}},
+		},
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"n": {Agent: "a", MinIsolation: "container"}}},
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...)
+	if err == nil || !strings.Contains(err.Error(), `node "n" requires isolation "container", but executor "worktree" provides "host"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
