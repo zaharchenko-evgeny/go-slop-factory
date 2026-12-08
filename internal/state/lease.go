@@ -17,16 +17,16 @@ import (
 // Leases live outside the engine Journal so daemon stale-run sweeps and non-purge
 // undeploys never destroy uncommitted human work, and tasks can be reopened freely.
 type Lease struct {
-	LeaseID     string `json:"lease_id"`
-	Factory     string `json:"factory"`
-	Environment string `json:"environment"`
-	Tracker     string `json:"tracker"`
-	TaskID      string `json:"task_id"`
+	LeaseID     string            `json:"lease_id"`
+	Factory     string            `json:"factory"`
+	Environment string            `json:"environment"`
+	Tracker     string            `json:"tracker"`
+	TaskID      string            `json:"task_id"`
 	RootDir     string            `json:"root_dir"`
 	WorkDir     string            `json:"work_dir"`
 	RepoDirs    map[string]string `json:"repo_dirs,omitempty"`
 	Branch      string            `json:"branch,omitempty"`
-	OpenedAt    string `json:"opened_at"`
+	OpenedAt    string            `json:"opened_at"`
 }
 
 func (s *StateDir) LeasesDir() string { return filepath.Join(s.root, "leases") }
