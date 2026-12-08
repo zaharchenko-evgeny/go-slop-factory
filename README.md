@@ -98,7 +98,7 @@ factory files. Setup and deploy never start the UI automatically.
 | `plugins/localgit` | VCS `local-git`. |
 | `plugins/notifications` | `notify` effect handler and the `notifications.channel` slot. |
 | `plugins/slack` | Notification channel `slack`. |
-| `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`. |
+| `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and the config-only `command`. |
 | `plugins/logs/air`, `plugins/logs/jsonl` | Run-log effect handlers `air` and `jsonl`. |
 | `plugins/redact` | Secret redaction for messages and logs. |
 | `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
@@ -151,6 +151,36 @@ Support:
 | `skills` | Install embedded engine skills (`factory skills install --agent <claude\|codex\|pi\|junie>`). |
 | `plugins` | List registered plugins, show a provider's config guide (`plugins <kind> <name>`), or show a core config guide (`plugins core <topic>`). |
 | `ui` | Serve the read-only progress UI or export a static snapshot (`internal/ui`). |
+
+## Bring your own agent
+
+Any CLI or script can be an agent through the `command` harness. No Go code is needed. Arguments take
+placeholders (`{model}`, `{reasoning}`, `{prompt_file}`, `{prompt}`, `{mcp_config}`, `{run_id}`, `{node}`,
+`{out_dir}`). A list inside `args` is optional: it is dropped whole when a placeholder in it is empty.
+
+```yaml
+agents:
+  mycli:
+    role: coder
+    harness: command
+    settings:
+      binary: mycli
+      args: [run, ["--model", "{model}"], ["--mcp-config", "{mcp_config}"], "--out={out_dir}"]
+      stdin: true          # send the rendered prompt on stdin
+      mcp_format: claude   # write the MCP config file in this format
+```
+
+The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins agents command` for the full guide.
+
+To add compiled plugins, build your own binary. `factorycmd.Main` runs the CLI with the built-in plugins plus yours:
+
+```go
+package main
+
+import "github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
+
+func main() { factorycmd.Main(email.Plugin()) }
+```
 
 ## Writing a plugin
 
