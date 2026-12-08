@@ -85,14 +85,15 @@ type Caps struct {
 	ReadOnlyMount bool   `json:"read_only_mount"`
 }
 
-// IsolationRank compares isolation tiers for MinIsolation validation.
+// IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
+// value is 0.
 func IsolationRank(level string) int {
 	switch level {
-	case "", "none", "host":
+	case "", "host":
 		return 1
-	case "container", "docker":
+	case "container":
 		return 2
-	case "microvm", "sandbox", "docker-sandbox":
+	case "microvm":
 		return 3
 	default:
 		return 0

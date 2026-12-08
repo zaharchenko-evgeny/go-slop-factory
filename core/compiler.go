@@ -300,6 +300,9 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
 			}
 		}
+		if IsolationRank(node.MinIsolation) == 0 {
+			return nil, fmt.Errorf("node %q: invalid min_isolation %q: want host, container or microvm", nodeName, node.MinIsolation)
+		}
 		if node.Schedule != "" {
 			if _, err := ParseSchedule(node.Schedule, node.Timezone); err != nil {
 				return nil, fmt.Errorf("node %q: %w", nodeName, err)
