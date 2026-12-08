@@ -34,7 +34,7 @@ type journal struct{}
 var _ core.Journal = journal{}
 
 func (journal) ClaimRun(context.Context, core.RunRecord) (bool, error) { return true, nil }
-func (journal) UpdateRunState(context.Context, core.RunID, core.RunState, string) error {
+func (journal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
 	return nil
 }
 func (journal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {

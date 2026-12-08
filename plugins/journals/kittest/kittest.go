@@ -199,7 +199,7 @@ func Run(t *testing.T, open Open) {
 	})
 
 	t.Run("one active run per task and node", func(t *testing.T) {
-		j, _ := fresh(t)
+		j, p := fresh(t)
 		a := core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "implement-a"}
 		aDup := core.RunRecord{RunID: "r1b", Tracker: "t", TaskID: "1", Node: "implement-a"}
 		b := core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "implement-b"}
@@ -219,9 +219,13 @@ func Run(t *testing.T, open Open) {
 		if ok, _ := j.ClaimRun(ctx, other); !ok {
 			t.Fatal("different task is independent")
 		}
-		if err := j.UpdateRunState(ctx, "r1", core.RunStateRunning, "ext-9"); err != nil {
+		if err := j.UpdateRun(ctx, "r1", core.RunUpdate{State: core.RunStateRunning, ExternalID: "ext-9"}); err != nil {
 			t.Fatal(err)
 		}
+		if err := j.UpdateRun(ctx, "r1", core.RunUpdate{Recovery: &core.RunRecovery{SessionID: "saved-session"}}); err != nil {
+			t.Fatal(err)
+		}
+		j = reopen(t, j, p)
 		if act, _ := j.ListActiveRuns(ctx); len(act) != 3 {
 			t.Fatalf("active=%d, want 3", len(act))
 		}
@@ -229,7 +233,7 @@ func Run(t *testing.T, open Open) {
 			t.Fatal(err)
 		}
 		got, err := j.GetRun(ctx, "r1")
-		if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.Outcome != "done" || got.FinishedAt.IsZero() {
+		if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.Recovery == nil || got.Recovery.SessionID != "saved-session" || got.Outcome != "done" || got.FinishedAt.IsZero() {
 			t.Fatalf("%+v %v", got, err)
 		}
 		if ok, _ := j.ClaimRun(ctx, aDup); !ok {

@@ -25,6 +25,7 @@ type RunRecord struct {
 	StartKey    string // key of the run.start effect that launched the run
 	State       RunState
 	ExternalID  string
+	Recovery    *RunRecovery
 	StartedAt   time.Time
 	FinishedAt  time.Time // zero while active
 	Outcome     string
@@ -35,6 +36,27 @@ type RunRecord struct {
 // Active reports whether the run still occupies its task.
 func (r RunRecord) Active() bool {
 	return r.State == RunStatePending || r.State == RunStateRunning
+}
+
+// RunRecovery is the checkpoint for reopening a run's original workspace.
+type RunRecovery struct {
+	SessionID      string
+	Branch         string
+	DefinitionHash string
+	Completion     *AgentCompletion
+}
+
+// AgentCompletion records successful agent output before publication begins.
+type AgentCompletion struct {
+	Publish bool
+	Outcome OutcomeReport
+	Usage   RunUsage
+}
+
+type RunUpdate struct {
+	State      RunState
+	ExternalID string
+	Recovery   *RunRecovery
 }
 
 // RunCounts counts the runs of one task that were not cancelled.
@@ -130,7 +152,7 @@ type Journal interface {
 	// ClaimRun inserts rec unless its (task, node) already has an active run or a run that was
 	// neither cancelled nor lost holds rec.StartKey; reports whether it claimed.
 	ClaimRun(ctx context.Context, rec RunRecord) (bool, error)
-	UpdateRunState(ctx context.Context, id RunID, st RunState, externalID string) error
+	UpdateRun(ctx context.Context, id RunID, update RunUpdate) error
 	FinishRun(ctx context.Context, id RunID, st RunState, outcome, note string) error
 	// GetRun returns the run or ErrNotFound.
 	GetRun(ctx context.Context, id RunID) (RunRecord, error)

@@ -135,6 +135,11 @@ func BeginRun(ctx context.Context, journal Journal, observer Observer, meta RunM
 			return nil, ErrRunAlreadyActive
 		}
 	}
+	return ObserveRun(ctx, journal, observer, meta), nil
+}
+
+// ObserveRun opens an observation for a run that already holds its journal claim.
+func ObserveRun(ctx context.Context, journal Journal, observer Observer, meta RunMeta) *RunSession {
 	if observer == nil {
 		observer = NopObserver{}
 	}
@@ -148,7 +153,16 @@ func BeginRun(ctx context.Context, journal Journal, observer Observer, meta RunM
 		Env:     env,
 		journal: journal,
 		endRun:  endRun,
-	}, nil
+	}
+}
+
+// Interrupt closes the current observation while keeping the run claim active.
+func (s *RunSession) Interrupt(res RunResult) {
+	s.once.Do(func() {
+		if s.endRun != nil {
+			s.endRun(s.Meta.EndObservation(res))
+		}
+	})
 }
 
 // Finish closes the run observation and records the terminal state in the journal.

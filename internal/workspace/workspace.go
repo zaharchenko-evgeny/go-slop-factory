@@ -203,6 +203,9 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 			}
 		}
 	}
+	if spec.Restore {
+		return ws, fmt.Errorf("original workspace unavailable for run %s", spec.RunID)
+	}
 	// Leftover from a crashed Prepare: start clean.
 	if _, serr := os.Stat(root); serr == nil {
 		_ = m.Teardown(ctx, ws)

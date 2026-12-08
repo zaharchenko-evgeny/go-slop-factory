@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -9,6 +10,8 @@ import (
 // runFunc executes one agent run and must finish teardown before returning. A finished run
 // returns its accepted run.finished delivery.
 type runFunc func(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error)
+
+var errRunCancelled = errors.New("run cancelled by task driver")
 
 type runCompletion struct {
 	node      string
@@ -22,7 +25,7 @@ type runCompletion struct {
 type activeRun struct {
 	node       string
 	stage      string
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	superseded bool
 }
 
@@ -52,16 +55,21 @@ func newRunSet(parent context.Context, run runFunc) *runSet {
 // Launch starts eff in a goroutine unless its node is already active in this runSet.
 func (rs *runSet) Launch(envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) bool {
 	nodeName, _ := eff.Args["node"].(string)
+	return rs.launch(nodeName, facts.Task.Stage, func(ctx context.Context) (core.RunID, *core.Delivery, error) {
+		return rs.run(ctx, envName, ref, eff, facts)
+	})
+}
+
+func (rs *runSet) launch(nodeName, stage string, execute func(context.Context) (core.RunID, *core.Delivery, error)) bool {
 	if _, busy := rs.running[nodeName]; busy {
 		return false
 	}
-	runCtx, cancel := context.WithCancel(rs.parent)
-	stage := facts.Task.Stage
+	runCtx, cancel := context.WithCancelCause(rs.parent)
 	rs.running[nodeName] = &activeRun{node: nodeName, stage: stage, cancel: cancel}
 
 	go func() {
-		defer cancel()
-		runID, fin, err := rs.run(runCtx, envName, ref, eff, facts)
+		defer cancel(nil)
+		runID, fin, err := execute(runCtx)
 		rs.doneCh <- runCompletion{
 			node:      nodeName,
 			stage:     stage,
@@ -87,7 +95,7 @@ func (rs *runSet) Supersede(newStage string) []runCompletion {
 	for _, ar := range rs.running {
 		if ar.stage != newStage && !ar.superseded {
 			ar.superseded = true
-			ar.cancel()
+			ar.cancel(errRunCancelled)
 			toWait++
 		}
 	}
@@ -133,7 +141,7 @@ func (rs *runSet) Cancel(node string) bool {
 	found := false
 	for name, ar := range rs.running {
 		if node == "" || name == node {
-			ar.cancel()
+			ar.cancel(errRunCancelled)
 			found = true
 		}
 	}
@@ -147,7 +155,7 @@ func (rs *runSet) Active() int { return len(rs.running) }
 func (rs *runSet) Close() {
 	for _, ar := range rs.running {
 		ar.superseded = true
-		ar.cancel()
+		ar.cancel(errRunCancelled)
 	}
 	for len(rs.running) > 0 {
 		done := <-rs.doneCh

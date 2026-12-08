@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,7 @@ func newExecutor(name string, cfg Config) *Executor {
 
 func (e *Executor) Name() string { return e.name }
 
-func (e *Executor) Caps() core.Caps { return core.Caps{Isolation: "host"} }
+func (e *Executor) Caps() core.Caps { return core.Caps{Isolation: "host", RestoreWorkspace: true} }
 
 func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
 	return e.book.Prepare(ctx, spec)
@@ -118,6 +119,11 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	}
 	e.mu.Unlock()
 
+	processLock, err := common.LockAgentProcess(ctx, entry.Spec.StateDir, ws.RunID)
+	if err != nil {
+		return core.RunHandle{}, err
+	}
+	defer processLock.Close()
 	env := e.buildEnv(ws, cmd)
 	bin, err := lookPath(cmd.Binary, env["PATH"])
 	if err != nil {
@@ -134,6 +140,10 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	c.Dir = ws.WorkDir
 	c.Env = common.FormatEnv(env)
 	c.Stdout = teeWriter{log, p.stdout}
+	if cmd.Stdout != nil {
+		c.Stdout = io.MultiWriter(c.Stdout, cmd.Stdout)
+	}
+	c.ExtraFiles = []*os.File{processLock}
 	c.Stderr = teeWriter{log, p.stderr}
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if cmd.PromptFile != "" {

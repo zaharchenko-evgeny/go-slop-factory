@@ -33,7 +33,9 @@ It applies every standard effect kind.
 - Tracker poll events, event-source events, `run.finished` and `run.lost` are journaled before they are processed. The daemon replays pending ones at start and on each pass. An event that fails 5 times is retired and logged.
 - `factory outcome --apply`, `factory task handback --outcome`, `factory tick` and local `factory trigger` journal their event too, then apply it under the task lock. A taskless event takes the state lock instead. When another driver holds the lock, the command prints `queued` and the daemon applies the event on its next pass. These commands launch no agent: the daemon or `factory run` decides `run.start` again.
 - When one finished run of a task fails to process, the other runs of the task go on. Each `run.finished` is settled with its own result, and the drive returns the first error once no run is left.
-- A run whose agent finished before the daemon died is finished with its outcome on restart, not marked lost.
+- For tasks using the worktree executor, Claude Code, Codex, Pi, Junie, and configured command harnesses can resume an interrupted run in its original checkout. Factory saves the session ID in the journal and reuses the run ID. Recovery waits while the old agent process still holds the run lock.
+- A task must still be in the run's launch stage and available for automation. An accepted `run.finished` delivery takes precedence over resuming the session. A saved agent outcome lets Factory finish publication without launching the agent again.
+- Sessions must remain available to the same CLI on the same host. Runs without saved sessions, including interrupted shell or container runs, use the existing lost-run recovery after a crash.
 
 ## Example
 

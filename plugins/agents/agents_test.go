@@ -213,3 +213,41 @@ func TestShellRequiresCommand(t *testing.T) {
 		t.Fatal("BuildCommand succeeded without settings.command, want error")
 	}
 }
+
+func TestSessionCommands(t *testing.T) {
+	for _, tt := range []struct {
+		agent        core.Agent
+		startFlag    string
+		resumeFlag   string
+		sessionEvent string
+	}{
+		{claude, "--session-id", "--resume", ""},
+		{codex, "--json", "resume", `{"type":"thread.started","thread_id":"session-123"}`},
+		{pi, "--session-id", "--session", ""},
+		{junie, "json-stream", "--resume", `{"type":"session","sessionId":"session-123"}`},
+	} {
+		t.Run(tt.agent.Name(), func(t *testing.T) {
+			spec := baseSpec(t)
+			spec.TrackSession = true
+			start, err := tt.agent.BuildCommand(spec)
+			if err != nil || !slices.Contains(start.Args, tt.startFlag) {
+				t.Fatalf("start args = %v, error = %v", start.Args, err)
+			}
+			id := start.SessionID
+			if start.SessionFromLine != nil {
+				if id := start.SessionFromLine([]byte(`{"type":"item.completed","thread_id":"wrong"}`)); id != "" {
+					t.Fatalf("session from unrelated event: %q", id)
+				}
+				id = start.SessionFromLine([]byte(tt.sessionEvent))
+			}
+			if id == "" {
+				t.Fatal("start must supply or discover a session ID")
+			}
+			spec.ResumeSessionID = id
+			resumed, err := tt.agent.BuildCommand(spec)
+			if err != nil || resumed.SessionID != id || !slices.Contains(resumed.Args, id) || !slices.Contains(resumed.Args, tt.resumeFlag) {
+				t.Fatalf("resume args = %v, session = %q, error = %v", resumed.Args, resumed.SessionID, err)
+			}
+		})
+	}
+}

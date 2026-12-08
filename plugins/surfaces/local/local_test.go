@@ -761,7 +761,7 @@ func (m *memJournal) ClaimRun(_ context.Context, r core.RunRecord) (bool, error)
 	m.runs = append(m.runs, r)
 	return true, nil
 }
-func (m *memJournal) UpdateRunState(context.Context, core.RunID, core.RunState, string) error {
+func (m *memJournal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
 	return nil
 }
 func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {

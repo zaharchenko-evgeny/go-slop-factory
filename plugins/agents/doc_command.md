@@ -45,6 +45,10 @@ Same as the other harnesses: `FACTORY_OUT`, `FACTORY_RUN_ID`, `FACTORY_NODE`, `F
 - `mcp_format` with MCP servers needs a config directory; an unsupported format fails the run.
 - The process must write `outcome.json` to `$FACTORY_OUT`, or the run fails for a missing outcome.
 
+## Session recovery
+
+A command on the local worktree executor can opt in by defining `settings.resume_args` and using `{session_id}` in both argument lists. The CLI must accept the supplied ID on its initial invocation and save a session under that ID. Upon recovery, Factory expands `resume_args` with the original ID and runs the command in the original workspace. Prompt input contains a request to continue the interrupted task.
+
 ## Example
 
 ```yaml factory

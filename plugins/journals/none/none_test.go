@@ -43,7 +43,7 @@ func TestNoneJournal(t *testing.T) {
 		}
 	}
 	retired, ferr := j.FailEvent(ctx, "k", "boom", 1)
-	if err := errors.Join(j.UpdateRunState(ctx, "r1", core.RunStateRunning, ""), j.FinishRun(ctx, "r1", core.RunStateSucceeded, "", ""),
+	if err := errors.Join(j.UpdateRun(ctx, "r1", core.RunUpdate{State: core.RunStateRunning}), j.FinishRun(ctx, "r1", core.RunStateSucceeded, "", ""),
 		j.CompleteEvent(ctx, "k"), ferr, j.Close()); err != nil || retired {
 		t.Fatal(err, retired)
 	}

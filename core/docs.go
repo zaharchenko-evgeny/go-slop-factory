@@ -38,7 +38,11 @@ type ProviderDoc struct {
 
 // CapsMap renders executor Caps as ProviderDoc caps.
 func CapsMap(c Caps) map[string]any {
-	return map[string]any{"isolation": c.Isolation, "network_policy": c.NetworkPolicy, "read_only_mount": c.ReadOnlyMount}
+	caps := map[string]any{"isolation": c.Isolation, "network_policy": c.NetworkPolicy, "read_only_mount": c.ReadOnlyMount}
+	if c.RestoreWorkspace {
+		caps["restore_workspace"] = true
+	}
+	return caps
 }
 
 // DescribeProviderDoc returns the doc for kind and name with CapsFunc merged into a copy of Caps

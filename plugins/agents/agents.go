@@ -2,10 +2,13 @@
 package agents
 
 import (
+	"crypto/rand"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
@@ -51,6 +54,7 @@ var (
 type harness struct {
 	name      string
 	binary    string
+	session   func(core.AgentRunSpec) (string, func([]byte) string)
 	args      func(spec core.AgentRunSpec) ([]string, error)
 	mcpFormat string                     // runtime.MCPFormat*; empty when the harness writes no MCP config
 	mcpFlag   func(path string) []string // nil when the CLI has no MCP config flag
@@ -60,13 +64,18 @@ type harness struct {
 
 var (
 	claude = harness{
-		name:   "claude",
-		binary: "claude",
+		name:    "claude",
+		binary:  "claude",
+		session: assignedSession,
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			// Claude Code has no reasoning flag in this adapter; --effort is passed when set.
 			args := []string{"-p"}
 			args = appendFlag(args, "--model", s.Model)
-			return appendFlag(args, "--effort", s.Reasoning), nil
+			args = appendFlag(args, "--effort", s.Reasoning)
+			if s.ResumeSessionID != "" {
+				return append(args, "--resume", s.ResumeSessionID), nil
+			}
+			return appendFlag(args, "--session-id", s.SessionID), nil
 		},
 		mcpFormat: runtime.MCPFormatTyped,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
@@ -77,11 +86,26 @@ var (
 	codex = harness{
 		name:   "codex",
 		binary: "codex",
+		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
+			if s.ResumeSessionID != "" {
+				return s.ResumeSessionID, nil
+			}
+			return "", codexSessionID
+		},
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			args := []string{"exec"}
+			if s.ResumeSessionID != "" {
+				args = append(args, "resume")
+			}
+			if s.TrackSession {
+				args = append(args, "--json")
+			}
 			args = appendFlag(args, "--model", s.Model)
 			if s.Reasoning != "" {
 				args = append(args, "-c", "model_reasoning_effort="+s.Reasoning)
+			}
+			if s.ResumeSessionID != "" {
+				args = append(args, s.ResumeSessionID)
 			}
 			return append(args, "-"), nil // "-" reads the prompt from stdin
 		},
@@ -91,12 +115,17 @@ var (
 	}
 
 	pi = harness{
-		name:   "pi",
-		binary: "pi",
+		name:    "pi",
+		binary:  "pi",
+		session: assignedSession,
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			args := []string{"-p"}
 			args = appendFlag(args, "--model", s.Model)
-			return appendFlag(args, "--thinking", s.Reasoning), nil
+			args = appendFlag(args, "--thinking", s.Reasoning)
+			if s.ResumeSessionID != "" {
+				return append(args, "--session", s.ResumeSessionID), nil
+			}
+			return appendFlag(args, "--session-id", s.SessionID), nil
 		},
 		mcpFormat: runtime.MCPFormatStandard,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
@@ -107,12 +136,25 @@ var (
 	junie = harness{
 		name:   "junie",
 		binary: "junie",
+		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
+			if s.ResumeSessionID != "" {
+				return s.ResumeSessionID, nil
+			}
+			return "", junieSessionID
+		},
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			if s.PromptText == "" {
 				return nil, errors.New("junie takes the prompt as --task text; PromptText is empty")
 			}
 			// Junie has no model or MCP flag here, so the model and MCP config are not applied.
-			return []string{"--task=" + s.PromptText}, nil
+			args := []string{"--task=" + s.PromptText}
+			if s.TrackSession {
+				args = append(args, "--output-format", "json-stream")
+			}
+			if s.ResumeSessionID != "" {
+				args = append(args, "--session-id", s.ResumeSessionID, "--resume")
+			}
+			return args, nil
 		},
 		mcpFormat: runtime.MCPFormatStandard,
 		summary:   "Junie CLI (junie --task); model and reasoning are not applied",
@@ -139,15 +181,21 @@ func (h harness) Name() string { return h.name }
 
 // BuildCommand assembles the command, env, and config files for one run.
 func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
+	var sessionFromLine func([]byte) string
+	if spec.TrackSession && h.session != nil {
+		spec.SessionID, sessionFromLine = h.session(spec)
+	}
 	args, err := h.args(spec)
 	if err != nil {
 		return core.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
 	}
 	cmd := core.AgentCmd{
-		Binary:     h.binary,
-		Env:        runEnv(spec),
-		WorkDir:    spec.WorkDir,
-		PromptFile: spec.PromptFile,
+		Binary:          h.binary,
+		SessionID:       spec.SessionID,
+		SessionFromLine: sessionFromLine,
+		Env:             runEnv(spec),
+		WorkDir:         spec.WorkDir,
+		PromptFile:      spec.PromptFile,
 	}
 	if len(spec.MCPs) > 0 && h.mcpFormat != "" {
 		path, err := writeMCPConfig(spec, h.mcpFormat)
@@ -187,4 +235,37 @@ func writeMCPConfig(spec core.AgentRunSpec, format string) (string, error) {
 		return "", errors.New("MCP servers require ConfigDir")
 	}
 	return runtime.WriteHarnessMCPConfig(format, spec.MCPs, spec.ConfigDir)
+}
+
+func assignedSession(spec core.AgentRunSpec) (string, func([]byte) string) {
+	if spec.ResumeSessionID != "" {
+		return spec.ResumeSessionID, nil
+	}
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
+}
+
+func codexSessionID(line []byte) string {
+	var event struct {
+		Type     string `json:"type"`
+		ThreadID string `json:"thread_id"`
+	}
+	if json.Unmarshal(line, &event) == nil && event.Type == "thread.started" && !strings.HasPrefix(event.ThreadID, "-") {
+		return event.ThreadID
+	}
+	return ""
+}
+
+func junieSessionID(line []byte) string {
+	var event struct {
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(line, &event) == nil && event.Type == "session" && !strings.HasPrefix(event.SessionID, "-") {
+		return event.SessionID
+	}
+	return ""
 }

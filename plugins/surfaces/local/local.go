@@ -430,7 +430,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	active.Store(sd.Root(), cancel)
 	defer active.Delete(sd.Root())
 
-	d.recoverStale(ctx)
+	d.recoverStale(ctx, true)
 	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Delivery{}, since: map[string]time.Time{}}
 	l.startSources(ctx)
 	l.pass(ctx)
@@ -655,7 +655,19 @@ func (l *loop) pass(ctx context.Context) {
 	if err := d.checkHalt(ctx, ""); err != nil {
 		return
 	}
+	d.recoverStale(ctx, false)
 	l.recover(ctx)
+	runs, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		d.s.logf("list active runs for recovery: %v", err)
+	}
+	for _, r := range runs {
+		if r.Recovery != nil && r.TaskID != "" {
+			if _, ok := d.def.Factory.Environments[r.Environment]; ok {
+				l.spawn(ctx, r.Environment, core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}, nil)
+			}
+		}
+	}
 	for _, envName := range d.envNames() {
 		env := d.def.Factory.Environments[envName]
 		tr, ok := d.eng.Trackers[env.Tracker]

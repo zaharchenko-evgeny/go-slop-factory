@@ -30,7 +30,7 @@ func newMemJournal() *memJournal {
 }
 
 func (m *memJournal) ClaimRun(context.Context, core.RunRecord) (bool, error) { return true, nil }
-func (m *memJournal) UpdateRunState(context.Context, core.RunID, core.RunState, string) error {
+func (m *memJournal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
 	return nil
 }
 func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	start_key   TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
+	recovery_json TEXT NOT NULL DEFAULT '',
 	started_at  TEXT NOT NULL,
 	finished_at TEXT,
 	outcome     TEXT NOT NULL DEFAULT '',
@@ -120,7 +121,7 @@ const schemaCurrent = `SELECT
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
 		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending')) = 8
-	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd')) = 9
+	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'recovery_json')) = 10
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -205,6 +206,7 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 			{"agent", "TEXT NOT NULL DEFAULT ''"},
 			{"model", "TEXT NOT NULL DEFAULT ''"},
 			{"harness", "TEXT NOT NULL DEFAULT ''"},
+			{"recovery_json", "TEXT NOT NULL DEFAULT ''"},
 			{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},
@@ -261,11 +263,15 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = time.Now()
 	}
+	recovery, err := encodeRecovery(rec.Recovery)
+	if err != nil {
+		return false, err
+	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
 		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor, rec.StartKey,
-		string(rec.State), rec.ExternalID, ts(rec.StartedAt), rec.Outcome, rec.Note)
+		string(rec.State), rec.ExternalID, recovery, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
 	}
@@ -273,11 +279,28 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 	return n == 1, err
 }
 
-// UpdateRunState sets the state, and the external id when non-empty.
-func (j *Journal) UpdateRunState(ctx context.Context, id core.RunID, st core.RunState, externalID string) error {
-	res, err := j.db.ExecContext(ctx,
-		`UPDATE runs SET state = ?, external_id = CASE WHEN ? = '' THEN external_id ELSE ? END WHERE run_id = ?`,
-		string(st), externalID, externalID, string(id))
+func encodeRecovery(recovery *core.RunRecovery) (string, error) {
+	if recovery == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(recovery)
+	if err != nil {
+		return "", fmt.Errorf("encode run recovery: %w", err)
+	}
+	return string(b), nil
+}
+
+func (j *Journal) UpdateRun(ctx context.Context, id core.RunID, update core.RunUpdate) error {
+	recovery, err := encodeRecovery(update.Recovery)
+	if err != nil {
+		return err
+	}
+	res, err := j.db.ExecContext(ctx, `UPDATE runs SET
+		state = COALESCE(NULLIF(?, ''), state),
+		external_id = COALESCE(NULLIF(?, ''), external_id),
+		recovery_json = COALESCE(NULLIF(?, ''), recovery_json)
+		WHERE run_id = ? AND state IN ('pending', 'running')`,
+		string(update.State), update.ExternalID, recovery, string(id))
 	return checkAffected(res, err)
 }
 
@@ -342,19 +365,24 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
 
 type scanner interface{ Scan(...any) error }
 
 func scanRun(s scanner) (core.RunRecord, error) {
 	var r core.RunRecord
-	var id, st, started string
+	var id, st, started, recovery string
 	var fin sql.NullString
 	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.StartKey,
-		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note,
+		&st, &r.ExternalID, &recovery, &started, &fin, &r.Outcome, &r.Note,
 		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheTokens, &r.Usage.CostUSD)
 	if err != nil {
 		return r, err
+	}
+	if recovery != "" {
+		if err := json.Unmarshal([]byte(recovery), &r.Recovery); err != nil {
+			return r, fmt.Errorf("decode recovery for run %s: %w", id, err)
+		}
 	}
 	r.RunID, r.State, r.StartedAt = core.RunID(id), core.RunState(st), parseTS(started)
 	if fin.Valid {

@@ -108,9 +108,10 @@ type ExecutorSurface interface {
 
 // Caps declares what isolation and policy guarantees an Executor enforces.
 type Caps struct {
-	Isolation     string `json:"isolation"` // "host", "container", "microvm"
-	NetworkPolicy bool   `json:"network_policy"`
-	ReadOnlyMount bool   `json:"read_only_mount"`
+	Isolation        string `json:"isolation"` // "host", "container", "microvm"
+	NetworkPolicy    bool   `json:"network_policy"`
+	RestoreWorkspace bool   `json:"restore_workspace,omitempty"`
+	ReadOnlyMount    bool   `json:"read_only_mount"`
 }
 
 // IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
@@ -134,6 +135,7 @@ type WorkspaceSpec struct {
 	RunID       RunID
 	Environment EnvironmentSpec
 	Branch      string
+	Restore     bool // require the existing workspace
 	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
 	StateDir    string
 	WorkDirRoot string
@@ -160,29 +162,35 @@ type Workspace struct {
 
 // AgentCmd is the resolved command, environment, and prompt input for running an Agent.
 type AgentCmd struct {
-	Binary     string
-	Args       []string
-	Env        map[string]string
-	WorkDir    string
-	PromptFile string
-	ConfigFile string
+	Binary          string
+	Args            []string
+	Env             map[string]string
+	WorkDir         string
+	PromptFile      string
+	ConfigFile      string
+	SessionID       string
+	SessionFromLine func([]byte) string
+	Stdout          io.Writer
 }
 
 // AgentRunSpec holds everything an Agent harness adapter needs to build an AgentCmd.
 type AgentRunSpec struct {
-	RunID      RunID
-	Node       string
-	Model      string
-	Reasoning  string
-	PromptText string
-	PromptFile string
-	WorkDir    string
-	SkillsDir  string
-	ConfigDir  string
-	OutDir     string
-	MCPs       map[string]LocalMCPBinding
-	Env        map[string]string
-	Settings   map[string]any
+	RunID           RunID
+	Node            string
+	Model           string
+	Reasoning       string
+	TrackSession    bool
+	SessionID       string
+	ResumeSessionID string
+	PromptText      string
+	PromptFile      string
+	WorkDir         string
+	SkillsDir       string
+	ConfigDir       string
+	OutDir          string
+	MCPs            map[string]LocalMCPBinding
+	Env             map[string]string
+	Settings        map[string]any
 }
 
 // RunHandle tracks a started run in an Executor.

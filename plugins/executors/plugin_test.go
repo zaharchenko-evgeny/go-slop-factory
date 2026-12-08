@@ -40,7 +40,7 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 		t.Fatalf("executors = %v", got)
 	}
 	cases := map[string]core.Caps{
-		"worktree":       {Isolation: "host"},
+		"worktree":       {Isolation: "host", RestoreWorkspace: true},
 		"docker":         {Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true},
 		"docker-sandbox": {Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true},
 	}
@@ -54,7 +54,8 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 			t.Errorf("%s caps = %+v", typ, e.Caps())
 		}
 		doc, ok := core.LookupProviderDoc(r, core.DocKindExecutor, typ)
-		if !ok || doc.Caps["isolation"] != want.Isolation || doc.Caps["network_policy"] != want.NetworkPolicy || doc.Caps["read_only_mount"] != want.ReadOnlyMount {
+		if !ok || doc.Caps["isolation"] != want.Isolation || doc.Caps["network_policy"] != want.NetworkPolicy || doc.Caps["read_only_mount"] != want.ReadOnlyMount ||
+			(doc.Caps["restore_workspace"] == true) != want.RestoreWorkspace {
 			t.Errorf("%s doc caps = %+v (%v)", typ, doc.Caps, ok)
 		}
 		blocks := core.ExtractFencedYAML(doc.Doc, "factory")

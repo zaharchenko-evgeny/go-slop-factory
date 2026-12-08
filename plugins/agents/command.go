@@ -46,18 +46,29 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		}
 		cmd.ConfigFile = path
 	}
+	key := "args"
+	if raw, enabled := spec.Settings["resume_args"]; spec.TrackSession && enabled {
+		if items, ok := raw.([]any); !ok || len(items) == 0 {
+			return core.AgentCmd{}, errors.New("settings.resume_args must be a non-empty argument list")
+		}
+		cmd.SessionID, _ = assignedSession(spec)
+		if spec.ResumeSessionID != "" {
+			key = "resume_args"
+		}
+	}
 	values := map[string]string{
-		"{model}": spec.Model, "{reasoning}": spec.Reasoning, "{prompt_file}": spec.PromptFile,
+		"{session_id}": cmd.SessionID,
+		"{model}":      spec.Model, "{reasoning}": spec.Reasoning, "{prompt_file}": spec.PromptFile,
 		"{prompt}": spec.PromptText, "{mcp_config}": cmd.ConfigFile, "{run_id}": string(spec.RunID),
 		"{node}": spec.Node, "{out_dir}": spec.OutDir, "{skills_dir}": spec.SkillsDir,
 	}
-	items, _ := spec.Settings["args"].([]any)
+	items, _ := spec.Settings[key].([]any)
 	for i, item := range items {
 		switch v := item.(type) {
 		case string:
 			s, _, err := expand(v, values)
 			if err != nil {
-				return core.AgentCmd{}, fmt.Errorf("settings.args[%d]: %w", i, err)
+				return core.AgentCmd{}, fmt.Errorf("settings.%s[%d]: %w", key, i, err)
 			}
 			cmd.Args = append(cmd.Args, s)
 		case []any: // an optional group: dropped whole when any placeholder in it is empty
@@ -65,11 +76,11 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 			for j, g := range v {
 				gs, ok := g.(string)
 				if !ok {
-					return core.AgentCmd{}, fmt.Errorf("settings.args[%d][%d]: want a string, got %T", i, j, g)
+					return core.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: want a string, got %T", key, i, j, g)
 				}
 				s, empty, err := expand(gs, values)
 				if err != nil {
-					return core.AgentCmd{}, fmt.Errorf("settings.args[%d][%d]: %w", i, j, err)
+					return core.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: %w", key, i, j, err)
 				}
 				group, drop = append(group, s), drop || empty
 			}
@@ -77,7 +88,7 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 				cmd.Args = append(cmd.Args, group...)
 			}
 		default:
-			return core.AgentCmd{}, fmt.Errorf("settings.args[%d]: want a string or a list of strings, got %T", i, item)
+			return core.AgentCmd{}, fmt.Errorf("settings.%s[%d]: want a string or a list of strings, got %T", key, i, item)
 		}
 	}
 	return cmd, nil
