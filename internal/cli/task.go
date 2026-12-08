@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
@@ -62,6 +63,7 @@ type HandbackResult struct {
 	Pushed   bool             `json:"pushed,omitempty"`
 	HeadSHA  string           `json:"head_sha,omitempty"`
 	Tick     *core.TickResult `json:"tick,omitempty"`
+	Queued   bool             `json:"queued,omitempty"`
 }
 
 func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
@@ -690,12 +692,16 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	}
 
 	if *outcome != "" {
-		rep := core.OutcomeReport{Node: targetNode, Outcome: *outcome, Note: *note}
-		tick, err := f.Engine.ApplyOutcome(ctx, envResolved, ref, rep, false)
+		surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
 		if err != nil {
 			return err
 		}
-		res.Tick = tick
+		rep := core.OutcomeReport{Node: targetNode, Outcome: *outcome, Note: *note}
+		sub, err := surf.Submit(ctx, f.Def, core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC()))
+		if err != nil {
+			return err
+		}
+		res.Tick, res.Queued = sub.Tick, sub.Queued
 	}
 
 	if jsonOut {

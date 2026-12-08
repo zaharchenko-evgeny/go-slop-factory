@@ -457,12 +457,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	dry := opts.DryRun || opts.Step
-	inSession := s.getenv("AIR_SESSION") == "1" || s.getenv("AIR_EVENT_KIND") != "" || dry
-	gateway := s.getenv("AIR_GATEWAY_INVOKE") == "1" || s.cfg.Extra["gateway_invoke"] == true
-	runs := airRuns{s: s}
-	if !inSession && gateway {
-		runs.def, runs.envName = &def, envName
-	}
+	runs := s.runs(def, envName, dry)
 	ref.Tracker = tracker
 	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
@@ -488,6 +483,48 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		}
 	}
 	return res, nil
+}
+
+// Submit applies d at once through a local engine. Air keeps no journal, so d is not durable and
+// nothing is queued.
+func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
+	cw, err := s.validate(def)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	eng, err := core.NewEngine(cw, s.reg)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	defer eng.Close()
+	ev := d.Event
+	envName, _, tracker, err := eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	ev.Environment = envName
+	if ev.Task.ID != "" {
+		ev.Task.Tracker = tracker
+	}
+	pr, err := eng.ProcessEvent(ctx, ev, d.Run, core.ProcessOpts{Runs: s.runs(def, envName, false)})
+	if pr == nil {
+		return core.SubmitResult{}, err
+	}
+	return core.SubmitResult{Tick: pr.Tick}, err
+}
+
+// runs is the run control of one tick. In an Air session (AIR_SESSION=1 or AIR_EVENT_KIND set), or
+// when dry, run.start is acknowledged only, because the session itself is the agent run. With
+// AIR_GATEWAY_INVOKE=1 or extra.gateway_invoke outside a session, run.start fires the node's
+// automation through the gateway.
+func (s *Surface) runs(def core.Definition, envName string, dry bool) airRuns {
+	inSession := s.getenv("AIR_SESSION") == "1" || s.getenv("AIR_EVENT_KIND") != "" || dry
+	gateway := s.getenv("AIR_GATEWAY_INVOKE") == "1" || s.cfg.Extra["gateway_invoke"] == true
+	runs := airRuns{s: s}
+	if !inSession && gateway {
+		runs.def, runs.envName = &def, envName
+	}
+	return runs
 }
 
 // airRuns acknowledges run.start, or with def set starts it through the gateway (Run Now), and

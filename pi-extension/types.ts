@@ -170,6 +170,8 @@ export interface HandbackResult {
   pushed?: boolean;
   head_sha?: string;
   tick?: unknown;
+  /** Another driver holds the task: the daemon applies the outcome on its next pass. */
+  queued?: boolean;
 }
 
 export interface PluginsInfo {
@@ -201,5 +203,5 @@ export interface TickResult {
 
 /** `factory trigger --json`: the local engine's tick, or the receiver's reply with `--url`. */
 export type TriggerResult =
-  | { mode: "local"; webhook: string; tick: TickResult | null }
+  | { mode: "local"; webhook: string; tick: TickResult | null; queued?: boolean }
   | { mode: "remote"; webhook: string; status: number; response: unknown };

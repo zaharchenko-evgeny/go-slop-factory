@@ -71,4 +71,4 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Effect ledger.** The record of effects applied for one delivery, keyed by (event key, effect key), together with its stored decisions. The engine checks it through `ProcessOpts.Ledger` before each effect. An effect it holds is skipped but still counts as applied, so follow-up events derive from it again. `run.start` is not recorded: a replay hands it to the surface again. `ClaimRun` stores the `run.start` key on the run record and refuses a key that a run holds unless that run was cancelled or lost, so a replay never runs an agent twice for one key. It also allows one active run per task and node.
 
-**Reconcile.** A sweep, `ReconcileAll` / `ReconcileDecide`, that re-reads every active task in every environment and decides its effects again. It catches events that were missed.
+**Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed.

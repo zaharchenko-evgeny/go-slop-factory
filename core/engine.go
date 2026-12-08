@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -599,63 +600,22 @@ func effectSignature(effs []Effect) string {
 	return strings.Join(keys, "\n")
 }
 
-// ApplyOutcome validates an agent or human outcome for a node and drains its verified transition
-// and derived follow-up rules through ProcessEvent.
-func (e *Engine) ApplyOutcome(ctx context.Context, envName string, ref TaskRef, rep OutcomeReport, dryRun bool) (*TickResult, error) {
-	if err := ValidateOutcome(e.Workflow, rep.Node, rep.Outcome); err != nil {
-		return nil, err
-	}
+// OutcomeDelivery is the run.finished delivery of an outcome reported for a node from outside a
+// run the surface launched. Each call has its own key, so two reports are two events.
+func OutcomeDelivery(envName string, ref TaskRef, rep OutcomeReport, at time.Time) Delivery {
 	data := map[string]any{"node": rep.Node, "outcome": rep.Outcome}
 	if rep.LaunchStage != "" {
 		data["launch_stage"] = rep.LaunchStage
 	}
-	ev := Event{
-		Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
-		Kind:        EventRunFinished,
-		Environment: envName,
-		Task:        ref,
-		Data:        data,
-		At:          e.Now(),
+	return Delivery{
+		Event: Event{
+			Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome, strconv.FormatInt(at.UnixNano(), 36)),
+			Kind:        EventRunFinished,
+			Environment: envName,
+			Task:        ref,
+			Data:        data,
+			At:          at,
+		},
+		Run: rep.ToRunFacts(),
 	}
-	pr, err := e.ProcessEvent(ctx, ev, rep.ToRunFacts(), ProcessOpts{DryRun: dryRun})
-	if pr == nil {
-		return nil, err
-	}
-	return pr.Tick, err
-}
-
-// ReconcileAll sweeps every active task across all configured environments.
-func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool, runs RunControl) ([]*TickResult, error) {
-	var results []*TickResult
-	now := e.Now()
-	for envName, envSpec := range e.Workflow.Definition.Factory.Environments {
-		if envSpec.Tracker == "" {
-			continue
-		}
-		tr, ok := e.Trackers[envSpec.Tracker]
-		if !ok {
-			continue
-		}
-		tasks, err := tr.ListActive(ctx, envSpec.Scope)
-		if err != nil {
-			return results, fmt.Errorf("list active tasks for env %q: %w", envName, err)
-		}
-		for _, ref := range tasks {
-			ev := Event{
-				Key:         EffectKey("reconcile", envName, ref.Tracker, ref.ID),
-				Kind:        EventScheduleTick,
-				Environment: envName,
-				Task:        ref,
-				At:          now,
-			}
-			res, err := e.Tick(ctx, ev, nil, ProcessOpts{DryRun: dryRun, Runs: runs})
-			if err != nil {
-				return results, err
-			}
-			if len(res.Effects) > 0 {
-				results = append(results, res)
-			}
-		}
-	}
-	return results, nil
 }

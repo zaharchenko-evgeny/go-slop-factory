@@ -67,6 +67,13 @@ type SurfaceStatus struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
+// SubmitResult reports what Surface.Submit did with one event.
+type SubmitResult struct {
+	// Queued is set when another driver holds the task: the event stays pending for that driver.
+	Queued bool        `json:"queued,omitempty"`
+	Tick   *TickResult `json:"tick,omitempty"`
+}
+
 // Surface controls factory lifecycle (deploy, undeploy, start, stop, run) on one hosting platform.
 type Surface interface {
 	Name() string
@@ -78,6 +85,9 @@ type Surface interface {
 	Stop(ctx context.Context, def Definition, now bool) error
 	Status(ctx context.Context, def Definition) (SurfaceStatus, error)
 	RunTask(ctx context.Context, def Definition, ref TaskRef, opts RunOpts) (*TickResult, error)
+	// Submit applies one event of a task, or a taskless one, the way the surface applies its own
+	// events. The surface binds an empty environment or tracker of d.Event.
+	Submit(ctx context.Context, def Definition, d Delivery) (SubmitResult, error)
 }
 
 // ExecutorSurface is a Surface that runs agents through an entry of factory.yaml executors.

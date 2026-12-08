@@ -31,6 +31,7 @@ It applies every standard effect kind.
 - Host `tools` are installed only for `host` isolation executors.
 - `settings.limits.run_timeout_minutes` in the workflow bounds each agent run.
 - Tracker poll events, event-source events, `run.finished` and `run.lost` are journaled before they are processed. The daemon replays pending ones at start and on each pass. An event that fails 5 times is retired and logged.
+- `factory outcome --apply`, `factory task handback --outcome`, `factory tick` and local `factory trigger` journal their event too, then apply it under the task lock. A taskless event takes the state lock instead. When another driver holds the lock, the command prints `queued` and the daemon applies the event on its next pass. These commands launch no agent: the daemon or `factory run` decides `run.start` again.
 - A run whose agent finished before the daemon died is finished with its outcome on restart, not marked lost.
 
 ## Example

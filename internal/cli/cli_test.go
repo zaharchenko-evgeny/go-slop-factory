@@ -81,6 +81,8 @@ surfaces:
   local:
     type: local
     executor: worktree
+executors:
+  worktree: { type: worktree }
 `
 	workflowYAML := `
 stages:
@@ -356,6 +358,7 @@ func TestInitWritesTrackerPath(t *testing.T) {
 }
 
 func TestParallelBeginAndOutcomeJoin(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
 	dir := t.TempDir()
 	write := func(rel, body string) {
 		t.Helper()

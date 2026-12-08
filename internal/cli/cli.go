@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -122,11 +123,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "describe":
 		return a.cmdDescribe(*dir, subArgs, *jsonOut)
 	case "outcome":
-		return a.cmdOutcome(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdOutcome(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "tick":
-		return a.cmdTick(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdTick(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "reconcile": // alias for `tick --all`
-		return a.cmdTick(ctx, *dir, append([]string{"--all"}, subArgs...), *jsonOut)
+		return a.cmdTick(ctx, *dir, *surfaceOverride, append([]string{"--all"}, subArgs...), *jsonOut)
 	case "mcp":
 		return a.cmdMCP(ctx, subArgs)
 	case "ui":
@@ -467,38 +468,83 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload, name, jsonOut)
 	}
 
-	cw, err := core.Compile(def, a.Reg)
-	if err != nil {
-		return err
-	}
-	eng, err := core.NewEngine(cw, a.Reg)
-	if err != nil {
-		return err
-	}
-	defer eng.Close()
 	ev := core.ParseWebhookEvent(name, body, "", time.Now().UTC())
-	preferredEnv := *envName
-	if preferredEnv == "" {
-		preferredEnv = ev.Environment
+	if *envName != "" {
+		ev.Environment = *envName
 	}
-	envResolved, ref, err := bindTask(ctx, eng, preferredEnv, ev.Task)
-	if err != nil {
-		return err
-	}
-	if ev.Task.ID != "" {
-		ev.Task = ref
-	}
-	ev.Environment = envResolved
-	ev.Key = core.EffectKey("webhook", envResolved, name, *payload)
-	pr, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: *dryRun})
-	if err != nil {
-		return err
+	var tick *core.TickResult
+	queued := false
+	if *dryRun {
+		cw, err := core.Compile(def, a.Reg)
+		if err != nil {
+			return err
+		}
+		eng, err := core.NewEngine(cw, a.Reg)
+		if err != nil {
+			return err
+		}
+		defer eng.Close()
+		envResolved, ref, err := bindTask(ctx, eng, ev.Environment, ev.Task)
+		if err != nil {
+			return err
+		}
+		if ev.Task.ID != "" {
+			ev.Task = ref
+		}
+		ev.Environment = envResolved
+		ev.Key = core.EffectKey("webhook", envResolved, name, *payload)
+		pr, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: true})
+		if err != nil {
+			return err
+		}
+		tick = pr.Tick
+	} else {
+		ev.Key = uniqueKey("webhook", ev.Environment, name, *payload)
+		surf, _, err := a.resolveSurface(def, surfaceOverride)
+		if err != nil {
+			return err
+		}
+		res, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
+		if err != nil {
+			return err
+		}
+		tick, queued = res.Tick, res.Queued
 	}
 	if jsonOut {
-		return writeJSON(a.Stdout, map[string]any{"mode": "local", "webhook": name, "tick": pr.Tick})
+		out := map[string]any{"mode": "local", "webhook": name, "tick": tick}
+		if queued {
+			out["queued"] = true
+		}
+		return writeJSON(a.Stdout, out)
 	}
-	if pr.Tick != nil {
-		printTickResult(a.Stdout, pr.Tick)
+	if queued {
+		fmt.Fprintf(a.Stdout, "queued %s: %s\n", ev.Key, queuedNote)
+	} else if tick != nil {
+		printTickResult(a.Stdout, tick)
+	}
+	return nil
+}
+
+// queuedNote explains a queued submission.
+const queuedNote = "another driver holds the lock; the daemon applies it on its next pass"
+
+// uniqueKey is the delivery key of one CLI submission: each invocation is its own event.
+func uniqueKey(parts ...string) string {
+	return core.EffectKey(append(parts, strconv.FormatInt(time.Now().UnixNano(), 36))...)
+}
+
+// printSubmit prints the tick of a submitted event, or that it was queued.
+func (a *App) printSubmit(key string, res core.SubmitResult, jsonOut bool) error {
+	if jsonOut {
+		if res.Queued {
+			return writeJSON(a.Stdout, res)
+		}
+		return writeJSON(a.Stdout, res.Tick)
+	}
+	if res.Queued {
+		fmt.Fprintf(a.Stdout, "queued %s: %s\n", key, queuedNote)
+	} else if res.Tick != nil {
+		printTickResult(a.Stdout, res.Tick)
 	}
 	return nil
 }
@@ -715,9 +761,9 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
-// cmdOutcome writes FACTORY_OUT in orchestrated mode or directly applies a verified
-// transition through Engine.Tick when --apply (or --task + --node without FACTORY_OUT) is given.
-func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut bool) error {
+// cmdOutcome writes FACTORY_OUT in orchestrated mode or submits a verified transition to the
+// surface when --apply (or --task + --node without FACTORY_OUT) is given.
+func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "node name")
@@ -734,7 +780,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	childrenFile := fs.String("children-file", "", "path to JSON file of child issues ([]ChildIssueSpec)")
 	fs.StringVar(childrenFile, "children", "", "alias for --children-file")
 	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
-	applyNow := fs.Bool("apply", false, "apply verified transition directly via Engine.Tick (agent-driven CLI mode)")
+	applyNow := fs.Bool("apply", false, "submit the verified transition to the surface (agent-driven CLI mode)")
 	dryRun := fs.Bool("dry-run", false, "preview --apply effects without writing")
 	envName := fs.String("env", "", "environment name (for --apply)")
 	taskArg := fs.String("task", "", "task ID (for --apply)")
@@ -841,27 +887,41 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
-	eng, err := core.NewEngine(cw, a.Reg)
+	if *dryRun {
+		eng, err := core.NewEngine(cw, a.Reg)
+		if err != nil {
+			return err
+		}
+		defer eng.Close()
+		envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
+		if err != nil {
+			return err
+		}
+		d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
+		pr, err := eng.ProcessEvent(ctx, d.Event, d.Run, core.ProcessOpts{DryRun: true})
+		if err != nil {
+			return err
+		}
+		if jsonOut {
+			return writeJSON(a.Stdout, pr.Tick)
+		}
+		printTickResult(a.Stdout, pr.Tick)
+		return nil
+	}
+	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer eng.Close()
-	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
+	d := core.OutcomeDelivery(*envName, ref, rep, time.Now().UTC())
+	res, err := surf.Submit(ctx, def, d)
 	if err != nil {
 		return err
 	}
-	res, err := eng.ApplyOutcome(ctx, envResolved, ref, rep, *dryRun)
-	if err != nil {
-		return err
-	}
-	if jsonOut {
-		return writeJSON(a.Stdout, res)
-	}
-	printTickResult(a.Stdout, res)
-	return nil
+	return a.printSubmit(d.Event.Key, res, jsonOut)
 }
 
-func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bool) error {
+// cmdTick decides ticks from fresh facts and submits each one that has effects to the surface.
+func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("tick", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	all := fs.Bool("all", false, "reconcile all active tasks across all environments")
@@ -874,6 +934,9 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
+	if !*all && *nodeName == "" && *taskArg == "" {
+		return &ExitError{Code: 2, Err: errors.New("usage: factory tick --all [--dry-run] OR factory tick --task ID [--env E] [--dry-run] OR factory tick --env E --node N")}
+	}
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
@@ -882,23 +945,29 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
+	var surf core.Surface
+	if !*dryRun {
+		if surf, _, err = a.resolveSurface(def, surfaceOverride); err != nil {
+			return err
+		}
+	}
+	if !*all && *nodeName == "" && !*dryRun {
+		ref := parseTaskRef(*taskArg, *trackerName)
+		ev := core.Event{Key: uniqueKey("tick", *envName, ref.Tracker, ref.ID, *eventKind), Kind: *eventKind, Environment: *envName, Task: ref}
+		res, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
+		if err != nil {
+			return err
+		}
+		return a.printSubmit(ev.Key, res, jsonOut)
+	}
 	eng, err := core.NewEngine(cw, a.Reg)
 	if err != nil {
 		return err
 	}
 	defer eng.Close()
-	var results []*core.TickResult
-	switch {
-	case *all:
-		results, err = eng.ReconcileAll(ctx, *dryRun, sessionRuns{})
-	case *nodeName != "":
-		results, err = a.tickNode(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName, *dryRun)
-	case *taskArg == "":
-		return &ExitError{Code: 2, Err: errors.New("usage: factory tick --all [--dry-run] OR factory tick --task ID [--env E] [--dry-run] OR factory tick --env E --node N")}
-	default:
-		ref := parseTaskRef(*taskArg, *trackerName)
-		var envResolved string
-		if envResolved, ref, err = bindTask(ctx, eng, *envName, ref); err != nil {
+	if !*all && *nodeName == "" {
+		envResolved, ref, err := bindTask(ctx, eng, *envName, parseTaskRef(*taskArg, *trackerName))
+		if err != nil {
 			return err
 		}
 		pr, err := eng.ProcessEvent(ctx, core.Event{
@@ -906,19 +975,50 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 			Kind:        *eventKind,
 			Environment: envResolved,
 			Task:        ref,
-		}, nil, core.ProcessOpts{DryRun: *dryRun, Runs: sessionRuns{}})
+		}, nil, core.ProcessOpts{DryRun: true})
 		if err != nil {
 			return err
 		}
-		res := pr.Tick
 		if jsonOut {
-			return writeJSON(a.Stdout, res)
+			return writeJSON(a.Stdout, pr.Tick)
 		}
-		printTickResult(a.Stdout, res)
+		printTickResult(a.Stdout, pr.Tick)
 		return nil
+	}
+	var probes [][]core.Event
+	if *all {
+		probes, err = reconcileProbes(ctx, eng)
+	} else {
+		probes, err = nodeProbes(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName)
 	}
 	if err != nil {
 		return err
+	}
+	var results []*core.TickResult
+	for _, events := range probes {
+		for _, ev := range events {
+			res, err := eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: true})
+			if err != nil {
+				return err
+			}
+			if len(res.Effects) == 0 {
+				continue
+			}
+			if !*dryRun {
+				ev.Key = uniqueKey(ev.Key)
+				sub, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
+				if err != nil {
+					return err
+				}
+				if sub.Queued {
+					fmt.Fprintf(a.Stderr, "queued %s: %s\n", ev.Key, queuedNote)
+					break
+				}
+				res = sub.Tick
+			}
+			results = append(results, res)
+			break
+		}
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, results)
@@ -933,18 +1033,38 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	return nil
 }
 
-// tickNode probes the triggers of one node for a task (or for every active task of the environment).
-// sessionRuns acknowledges run.start without launching it: the calling session (an Air automation)
-// is the agent run. run.cancel has no run to reach and fails.
-type sessionRuns struct{}
-
-func (sessionRuns) StartRun(context.Context, core.Effect, core.Facts) error { return nil }
-
-func (sessionRuns) CancelRun(context.Context, core.Effect, core.Facts) error {
-	return errors.New("run.cancel is not supported by factory tick")
+// reconcileProbes holds one reconcile tick for every active task of every environment.
+func reconcileProbes(ctx context.Context, eng *core.Engine) ([][]core.Event, error) {
+	envs := eng.Workflow.Definition.Factory.Environments
+	names := make([]string, 0, len(envs))
+	for n := range envs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	now := eng.Now()
+	var out [][]core.Event
+	for _, envName := range names {
+		tr, ok := eng.Trackers[envs[envName].Tracker]
+		if !ok {
+			continue
+		}
+		tasks, err := tr.ListActive(ctx, envs[envName].Scope)
+		if err != nil {
+			return nil, fmt.Errorf("list active tasks for env %q: %w", envName, err)
+		}
+		for _, ref := range tasks {
+			out = append(out, []core.Event{{
+				Key:  core.EffectKey("reconcile", envName, ref.Tracker, ref.ID),
+				Kind: core.EventScheduleTick, Environment: envName, Task: ref, At: now,
+			}})
+		}
+	}
+	return out, nil
 }
 
-func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engine, nodeName, envName, taskArg, trackerName string, dryRun bool) ([]*core.TickResult, error) {
+// nodeProbes holds the probe events of one node's triggers for a task, or for every active task of
+// the node's environments.
+func nodeProbes(ctx context.Context, def core.Definition, eng *core.Engine, nodeName, envName, taskArg, trackerName string) ([][]core.Event, error) {
 	node, ok := def.Workflow.Nodes[nodeName]
 	if !ok {
 		return nil, &ExitError{Code: 2, Err: fmt.Errorf("unknown node %q", nodeName)}
@@ -988,24 +1108,15 @@ func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engin
 			}
 		}
 	}
-	var results []*core.TickResult
+	var out [][]core.Event
 	for _, t := range targets {
 		facts, err := eng.ReadFacts(ctx, t.env, t.ref, nil)
 		if err != nil {
-			return results, err
+			return nil, err
 		}
-		for _, ev := range core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
-			res, err := eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: dryRun, Runs: sessionRuns{}})
-			if err != nil {
-				return results, err
-			}
-			if len(res.Effects) > 0 {
-				results = append(results, res)
-				break
-			}
-		}
+		out = append(out, core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...))
 	}
-	return results, nil
+	return out, nil
 }
 
 func (a *App) cmdMCP(ctx context.Context, args []string) error {

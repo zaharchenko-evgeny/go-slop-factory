@@ -475,13 +475,12 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 	}
 
 	// Late stale outcome launched in in-dev is ignored now that task is in in-dev-select.
-	staleRes, err := eng.ApplyOutcome(context.Background(), "main", ref, core.OutcomeReport{
-		Node: "impl-a", Outcome: "done", LaunchStage: "in-dev",
-	}, false)
+	stale := core.OutcomeDelivery("main", ref, core.OutcomeReport{Node: "impl-a", Outcome: "done", LaunchStage: "in-dev"}, time.Now())
+	stalePR, err := eng.ProcessEvent(context.Background(), stale.Event, stale.Run, core.ProcessOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if staleRes.Applied != 0 || len(staleRes.Effects) != 0 {
+	if staleRes := stalePR.Tick; staleRes.Applied != 0 || len(staleRes.Effects) != 0 {
 		t.Fatalf("stale outcome from old stage must be ignored, got %+v", staleRes)
 	}
 }
@@ -685,8 +684,13 @@ func TestOutcomeDataFlowsIntoRunVariablesAndEffects(t *testing.T) {
 	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: time.Now}
 	ref := core.TaskRef{Tracker: "t", ID: "T-1"}
 
+	apply := func(rep core.OutcomeReport) (*core.TickResult, error) {
+		d := core.OutcomeDelivery("main", ref, rep, time.Now())
+		pr, err := eng.ProcessEvent(context.Background(), d.Event, d.Run, core.ProcessOpts{})
+		return pr.Tick, err
+	}
 	rep := core.OutcomeReport{Node: "n", Outcome: "done", Data: map[string]any{"summary": "all good", "verdict": "approve"}}
-	res, err := eng.ApplyOutcome(context.Background(), "main", ref, rep, false)
+	res, err := apply(rep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,14 +700,11 @@ func TestOutcomeDataFlowsIntoRunVariablesAndEffects(t *testing.T) {
 
 	// The custom CEL function guards the outcome: a different verdict matches nothing.
 	rep.Data["verdict"] = "reject"
-	res, err = eng.ApplyOutcome(context.Background(), "main", ref, rep, false)
+	res, err = apply(rep)
 	if err != nil || res.Applied != 0 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if err := func() error {
-		_, e := eng.ApplyOutcome(context.Background(), "main", ref, core.OutcomeReport{Node: "n", Outcome: "bogus"}, false)
-		return e
-	}(); err == nil {
+	if err := core.ValidateOutcome(cw, "n", "bogus"); err == nil {
 		t.Fatal("unknown outcome must fail")
 	}
 }

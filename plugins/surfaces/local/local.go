@@ -856,6 +856,65 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	return d.drive(ctx, envName, ref, opts.Step, nil)
 }
 
+// Submit accepts d durably and applies it under the task lock, or for a taskless d under the state
+// lock. When another driver holds that lock, d stays pending and the daemon's next pass applies it.
+// run.start effects are not launched here: the driver that runs agents decides them again.
+func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
+	cw, err := s.validate(def)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	sd, err := s.stateDir(def)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	if err := sd.Init(ownerID(def)); err != nil {
+		return core.SubmitResult{}, err
+	}
+	dr, err := s.newDriver(def, cw, sd)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	defer dr.close()
+	ev := &d.Event
+	envName, _, tracker, err := dr.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	ev.Environment = envName
+	if ev.Task.ID != "" {
+		ev.Task.Tracker = tracker
+	}
+	if ev.At.IsZero() {
+		ev.At = time.Now().UTC()
+	}
+	if fresh, err := dr.dl.Accept(ctx, d); err != nil {
+		return core.SubmitResult{}, err
+	} else if !fresh {
+		return core.SubmitResult{}, fmt.Errorf("event %s was accepted before", ev.Key)
+	}
+	var lock *state.Lock
+	if ev.Task.ID != "" {
+		lock, err = sd.AcquireTaskLock(ev.Task.Tracker, ev.Task.ID)
+	} else {
+		lock, err = sd.AcquireLock()
+	}
+	if err != nil {
+		dr.dl.Release(ev.Key)
+		if errors.Is(err, state.ErrTaskLocked) || errors.Is(err, state.ErrLocked) {
+			return core.SubmitResult{Queued: true}, nil
+		}
+		return core.SubmitResult{}, err
+	}
+	defer lock.Release()
+	pr, err := dr.processDelivery(ctx, d, core.ProcessOpts{}, nil)
+	dr.settle(ctx, ev.Key, err)
+	if pr == nil {
+		return core.SubmitResult{}, err
+	}
+	return core.SubmitResult{Tick: pr.Tick}, err
+}
+
 // resolveEnv binds the task to its environment and tracker through the engine.
 func resolveEnv(ctx context.Context, eng *core.Engine, ref core.TaskRef, opts core.RunOpts) (string, core.TaskRef, error) {
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
