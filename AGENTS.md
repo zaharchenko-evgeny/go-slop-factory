@@ -1,0 +1,75 @@
+# Agent guide
+
+Read this file before you change code in this repository. It states the rules that keep the architecture in shape. `GLOSSARY.md` defines the terms.
+
+## Check your change
+
+Run these commands before you report a change as done.
+
+```
+go build ./... && go vet ./... && go test -race -count=1 ./...
+gofmt -l .
+```
+
+`internal/archtest` fails when an import breaks a layering rule below. Fix the import. Do not relax the test without a decision from the owner.
+
+## Layers
+
+| Layer | Packages | May import |
+|---|---|---|
+| Core | `core` | The standard library, `cel-go`, `yaml.v3`. Nothing else from this module. |
+| Kits | `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common` | Core, other kits, `internal` helpers. |
+| Concrete plugins | Every other package under `plugins/` | Core and kits. Never another concrete plugin. |
+| Bundle | `plugins` (`register.go`) | Everything under `plugins/`. It is the only package that names every built-in plugin. |
+| Hosts | `internal/cli`, `internal/ui`, `factorycmd`, `cmd/factory` | Core, kits, the bundle. Never a concrete plugin. |
+
+## Core holds no plugin details
+
+1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, and the interfaces that plugins implement.
+2. Core owns three effect kinds: `stage.set`, `run.start`, and `run.cancel`. Every other effect kind belongs to a domain kit.
+3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin.
+4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, and `SurfaceConfig` carry a type name and an opaque map. Add a config key to the struct of the plugin that reads it, not to `core/config.go`.
+5. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
+
+## How to extend
+
+1. To add a domain, which means effect kinds, facts, CEL functions, or reconcile logic, register one `core.Domain` value. Do not add a registration method to `Registry`.
+2. To add a provider, use the existing typed registration (`RegisterTracker`, `RegisterSurface`, `RegisterExecutor`, `RegisterAgent`, `RegisterEffectHandler`, `RegisterJournal`) or a slot (`ProvideSlot`).
+3. A duplicate or empty name makes `Registry.Register` fail. Do not work around the failure. Rename the provider.
+4. Plugin registration must not depend on order. `plugins.TestRegistrationOrderDoesNotMatter` checks this rule.
+5. To add an agent CLI, write YAML for the `command` harness. Write a Go harness only when the CLI needs logic that settings cannot express.
+6. To ship extra compiled plugins, call `factorycmd.Main(extra...)` from your own `main` package. Do not edit `internal/cli`.
+7. Add a new seam only when two implementations exist. One implementation is a guess about the future.
+
+## Delivery guarantee
+
+`core.Deliveries` owns the guarantee. A surface must not build its own.
+
+1. Every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
+2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
+3. The journal replays events. It never replays stored effects. A replayed event is decided again from fresh facts.
+4. The effect ledger skips an effect that was already applied for the same delivery key.
+5. Synthetic events, which are probes and reconcile ticks, do not use the ledger. Their keys repeat across drives.
+6. `run.start` does not use the ledger. `Journal.ClaimRun` keeps one active run for each task and node.
+7. An event is a wake hint. Read state from fact providers. Do not carry state in an event.
+8. An effect handler must tolerate a repeat of the same effect. A crash between the apply and the ledger write repeats one effect.
+
+## Concurrency
+
+1. One task has one driver at a time. The daemon and `factory run` hold the task lock in `<state>/task-locks/` for the whole drive.
+2. The commands `factory outcome`, `factory emit`, and `factory tick` apply effects without the task lock. Do not add another path that applies effects without the lock.
+3. Adapters must be safe for concurrent use by several goroutines. This rule covers `core.Tracker`, `core.EffectHandler`, `core.TargetEffectHandler`, `core.FactProvider`, `vcs.VCS`, and `notifications.Channel`.
+4. An adapter guards its own shared state. Do not add a lock around the engine.
+5. `Engine` is read-only after `NewEngine`. Pass per-call dependencies through `ProcessOpts`. Do not add mutable fields to `Engine`.
+6. Call `Engine.Close` when you discard an engine. It closes adapters that hold processes or connections.
+
+## Go rules
+
+1. Pass `context.Context` as the first parameter of every function that does I/O.
+2. Wrap errors with `%w` and name the operation that failed.
+3. Do not register anything in `init()`. A plugin registers in its `Register` method.
+4. Do not keep package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger.
+5. Keep `Decide` and `Compile` free of I/O.
+6. Test behavior through the interface that callers use. Tracker adapters must pass `plugins/trackerkit/kittest`.
+7. When you change an API, move every caller and delete the old API in the same change. Do not leave a compatibility layer.
+8. Write a comment only for what a reader cannot get from the code.
