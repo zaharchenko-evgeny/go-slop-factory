@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,23 +54,43 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	}
 	j, err := s.openJournal(sd)
 	if err != nil {
+		_ = eng.Close(context.Background())
 		return nil, err
 	}
 	ex, exName, err := s.newExecutor(def)
 	if err != nil {
 		j.Close()
+		_ = eng.Close(context.Background())
 		return nil, err
 	}
 	skills, err := embedded.SkillFiles()
 	if err != nil {
 		j.Close()
+		_ = eng.Close(context.Background())
 		return nil, err
 	}
 	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
 }
 
-func (d *driver) close() { _ = d.j.Close() }
+// close releases the journal and flushes the observers.
+func (d *driver) close() {
+	_ = d.j.Close()
+	if err := d.eng.Close(context.Background()); err != nil {
+		d.s.logf("close observers: %v", err)
+	}
+}
+
+// runIdentity names who runs a node; the journal record and the observer share it.
+type runIdentity struct{ agent, model, harness string }
+
+func (d *driver) identify(nodeName string) runIdentity {
+	fc := d.def.Factory
+	agent := d.def.Workflow.Nodes[nodeName].Agent
+	spec := fc.Agents[agent]
+	return runIdentity{agent: agent, model: fc.ResolveModel(spec.Model),
+		harness: firstNonEmpty(spec.Harness, d.s.cfg.Harness, fc.Defaults.Harness)}
+}
 
 // markStarted records a run.start key; it reports false when the key was already executed.
 func (d *driver) markStarted(key string) bool {
@@ -224,9 +245,12 @@ func firstNonEmpty(ss ...string) string {
 func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.TickResult, []core.Effect, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	runID := core.RunID(newRunID())
+	id := d.identify(nodeName)
+	stage := facts.Task.Stage
 	claimed, err := d.j.ClaimRun(ctx, core.RunRecord{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
-		Node: nodeName, Executor: d.exName, State: core.RunStatePending,
+		Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness,
+		Executor: d.exName, State: core.RunStatePending,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -237,22 +261,50 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	bg := context.WithoutCancel(ctx)
 	defer func() { _ = d.ex.Teardown(bg, runID) }()
 
-	rep, runErr := d.execute(ctx, envName, ref, nodeName, runID, facts)
+	startedAt := time.Now()
+	startObs := core.RunStartObservation{RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
+		Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness, Executor: d.exName, At: startedAt}
+	runCtx, obsEnv, endRun := d.eng.Observer.StartRun(ctx, startObs)
+	if runCtx == nil {
+		runCtx = ctx
+	}
+	end := func(state core.RunState, outcome, note string, out *core.RunOutput, err error) {
+		if endRun == nil {
+			return
+		}
+		obs := core.RunEndObservation{RunID: runID, Factory: startObs.Factory, Environment: envName, Task: ref,
+			Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness, Executor: d.exName,
+			State: state, Outcome: outcome, Note: note, Duration: time.Since(startedAt), At: time.Now()}
+		if out != nil {
+			obs.ExitCode, obs.Usage = out.ExitCode, out.Usage
+		}
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		endRun(obs)
+	}
+
+	out, runErr := d.execute(runCtx, envName, ref, nodeName, runID, id, facts, obsEnv)
 	if ctx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
+		end(core.RunStateCancelled, "", "factory shut down", out, ctx.Err())
 		_ = d.j.FinishRun(bg, runID, core.RunStateCancelled, "", "factory shut down")
 		return nil, nil, ctx.Err()
 	}
 	final := core.RunStateSucceeded
+	var rep *core.OutcomeReport
 	if runErr != nil {
 		final = core.RunStateFailed
 		rep = &core.OutcomeReport{Outcome: failedOutcome, Note: runErr.Error()}
+	} else {
+		rep = out.Outcome
 	}
 	rep.Node = nodeName
 	note := rep.Note
 	if note == "" {
 		note = rep.Summary
 	}
+	end(final, rep.Outcome, note, out, runErr)
 	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, note); err != nil {
 		return nil, nil, err
 	}
@@ -306,8 +358,10 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // execute prepares the workspace, runs the agent, checks hygiene and publishes the branch.
-// A non-nil error means the run failed (the caller turns it into the "failed" outcome).
-func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, facts core.Facts) (*core.OutcomeReport, error) {
+// A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
+// returned once the agent was collected, also on a later failure, so the exit code and usage are known.
+// obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
+func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, id runIdentity, facts core.Facts, obsEnv map[string]string) (*core.RunOutput, error) {
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
 	if !ok {
@@ -317,7 +371,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if !ok {
 		return nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
 	}
-	harnessName := firstNonEmpty(agentSpec.Harness, d.s.cfg.Harness, fc.Defaults.Harness)
+	harnessName := id.harness
 	if harnessName == "human" {
 		return nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
@@ -391,8 +445,9 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(env, obsEnv)
 	cmd, err := harness.BuildCommand(core.AgentRunSpec{
-		RunID: runID, Node: nodeName, Model: fc.ResolveModel(agentSpec.Model), Reasoning: agentSpec.Reasoning,
+		RunID: runID, Node: nodeName, Model: id.model, Reasoning: agentSpec.Reasoning,
 		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		MCPs: mcps, Env: env,
 		Settings: core.MergeSettings(fc.Defaults.Settings, role.Settings, agentSpec.Settings, node.Settings),
@@ -423,20 +478,20 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		return nil, fmt.Errorf("collect agent output: %w", err)
 	}
 	if out.State != core.RunStateSucceeded {
-		return nil, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))
+		return &out, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))
 	}
 	if out.Outcome == nil {
-		return nil, errors.New("agent finished without reporting an outcome (outcome.json is missing)")
+		return &out, errors.New("agent finished without reporting an outcome (outcome.json is missing)")
 	}
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
-		return nil, err
+		return &out, err
 	}
 	if publish := node.Output == "create-pr" || node.Output == "push-to-source"; publish && hasWrite {
 		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
-			return nil, err
+			return &out, err
 		}
 	}
-	return out.Outcome, nil
+	return &out, nil
 }
 
 func tail(s string, n int) string {

@@ -691,3 +691,134 @@ func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// recordingObserver keeps every observation; StartRun hands the run a fixed TRACEPARENT.
+type recordingObserver struct {
+	core.NopObserver
+	mu      sync.Mutex
+	ticks   []core.TickObservation
+	effects []core.EffectObservation
+	stages  []core.StageTransitionObservation
+	starts  []core.RunStartObservation
+	ends    []core.RunEndObservation
+	closed  int
+}
+
+const testTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+func (o *recordingObserver) ObserveTick(_ context.Context, obs core.TickObservation) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ticks = append(o.ticks, obs)
+}
+
+func (o *recordingObserver) ObserveEffect(_ context.Context, obs core.EffectObservation) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.effects = append(o.effects, obs)
+}
+
+func (o *recordingObserver) ObserveStageTransition(_ context.Context, obs core.StageTransitionObservation) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stages = append(o.stages, obs)
+}
+
+func (o *recordingObserver) StartRun(ctx context.Context, obs core.RunStartObservation) (context.Context, map[string]string, func(core.RunEndObservation)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.starts = append(o.starts, obs)
+	return ctx, map[string]string{"TRACEPARENT": testTraceparent}, func(end core.RunEndObservation) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.ends = append(o.ends, end)
+	}
+}
+
+func (o *recordingObserver) Close(context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.closed++
+	return nil
+}
+
+func TestRunTaskReportsToObserver(t *testing.T) {
+	// The dev agent echoes the TRACEPARENT it sees as its summary, which becomes the run note.
+	f := newFixture(t, devScript[:strings.LastIndex(devScript, "\n")]+
+		"\nprintf '{\"outcome\":\"done\",\"summary\":\"%s\"}' \"$TRACEPARENT\" > \"$FACTORY_OUT/outcome.json\"")
+	rec := &recordingObserver{}
+	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
+	f.def.Factory.Observers = []core.ObserverSpec{{Name: "recorder"}}
+	f.def.Factory.Models = map[string]string{"fast": "test-model-1"}
+	dev := f.def.Factory.Agents["dev"]
+	dev.Model = "fast"
+	f.def.Factory.Agents["dev"] = dev
+
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.ticks) == 0 || len(rec.effects) == 0 {
+		t.Fatalf("ticks = %d, effects = %d", len(rec.ticks), len(rec.effects))
+	}
+	if len(rec.stages) != 1 || rec.stages[0].FromStage != "in-dev" || rec.stages[0].ToStage != "in-review" {
+		t.Fatalf("stage transitions = %+v", rec.stages)
+	}
+	if len(rec.starts) != 1 || len(rec.ends) != 1 {
+		t.Fatalf("starts = %d, ends = %d", len(rec.starts), len(rec.ends))
+	}
+	start, end := rec.starts[0], rec.ends[0]
+	if start.Stage != "in-dev" || start.Node != "dev" || start.Agent != "dev" || start.Model != "test-model-1" || start.Harness != "shell" {
+		t.Fatalf("start = %+v", start)
+	}
+	if end.RunID != start.RunID || end.Stage != "in-dev" || end.Agent != "dev" || end.Model != "test-model-1" || end.Harness != "shell" ||
+		end.State != core.RunStateSucceeded || end.Outcome != "done" || end.ExitCode != 0 || end.Duration <= 0 || end.Err != "" {
+		t.Fatalf("end = %+v", end)
+	}
+	if end.Note != testTraceparent {
+		t.Fatalf("agent saw TRACEPARENT %q, want %q", end.Note, testTraceparent)
+	}
+	if rec.closed != 1 {
+		t.Fatalf("observer closed %d times", rec.closed)
+	}
+
+	sd, err := state.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	r, err := j.GetRun(context.Background(), start.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Stage != "in-dev" || r.Agent != "dev" || r.Model != "test-model-1" || r.Harness != "shell" {
+		t.Fatalf("journal run = %+v", r)
+	}
+}
+
+func TestFailedRunReportsToObserver(t *testing.T) {
+	f := newFixture(t, "echo boom >&2; exit 3")
+	rec := &recordingObserver{}
+	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
+	f.def.Factory.Observers = []core.ObserverSpec{{Name: "recorder"}}
+
+	_, _ = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true})
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.ends) != 1 {
+		t.Fatalf("ends = %d", len(rec.ends))
+	}
+	if end := rec.ends[0]; end.State != core.RunStateFailed || end.Outcome != "failed" || end.ExitCode != 3 || end.Err == "" {
+		t.Fatalf("end = %+v", end)
+	}
+	if rec.closed != 1 {
+		t.Fatalf("observer closed %d times", rec.closed)
+	}
+}

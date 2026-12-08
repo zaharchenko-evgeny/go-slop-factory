@@ -105,6 +105,24 @@ func TestBuildCommandEnv(t *testing.T) {
 	}
 }
 
+func TestBuildCommandKeepsObserverEnv(t *testing.T) {
+	for _, h := range []core.Agent{claude, codex, pi, junie, shell} {
+		spec := baseSpec(t)
+		spec.Settings = map[string]any{"command": "true"}
+		spec.Env["TRACEPARENT"] = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+		spec.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:4318"
+		cmd, err := h.BuildCommand(spec)
+		if err != nil {
+			t.Fatalf("%s BuildCommand: %v", h.Name(), err)
+		}
+		for _, k := range []string{"TRACEPARENT", "OTEL_EXPORTER_OTLP_ENDPOINT"} {
+			if cmd.Env[k] != spec.Env[k] {
+				t.Errorf("%s Env[%s] = %q, want %q", h.Name(), k, cmd.Env[k], spec.Env[k])
+			}
+		}
+	}
+}
+
 func TestClaudeMCPConfig(t *testing.T) {
 	spec := baseSpec(t)
 	spec.MCPs = map[string]core.LocalMCPBinding{
