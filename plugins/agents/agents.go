@@ -11,7 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 )
 
-// Plugin registers the built-in agent harnesses: claude, codex, pi, junie and the shell test harness.
+// Plugin registers the built-in agent harnesses: claude, codex, pi, junie, the shell test harness and the settings-driven command harness.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -26,6 +26,11 @@ func (plugin) Register(r *core.Registry) error {
 			Summary: a.summary, Doc: a.doc,
 		})
 	}
+	r.RegisterAgent(command{})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindAgent, Name: "command", ConfigPath: "factory.yaml: agents.<name>",
+		Summary: "any CLI declared in settings: binary, args with placeholders, prompt mode, MCP format", Doc: docCommand,
+	})
 	return nil
 }
 
