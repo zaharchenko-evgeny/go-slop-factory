@@ -189,6 +189,33 @@ func TestOneDeliveryInTwoEnvironmentsKeepsTwoDecisions(t *testing.T) {
 	}
 }
 
+// A stored run.start is stale once the task left the stage it was decided in.
+func TestResumedRunStartExpectsItsStage(t *testing.T) {
+	ctx := context.Background()
+	cw := compile(t, core.Definition{
+		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}}},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Rules:  []core.RawRule{{ID: "merge", On: []string{core.EventManual}, When: `true`, Do: []map[string]any{{effMerge: map[string]any{}}}}},
+			Nodes:  map[string]core.NodeSpec{"n": {Agent: "a", On: []string{core.EventManual}, When: `task.stage == "open"`}},
+		},
+	})
+	tr := &labelTracker{stubTracker: stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, count: map[string]int{}}
+	mh := &mergeHandler{fail: 1}
+	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}
+	eng.RegisterHandler(mh)
+	q := core.NewDeliveries(newMemJournal())
+	dl := manualDelivery("ev")
+	runs := &recordingRuns{}
+	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err == nil || len(runs.started) != 1 {
+		t.Fatalf("first attempt: starts=%v err=%v", runs.started, err)
+	}
+	tr.task.Stage = "elsewhere"
+	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err != nil || len(runs.started) != 1 || len(mh.heads) != 1 {
+		t.Fatalf("replay: starts=%v merges=%d err=%v, want no start for the stage the task left", runs.started, len(mh.heads), err)
+	}
+}
+
 // A retired delivery leaves no stored decision behind.
 func TestRetiredDeliveryDropsItsDecisions(t *testing.T) {
 	ctx := context.Background()

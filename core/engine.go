@@ -340,7 +340,20 @@ func (e *Engine) decide(res *TickResult) {
 // runs in every environment under one key.
 func tickKey(ev Event) string { return ev.Environment + "|" + ev.Key }
 
+// storeDecision stores the effects of res. A task's run.start gets the stage it was decided in as
+// a precondition: it has none of its own, and a replay must not launch it once the task left that
+// stage, also when an earlier stage.set of the same decision moved it.
 func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickResult) error {
+	for i, eff := range res.Effects {
+		if eff.Kind != EffectRunStart || res.Facts.Task.ID == "" || eff.Expect["stage"] != nil {
+			continue
+		}
+		expect := map[string]any{"stage": res.Facts.Task.Stage}
+		for k, v := range eff.Expect {
+			expect[k] = v
+		}
+		res.Effects[i].Expect = expect
+	}
 	if err := l.StoreDecision(ctx, root, tickKey(res.Event), res.Effects); err != nil {
 		return fmt.Errorf("store decision %s: %w", res.Event.Key, err)
 	}
