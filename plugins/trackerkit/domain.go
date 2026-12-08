@@ -237,11 +237,64 @@ func (plugin) Register(r *core.Registry) error {
 		WaitWakeEvents: []string{EventHumanComment},
 		Reconcile:      stateRulesReconcile,
 		Validate:       validateTrackers,
+		Filter:         matchTrackerFilter,
 		CELVars:        labelsVar,
 		CELOptions:     celOptions,
 		Effects:        effectSpecs(),
 	})
 	return nil
+}
+
+// matchTrackerFilter handles the tracker node filter keys. A value in the event wins over task facts.
+func matchTrackerFilter(key, want string, ev core.Event, facts core.Facts) (bool, bool) {
+	raw, hasRaw := ev.Data[key]
+	rawStr := ""
+	if hasRaw && raw != nil {
+		rawStr = fmt.Sprint(raw)
+	}
+	switch key {
+	case "label", "tag":
+		if hasRaw && (rawStr == want || Has(StrList(raw), want)) {
+			return true, true
+		}
+		return HasLabel(facts.Task, want), true
+	case "state":
+		if hasRaw {
+			return strings.EqualFold(rawStr, want), true
+		}
+		return strings.EqualFold(facts.Task.Stage, want) || strings.EqualFold(State(facts.Task), want), true
+	case "assignee":
+		if hasRaw {
+			return strings.EqualFold(rawStr, want), true
+		}
+		return strings.EqualFold(Assignee(facts.Task), want), true
+	case "tagsAll", "tagsAny", "tagsNone":
+		return matchTagList(Labels(facts.Task), want, key), true
+	}
+	return false, false
+}
+
+// matchTagList compares labels case-insensitively with the comma-separated tags in csv.
+func matchTagList(labels []string, csv, key string) bool {
+	have := make(map[string]bool, len(labels))
+	for _, l := range labels {
+		have[strings.ToLower(strings.TrimSpace(l))] = true
+	}
+	for _, part := range strings.Split(csv, ",") {
+		tag := strings.ToLower(strings.TrimSpace(part))
+		if tag == "" {
+			continue
+		}
+		switch {
+		case key == "tagsAll" && !have[tag]:
+			return false
+		case key == "tagsAny" && have[tag]:
+			return true
+		case key == "tagsNone" && have[tag]:
+			return false
+		}
+	}
+	return key != "tagsAny"
 }
 
 func labelsVar(facts core.Facts) map[string]any {

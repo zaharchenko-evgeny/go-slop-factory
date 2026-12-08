@@ -2,6 +2,7 @@ package vcs_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,99 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 	}
 	if effs[0].Expect["head"] != "abc123" {
 		t.Fatalf("head expect = %v", effs[0].Expect["head"])
+	}
+}
+
+func vcsWorkflow(t *testing.T, def core.Definition) (*core.CompiledWorkflow, *core.Registry) {
+	t.Helper()
+	reg := core.NewRegistry()
+	if err := reg.Register(vcs.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cw, reg
+}
+
+func TestVCSDomainFilterMatchesPRKeys(t *testing.T) {
+	cw, _ := vcsWorkflow(t, core.Definition{Factory: core.FactoryConfig{Name: "f"}})
+	facts := core.Facts{}
+	vcs.SetPRFacts(&facts, &vcs.PRFacts{Author: "Alice"})
+	for _, tc := range []struct {
+		key, want string
+		data      map[string]any
+		match     bool
+	}{
+		{"review_state", "changes_requested", map[string]any{"review_state": "CHANGES_REQUESTED"}, true},
+		{"review_state", "approved", map[string]any{"review_state": "changes_requested"}, false},
+		{"reviewer", "bob", nil, false},
+		{"requested_reviewer", "bob", map[string]any{"requested_reviewer": "Bob"}, true},
+		{"is_pr_draft", "false", map[string]any{"is_pr_draft": false}, true},
+		{"pr_author", "alice", nil, true}, // read from PR facts
+		{"pr_author", "alice", map[string]any{"pr_author": "carol"}, false},
+		{"workflow_name", "build", map[string]any{"workflow_name": "CI / Build and test"}, true},
+		{"job_name", "lint", map[string]any{"job_name": "unit"}, false},
+	} {
+		ev := core.Event{Data: tc.data}
+		if got := core.MatchFilters(cw, map[string]string{tc.key: tc.want}, ev, facts); got != tc.match {
+			t.Errorf("filter %s=%q with %v = %v, want %v", tc.key, tc.want, tc.data, got, tc.match)
+		}
+	}
+	if core.MatchFilters(cw, map[string]string{"pr_author": "alice"}, core.Event{}, core.Facts{}) {
+		t.Error("pr_author matched without PR facts")
+	}
+}
+
+func TestVCSValidateBranchPatterns(t *testing.T) {
+	base := func() core.Definition {
+		return core.Definition{
+			Factory: core.FactoryConfig{
+				Name:         "f",
+				Defaults:     core.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}"}},
+				Environments: map[string]core.EnvironmentSpec{"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}"}}},
+			},
+			Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+				"impl":   {Agent: "a", Output: "push-to-source", Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
+				"select": {Agent: "a", Output: "create-pr"},
+			}},
+		}
+	}
+	branchErrs := func(def core.Definition) []error {
+		cw, reg := vcsWorkflow(t, def)
+		var out []error
+		for _, err := range core.ValidateAgainstRegistry(cw, reg, "") {
+			if strings.Contains(err.Error(), "branch_pattern") {
+				out = append(out, err)
+			}
+		}
+		return out
+	}
+	if errs := branchErrs(base()); len(errs) != 0 {
+		t.Fatalf("valid definition: %v", errs)
+	}
+	for name, mutate := range map[string]func(*core.Definition){
+		"defaults {node}": func(d *core.Definition) {
+			d.Factory.Defaults.Settings["branch_pattern"] = "ez/{ticket}--{node}"
+		},
+		"workflow {node}": func(d *core.Definition) {
+			d.Workflow.Settings.Extra = map[string]any{"branch_pattern": "wf/{ticket}--{node}"}
+		},
+		"environment {node}": func(d *core.Definition) {
+			d.Factory.Environments["main"].Settings["branch_pattern"] = "env/{ticket}--{node}"
+		},
+		"create-pr {node}": func(d *core.Definition) {
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}}
+		},
+		"create-pr other pattern": func(d *core.Definition) {
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "other/{ticket}"}}
+		},
+	} {
+		def := base()
+		mutate(&def)
+		if errs := branchErrs(def); len(errs) == 0 {
+			t.Errorf("%s: expected a branch_pattern error", name)
+		}
 	}
 }

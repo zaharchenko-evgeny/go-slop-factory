@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"cel.dev/cel-go/cel"
@@ -70,6 +69,7 @@ type CompiledWorkflow struct {
 	ProbeKinds          []string
 	WaitWakeEvents      []string
 	RunKeyFuncs         []RunKeyFunc
+	FilterMatchers      []FilterMatcher
 }
 
 // RunKeyFunc contributes an optional domain-specific token (e.g. PR head SHA) to run.start idempotency keys.
@@ -157,17 +157,8 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init CEL environment: %w", err)
 	}
-	// Validate environments: at most one write repo per environment, and canonical branch patterns cannot use {node}.
-	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-		return nil, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat)
-	}
-	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-		return nil, fmt.Errorf("workflow settings branch_pattern %q cannot contain {node}", pat)
-	}
+	// Validate environments: at most one write repo per environment.
 	for envName, envSpec := range def.Factory.Environments {
-		if pat, _ := envSpec.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-			return nil, fmt.Errorf("environment %q: branch_pattern %q cannot contain {node}", envName, pat)
-		}
 		writes := 0
 		for _, repo := range envSpec.Repos {
 			if repo.Name == "" || repo.URL == "" {
@@ -310,21 +301,6 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		for _, prev := range node.After {
 			if _, ok := def.Workflow.Nodes[prev]; !ok {
 				return nil, fmt.Errorf("node %q: after references unknown node %q", nodeName, prev)
-			}
-		}
-
-		// create-pr nodes must publish to the environment's canonical branch so fact providers observe it.
-		if node.Output == OutputCreatePR {
-			checkEnvs := envs
-			if len(checkEnvs) == 0 {
-				checkEnvs = []string{""}
-			}
-			for _, envName := range checkEnvs {
-				prPat, _ := EnvSettings(def, envName)["branch_pattern"].(string)
-				runPat, _ := NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
-				if strings.Contains(runPat, "{node}") || runPat != prPat {
-					return nil, fmt.Errorf("node %q (create-pr): branch_pattern %q must match environment PR branch_pattern %q", nodeName, runPat, prPat)
-				}
 			}
 		}
 
@@ -752,58 +728,4 @@ func toSet(items []string) map[string]bool {
 		s[it] = true
 	}
 	return s
-}
-
-// ReloadableWorkflow keeps the last valid CompiledWorkflow active when an edit fails validation.
-type ReloadableWorkflow struct {
-	mu       sync.RWMutex
-	dir      string
-	reg      *Registry
-	current  *CompiledWorkflow
-	lastErr  error
-	loadedAt time.Time
-}
-
-func NewReloadableWorkflow(dir string, reg *Registry) (*ReloadableWorkflow, error) {
-	rw := &ReloadableWorkflow{dir: dir, reg: reg}
-	if err := rw.Reload(); err != nil {
-		return nil, err
-	}
-	return rw, nil
-}
-
-// Reload re-reads and compiles the definition. On failure, the prior valid workflow remains active.
-func (rw *ReloadableWorkflow) Reload() error {
-	def, err := LoadDefinition(rw.dir)
-	if err != nil {
-		rw.mu.Lock()
-		rw.lastErr = err
-		rw.mu.Unlock()
-		return err
-	}
-	cw, err := Compile(def, rw.reg)
-	if err != nil {
-		rw.mu.Lock()
-		rw.lastErr = err
-		rw.mu.Unlock()
-		return err
-	}
-	rw.mu.Lock()
-	rw.current = cw
-	rw.lastErr = nil
-	rw.loadedAt = time.Now()
-	rw.mu.Unlock()
-	return nil
-}
-
-func (rw *ReloadableWorkflow) Current() *CompiledWorkflow {
-	rw.mu.RLock()
-	defer rw.mu.RUnlock()
-	return rw.current
-}
-
-func (rw *ReloadableWorkflow) LastError() error {
-	rw.mu.RLock()
-	defer rw.mu.RUnlock()
-	return rw.lastErr
 }

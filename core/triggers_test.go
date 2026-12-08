@@ -65,7 +65,7 @@ func TestTriggerModuleTable(t *testing.T) {
 	}
 	hit, _ := core.Decide(cw, facts, core.Event{
 		Key: "r2", Kind: "pr.reviewed", Environment: "main",
-		Data: map[string]any{"review_state": "CHANGES_REQUESTED", "is_pr_draft": "false"},
+		Data: map[string]any{"review_state": "changes_requested", "is_pr_draft": "false"},
 	})
 	if len(hit) != 1 || hit[0].Args["node"] != "filtered" {
 		t.Fatalf("B5: matching filter did not fire: %+v", hit)
@@ -126,3 +126,34 @@ func TestTriggerModuleTable(t *testing.T) {
 }
 
 func first(effs []core.Effect, _ []core.RuleTrace) []core.Effect { return effs }
+
+func TestMatchFiltersDispatchesToDomainFilter(t *testing.T) {
+	reg := core.NewRegistry()
+	reg.RegisterDomain(core.Domain{Name: "d", Filter: func(key, want string, _ core.Event, facts core.Facts) (bool, bool) {
+		if key != "owned" {
+			return false, false
+		}
+		return facts.Task.Stage == want, true
+	}})
+	cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := core.Facts{Task: core.TaskFacts{Stage: "s1"}}
+	ev := core.Event{Data: map[string]any{"owned": "s2", "other": 7}}
+	for _, tc := range []struct {
+		filters map[string]string
+		want    bool
+	}{
+		{map[string]string{"owned": "s1"}, true},  // the domain reads facts and ignores ev.Data
+		{map[string]string{"owned": "s2"}, false}, // the domain's answer is final
+		{map[string]string{"other": "7"}, true},   // unowned key: exact ev.Data match
+		{map[string]string{"other": "8"}, false},
+		{map[string]string{"missing": "x"}, false},
+		{map[string]string{"missing": ""}, true}, // empty wants are skipped
+	} {
+		if got := core.MatchFilters(cw, tc.filters, ev, facts); got != tc.want {
+			t.Errorf("MatchFilters(%v) = %v, want %v", tc.filters, got, tc.want)
+		}
+	}
+}

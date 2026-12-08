@@ -200,28 +200,6 @@ func TestReconcileEvidenceTimeoutAndStateRules(t *testing.T) {
 	}
 }
 
-func TestReloadableWorkflowKeepsLastValid(t *testing.T) {
-	def := sampleDefinition(t)
-	rw, err := core.NewReloadableWorkflow(def.Dir, testRegistry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := rw.Current()
-	if first == nil {
-		t.Fatal("expected valid initial workflow")
-	}
-	// Corrupt workflow.yaml.
-	if err := os.WriteFile(filepath.Join(def.Dir, "workflow.yaml"), []byte("stages: [broken"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := rw.Reload(); err == nil {
-		t.Fatal("expected reload error on broken yaml")
-	}
-	if rw.Current() != first {
-		t.Fatal("expected last valid workflow to remain active after bad edit")
-	}
-}
-
 func TestFailClosedCELOnMissingNamespace(t *testing.T) {
 	def := sampleDefinition(t)
 	cw, err := core.Compile(def, testRegistry())
@@ -371,22 +349,6 @@ func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
 	settings := core.NodeSettings(def, "main", "impl-opus")
 	if settings["a"] != "node" || settings["b"] != "def" || settings["c"] != "env" {
 		t.Fatalf("NodeSettings = %+v", settings)
-	}
-
-	// create-pr node with {node} branch_pattern must fail at Compile time.
-	bad := def
-	bad.Workflow.Nodes = map[string]core.NodeSpec{
-		"bad-pr": {Agent: "opus", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}},
-	}
-	if _, err := core.Compile(bad, testRegistry()); err == nil {
-		t.Fatal("expected Compile to reject create-pr node with {node} branch_pattern")
-	}
-
-	// defaults.settings.branch_pattern with {node} must fail at Compile time.
-	badDef := def
-	badDef.Factory.Defaults.Settings = map[string]any{"branch_pattern": "ez/{ticket}--{node}"}
-	if _, err := core.Compile(badDef, testRegistry()); err == nil {
-		t.Fatal("expected Compile to reject defaults branch_pattern with {node}")
 	}
 
 	// min_isolation takes only the isolation tiers, never an executor name.

@@ -39,7 +39,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		if len(rule.Environments) > 0 && ev.Environment != "" && !rule.Environments[ev.Environment] {
 			continue
 		}
-		if len(rule.Filters) > 0 && !MatchFilters(rule.Filters, ev, facts) {
+		if len(rule.Filters) > 0 && !MatchFilters(wf, rule.Filters, ev, facts) {
 			traces = append(traces, RuleTrace{RuleID: rule.ID, Matched: false, Reason: "filters did not match"})
 			continue
 		}

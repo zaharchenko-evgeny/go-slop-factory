@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -213,6 +214,7 @@ func (plugin) Register(r *core.Registry) error {
 		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
 		RunKey:              runKey,
 		Validate:            validateVCS,
+		Filter:              matchPRFilter,
 		Extension:           newRuntime,
 		PreconditionAliases: map[string]string{"head": "pr.head"},
 		TargetResolvers:     map[string]core.TargetResolver{"pr": resolvePR},
@@ -226,6 +228,28 @@ func runKey(f core.Facts) string {
 		return pr.Head
 	}
 	return ""
+}
+
+// matchPRFilter handles the PR and CI node filter keys. A value in the event wins over PR facts.
+func matchPRFilter(key, want string, ev core.Event, facts core.Facts) (bool, bool) {
+	raw, hasRaw := ev.Data[key]
+	rawStr := ""
+	if hasRaw && raw != nil {
+		rawStr = fmt.Sprint(raw)
+	}
+	switch key {
+	case "reviewer", "requested_reviewer", "review_state", "is_pr_draft":
+		return hasRaw && strings.EqualFold(rawStr, want), true
+	case "pr_author":
+		if hasRaw {
+			return strings.EqualFold(rawStr, want), true
+		}
+		pr := PRFromFacts(facts)
+		return pr != nil && strings.EqualFold(pr.Author, want), true
+	case "workflow_name", "job_name":
+		return hasRaw && strings.Contains(strings.ToLower(rawStr), strings.ToLower(want)), true
+	}
+	return false, false
 }
 
 func resolvePR(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
@@ -319,6 +343,7 @@ func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []erro
 			errs = append(errs, fmt.Errorf("vcs %q: invalid config: %w", name, err))
 		}
 	}
+	errs = append(errs, validateBranchPatterns(cw.Definition)...)
 	for envName, env := range fc.Environments {
 		if _, err := CIMode(env); err != nil {
 			errs = append(errs, fmt.Errorf("environment %q: invalid ci: %w", envName, err))
@@ -326,6 +351,40 @@ func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []erro
 		if env.VCS != "" {
 			if _, ok := fc.VCS[env.VCS]; !ok {
 				errs = append(errs, fmt.Errorf("environment %q: unknown vcs %q", envName, env.VCS))
+			}
+		}
+	}
+	return errs
+}
+
+// validateBranchPatterns keeps the canonical branch free of {node} and makes create-pr nodes
+// publish to it, so the PR fact provider observes their branch.
+func validateBranchPatterns(def core.Definition) []error {
+	var errs []error
+	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		errs = append(errs, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat))
+	}
+	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		errs = append(errs, fmt.Errorf("workflow settings branch_pattern %q cannot contain {node}", pat))
+	}
+	for envName, env := range def.Factory.Environments {
+		if pat, _ := env.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+			errs = append(errs, fmt.Errorf("environment %q: branch_pattern %q cannot contain {node}", envName, pat))
+		}
+	}
+	for nodeName, node := range def.Workflow.Nodes {
+		if node.Output != core.OutputCreatePR {
+			continue
+		}
+		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
+		if len(envs) == 0 {
+			envs = []string{""}
+		}
+		for _, envName := range envs {
+			prPat, _ := core.EnvSettings(def, envName)["branch_pattern"].(string)
+			runPat, _ := core.NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
+			if strings.Contains(runPat, "{node}") || runPat != prPat {
+				errs = append(errs, fmt.Errorf("node %q (create-pr): branch_pattern %q must match environment PR branch_pattern %q", nodeName, runPat, prPat))
 			}
 		}
 	}

@@ -33,7 +33,9 @@ type Domain struct {
 	// WaitWakeEvents are emitted when a waiting stage's wait condition becomes true.
 	WaitWakeEvents []string
 	// RunKey appends a domain token (e.g. PR head SHA) to run.start natural idempotency keys.
-	RunKey    RunKeyFunc
+	RunKey RunKeyFunc
+	// Filter matches the node filter keys the domain owns (e.g. "label", "review_state").
+	Filter    FilterMatcher
 	Extension EngineExtensionFactory
 }
 
@@ -335,6 +337,9 @@ func (r *Registry) bindDomains(cw *CompiledWorkflow) {
 		}
 		if d.RunKey != nil {
 			cw.RunKeyFuncs = append(cw.RunKeyFuncs, d.RunKey)
+		}
+		if d.Filter != nil {
+			cw.FilterMatchers = append(cw.FilterMatchers, d.Filter)
 		}
 		for _, k := range d.ProbeKinds {
 			if k != "" && !probeSeen[k] {

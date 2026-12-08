@@ -244,138 +244,31 @@ func (s *Schedule) matchDay(t time.Time) bool {
 	return domMatch || dowMatch
 }
 
-// MatchFilters evaluates node filters against ev.Data and fresh Facts.
-// Empty filters always match.
-func MatchFilters(filters map[string]string, ev Event, facts Facts) bool {
+// FilterMatcher lets a domain own node filter keys. It reports handled=false for a key it does not own.
+type FilterMatcher func(key, want string, ev Event, facts Facts) (matched bool, handled bool)
+
+// MatchFilters evaluates node filters with the domains' FilterMatchers. A key that no domain
+// handles matches ev.Data[key] exactly. Empty filters always match.
+func MatchFilters(wf *CompiledWorkflow, filters map[string]string, ev Event, facts Facts) bool {
 	for k, want := range filters {
 		if want == "" {
 			continue
 		}
-		if !matchOneFilter(k, want, ev, facts) {
+		if !matchOneFilter(wf, k, want, ev, facts) {
 			return false
 		}
 	}
 	return true
 }
 
-func factString(v any) string {
-	s, _ := v.(string)
-	return s
-}
-
-func factStrings(v any) []string {
-	switch t := v.(type) {
-	case []string:
-		return t
-	case []any:
-		out := make([]string, 0, len(t))
-		for _, item := range t {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			} else if item != nil {
-				out = append(out, fmt.Sprint(item))
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func matchOneFilter(key, want string, ev Event, facts Facts) bool {
-	raw, hasRaw := ev.Data[key]
-	rawStr := ""
-	if hasRaw && raw != nil {
-		rawStr = fmt.Sprint(raw)
-	}
-	labels := factStrings(facts.Task.Data["labels"])
-	switch key {
-	case "label", "tag":
-		if hasRaw {
-			if rawStr == want {
-				return true
-			}
-			for _, s := range factStrings(raw) {
-				if s == want {
-					return true
-				}
-			}
-		}
-		for _, s := range labels {
-			if s == want {
-				return true
-			}
-		}
-		return false
-	case "state":
-		if hasRaw {
-			return strings.EqualFold(rawStr, want)
-		}
-		return strings.EqualFold(facts.Task.Stage, want) || strings.EqualFold(factString(facts.Task.Data["state"]), want)
-	case "assignee":
-		if hasRaw {
-			return strings.EqualFold(rawStr, want)
-		}
-		return strings.EqualFold(factString(facts.Task.Data["assignee"]), want)
-	case "reviewer", "pr_author", "requested_reviewer", "review_state":
-		if hasRaw {
-			return strings.EqualFold(rawStr, want)
-		}
-		if key == "pr_author" {
-			if author, ok := lookupFactPath(nil, "pr.author", facts, ev); ok {
-				return strings.EqualFold(factString(author), want)
-			}
-		}
-		return false
-	case "workflow_name", "job_name":
-		return hasRaw && strings.Contains(strings.ToLower(rawStr), strings.ToLower(want))
-	case "is_pr_draft":
-		return hasRaw && strings.EqualFold(rawStr, want)
-	case "tagsAll":
-		return matchTagList(labels, want, "all")
-	case "tagsAny":
-		return matchTagList(labels, want, "any")
-	case "tagsNone":
-		return matchTagList(labels, want, "none")
-	default:
-		return hasRaw && rawStr == want
-	}
-}
-
-func matchTagList(have []string, csv, mode string) bool {
-	set := make(map[string]bool, len(have))
-	for _, s := range have {
-		set[strings.ToLower(strings.TrimSpace(s))] = true
-	}
-	var wants []string
-	for _, part := range strings.Split(csv, ",") {
-		if t := strings.ToLower(strings.TrimSpace(part)); t != "" {
-			wants = append(wants, t)
+func matchOneFilter(wf *CompiledWorkflow, key, want string, ev Event, facts Facts) bool {
+	for _, match := range wf.FilterMatchers {
+		if matched, handled := match(key, want, ev, facts); handled {
+			return matched
 		}
 	}
-	switch mode {
-	case "all":
-		for _, w := range wants {
-			if !set[w] {
-				return false
-			}
-		}
-		return true
-	case "any":
-		for _, w := range wants {
-			if set[w] {
-				return true
-			}
-		}
-		return false
-	case "none":
-		for _, w := range wants {
-			if set[w] {
-				return false
-			}
-		}
-		return true
-	}
-	return false
+	raw, ok := ev.Data[key]
+	return ok && raw != nil && fmt.Sprint(raw) == want
 }
 
 // ParseWebhookEvent builds a core.Event from a webhook delivery, lifting optional task_id,

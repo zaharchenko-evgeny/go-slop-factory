@@ -79,3 +79,43 @@ func TestTrackerkitPluginCELMacrosStateRulesAndDerivedEvents(t *testing.T) {
 		t.Fatal("expected ValidateAgainstRegistry to report malformed tracker config")
 	}
 }
+
+func TestTrackerkitDomainFilterMatchesTrackerKeys(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := reg.Register(trackerkit.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := core.TaskFacts{Stage: "in-dev"}
+	trackerkit.SetTaskData(&task, trackerkit.TaskInfo{State: "Open", Assignee: "Alice", Labels: []string{"Bug", "ready"}})
+	facts := core.Facts{Task: task}
+	for _, tc := range []struct {
+		key, want string
+		data      map[string]any
+		match     bool
+	}{
+		{"label", "ready", nil, true},
+		{"label", "x", map[string]any{"label": "x"}, true},
+		{"tag", "y", map[string]any{"tag": []any{"x", "y"}}, true},
+		{"label", "missing", nil, false},
+		{"state", "open", nil, true},
+		{"state", "IN-DEV", nil, true},
+		{"state", "open", map[string]any{"state": "closed"}, false},
+		{"assignee", "alice", nil, true},
+		{"assignee", "alice", map[string]any{"assignee": "bob"}, false},
+		{"tagsAll", "bug, Ready", nil, true},
+		{"tagsAll", "bug,urgent", nil, false},
+		{"tagsAny", "urgent,bug", nil, true},
+		{"tagsAny", "urgent", nil, false},
+		{"tagsNone", "urgent", nil, true},
+		{"tagsNone", "urgent,BUG", nil, false},
+	} {
+		ev := core.Event{Data: tc.data}
+		if got := core.MatchFilters(cw, map[string]string{tc.key: tc.want}, ev, facts); got != tc.match {
+			t.Errorf("filter %s=%q with %v = %v, want %v", tc.key, tc.want, tc.data, got, tc.match)
+		}
+	}
+}
