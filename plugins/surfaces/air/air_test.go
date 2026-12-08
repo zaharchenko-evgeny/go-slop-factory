@@ -716,3 +716,44 @@ func TestApplyResolvesConfiguredJournal(t *testing.T) {
 		t.Fatalf("opened = %q", opened)
 	}
 }
+
+func TestParallelNodesCompileToSeparateAutomationsWithSettings(t *testing.T) {
+	e := newEnv(t)
+	e.def.Factory.Agents["dev-alt"] = core.AgentSpec{
+		Role: "dev", Model: "strong", Harness: "codex", Reasoning: "medium",
+		Settings: map[string]any{"style": "minimal"},
+	}
+	e.def.Workflow.Nodes = map[string]core.NodeSpec{
+		"impl-a": {
+			Agent: "dev", On: []string{core.EventStageChanged}, When: `task.stage == "todo"`, Output: "push-to-source",
+			Settings: map[string]any{"branch_pattern": "ez/{ticket}--{node}", "focus": "speed"},
+		},
+		"impl-b": {
+			Agent: "dev-alt", On: []string{core.EventStageChanged}, When: `task.stage == "todo"`, Output: "push-to-source",
+			Settings: map[string]any{"branch_pattern": "ez/{ticket}--{node}", "focus": "safety"},
+		},
+		"select": {
+			Agent: "dev", On: []string{core.EventStageChanged}, When: `task.stage == "select"`, Output: "create-pr",
+		},
+	}
+	if err := e.surf.Apply(context.Background(), e.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	a := e.fake.byName("automations", "fx/impl-a/stage.changed@main")
+	b := e.fake.byName("automations", "fx/impl-b/stage.changed@main")
+	sel := e.fake.byName("automations", "fx/select/stage.changed@main")
+	if a == nil || b == nil || sel == nil {
+		t.Fatalf("expected 3 separate automations, got %v", e.fake.names("automations"))
+	}
+	aSpec, bSpec := a["spec"].(map[string]any), b["spec"].(map[string]any)
+	aSet, bSet := aSpec["settings"].(map[string]any), bSpec["settings"].(map[string]any)
+	if aSet["focus"] != "speed" || aSet["branch_pattern"] != "ez/{ticket}--{node}" {
+		t.Fatalf("impl-a settings = %v", aSet)
+	}
+	if bSet["focus"] != "safety" || bSet["style"] != "minimal" {
+		t.Fatalf("impl-b settings = %v", bSet)
+	}
+	if bSpec["agent"].(map[string]any)["harness"] != "codex" {
+		t.Fatalf("impl-b agent = %v", bSpec["agent"])
+	}
+}

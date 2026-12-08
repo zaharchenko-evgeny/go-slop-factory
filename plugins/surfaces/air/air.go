@@ -365,14 +365,19 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			trigs = append(trigs, trig{"schedule", map[string]any{"type": "schedule", "cron": node.Schedule, "filter": node.When}})
 		}
 		for _, envName := range nodeEnvs(def, node) {
+			settings := core.NodeSettings(def, envName, nodeName)
 			for _, t := range trigs {
 				name := fmt.Sprintf("%s%s/%s@%s", prefix, nodeName, t.label, envName)
-				d.autos[name] = resource{Name: name, Spec: map[string]any{
+				spec := map[string]any{
 					"environment": prefix + envName, "trigger": t.spec, "node": nodeName, "output": node.Output,
 					"agent": map[string]any{"name": node.Agent, "role": agent.Role, "harness": firstNonEmpty(agent.Harness, fc.Defaults.Harness),
 						"model": fc.ResolveModel(agent.Model), "reasoning": agent.Reasoning},
 					"command": NodeArgv(s.name, envName, nodeName),
-				}}
+				}
+				if len(settings) > 0 {
+					spec["settings"] = settings
+				}
+				d.autos[name] = resource{Name: name, Spec: spec}
 			}
 		}
 	}
@@ -719,10 +724,14 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	var res *core.TickResult
 	nonce := fmt.Sprint(time.Now().UnixNano())
 	for _, ev := range core.ProbeEvents(envName, ref, facts.Task.Stage, nonce, kinds...) {
-		if res, err = eng.Tick(ctx, ev, nil, dry); err != nil {
-			return res, err
+		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry})
+		if pr != nil {
+			res = pr.Tick
 		}
-		if len(res.Effects) > 0 {
+		if perr != nil {
+			return res, perr
+		}
+		if res != nil && len(res.Effects) > 0 {
 			break
 		}
 	}

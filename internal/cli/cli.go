@@ -488,15 +488,17 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		return err
 	}
 	out := map[string]any{
-		"eligible":    eligible,
-		"node":        *nodeName,
-		"environment": envResolved,
-		"branch":      eng.BranchFor(facts.Task),
-		"output":      desc.Output,
-		"outcomes":    desc.Outcomes,
-		"task":        facts.Task,
-		"pr":          facts.PR,
-		"env":         facts.Env,
+		"eligible":     eligible,
+		"node":         *nodeName,
+		"environment":  envResolved,
+		"branch":       eng.RunBranch(envResolved, *nodeName, facts.Task),
+		"launch_stage": facts.Task.Stage,
+		"output":       desc.Output,
+		"settings":     core.NodeSettings(def, envResolved, *nodeName),
+		"outcomes":     desc.Outcomes,
+		"task":         facts.Task,
+		"pr":           facts.PR,
+		"env":          facts.Env,
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
@@ -612,6 +614,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	envName := fs.String("env", "", "environment name (for --apply)")
 	taskArg := fs.String("task", "", "task ID (for --apply)")
 	trackerName := fs.String("tracker", "", "tracker name (for --apply)")
+	launchStage := fs.String("launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
 	var lessonsFlag stringSliceFlag
 	fs.Var(&lessonsFlag, "lesson", "repeatable lesson as scope:target:text")
 	if err := parseFlagsFlexible(fs, args); err != nil {
@@ -627,6 +630,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	rep := core.OutcomeReport{
 		Node:         *nodeName,
 		Outcome:      fs.Arg(0),
+		LaunchStage:  *launchStage,
 		Note:         noteText,
 		Summary:      *summary,
 		Reason:       *reason,
@@ -754,16 +758,16 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 		if envResolved, ref, err = bindTask(ctx, eng, *envName, ref); err != nil {
 			return err
 		}
-		var res *core.TickResult
-		res, err = eng.Tick(ctx, core.Event{
+		pr, err := eng.ProcessEvent(ctx, core.Event{
 			Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, *eventKind),
 			Kind:        *eventKind,
 			Environment: envResolved,
 			Task:        ref,
-		}, nil, *dryRun)
+		}, nil, core.ProcessOpts{DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
+		res := pr.Tick
 		if jsonOut {
 			return writeJSON(a.Stdout, res)
 		}

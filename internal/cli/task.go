@@ -402,7 +402,7 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	view := TaskShowView{TaskDetail: detail}
 	envSpec := f.Def.Factory.Environments[envResolved]
 	if writeRepo, ok := envSpec.WriteRepo(); ok {
-		view.Branch = f.Engine.BranchFor(detail.Task)
+		view.Branch = f.Engine.PRBranch(envResolved, detail.Task)
 		if f.StateDir != nil {
 			if lease, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok && lease.WorkDir != "" {
 				view.WorkDir = lease.WorkDir
@@ -509,7 +509,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 
 	branch := ""
 	if _, hasWrite := envSpec.WriteRepo(); hasWrite {
-		branch = f.Engine.BranchFor(facts.Task)
+		branch = f.Engine.PRBranch(envResolved, facts.Task)
 	}
 	ws, err := f.Workspaces.PrepareLocal(ctx, f.Def.Factory.Name, envSpec, ref.ID, branch)
 	if err != nil {
@@ -654,7 +654,7 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 		}
 		branch := lease.Branch
 		if branch == "" {
-			branch = f.Engine.BranchFor(facts.Task)
+			branch = f.Engine.PRBranch(envResolved, facts.Task)
 		}
 		sha, err := f.Workspaces.PushLocal(ctx, ws, branch)
 		if err != nil {

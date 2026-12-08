@@ -330,3 +330,105 @@ func TestInitWritesTrackerPath(t *testing.T) {
 		}
 	}
 }
+
+func TestParallelBeginAndOutcomeJoin(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("factory.yaml", `
+name: par-cli
+defaults:
+  harness: shell
+  settings:
+    branch_pattern: "factory/{ticket}-{slug}"
+trackers:
+  tasks: { adapter: markdown, path: tasks }
+roles:
+  dev: { prompt: roles/dev/role.md }
+agents:
+  dev-a: { role: dev, settings: { style: fast } }
+  dev-b: { role: dev, settings: { style: safe } }
+environments:
+  main: { tracker: tasks }
+`)
+	write("roles/dev/role.md", "Do {{.task.title}}\n")
+	write("workflow.yaml", `
+stages:
+  final: [done]
+  working:
+    in-dev: { node: impl-a, timeout: 1h }
+    in-dev-select: { node: select, timeout: 1h }
+rules:
+  - id: join-all
+    on: [label.added]
+    when: 'task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")'
+    do:
+      - stage.set: in-dev-select
+nodes:
+  impl-a:
+    agent: dev-a
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && !hasLabel("done:a")'
+    output: push-to-source
+    settings: { branch_pattern: "factory/{ticket}-{slug}--{node}" }
+    outcomes:
+      done: { do: [{ label.set: "done:a" }] }
+  impl-b:
+    agent: dev-b
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && !hasLabel("done:b")'
+    output: push-to-source
+    settings: { branch_pattern: "factory/{ticket}-{slug}--{node}" }
+    outcomes:
+      done: { do: [{ label.set: "done:b" }] }
+  select:
+    agent: dev-a
+    on: [stage.changed]
+    when: 'task.stage == "in-dev-select"'
+    output: create-pr
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`)
+	write("tasks/T-1.md", "---\nid: T-1\ntitle: Race Test\nstage: in-dev\n---\n\nbody\n")
+
+	outA, _, err := runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "impl-a")
+	if err != nil {
+		t.Fatalf("begin impl-a: %v\n%s", err, outA)
+	}
+	if !strings.Contains(outA, `"branch": "factory/t-1-race-test--impl-a"`) ||
+		!strings.Contains(outA, `"style": "fast"`) ||
+		!strings.Contains(outA, `"launch_stage": "in-dev"`) {
+		t.Fatalf("begin impl-a output:\n%s", outA)
+	}
+
+	// Candidate A finishes in in-dev.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("outcome impl-a: %v\n%s", err, out)
+	}
+	// Candidate B finishes in in-dev: derived label.added triggers join-all -> stage moves to in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("outcome impl-b: %v\n%s", err, out)
+	}
+	// Late stale outcome with launch-stage=in-dev is ignored now that task is in in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("stale outcome: %v\n%s", err, out)
+	} else if !strings.Contains(out, "applied: 0/0") {
+		t.Fatalf("expected stale outcome to apply 0 effects, got:\n%s", out)
+	}
+	// Select node is now eligible with the canonical PR branch.
+	outSel, _, err := runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "select")
+	if err != nil {
+		t.Fatalf("begin select: %v\n%s", err, outSel)
+	}
+	if !strings.Contains(outSel, `"eligible": true`) || !strings.Contains(outSel, `"branch": "factory/t-1-race-test"`) {
+		t.Fatalf("begin select output:\n%s", outSel)
+	}
+}
