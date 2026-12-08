@@ -28,6 +28,7 @@ type RunRecord struct {
 	FinishedAt  time.Time // zero while active
 	Outcome     string
 	Note        string
+	Usage       RunUsage
 }
 
 // Active reports whether the run still occupies its task.

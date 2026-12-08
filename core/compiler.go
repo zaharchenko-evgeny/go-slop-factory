@@ -642,6 +642,9 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		if sc.Journal != "" && !reg.HasJournal(sc.Journal) {
 			errs = append(errs, fmt.Errorf("surface %q: unknown journal %q", surfaceName, sc.Journal))
 		}
+		if sc.RunStats != "" && !reg.HasRunStats(sc.RunStats) {
+			errs = append(errs, fmt.Errorf("surface %q: unknown run_stats provider %q", surfaceName, sc.RunStats))
+		}
 		if sc.Type != "" {
 			surf, err := reg.NewSurface(surfaceName, sc)
 			if err != nil {

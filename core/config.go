@@ -296,6 +296,7 @@ type SurfaceConfig struct {
 	WorktreeRoot string         `yaml:"worktree_root,omitempty" json:"worktree_root,omitempty"`
 	ProjectID    string         `yaml:"project_id,omitempty" json:"project_id,omitempty"`
 	Journal      string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
+	RunStats     string         `yaml:"run_stats,omitempty" json:"run_stats,omitempty"` // run stats provider plugin; surface default when empty
 	Extra        map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
 }
 
@@ -384,11 +385,17 @@ type WorkflowSettings struct {
 
 // LimitsConfig holds operational caps and prompt budgets.
 type LimitsConfig struct {
-	AgentRunsPerTicket int            `yaml:"agent_runs_per_ticket,omitempty" json:"agent_runs_per_ticket,omitempty"`
-	FixRounds          int            `yaml:"fix_rounds,omitempty" json:"fix_rounds,omitempty"`
-	RunTimeoutMinutes  int            `yaml:"run_timeout_minutes,omitempty" json:"run_timeout_minutes,omitempty"`
-	StaleHours         int            `yaml:"stale_hours,omitempty" json:"stale_hours,omitempty"`
-	PromptLines        map[string]int `yaml:"prompt_lines,omitempty" json:"prompt_lines,omitempty"`
+	AgentRunsPerTicket  int            `yaml:"agent_runs_per_ticket,omitempty" json:"agent_runs_per_ticket,omitempty"`
+	FixRounds           int            `yaml:"fix_rounds,omitempty" json:"fix_rounds,omitempty"`
+	MaxCostUSDPerTicket float64        `yaml:"max_cost_usd_per_ticket,omitempty" json:"max_cost_usd_per_ticket,omitempty"`
+	RunTimeoutMinutes   int            `yaml:"run_timeout_minutes,omitempty" json:"run_timeout_minutes,omitempty"`
+	StaleHours          int            `yaml:"stale_hours,omitempty" json:"stale_hours,omitempty"`
+	PromptLines         map[string]int `yaml:"prompt_lines,omitempty" json:"prompt_lines,omitempty"`
+}
+
+// HasUsageCaps reports whether any run-count or dollar spend cap is configured.
+func (l LimitsConfig) HasUsageCaps() bool {
+	return l.AgentRunsPerTicket > 0 || l.FixRounds > 0 || l.MaxCostUSDPerTicket > 0
 }
 
 // RawRule is a flat authoring rule in workflow.yaml.

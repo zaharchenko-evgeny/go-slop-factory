@@ -34,6 +34,7 @@ type Engine struct {
 	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
 	Observer   Observer
 	Outbox     OutboxStore
+	RunStats   RunStatsProvider
 	RunStarter RunStarter
 	CheckHalt  func(ctx context.Context) (HaltState, error)
 	Now        func() time.Time
@@ -192,6 +193,31 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 				facts.PR = pr
 			}
 		}
+	}
+
+	if e.RunStats != nil && facts.Task.ID != "" {
+		taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
+		if taskRef.Tracker == "" {
+			taskRef.Tracker = ref.Tracker
+		}
+		usage, err := e.RunStats.TaskUsage(ctx, envName, taskRef)
+		if err != nil {
+			return Facts{}, fmt.Errorf("read run stats for %s: %w", taskRef, err)
+		}
+		var merged RunFacts
+		if facts.Run != nil {
+			merged = *facts.Run
+		}
+		if usage.AgentRuns > merged.AgentRuns {
+			merged.AgentRuns = usage.AgentRuns
+		}
+		if usage.FixRounds > merged.FixRounds {
+			merged.FixRounds = usage.FixRounds
+		}
+		if usage.CostUSD > merged.CostUSD {
+			merged.CostUSD = usage.CostUSD
+		}
+		facts.Run = &merged
 	}
 
 	return facts, nil

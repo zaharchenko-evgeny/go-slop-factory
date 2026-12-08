@@ -44,6 +44,18 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		}
 		for _, cef := range rule.Do {
 			eff := instantiateEffect(cef, facts, ev)
+			if eff.Kind == EffectRunStart {
+				if kind, reason, exceeded := checkRunLimits(wf, facts, eff); exceeded {
+					traces = append(traces, RuleTrace{RuleID: "limit:" + kind, Matched: true, Reason: reason})
+					for _, limitEff := range limitBlockedEffects(wf, facts, kind, reason) {
+						if !seenKeys[limitEff.Key] {
+							seenKeys[limitEff.Key] = true
+							effects = append(effects, limitEff)
+						}
+					}
+					continue
+				}
+			}
 			if seenKeys[eff.Key] {
 				continue
 			}
@@ -239,6 +251,7 @@ func buildCELVars(facts Facts, ev Event, now time.Time) map[string]any {
 			"outcome":       facts.Run.Outcome,
 			"fix_rounds":    int64(facts.Run.FixRounds),
 			"agent_runs":    int64(facts.Run.AgentRuns),
+			"cost_usd":      facts.Run.CostUSD,
 			"size_estimate": int64(facts.Run.SizeEstimate),
 		}
 	} else {
@@ -248,6 +261,7 @@ func buildCELVars(facts Facts, ev Event, now time.Time) map[string]any {
 			"outcome":       "",
 			"fix_rounds":    int64(0),
 			"agent_runs":    int64(0),
+			"cost_usd":      float64(0),
 			"size_estimate": int64(0),
 		}
 	}

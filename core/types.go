@@ -224,6 +224,7 @@ type RunFacts struct {
 	Lessons      []Lesson         `json:"lessons"`
 	FixRounds    int              `json:"fix_rounds"`
 	AgentRuns    int              `json:"agent_runs"`
+	CostUSD      float64          `json:"cost_usd,omitempty"`
 }
 
 // EnvFacts holds environment context evaluated by rules.

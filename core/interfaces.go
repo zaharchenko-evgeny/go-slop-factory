@@ -212,6 +212,7 @@ type (
 	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
 	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)
 	EvaluatorFactory     func(name string, cfg EvalConfig) (Evaluator, error)
+	RunStatsFactory      func(name string, cfg RunStatsConfig) (RunStatsProvider, error)
 )
 
 // Registry holds all registered pluggable providers and plugin-declared typed slots.
@@ -227,6 +228,7 @@ type Registry struct {
 	journals   map[string]JournalFactory
 	observers  map[string]ObserverFactory
 	evaluators map[string]EvaluatorFactory
+	runStats   map[string]RunStatsFactory
 	slots      map[string]map[string]any
 }
 
@@ -243,6 +245,7 @@ func NewRegistry() *Registry {
 		journals:   map[string]JournalFactory{},
 		observers:  map[string]ObserverFactory{},
 		evaluators: map[string]EvaluatorFactory{},
+		runStats:   map[string]RunStatsFactory{},
 		slots:      map[string]map[string]any{},
 	}
 }
@@ -519,6 +522,29 @@ func (r *Registry) HasEvaluator(adapter string) bool {
 	return ok
 }
 
+func (r *Registry) RegisterRunStats(adapter string, fn RunStatsFactory) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runStats[adapter] = fn
+}
+
+func (r *Registry) NewRunStats(name string, cfg RunStatsConfig) (RunStatsProvider, error) {
+	r.mu.RLock()
+	fn, ok := r.runStats[name]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown run_stats provider %q (registered: %v)", name, r.ListRunStats())
+	}
+	return fn(name, cfg)
+}
+
+func (r *Registry) HasRunStats(adapter string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.runStats[adapter]
+	return ok
+}
+
 func (r *Registry) ListTrackers() []string       { return sortedKeys(&r.mu, r.trackers) }
 func (r *Registry) ListVCS() []string            { return sortedKeys(&r.mu, r.vcs) }
 func (r *Registry) ListSurfaces() []string       { return sortedKeys(&r.mu, r.surfaces) }
@@ -528,6 +554,7 @@ func (r *Registry) ListEffectHandlers() []string { return sortedKeys(&r.mu, r.ef
 func (r *Registry) ListJournals() []string       { return sortedKeys(&r.mu, r.journals) }
 func (r *Registry) ListObservers() []string      { return sortedKeys(&r.mu, r.observers) }
 func (r *Registry) ListEvaluators() []string     { return sortedKeys(&r.mu, r.evaluators) }
+func (r *Registry) ListRunStats() []string       { return sortedKeys(&r.mu, r.runStats) }
 func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.plugins) }
 
 func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {
