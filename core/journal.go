@@ -31,15 +31,33 @@ func (r RunRecord) Active() bool {
 	return r.State == RunStatePending || r.State == RunStateRunning
 }
 
+// RunCounts counts the runs of one task that were not cancelled.
+type RunCounts struct {
+	Total  int
+	ByNode map[string]int
+}
+
 // JournalConfig configures a journal plugin instance.
 type JournalConfig struct {
 	Path  string         // storage location; ignored by stateless journals
 	Extra map[string]any // plugin-specific options
 }
 
-// Journal is the durable record of runs, accepted events and pending effects.
+// Delivery is one durable event as the journal stores it: the event and the run facts it is decided with.
+type Delivery struct {
+	Event Event     `json:"event"`
+	Run   *RunFacts `json:"run,omitempty"`
+}
+
+// EffectLedger records the effects applied while processing one durable event.
+type EffectLedger interface {
+	EffectApplied(ctx context.Context, eventKey, effectKey string) (bool, error)
+	MarkEffectApplied(ctx context.Context, eventKey, effectKey string) error
+}
+
+// Journal is the durable record of runs, accepted events and the effects applied for them.
 type Journal interface {
-	OutboxStore
+	EffectLedger
 	// ClaimRun inserts rec unless its (task, node) already has an active run; reports whether it claimed.
 	ClaimRun(ctx context.Context, rec RunRecord) (bool, error)
 	UpdateRunState(ctx context.Context, id RunID, st RunState, externalID string) error
@@ -50,8 +68,13 @@ type Journal interface {
 	ListRuns(ctx context.Context, limit int) ([]RunRecord, error)
 	// ListActiveRuns returns pending and running runs, oldest first.
 	ListActiveRuns(ctx context.Context) ([]RunRecord, error)
-	// AcceptEvent records the event; false means the key was seen before.
-	AcceptEvent(ctx context.Context, ev Event) (bool, error)
-	PendingEffects(ctx context.Context) ([]Effect, error)
+	CountRuns(ctx context.Context, task TaskRef) (RunCounts, error)
+	// AcceptEvent stores d as pending; fresh is false when its key was accepted before.
+	AcceptEvent(ctx context.Context, d Delivery) (fresh bool, err error)
+	CompleteEvent(ctx context.Context, key string) error
+	// FailEvent records one failed attempt; the attempt that reaches maxAttempts retires the event.
+	FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error)
+	// PendingEvents returns accepted events that are neither complete nor retired, oldest first.
+	PendingEvents(ctx context.Context) ([]Delivery, error)
 	Close() error
 }

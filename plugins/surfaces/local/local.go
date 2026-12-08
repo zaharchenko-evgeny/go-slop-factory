@@ -161,6 +161,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err != nil {
 		return core.Plan{}, err
 	}
+	defer eng.Close()
 	trackers := make([]string, 0, len(eng.Trackers))
 	for n := range eng.Trackers {
 		trackers = append(trackers, n)
@@ -203,6 +204,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	names := make([]string, 0, len(eng.Trackers))
 	for n := range eng.Trackers {
 		names = append(names, n)
@@ -379,7 +381,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	defer active.Delete(sd.Root())
 
 	d.recoverStale(ctx)
-	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Event{}, since: map[string]time.Time{}}
+	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Delivery{}, since: map[string]time.Time{}}
 	l.startSources(ctx)
 	l.pass(ctx)
 	t := time.NewTicker(interval)
@@ -464,8 +466,8 @@ type loop struct {
 
 	mu       sync.Mutex
 	inflight map[string]bool
-	queued   map[string][]*core.Event // events that arrived while their task was being driven
-	since    map[string]time.Time     // per environment: last successful poll
+	queued   map[string][]*core.Delivery // deliveries that arrived while their task was being driven
+	since    map[string]time.Time        // per environment: last successful poll
 }
 
 // startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
@@ -498,33 +500,55 @@ func (l *loop) startSources(ctx context.Context) {
 	}
 }
 
-// emit accepts one event from an EventSource: a task event drives its task, as does a taskless event
-// whose branch is an active task's PR branch; any other taskless event runs the rules that match
-// without a task, and a generic (node-less) schedule tick also reconciles every task.
+// emit accepts one event from an EventSource as a durable delivery and dispatches it.
 func (l *loop) emit(ctx context.Context, ev core.Event) {
-	d := l.d
 	if ctx.Err() != nil {
 		return
 	}
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
 	}
-	if fresh, err := d.j.AcceptEvent(ctx, ev); err != nil {
-		d.s.logf("inbox: %v", err)
+	dl := core.Delivery{Event: ev}
+	if fresh, err := l.d.dl.Accept(ctx, dl); err != nil {
+		l.d.s.logf("accept event %s: %v", ev.Key, err)
 		return
 	} else if !fresh {
 		return
 	}
+	l.dispatch(ctx, dl)
+}
+
+// recover dispatches the pending deliveries nobody in this process holds: those left by a crash,
+// by a failed attempt, or by a drive that ended before it processed them.
+func (l *loop) recover(ctx context.Context) {
+	pending, err := l.d.dl.Recover(ctx)
+	if err != nil {
+		l.d.s.logf("recover pending events: %v", err)
+		return
+	}
+	for _, dl := range pending {
+		l.dispatch(ctx, dl)
+	}
+}
+
+// dispatch processes one claimed delivery and settles it once its drives end: a task event drives
+// its task, as does a taskless event whose branch is an active task's PR branch; any other
+// taskless event runs the rules that match without a task, and a generic (node-less) schedule tick
+// also reconciles every task.
+func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
+	d := l.d
+	ev := dl.Event
 	if ev.Task.ID != "" {
 		d.engMu.Lock()
 		envName, _, tracker, err := d.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
 		d.engMu.Unlock()
 		if err != nil {
 			d.s.logf("event %s: %v", ev.Key, err)
+			d.settle(ctx, ev.Key, err)
 			return
 		}
-		ev.Environment, ev.Task.Tracker = envName, tracker
-		l.spawn(ctx, envName, ev.Task, &ev)
+		dl.Event.Environment, dl.Event.Task.Tracker = envName, tracker
+		l.spawn(ctx, envName, dl.Event.Task, &dl)
 		return
 	}
 	envs := []string{ev.Environment}
@@ -533,20 +557,37 @@ func (l *loop) emit(ctx context.Context, ev core.Event) {
 	}
 	if branch, _ := ev.Data["branch"].(string); branch != "" {
 		if envName, ref, ok := d.taskForBranch(ctx, envs, branch); ok {
-			ev.Task, ev.Environment = ref, envName
-			l.spawn(ctx, envName, ref, &ev)
+			dl.Event.Task, dl.Event.Environment = ref, envName
+			l.spawn(ctx, envName, ref, &dl)
 			return
 		}
 	}
+	var (
+		mu      sync.Mutex
+		errs    []error
+		running sync.WaitGroup
+	)
 	for _, envName := range envs {
 		l.wg.Add(1)
+		running.Add(1)
 		go func() {
 			defer l.wg.Done()
-			if err := d.driveTaskless(ctx, envName, ev); err != nil && ctx.Err() == nil {
+			defer running.Done()
+			err := d.driveTaskless(ctx, envName, dl)
+			if err != nil && ctx.Err() == nil {
 				d.s.logf("event %s in %s: %v", ev.Key, envName, err)
 			}
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
 		}()
 	}
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		running.Wait()
+		d.settle(ctx, ev.Key, errors.Join(errs...))
+	}()
 	if node, _ := ev.Data["node"].(string); ev.Kind == core.EventScheduleTick && node == "" {
 		l.wg.Add(1)
 		go func() {
@@ -556,9 +597,11 @@ func (l *loop) emit(ctx context.Context, ev core.Event) {
 	}
 }
 
-// pass polls every environment's tracker for wake events, then reconciles all active tasks.
+// pass re-dispatches pending deliveries, polls every environment's tracker for wake events, then
+// reconciles all active tasks.
 func (l *loop) pass(ctx context.Context) {
 	d := l.d
+	l.recover(ctx)
 	for _, envName := range d.envNames() {
 		env := d.def.Factory.Environments[envName]
 		tr, ok := d.eng.Trackers[env.Tracker]
@@ -578,11 +621,11 @@ func (l *loop) pass(ctx context.Context) {
 			l.mu.Unlock()
 			for _, ev := range events {
 				ev.Environment = envName
-				if fresh, err := d.j.AcceptEvent(ctx, ev); err != nil {
-					d.s.logf("inbox: %v", err)
+				dl := core.Delivery{Event: ev}
+				if fresh, err := d.dl.Accept(ctx, dl); err != nil {
+					d.s.logf("accept event %s: %v", ev.Key, err)
 				} else if fresh {
-					ev := ev
-					l.spawn(ctx, envName, ev.Task, &ev)
+					l.spawn(ctx, envName, ev.Task, &dl)
 				}
 			}
 		}
@@ -631,11 +674,15 @@ func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string
 	return "", core.TaskRef{}, false
 }
 
-// spawn drives one task in the background unless it is leased or already being driven; an event
-// for a task being driven is queued and drives it again once the current drive ends.
+// spawn drives one task in the background unless it is leased or already being driven; a delivery
+// for a task being driven is queued and drives it again once the current drive ends. Each delivery
+// is settled when its drive ends; one for a leased task stays pending for a later pass.
 // Concurrency across agent executions is bounded per-run by driver.sem.
-func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Event) {
+func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery) {
 	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
+		if first != nil {
+			l.d.dl.Release(first.Event.Key)
+		}
 		return
 	}
 	key := envName + "|" + ref.String()
@@ -652,19 +699,26 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		for ev := first; ; {
-			if _, err := l.d.drive(ctx, envName, ref, false, ev); err != nil && ctx.Err() == nil {
+		for dl := first; ; {
+			_, err := l.d.drive(ctx, envName, ref, false, dl)
+			if err != nil && ctx.Err() == nil {
 				l.d.s.logf("drive %s: %v", ref, err)
+			}
+			if dl != nil {
+				l.d.settle(ctx, dl.Event.Key, err)
 			}
 			l.mu.Lock()
 			q := l.queued[key]
 			if len(q) == 0 || ctx.Err() != nil {
+				for _, left := range q {
+					l.d.dl.Release(left.Event.Key)
+				}
 				delete(l.inflight, key)
 				delete(l.queued, key)
 				l.mu.Unlock()
 				return
 			}
-			ev, l.queued[key] = q[0], q[1:]
+			dl, l.queued[key] = q[0], q[1:]
 			l.mu.Unlock()
 		}
 	}()
@@ -737,6 +791,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		if err != nil {
 			return nil, err
 		}
+		defer eng.Close()
 		envName, ref, err := resolveEnv(ctx, eng, ref, opts)
 		if err != nil {
 			return nil, err
@@ -780,7 +835,7 @@ func dryTick(ctx context.Context, eng *core.Engine, envName string, ref core.Tas
 	}
 	var res *core.TickResult
 	for _, ev := range core.ProbeEvents(eng.Workflow, envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, "0") {
-		if res, err = eng.Tick(ctx, ev, nil, true); err != nil {
+		if res, err = eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: true}); err != nil {
 			return nil, err
 		}
 		if len(res.Effects) > 0 {

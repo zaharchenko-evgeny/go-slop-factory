@@ -95,7 +95,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 	}
 
 	ev := core.Event{Key: "e1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "tr", ID: "T-1"}}
-	res, err := eng.Tick(context.Background(), ev, nil, false)
+	res, err := eng.Tick(context.Background(), ev, nil, core.ProcessOpts{})
 	if err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 	// Precondition failure when PR head moved.
 	stale := fv.applied[0]
 	stale.Expect["head"] = "old-sha"
-	if _, err := eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{stale}); err == nil {
+	if _, err := eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{stale}, nil); err == nil {
 		t.Fatal("expected PreconditionError on stale head")
 	}
 

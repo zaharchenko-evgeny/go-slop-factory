@@ -2,23 +2,20 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
 )
 
-// OutboxStore is an optional journal seam used by orchestrated surfaces to persist pending effects across crashes.
-type OutboxStore interface {
-	RecordPending(ctx context.Context, effects []Effect) error
-	MarkApplied(ctx context.Context, effectKey string) error
+// RunControl applies run.start and run.cancel effects for the surface that owns the agent runs.
+type RunControl interface {
+	StartRun(ctx context.Context, eff Effect, facts Facts) error
+	CancelRun(ctx context.Context, eff Effect, facts Facts) error
 }
-
-// RunStarter is called by Engine when applying a run.start effect.
-type RunStarter func(ctx context.Context, eff Effect, facts Facts) error
-
-// RunCanceller is called by Engine when applying a run.cancel effect.
-type RunCanceller func(ctx context.Context, eff Effect, facts Facts) error
 
 // TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
 type TickResult struct {
@@ -30,10 +27,16 @@ type TickResult struct {
 	DryRun  bool        `json:"dry_run"`
 }
 
-// ProcessOpts configures Engine.ProcessEvent.
+// ProcessOpts configures one Engine.Tick or Engine.ProcessEvent call.
 type ProcessOpts struct {
 	DryRun            bool
 	StopOnStageChange bool // drain pure follow-up rules, then stop before firing derived stage.changed
+	// Runs applies run.start and run.cancel. Without it ProcessEvent only collects run.start into
+	// ProcessResult.Starts, and run.cancel fails.
+	Runs RunControl
+	// Ledger skips effects already applied for the root event key. Only durable deliveries set it:
+	// synthetic keys (probes, reconcile ticks) repeat across drives and would skip real work.
+	Ledger EffectLedger
 }
 
 // ProcessResult summarizes one ProcessEvent drain across the initial tick and derived domain events.
@@ -52,9 +55,6 @@ type Engine struct {
 	TargetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
 	FactProviders  []FactProvider
 	extensions     map[string]any
-	Outbox         OutboxStore
-	RunStarter     RunStarter
-	RunCanceller   RunCanceller
 	Now            func() time.Time
 }
 
@@ -149,6 +149,45 @@ func EngineExtension[T any](e *Engine, name string) (T, bool) {
 	return typed, ok
 }
 
+// Close closes every tracker, handler, fact provider and extension value that implements io.Closer.
+func (e *Engine) Close() error {
+	var errs []error
+	seen := map[any]bool{}
+	closeOne := func(v any) {
+		c, ok := v.(io.Closer)
+		if !ok {
+			return
+		}
+		if reflect.TypeOf(v).Comparable() {
+			if seen[v] {
+				return
+			}
+			seen[v] = true
+		}
+		errs = append(errs, c.Close())
+	}
+	for _, tr := range e.Trackers {
+		closeOne(tr)
+	}
+	for _, hs := range e.Handlers {
+		for _, h := range hs {
+			closeOne(h)
+		}
+	}
+	for _, hs := range e.TargetHandlers {
+		for _, h := range hs {
+			closeOne(h)
+		}
+	}
+	for _, fp := range e.FactProviders {
+		closeOne(fp)
+	}
+	for _, v := range e.extensions {
+		closeOne(v)
+	}
+	return errors.Join(errs...)
+}
+
 // RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
 func (e *Engine) RegisterHandler(h EffectHandler) {
 	if h == nil {
@@ -228,8 +267,13 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	return facts, nil
 }
 
-// Tick executes one read -> decide -> apply cycle. When dryRun is true, no effects are applied.
-func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun bool) (*TickResult, error) {
+// Tick executes one read -> decide -> apply cycle. With opts.DryRun no effects are applied.
+func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*TickResult, error) {
+	return e.tick(ctx, ev, runFacts, opts, ev.Key)
+}
+
+// tick is Tick with the ledger scoped by root, the key of the event that started the chain.
+func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string) (*TickResult, error) {
 	if ev.At.IsZero() {
 		ev.At = e.Now()
 	}
@@ -251,35 +295,49 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 		Facts:   facts,
 		Traces:  traces,
 		Effects: effects,
-		DryRun:  dryRun,
+		DryRun:  opts.DryRun,
 	}
-	if dryRun || len(effects) == 0 {
+	if opts.DryRun || len(effects) == 0 {
 		return res, nil
 	}
 
-	applied, err := e.ApplyEffects(ctx, ev.Environment, facts, effects)
+	applied, err := e.applyEffects(ctx, ev.Environment, facts, effects, opts, root)
 	res.Applied = applied
 	return res, err
 }
 
 // ApplyEffects validates Expect preconditions and applies effects in order (commit-last effects last).
-func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect) (int, error) {
-	if e.Outbox != nil {
-		if err := e.Outbox.RecordPending(ctx, effects); err != nil {
-			return 0, fmt.Errorf("record outbox: %w", err)
-		}
-	}
+func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, runs RunControl) (int, error) {
+	return e.applyEffects(ctx, envName, facts, effects, ProcessOpts{Runs: runs}, "")
+}
+
+// applyEffects counts a ledger hit as applied, so follow-up events still derive from it on replay.
+// The ledger is read before preconditions because an applied effect's Expect no longer holds.
+// run.start bypasses the ledger: applying it only hands the start to the surface, so a replay
+// decides it again, and ClaimRun keeps one active run per task and node.
+func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string) (int, error) {
 	applied := 0
 	for _, eff := range effects {
+		ledgered := opts.Ledger != nil && eff.Kind != EffectRunStart
+		if ledgered {
+			done, err := opts.Ledger.EffectApplied(ctx, root, eff.Key)
+			if err != nil {
+				return applied, fmt.Errorf("read effect ledger %s: %w", eff.Key, err)
+			}
+			if done {
+				applied++
+				continue
+			}
+		}
 		if err := checkPreconditions(e.Workflow, eff, facts); err != nil {
 			return applied, err
 		}
-		if err := e.applyOne(ctx, envName, facts, eff); err != nil {
+		if err := e.applyOne(ctx, envName, facts, eff, opts.Runs); err != nil {
 			return applied, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, err)
 		}
-		if e.Outbox != nil {
-			if err := e.Outbox.MarkApplied(ctx, eff.Key); err != nil {
-				return applied + 1, fmt.Errorf("mark outbox applied %s: %w", eff.Key, err)
+		if ledgered {
+			if err := opts.Ledger.MarkEffectApplied(ctx, root, eff.Key); err != nil {
+				return applied + 1, fmt.Errorf("mark effect applied %s: %w", eff.Key, err)
 			}
 		}
 		applied++
@@ -287,18 +345,18 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 	return applied, nil
 }
 
-func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect) error {
+func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect, runs RunControl) error {
 	switch eff.Kind {
 	case EffectRunStart:
-		if e.RunStarter == nil {
-			return fmt.Errorf("no RunStarter configured for run.start")
+		if runs == nil {
+			return errors.New("no run control configured for run.start")
 		}
-		return e.RunStarter(ctx, eff, facts)
+		return runs.StartRun(ctx, eff, facts)
 	case EffectRunCancel:
-		if e.RunCanceller == nil {
-			return fmt.Errorf("no RunCanceller configured for run.cancel")
+		if runs == nil {
+			return errors.New("no run control configured for run.cancel")
 		}
-		return e.RunCanceller(ctx, eff, facts)
+		return runs.CancelRun(ctx, eff, facts)
 	}
 	// Kind-specific EffectHandlers take precedence.
 	if hs := e.Handlers[eff.Kind]; len(hs) > 0 {
@@ -365,15 +423,8 @@ const maxEventChain = 20
 // It merges all ticks into one TickResult and collects run.start effects for the settled stage.
 func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
 	var tickStarts []Effect
-	eng := *e
-	origStarter := e.RunStarter
-	eng.RunStarter = func(ctx context.Context, eff Effect, facts Facts) error {
-		tickStarts = append(tickStarts, eff)
-		if origStarter != nil {
-			return origStarter(ctx, eff, facts)
-		}
-		return nil
-	}
+	opts.Runs = startCollector{inner: opts.Runs, starts: &tickStarts}
+	root := ev.Key
 
 	out := &ProcessResult{}
 	mergeTick := func(r *TickResult) {
@@ -393,7 +444,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		out.Tick.Applied += r.Applied
 	}
 
-	res, err := eng.Tick(ctx, ev, runFacts, opts.DryRun)
+	res, err := e.tick(ctx, ev, runFacts, opts, root)
 	mergeTick(res)
 	if err != nil {
 		return out, err
@@ -436,7 +487,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 			return
 		}
 		seenSig[sig] = true
-		for _, dev := range DerivedEvents(e.Workflow, envName, task, applied, eng.Now()) {
+		for _, dev := range DerivedEvents(e.Workflow, envName, task, applied, e.Now()) {
 			if opts.StopOnStageChange && stageMoved && dev.Kind == EventStageChanged {
 				continue
 			}
@@ -454,7 +505,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		next := queue[0]
 		queue = queue[1:]
 		tickStarts = nil
-		r, err := eng.Tick(ctx, next, nil, false)
+		r, err := e.tick(ctx, next, nil, opts, root)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			mergeTick(r)
 		}
@@ -471,6 +522,27 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		recordApplied(next.Environment, r, tickStarts)
 	}
 	return out, nil
+}
+
+// startCollector records every applied run.start for ProcessResult.Starts.
+type startCollector struct {
+	inner  RunControl
+	starts *[]Effect
+}
+
+func (c startCollector) StartRun(ctx context.Context, eff Effect, facts Facts) error {
+	*c.starts = append(*c.starts, eff)
+	if c.inner != nil {
+		return c.inner.StartRun(ctx, eff, facts)
+	}
+	return nil
+}
+
+func (c startCollector) CancelRun(ctx context.Context, eff Effect, facts Facts) error {
+	if c.inner == nil {
+		return errors.New("no run control configured for run.cancel")
+	}
+	return c.inner.CancelRun(ctx, eff, facts)
 }
 
 func effectSignature(effs []Effect) string {
@@ -508,7 +580,7 @@ func (e *Engine) ApplyOutcome(ctx context.Context, envName string, ref TaskRef, 
 }
 
 // ReconcileAll sweeps every active task across all configured environments.
-func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool) ([]*TickResult, error) {
+func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool, runs RunControl) ([]*TickResult, error) {
 	var results []*TickResult
 	now := e.Now()
 	for envName, envSpec := range e.Workflow.Definition.Factory.Environments {
@@ -531,7 +603,7 @@ func (e *Engine) ReconcileAll(ctx context.Context, dryRun bool) ([]*TickResult, 
 				Task:        ref,
 				At:          now,
 			}
-			res, err := e.Tick(ctx, ev, nil, dryRun)
+			res, err := e.Tick(ctx, ev, nil, ProcessOpts{DryRun: dryRun, Runs: runs})
 			if err != nil {
 				return results, err
 			}

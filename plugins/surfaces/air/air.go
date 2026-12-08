@@ -318,6 +318,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	for _, n := range sortedKeys(eng.Trackers) {
 		if err := eng.Trackers[n].EnsureStages(ctx, stageNames(cw)); err != nil {
 			return fmt.Errorf("ensure stages on tracker %q: %w", n, err)
@@ -439,6 +440,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	if err != nil {
 		return nil, err
 	}
+	defer eng.Close()
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err
@@ -446,19 +448,9 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	dry := opts.DryRun || opts.Step
 	inSession := s.getenv("AIR_SESSION") == "1" || s.getenv("AIR_EVENT_KIND") != "" || dry
 	gateway := s.getenv("AIR_GATEWAY_INVOKE") == "1" || s.cfg.Extra["gateway_invoke"] == true
-	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
+	runs := airRuns{s: s}
 	if !inSession && gateway {
-		eng.RunStarter = s.runNow(def, envName)
-	}
-	eng.RunCanceller = func(ctx context.Context, eff core.Effect, facts core.Facts) error {
-		runID := stringOf(eff.Args["run_id"])
-		if runID == "" && facts.Run != nil {
-			runID = facts.Run.ActiveRunID
-		}
-		if runID == "" {
-			return nil // nothing is running
-		}
-		return s.newClient().stopRun(ctx, runID)
+		runs.def, runs.envName = &def, envName
 	}
 	ref.Tracker = tracker
 	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
@@ -473,7 +465,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	var res *core.TickResult
 	nonce := fmt.Sprint(time.Now().UnixNano())
 	for _, ev := range core.ProbeEvents(cw, envName, ref, facts.Task.Stage, nonce, kinds...) {
-		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry})
+		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry, Runs: runs})
 		if pr != nil {
 			res = pr.Tick
 		}
@@ -487,31 +479,55 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	return res, nil
 }
 
+// airRuns acknowledges run.start, or with def set starts it through the gateway (Run Now), and
+// stops the Air run for run.cancel.
+type airRuns struct {
+	s       *Surface
+	def     *core.Definition
+	envName string
+}
+
+func (r airRuns) StartRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
+	if r.def == nil {
+		return nil
+	}
+	return r.s.runNow(ctx, *r.def, r.envName, eff, facts)
+}
+
+func (r airRuns) CancelRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
+	runID := stringOf(eff.Args["run_id"])
+	if runID == "" && facts.Run != nil {
+		runID = facts.Run.ActiveRunID
+	}
+	if runID == "" {
+		return nil // nothing is running
+	}
+	return r.s.newClient().stopRun(ctx, runID)
+}
+
 // runNow starts the node's automation through the gateway for a run.start effect.
-func (s *Surface) runNow(def core.Definition, envName string) core.RunStarter {
-	return func(ctx context.Context, eff core.Effect, facts core.Facts) error {
-		node := stringOf(eff.Args["node"])
-		name := fmt.Sprintf("%s/%s@%s", def.Factory.Name, node, envName)
-		c := s.newClient()
-		autos, err := c.listAutomations(ctx, s.cfg.ProjectID)
+func (s *Surface) runNow(ctx context.Context, def core.Definition, envName string, eff core.Effect, facts core.Facts) error {
+	node := stringOf(eff.Args["node"])
+	name := fmt.Sprintf("%s/%s@%s", def.Factory.Name, node, envName)
+	c := s.newClient()
+	autos, err := c.listAutomations(ctx, s.cfg.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, a := range autos {
+		if str(a, "name") != name {
+			continue
+		}
+		primary, _, err := splitRepos(envName, def.Factory.Environments[envName])
 		if err != nil {
 			return err
 		}
-		for _, a := range autos {
-			if str(a, "name") != name {
-				continue
-			}
-			primary, _, err := splitRepos(envName, def.Factory.Environments[envName])
-			if err != nil {
-				return err
-			}
-			_, err = c.runNow(ctx, automationID(a), object{
-				"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), "read-only"),
-				"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
-				"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
-			})
-			return err
-		}
-		return fmt.Errorf("air: no automation %q to run: deploy first", name)
+		_, err = c.runNow(ctx, automationID(a), object{
+			"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), "read-only"),
+			"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
+			"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
+		})
+		return err
 	}
+	return fmt.Errorf("air: no automation %q to run: deploy first", name)
 }

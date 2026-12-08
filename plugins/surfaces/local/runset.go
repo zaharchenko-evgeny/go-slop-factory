@@ -6,14 +6,15 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// runFunc executes one agent run and must finish teardown before returning.
-type runFunc func(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.OutcomeReport, error)
+// runFunc executes one agent run and must finish teardown before returning. A finished run
+// returns its accepted run.finished delivery.
+type runFunc func(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error)
 
 type runCompletion struct {
 	node      string
 	stage     string
 	runID     core.RunID
-	rep       *core.OutcomeReport
+	fin       *core.Delivery
 	cancelled bool
 	err       error
 }
@@ -34,6 +35,9 @@ type runSet struct {
 	run     runFunc
 	running map[string]*activeRun
 	doneCh  chan runCompletion
+	// discard receives every dropped completion that carries a run.finished delivery: superseded
+	// is true when its stage was left, false when Close dropped it. May be nil.
+	discard func(done runCompletion, superseded bool)
 }
 
 func newRunSet(parent context.Context, run runFunc) *runSet {
@@ -57,17 +61,23 @@ func (rs *runSet) Launch(envName string, ref core.TaskRef, eff core.Effect, fact
 
 	go func() {
 		defer cancel()
-		runID, rep, err := rs.run(runCtx, envName, ref, eff, facts)
+		runID, fin, err := rs.run(runCtx, envName, ref, eff, facts)
 		rs.doneCh <- runCompletion{
 			node:      nodeName,
 			stage:     stage,
 			runID:     runID,
-			rep:       rep,
-			cancelled: runCtx.Err() != nil,
+			fin:       fin,
+			cancelled: fin == nil && runCtx.Err() != nil, // a durable outcome is never a cancelled run
 			err:       err,
 		}
 	}()
 	return true
+}
+
+func (rs *runSet) drop(done runCompletion, superseded bool) {
+	if done.fin != nil && rs.discard != nil {
+		rs.discard(done, superseded)
+	}
 }
 
 // Supersede cancels and drains every active run launched in a stage other than newStage.
@@ -87,6 +97,7 @@ func (rs *runSet) Supersede(newStage string) []runCompletion {
 		ar := rs.running[done.node]
 		delete(rs.running, done.node)
 		if ar != nil && ar.superseded {
+			rs.drop(done, true)
 			toWait--
 			continue
 		}
@@ -107,6 +118,7 @@ func (rs *runSet) Next(ctx context.Context) (runCompletion, bool) {
 			ar := rs.running[done.node]
 			delete(rs.running, done.node)
 			if done.cancelled || (ar != nil && ar.superseded) {
+				rs.drop(done, true)
 				continue
 			}
 			return done, true
@@ -140,5 +152,6 @@ func (rs *runSet) Close() {
 	for len(rs.running) > 0 {
 		done := <-rs.doneCh
 		delete(rs.running, done.node)
+		rs.drop(done, false)
 	}
 }

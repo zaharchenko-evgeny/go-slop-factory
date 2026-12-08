@@ -23,21 +23,29 @@ func TestNoneJournal(t *testing.T) {
 		if ok, err := j.ClaimRun(ctx, rec); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
-		if ok, err := j.AcceptEvent(ctx, core.Event{Key: "k"}); !ok || err != nil {
+		if ok, err := j.AcceptEvent(ctx, core.Delivery{Event: core.Event{Key: "k"}}); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
+		if err := j.MarkEffectApplied(ctx, "k", "e"); err != nil {
+			t.Fatal(err)
+		}
+		if done, err := j.EffectApplied(ctx, "k", "e"); done || err != nil {
+			t.Fatal(done, err)
+		}
 	}
+	retired, ferr := j.FailEvent(ctx, "k", "boom", 1)
 	if err := errors.Join(j.UpdateRunState(ctx, "r1", core.RunStateRunning, ""), j.FinishRun(ctx, "r1", core.RunStateSucceeded, "", ""),
-		j.RecordPending(ctx, []core.Effect{{Key: "e"}}), j.MarkApplied(ctx, "e"), j.Close()); err != nil {
-		t.Fatal(err)
+		j.CompleteEvent(ctx, "k"), ferr, j.Close()); err != nil || retired {
+		t.Fatal(err, retired)
 	}
 	if _, err := j.GetRun(ctx, "r1"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatal(err)
 	}
 	runs, _ := j.ListRuns(ctx, 0)
 	act, _ := j.ListActiveRuns(ctx)
-	pend, _ := j.PendingEffects(ctx)
-	if runs == nil || act == nil || pend == nil || len(runs)+len(act)+len(pend) != 0 {
-		t.Fatal(runs, act, pend)
+	pend, _ := j.PendingEvents(ctx)
+	counts, _ := j.CountRuns(ctx, core.TaskRef{Tracker: "t", ID: "1"})
+	if runs == nil || act == nil || pend == nil || len(runs)+len(act)+len(pend)+counts.Total != 0 {
+		t.Fatal(runs, act, pend, counts)
 	}
 }

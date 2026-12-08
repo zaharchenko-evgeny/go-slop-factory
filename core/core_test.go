@@ -258,7 +258,7 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 		{Key: "k1", Kind: effReviewPut, Target: core.Ref{Kind: "pr"}, Expect: map[string]any{"head": "stale-head"}},
 		{Key: "k2", Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", Tracker: "lme", ID: "LME-1"}, Args: map[string]any{"value": "approved"}},
 	}
-	applied, err := eng.ApplyEffects(context.Background(), "jbeval", facts, effects)
+	applied, err := eng.ApplyEffects(context.Background(), "jbeval", facts, effects, nil)
 	if err == nil {
 		t.Fatal("expected precondition error")
 	}
@@ -561,7 +561,7 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 	}
 }
 
-func TestRunCancellerDispatch(t *testing.T) {
+func TestRunControlCancelDispatch(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{Name: "cancel-test"},
 		Workflow: core.WorkflowConfig{
@@ -580,16 +580,13 @@ func TestRunCancellerDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without RunCanceller, ApplyEffects returns an error.
-	if _, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel}}); err == nil {
-		t.Fatal("expected error when RunCanceller is nil")
+	// Without run control, ApplyEffects returns an error.
+	if _, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel}}, nil); err == nil {
+		t.Fatal("expected error without run control")
 	}
-	var got []core.Effect
-	eng.RunCanceller = func(_ context.Context, eff core.Effect, _ core.Facts) error {
-		got = append(got, eff)
-		return nil
-	}
-	n, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel, Args: map[string]any{"run_id": "r-1"}}})
+	runs := &recordingRuns{}
+	n, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel, Args: map[string]any{"run_id": "r-1"}}}, runs)
+	got := runs.cancelled
 	if err != nil || n != 1 || len(got) != 1 || got[0].Args["run_id"] != "r-1" {
 		t.Fatalf("cancel dispatch: n=%d err=%v got=%+v", n, err, got)
 	}
@@ -755,7 +752,7 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 	if got, ok := core.EngineExtension[*deployExt](eng, "deploy"); !ok || got != ext {
 		t.Fatalf("EngineExtension = %v, %v", got, ok)
 	}
-	res, err := eng.Tick(context.Background(), core.Event{Key: "m", Kind: core.EventManual, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "T-1"}}, nil, false)
+	res, err := eng.Tick(context.Background(), core.Event{Key: "m", Kind: core.EventManual, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "T-1"}}, nil, core.ProcessOpts{})
 	if err != nil || res.Applied != 1 || len(ext.got) != 1 {
 		t.Fatalf("res=%+v err=%v got=%+v", res, err, ext.got)
 	}
@@ -764,7 +761,7 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 	}
 
 	// A stale precondition resolved through PreconditionPaths blocks the effect.
-	_, err = eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{{Key: "k", Kind: "deploy.start", Target: core.Ref{Kind: "deploy"}, Expect: map[string]any{"version": "v0"}}})
+	_, err = eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{{Key: "k", Kind: "deploy.start", Target: core.Ref{Kind: "deploy"}, Expect: map[string]any{"version": "v0"}}}, nil)
 	var pe *core.PreconditionError
 	if !errors.As(err, &pe) || len(ext.got) != 1 {
 		t.Fatalf("want PreconditionError, got %v (applied %d)", err, len(ext.got))

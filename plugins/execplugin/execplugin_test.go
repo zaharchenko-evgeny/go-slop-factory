@@ -171,13 +171,8 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 	defer func() {
-		if c, ok := eng.Trackers["ext"].(interface{ Close() error }); ok {
-			_ = c.Close()
-		}
-		if rt, ok := core.EngineExtension[*vcs.Runtime](eng, vcs.ExtensionName); ok {
-			if c, ok := rt.Adapters()["extvcs"].(interface{ Close() error }); ok {
-				_ = c.Close()
-			}
+		if err := eng.Close(); err != nil {
+			t.Errorf("close engine: %v", err)
 		}
 	}()
 
@@ -186,7 +181,7 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 		Kind:        core.EventStageChanged,
 		Environment: "main",
 		Task:        core.TaskRef{Tracker: "ext", ID: "EXT-1"},
-	}, nil, false)
+	}, nil, core.ProcessOpts{})
 	if err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
