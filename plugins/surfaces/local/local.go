@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -471,7 +472,10 @@ func (l *loop) startSources(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		src, err := fn(l.d.def, s.cfg.Extra)
+		cfg := map[string]any{} // each source gets its own copy, plus the daemon's logger
+		maps.Copy(cfg, s.cfg.Extra)
+		cfg["logf"] = s.logf
+		src, err := fn(l.d.def, cfg)
 		if err != nil {
 			s.logf("event source %s: %v", name, err)
 			continue
@@ -489,8 +493,9 @@ func (l *loop) startSources(ctx context.Context) {
 	}
 }
 
-// emit accepts one event from an EventSource: a task event drives its task; a taskless event runs
-// the rules that match without a task, and a taskless schedule tick also reconciles every task.
+// emit accepts one event from an EventSource: a task event drives its task, as does a taskless event
+// whose branch is an active task's PR branch; any other taskless event runs the rules that match
+// without a task, and a generic (node-less) schedule tick also reconciles every task.
 func (l *loop) emit(ctx context.Context, ev core.Event) {
 	d := l.d
 	if ctx.Err() != nil {
@@ -519,11 +524,14 @@ func (l *loop) emit(ctx context.Context, ev core.Event) {
 	}
 	envs := []string{ev.Environment}
 	if ev.Environment == "" {
-		envs = envs[:0]
-		for n := range d.def.Factory.Environments {
-			envs = append(envs, n)
+		envs = d.envNames()
+	}
+	if branch, _ := ev.Data["branch"].(string); branch != "" {
+		if envName, ref, ok := d.taskForBranch(ctx, envs, branch); ok {
+			ev.Task, ev.Environment = ref, envName
+			l.spawn(ctx, envName, ref, &ev)
+			return
 		}
-		sort.Strings(envs)
 	}
 	for _, envName := range envs {
 		l.wg.Add(1)
@@ -534,7 +542,7 @@ func (l *loop) emit(ctx context.Context, ev core.Event) {
 			}
 		}()
 	}
-	if ev.Kind == core.EventScheduleTick {
+	if node, _ := ev.Data["node"].(string); ev.Kind == core.EventScheduleTick && node == "" {
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
@@ -546,12 +554,7 @@ func (l *loop) emit(ctx context.Context, ev core.Event) {
 // pass polls every environment's tracker for wake events, then reconciles all active tasks.
 func (l *loop) pass(ctx context.Context) {
 	d := l.d
-	envs := make([]string, 0, len(d.def.Factory.Environments))
-	for n := range d.def.Factory.Environments {
-		envs = append(envs, n)
-	}
-	sort.Strings(envs)
-	for _, envName := range envs {
+	for _, envName := range d.envNames() {
 		env := d.def.Factory.Environments[envName]
 		tr, ok := d.eng.Trackers[env.Tracker]
 		if !ok || ctx.Err() != nil {
@@ -587,6 +590,40 @@ func (l *loop) pass(ctx context.Context) {
 			l.spawn(ctx, envName, ref, nil)
 		}
 	}
+}
+
+// envNames lists the factory's environments in name order.
+func (d *driver) envNames() []string {
+	envs := make([]string, 0, len(d.def.Factory.Environments))
+	for n := range d.def.Factory.Environments {
+		envs = append(envs, n)
+	}
+	sort.Strings(envs)
+	return envs
+}
+
+// taskForBranch finds the active task in envs whose PR branch is branch.
+func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string) (string, core.TaskRef, bool) {
+	d.engMu.Lock()
+	defer d.engMu.Unlock()
+	for _, envName := range envs {
+		env := d.def.Factory.Environments[envName]
+		tr, ok := d.eng.Trackers[env.Tracker]
+		if !ok {
+			continue
+		}
+		refs, err := tr.ListActive(ctx, env.Scope)
+		if err != nil {
+			d.s.logf("list active %s/%s: %v", envName, env.Tracker, err)
+			continue
+		}
+		for _, ref := range refs {
+			if tf, err := tr.ReadTask(ctx, ref); err == nil && d.eng.PRBranch(envName, tf) == branch {
+				return envName, ref, true
+			}
+		}
+	}
+	return "", core.TaskRef{}, false
 }
 
 // spawn drives one task in the background unless it is leased or already being driven; an event

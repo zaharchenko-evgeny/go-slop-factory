@@ -1,9 +1,7 @@
 package air
 
 import (
-	"fmt"
 	"strings"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -141,37 +139,15 @@ func jiraMapper(req TriggerRequest) ([]Trigger, bool) {
 	return nil, false
 }
 
-// scheduled builds a SCHEDULED trigger from a 5-field cron or the "interval:<duration>" dialect.
+// scheduled builds a SCHEDULED trigger; Air accepts both 5-field cron and "interval: <m> <h> <d>" as-is.
 func scheduled(schedule, tz string) (Trigger, error) {
+	if _, err := core.ParseSchedule(schedule, tz); err != nil {
+		return Trigger{}, err
+	}
 	if tz == "" {
 		tz = "UTC"
 	}
-	cron := strings.TrimSpace(schedule)
-	if rest, ok := strings.CutPrefix(cron, "interval:"); ok {
-		var err error
-		if cron, err = intervalCron(strings.TrimSpace(rest)); err != nil {
-			return Trigger{}, err
-		}
-	} else if len(strings.Fields(cron)) != 5 {
-		return Trigger{}, fmt.Errorf("schedule %q: want a 5-field cron or interval:<duration>", schedule)
-	}
-	return Trigger{TriggerType: "SCHEDULED", CronExpression: cron, Timezone: tz}, nil
-}
-
-// intervalCron maps an interval onto cron: whole minutes dividing an hour, or whole hours dividing a day.
-func intervalCron(s string) (string, error) {
-	d, err := time.ParseDuration(s)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("interval %q: %w", s, err)
-	case d >= time.Minute && d < time.Hour && d%time.Minute == 0 && 60%int(d/time.Minute) == 0:
-		return fmt.Sprintf("*/%d * * * *", int(d/time.Minute)), nil
-	case d == 24*time.Hour:
-		return "0 0 * * *", nil
-	case d >= time.Hour && d < 24*time.Hour && d%time.Hour == 0 && 24%int(d/time.Hour) == 0:
-		return fmt.Sprintf("0 */%d * * *", int(d/time.Hour)), nil
-	}
-	return "", fmt.Errorf("interval %q has no cron form: use minutes dividing 60 or hours dividing 24", s)
+	return Trigger{TriggerType: "SCHEDULED", CronExpression: strings.TrimSpace(schedule), Timezone: tz}, nil
 }
 
 // chainTrigger fires when the upstream automation finishes.

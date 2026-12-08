@@ -2,6 +2,8 @@ package cron
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,7 +147,7 @@ func TestRunWithoutSchedulesBlocksUntilCancel(t *testing.T) {
 	}
 }
 
-func TestPluginRegistersSourceAndRejectsBadSchedule(t *testing.T) {
+func TestPluginRegistersSourceAndSkipsBadSchedule(t *testing.T) {
 	r := core.NewRegistry()
 	if err := r.Register(Plugin()); err != nil {
 		t.Fatal(err)
@@ -154,8 +156,21 @@ func TestPluginRegistersSourceAndRejectsBadSchedule(t *testing.T) {
 	if !ok {
 		t.Fatal("cron source not registered")
 	}
-	bad := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"x": {Schedule: "nope"}}}}
-	if _, err := fn(bad, nil); err == nil {
-		t.Fatal("bad schedule accepted")
+	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+		"x":  {Schedule: "nope"},
+		"ok": {Schedule: "0 * * * *"},
+	}}}
+	var logged []string
+	logf := func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	es, err := fn(def, map[string]any{"logf": logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := es.(*Source)
+	if len(src.entries) != 1 || src.entries[0].node != "ok" {
+		t.Fatalf("entries = %+v, want only ok", src.entries)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], `"x"`) {
+		t.Fatalf("logged = %q, want one line about node x", logged)
 	}
 }

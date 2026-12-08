@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -31,7 +32,11 @@ func (plugin) Name() string { return "trigger-webhook" }
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "webhook", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		addr, _ := cfg["listen_addr"].(string)
-		return &Server{def: def, addr: addr, getenv: os.Getenv}, nil
+		logf, ok := cfg["logf"].(func(string, ...any))
+		if !ok {
+			logf = log.Printf
+		}
+		return &Server{def: def, addr: addr, getenv: os.Getenv, logf: logf}, nil
 	})
 	return nil
 }
@@ -41,6 +46,7 @@ type Server struct {
 	def    core.Definition
 	addr   string
 	getenv func(string) string
+	logf   func(string, ...any)
 }
 
 func (s *Server) Name() string { return "webhook" }
@@ -58,6 +64,9 @@ func (s *Server) Run(ctx context.Context, emit func(core.Event)) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("webhook listen %s: %w", addr, err)
+	}
+	if s.logf != nil {
+		s.logf("webhook listening on http://%s", ln.Addr().String())
 	}
 	srv := &http.Server{Handler: NewHandler(s.def, s.getenv, emit), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
@@ -127,18 +136,9 @@ func NewHandler(def core.Definition, getenv func(string) string, emit func(core.
 			}
 		}
 		now, sum := time.Now(), sha256.Sum256(body)
-		ev := core.Event{
-			// Nanoseconds plus a body digest keep repeated deliveries distinct.
-			Key:  core.EffectKey("webhook", name, fmt.Sprintf("%d-%x", now.UnixNano(), sum[:4])),
-			Kind: core.EventWebhook,
-			Data: map[string]any{"webhook": name, "payload": payload},
-			At:   now,
-		}
-		if obj, ok := payload.(map[string]any); ok {
-			ev.Environment, _ = obj["environment"].(string)
-			ev.Task.ID, _ = obj["task_id"].(string)
-			ev.Task.Tracker, _ = obj["tracker"].(string)
-		}
+		// Nanoseconds plus a body digest keep repeated deliveries distinct.
+		key := core.EffectKey("webhook", name, fmt.Sprintf("%d-%x", now.UnixNano(), sum[:4]))
+		ev := core.ParseWebhookEvent(name, payload, key, now)
 		emit(ev)
 		reply(w, http.StatusAccepted, map[string]any{"status": "accepted", "webhook": name, "event_key": ev.Key})
 	})

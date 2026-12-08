@@ -1048,17 +1048,28 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leas
 	}
 }
 
-// fakeSource is an EventSource that emits one event as soon as it runs.
+// fakeSource is an EventSource that emits its events in order as soon as it runs. When next is set,
+// it waits for a value on next before each event after the first.
 type fakeSource struct {
-	ran chan struct{}
-	ev  core.Event
+	ran  chan struct{}
+	evs  []core.Event
+	next chan struct{}
 }
 
 func (s *fakeSource) Name() string { return "fake" }
 
 func (s *fakeSource) Run(ctx context.Context, emit func(core.Event)) error {
 	close(s.ran)
-	emit(s.ev)
+	for i, ev := range s.evs {
+		if i > 0 && s.next != nil {
+			select {
+			case <-s.next:
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		emit(ev)
+	}
 	<-ctx.Done()
 	return nil
 }
@@ -1079,7 +1090,7 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	src := &fakeSource{ran: make(chan struct{}), ev: core.Event{Key: "hook-1", Kind: core.EventWebhook, Task: f.ref()}}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: core.EventWebhook, Task: f.ref()}}}
 	core.RegisterEventSource(f.reg, "fake", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		return src, nil
 	})
@@ -1191,5 +1202,140 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 	}
 	if pr, err := v.ReadPR(context.Background(), f.def.Factory.Environments["main"].Repos[0], "results/t-1-add-main"); err != nil || pr != nil {
 		t.Fatalf("push-to-new-branch must not open a PR: %+v, %v", pr, err)
+	}
+}
+
+const doneScript = `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
+
+// runDaemon runs the foreground daemon with src as its only extra event source until cond holds.
+func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func([]core.RunRecord) bool) []core.RunRecord {
+	t.Helper()
+	core.RegisterEventSource(f.reg, "fake", func(core.Definition, map[string]any) (core.EventSource, error) { return src, nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	select { // sources start once the journal exists
+	case <-src.ran:
+	case err := <-done:
+		t.Fatalf("daemon exited: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for runs := f.runs(); !cond(runs); runs = f.runs() {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("%s: runs %+v", what, runs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return f.runs()
+}
+
+func succeeded(runs []core.RunRecord, node, taskID string) int {
+	n := 0
+	for _, r := range runs {
+		if r.Node == node && r.TaskID == taskID && r.State == core.RunStateSucceeded {
+			n++
+		}
+	}
+	return n
+}
+
+// slowPoll rebuilds the surface with a poll interval long enough that only the startup pass runs.
+func (f *fixture) slowPoll() {
+	f.t.Helper()
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.PollInterval = "1h"
+	surf, err := f.reg.NewSurface("local", cfg)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.surf = surf
+}
+
+func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.slowPoll()
+	f.writeTask("T-1", "Add main", "done") // not active yet: the startup pass drives nothing
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Nodes: map[string]core.NodeSpec{
+			"hourly": {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
+			"daily":  {Agent: "bot", Schedule: "0 0 * * *", Output: "read-only"},
+		},
+	}
+	// The first event runs once the startup pass is over; then the task turns active and hourly fires.
+	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
+		{Key: "warmup", Kind: core.EventWebhook, Data: map[string]any{"webhook": "none"}},
+		{Key: "cron-hourly", Kind: core.EventScheduleTick, Data: map[string]any{"node": "hourly", "schedule": "0 * * * *"}},
+	}}
+	started := time.Now()
+	runs := runDaemon(t, f, src, "hourly did not run", func(r []core.RunRecord) bool {
+		// Let the startup pass finish with the task still final, then make it active and fire hourly.
+		if len(src.next) == 0 && time.Since(started) > 300*time.Millisecond && f.task().Stage == "done" {
+			f.writeTask("T-1", "Add main", "idle")
+			src.next <- struct{}{}
+		}
+		return succeeded(r, "hourly", "") == 1
+	})
+	time.Sleep(200 * time.Millisecond) // a wrongly spawned reconcile would have claimed its runs by now
+	for _, r := range append(runs, f.runs()...) {
+		if r.Node == "daily" || r.TaskID != "" {
+			t.Fatalf("a node-specific tick ran more than its node: %+v", r)
+		}
+	}
+}
+
+func TestTasklessWebhooksRunEveryTime(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "done")
+	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}},
+		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Webhook: "deploy", Output: "read-only"}},
+	}
+	now := time.Now().UTC()
+	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
+		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", now),
+		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
+	}}
+	sent := false
+	runs := runDaemon(t, f, src, "second webhook did not run", func(r []core.RunRecord) bool {
+		if n := succeeded(r, "hook", ""); n == 1 && !sent { // the second delivery comes after the first run ends
+			sent = true
+			src.next <- struct{}{}
+		}
+		return succeeded(r, "hook", "") == 2
+	})
+	if n := succeeded(runs, "hook", ""); n != 2 {
+		t.Fatalf("hook ran %d times, want 2: %+v", n, runs)
+	}
+}
+
+func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "waiting")
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"waiting": {Wait: "false"}}},
+		Nodes: map[string]core.NodeSpec{
+			// Probes carry no branch, so only the bound push event can start this node.
+			"onpush": {Agent: "bot", On: []string{core.EventPRPush}, Output: "read-only",
+				When:     `task.stage == "waiting" && event.branch == "factory/t-1-add-main"`,
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
+		},
+	}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{
+		{Key: "push-1", Kind: core.EventPRPush, Data: map[string]any{"branch": "factory/t-1-add-main"}},
+	}}
+	runs := runDaemon(t, f, src, "push did not drive the task", func([]core.RunRecord) bool { return f.task().Stage == "done" })
+	if len(runs) != 1 || runs[0].Node != "onpush" || runs[0].TaskID != "T-1" {
+		t.Fatalf("runs = %+v", runs)
 	}
 }

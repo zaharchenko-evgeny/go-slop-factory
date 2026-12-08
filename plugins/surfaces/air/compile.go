@@ -312,7 +312,8 @@ func outboundWebhooks(def core.Definition) []webhook {
 	if n := def.Factory.Notifications; n != nil {
 		for _, name := range sortedKeys(n.Channels) {
 			ch := n.Channels[name]
-			if t, _ := ch["type"].(string); t == "webhook" {
+			// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
+			if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
 				if u, _ := ch["url"].(string); u != "" {
 					urls = append(urls, u)
 				}

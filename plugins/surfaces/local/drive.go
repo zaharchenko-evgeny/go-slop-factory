@@ -383,6 +383,9 @@ func firstNonEmpty(ss ...string) string {
 // in the journal, executes the agent, finishes teardown before returning, and records the outcome.
 func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.OutcomeReport, error) {
 	nodeName, _ := eff.Args["node"].(string)
+	if ref.ID == "" {
+		defer d.unmarkStarted(eff.Key) // a taskless key is per event: nothing replays it, so do not keep it
+	}
 	select {
 	case d.sem <- struct{}{}:
 		defer func() { <-d.sem }()
@@ -502,10 +505,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	writeRepo, hasWrite := envSpec.WriteRepo()
 	branch := ""
 	if hasWrite {
-		branch = d.eng.RunBranch(envName, nodeName, facts.Task)
-		if node.Output == "push-to-new-branch" && node.ResultsBranchPrefix != "" {
-			branch = resultsBranch(node.ResultsBranchPrefix, facts.Task, runID)
-		}
+		branch = d.eng.RunBranchForRun(envName, nodeName, facts.Task, runID)
 	}
 	nodeSettings := core.NodeSettings(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
@@ -607,16 +607,6 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		}
 	}
 	return out.Outcome, nil
-}
-
-// resultsBranch names the fresh branch a push-to-new-branch node pushes to: <prefix>/<task slug>,
-// or <prefix>/<run id> for a taskless run.
-func resultsBranch(prefix string, task core.TaskFacts, runID core.RunID) string {
-	prefix = strings.TrimRight(prefix, "/")
-	if task.ID == "" {
-		return prefix + "/" + string(runID)
-	}
-	return prefix + "/" + core.Slugify(task.ID+"-"+task.Title, 48)
 }
 
 func tail(s string, n int) string {
