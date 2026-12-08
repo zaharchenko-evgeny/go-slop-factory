@@ -61,4 +61,8 @@ func (journal) PendingEvents(context.Context) ([]core.Delivery, error) {
 }
 func (journal) EffectApplied(context.Context, string, string) (bool, error) { return false, nil }
 func (journal) MarkEffectApplied(context.Context, string, string) error     { return nil }
-func (journal) Close() error                                                { return nil }
+func (journal) Decision(context.Context, string, string) ([]core.Effect, bool, error) {
+	return nil, false, nil
+}
+func (journal) StoreDecision(context.Context, string, string, []core.Effect) error { return nil }
+func (journal) Close() error                                                       { return nil }

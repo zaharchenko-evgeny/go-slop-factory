@@ -792,7 +792,11 @@ func (m *memJournal) FailEvent(context.Context, string, string, int) (bool, erro
 func (m *memJournal) PendingEvents(context.Context) ([]core.Delivery, error)      { return nil, nil }
 func (m *memJournal) EffectApplied(context.Context, string, string) (bool, error) { return false, nil }
 func (m *memJournal) MarkEffectApplied(context.Context, string, string) error     { return nil }
-func (m *memJournal) Close() error                                                { return nil }
+func (m *memJournal) Decision(context.Context, string, string) ([]core.Effect, bool, error) {
+	return nil, false, nil
+}
+func (m *memJournal) StoreDecision(context.Context, string, string, []core.Effect) error { return nil }
+func (m *memJournal) Close() error                                                       { return nil }
 
 func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 	f := newFixture(t, devScript)

@@ -34,8 +34,9 @@ type ProcessOpts struct {
 	// Runs applies run.start and run.cancel. Without it ProcessEvent only collects run.start into
 	// ProcessResult.Starts, and run.cancel fails.
 	Runs RunControl
-	// Ledger skips effects already applied for the root event key. Only durable deliveries set it:
-	// synthetic keys (probes, reconcile ticks) repeat across drives and would skip real work.
+	// Ledger stores the decision of each tick and skips effects already applied for the root event
+	// key. Only durable deliveries set it: synthetic keys (probes, reconcile ticks) repeat across
+	// drives and would skip real work.
 	Ledger EffectLedger
 }
 
@@ -277,6 +278,9 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 }
 
 // tick is Tick with the ledger scoped by root, the key of the event that started the chain.
+// With a ledger, the first decision of the tick is stored and a replay resumes it, so an effect
+// that turned its own rule's guard false cannot drop the effects after it. A stored effect whose
+// precondition no longer holds makes the decision stale: the tick is decided again, once.
 func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string) (*TickResult, error) {
 	if ev.At.IsZero() {
 		ev.At = e.Now()
@@ -285,29 +289,58 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 	if err != nil {
 		return nil, err
 	}
-
-	var effects []Effect
-	var traces []RuleTrace
-	if ev.Kind == EventScheduleTick && ev.Task.ID != "" {
-		effects, traces = ReconcileDecide(e.Workflow, facts, ev.Environment, ev.At)
-	} else {
-		effects, traces = Decide(e.Workflow, facts, ev)
+	res := &TickResult{Event: ev, Facts: facts, DryRun: opts.DryRun}
+	durable := opts.Ledger != nil && !opts.DryRun
+	resumed := false
+	if durable {
+		if res.Effects, resumed, err = opts.Ledger.Decision(ctx, root, ev.Key); err != nil {
+			return nil, fmt.Errorf("read decision %s: %w", ev.Key, err)
+		}
+	}
+	if !resumed {
+		e.decide(res)
+		if opts.DryRun || len(res.Effects) == 0 {
+			return res, nil
+		}
+		if durable {
+			if err := storeDecision(ctx, opts.Ledger, root, res); err != nil {
+				return res, err
+			}
+		}
 	}
 
-	res := &TickResult{
-		Event:   ev,
-		Facts:   facts,
-		Traces:  traces,
-		Effects: effects,
-		DryRun:  opts.DryRun,
+	res.Applied, err = e.applyEffects(ctx, ev.Environment, res.Facts, res.Effects, opts, root)
+	var pe *PreconditionError
+	if !resumed || !errors.As(err, &pe) {
+		return res, err
 	}
-	if opts.DryRun || len(effects) == 0 {
-		return res, nil
+	res.Applied = 0
+	if res.Facts, err = e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts); err != nil {
+		return res, err
 	}
-
-	applied, err := e.applyEffects(ctx, ev.Environment, facts, effects, opts, root)
-	res.Applied = applied
+	e.decide(res)
+	if err := storeDecision(ctx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
+		return res, err
+	}
+	res.Applied, err = e.applyEffects(ctx, ev.Environment, res.Facts, res.Effects, opts, root)
 	return res, err
+}
+
+// decide sets the effects and traces of res from its event and facts.
+func (e *Engine) decide(res *TickResult) {
+	ev := res.Event
+	if ev.Kind == EventScheduleTick && ev.Task.ID != "" {
+		res.Effects, res.Traces = ReconcileDecide(e.Workflow, res.Facts, ev.Environment, ev.At)
+	} else {
+		res.Effects, res.Traces = Decide(e.Workflow, res.Facts, ev)
+	}
+}
+
+func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickResult) error {
+	if err := l.StoreDecision(ctx, root, res.Event.Key, res.Effects); err != nil {
+		return fmt.Errorf("store decision %s: %w", res.Event.Key, err)
+	}
+	return nil
 }
 
 // ApplyEffects validates Expect preconditions and applies effects in order (commit-last effects last).
@@ -317,8 +350,9 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 
 // applyEffects counts a ledger hit as applied, so follow-up events still derive from it on replay.
 // The ledger is read before preconditions because an applied effect's Expect no longer holds.
-// run.start bypasses the ledger: applying it only hands the start to the surface, so a replay
-// decides it again, and ClaimRun keeps one active run per task and node.
+// run.start bypasses the ledger: applying it only hands the start to the surface, which may not
+// launch it before a crash, so a replay hands it over again and ClaimRun keeps one active run per
+// task and node.
 func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string) (int, error) {
 	applied := 0
 	for _, eff := range effects {

@@ -10,12 +10,13 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// memJournal keeps deliveries and the effect ledger in memory; its run methods are inert.
+// memJournal keeps deliveries, stored decisions and the effect ledger in memory; its run methods are inert.
 type memJournal struct {
-	mu      sync.Mutex
-	order   []string
-	events  map[string]*memEvent
-	applied map[[2]string]bool
+	mu        sync.Mutex
+	order     []string
+	events    map[string]*memEvent
+	applied   map[[2]string]bool
+	decisions map[[2]string][]core.Effect
 }
 
 type memEvent struct {
@@ -25,7 +26,7 @@ type memEvent struct {
 }
 
 func newMemJournal() *memJournal {
-	return &memJournal{events: map[string]*memEvent{}, applied: map[[2]string]bool{}}
+	return &memJournal{events: map[string]*memEvent{}, applied: map[[2]string]bool{}, decisions: map[[2]string][]core.Effect{}}
 }
 
 func (m *memJournal) ClaimRun(context.Context, core.RunRecord) (bool, error) { return true, nil }
@@ -60,7 +61,16 @@ func (m *memJournal) CompleteEvent(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events[key].state = "done"
+	m.dropDecisions(key)
 	return nil
+}
+
+func (m *memJournal) dropDecisions(root string) {
+	for k := range m.decisions {
+		if k[0] == root {
+			delete(m.decisions, k)
+		}
+	}
 }
 
 func (m *memJournal) FailEvent(_ context.Context, key, _ string, maxAttempts int) (bool, error) {
@@ -70,6 +80,7 @@ func (m *memJournal) FailEvent(_ context.Context, key, _ string, maxAttempts int
 	e.attempts++
 	if e.attempts >= maxAttempts {
 		e.state = "dead"
+		m.dropDecisions(key)
 	}
 	return e.state == "dead", nil
 }
@@ -96,6 +107,24 @@ func (m *memJournal) MarkEffectApplied(_ context.Context, ev, eff string) error 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.applied[[2]string{ev, eff}] = true
+	return nil
+}
+
+func (m *memJournal) Decision(_ context.Context, root, tick string) ([]core.Effect, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	effs, ok := m.decisions[[2]string{root, tick}]
+	return append([]core.Effect(nil), effs...), ok, nil
+}
+
+func (m *memJournal) StoreDecision(_ context.Context, root, tick string, effs []core.Effect) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(effs) == 0 {
+		delete(m.decisions, [2]string{root, tick})
+	} else {
+		m.decisions[[2]string{root, tick}] = append([]core.Effect(nil), effs...)
+	}
 	return nil
 }
 

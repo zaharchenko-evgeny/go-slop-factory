@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS applied_effects (
 	effect_key TEXT NOT NULL,
 	applied_at TEXT NOT NULL,
 	PRIMARY KEY (event_key, effect_key)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+	event_key    TEXT NOT NULL,
+	tick_key     TEXT NOT NULL,
+	effects_json TEXT NOT NULL,
+	decided_at   TEXT NOT NULL,
+	PRIMARY KEY (event_key, tick_key)
 );`
 
 // Event states in the events table.
@@ -62,14 +69,14 @@ const (
 )
 
 // migrateLegacy carries the keys of the old inbox table over as completed events, so they stay
-// deduplicated, and drops the inbox and outbox tables. Old outbox rows are stored decisions, not
-// events, so nothing replays them.
+// deduplicated, and drops the inbox and outbox tables. Old outbox rows name no delivery or tick,
+// so nothing can resume them.
 const migrateLegacy = `
 INSERT OR IGNORE INTO events (event_key, kind, task_ref, state, accepted_at, settled_at)
 	SELECT event_key, kind, task_ref, 'done', accepted_at, accepted_at FROM inbox;
 DROP TABLE inbox;`
 
-// Journal is the durable SQLite journal (runs, events, applied effects).
+// Journal is the durable SQLite journal (runs, events, stored decisions, applied effects).
 type Journal struct{ db *sql.DB }
 
 var _ core.Journal = (*Journal)(nil)
@@ -95,8 +102,8 @@ func openJournal(path string) (*Journal, error) {
 const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
-		type = 'table' AND name IN ('runs', 'events', 'applied_effects') OR
-		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'events_pending')) = 6
+		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'events_pending')) = 7
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -311,26 +318,56 @@ func (j *Journal) AcceptEvent(ctx context.Context, d core.Delivery) (bool, error
 	return n == 1, err
 }
 
-// CompleteEvent marks the event done.
+// CompleteEvent marks the event done and deletes its stored decisions.
 func (j *Journal) CompleteEvent(ctx context.Context, key string) error {
-	res, err := j.db.ExecContext(ctx, `UPDATE events SET state = ?, settled_at = ? WHERE event_key = ?`,
-		eventDone, ts(time.Now()), key)
-	return checkAffected(res, err)
+	return j.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE events SET state = ?, settled_at = ? WHERE event_key = ?`,
+			eventDone, ts(time.Now()), key)
+		if err := checkAffected(res, err); err != nil {
+			return err
+		}
+		return deleteDecisions(ctx, tx, key)
+	})
 }
 
-// FailEvent counts a failed attempt of a pending event and retires it at maxAttempts.
-func (j *Journal) FailEvent(ctx context.Context, key, reason string, maxAttempts int) (bool, error) {
-	var state string
-	err := j.db.QueryRowContext(ctx, `UPDATE events
+// FailEvent counts a failed attempt of a pending event and retires it at maxAttempts, deleting
+// its stored decisions.
+func (j *Journal) FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error) {
+	err = j.inTx(ctx, func(tx *sql.Tx) error {
+		var state string
+		err := tx.QueryRowContext(ctx, `UPDATE events
 		SET attempts = attempts + 1, last_error = ?,
 			state = CASE WHEN attempts + 1 >= ? THEN ? ELSE state END,
 			settled_at = CASE WHEN attempts + 1 >= ? THEN ? ELSE settled_at END
 		WHERE event_key = ? AND state = ? RETURNING state`,
-		reason, maxAttempts, eventDead, maxAttempts, ts(time.Now()), key, eventPending).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, core.ErrNotFound
+			reason, maxAttempts, eventDead, maxAttempts, ts(time.Now()), key, eventPending).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return core.ErrNotFound
+		}
+		if err != nil || state != eventDead {
+			return err
+		}
+		retired = true
+		return deleteDecisions(ctx, tx, key)
+	})
+	return retired && err == nil, err
+}
+
+func (j *Journal) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return state == eventDead, err
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteDecisions(ctx context.Context, tx *sql.Tx, key string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE event_key = ?`, key)
+	return err
 }
 
 // PendingEvents returns events that are neither done nor dead, in acceptance order.
@@ -371,5 +408,39 @@ func (j *Journal) MarkEffectApplied(ctx context.Context, eventKey, effectKey str
 	_, err := j.db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO applied_effects (event_key, effect_key, applied_at) VALUES (?,?,?)`,
 		eventKey, effectKey, ts(time.Now()))
+	return err
+}
+
+// Decision returns the effects stored for tick of the event root.
+func (j *Journal) Decision(ctx context.Context, root, tick string) ([]core.Effect, bool, error) {
+	var raw string
+	err := j.db.QueryRowContext(ctx, `SELECT effects_json FROM decisions WHERE event_key = ? AND tick_key = ?`,
+		root, tick).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var effs []core.Effect
+	if err := json.Unmarshal([]byte(raw), &effs); err != nil {
+		return nil, false, fmt.Errorf("decode decision %s/%s: %w", root, tick, err)
+	}
+	return effs, true, nil
+}
+
+// StoreDecision replaces the effects stored for tick of the event root; no effects deletes them.
+func (j *Journal) StoreDecision(ctx context.Context, root, tick string, effects []core.Effect) error {
+	if len(effects) == 0 {
+		_, err := j.db.ExecContext(ctx, `DELETE FROM decisions WHERE event_key = ? AND tick_key = ?`, root, tick)
+		return err
+	}
+	raw, err := json.Marshal(effects)
+	if err != nil {
+		return err
+	}
+	_, err = j.db.ExecContext(ctx,
+		`INSERT OR REPLACE INTO decisions (event_key, tick_key, effects_json, decided_at) VALUES (?,?,?,?)`,
+		root, tick, string(raw), ts(time.Now()))
 	return err
 }

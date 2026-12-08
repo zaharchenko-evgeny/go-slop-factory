@@ -1,6 +1,6 @@
 # sqlite journal
 
-Durable record of runs, accepted events and the effects applied for them, in one SQLite file.
+Durable record of runs, accepted events, and the effects decided and applied for them, in one SQLite file.
 
 ## Options
 
@@ -23,6 +23,8 @@ The file path is not configurable. The surface passes `journal.sqlite` in its st
 - A task and node pair holds at most one active run.
 - An accepted event stays pending, with its full payload, until it is completed or retired after its last failed attempt.
 - The effect ledger records each effect applied for an event, keyed by event key and effect key.
+- The `decisions` table stores the effects each tick of an event's chain first decided, keyed by event key and tick key. A replay resumes them. They are deleted when the event is completed or retired.
+- Opening a journal whose schema is current writes nothing.
 - A journal from an older version keeps its `inbox` keys as completed events. The `inbox` and `outbox` tables are dropped.
 - The `air` surface passes no path. Use `none` there.
 

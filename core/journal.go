@@ -49,13 +49,18 @@ type Delivery struct {
 	Run   *RunFacts `json:"run,omitempty"`
 }
 
-// EffectLedger records the effects applied while processing one durable event.
+// EffectLedger records, for one durable delivery, the effects each tick of its chain decided and
+// the effects applied. A tick is named by its event key; the delivery by its root event key.
 type EffectLedger interface {
 	EffectApplied(ctx context.Context, eventKey, effectKey string) (bool, error)
 	MarkEffectApplied(ctx context.Context, eventKey, effectKey string) error
+	// Decision returns the effects stored for tick of delivery root; ok is false when none are.
+	Decision(ctx context.Context, root, tick string) (effects []Effect, ok bool, err error)
+	// StoreDecision replaces the effects stored for tick of root. No effects deletes them.
+	StoreDecision(ctx context.Context, root, tick string, effects []Effect) error
 }
 
-// Journal is the durable record of runs, accepted events and the effects applied for them.
+// Journal is the durable record of runs, accepted events and the effects decided and applied for them.
 type Journal interface {
 	EffectLedger
 	// ClaimRun inserts rec unless its (task, node) already has an active run; reports whether it claimed.
@@ -71,8 +76,10 @@ type Journal interface {
 	CountRuns(ctx context.Context, task TaskRef) (RunCounts, error)
 	// AcceptEvent stores d as pending; fresh is false when its key was accepted before.
 	AcceptEvent(ctx context.Context, d Delivery) (fresh bool, err error)
+	// CompleteEvent marks the event done and deletes its stored decisions.
 	CompleteEvent(ctx context.Context, key string) error
-	// FailEvent records one failed attempt; the attempt that reaches maxAttempts retires the event.
+	// FailEvent records one failed attempt; the attempt that reaches maxAttempts retires the event
+	// and deletes its stored decisions.
 	FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error)
 	// PendingEvents returns accepted events that are neither complete nor retired, oldest first.
 	PendingEvents(ctx context.Context) ([]Delivery, error)

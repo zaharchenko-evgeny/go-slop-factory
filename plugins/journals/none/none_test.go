@@ -32,6 +32,12 @@ func TestNoneJournal(t *testing.T) {
 		if done, err := j.EffectApplied(ctx, "k", "e"); done || err != nil {
 			t.Fatal(done, err)
 		}
+		if err := j.StoreDecision(ctx, "k", "k", []core.Effect{{Key: "e"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := j.Decision(ctx, "k", "k"); ok || err != nil {
+			t.Fatal(ok, err)
+		}
 	}
 	retired, ferr := j.FailEvent(ctx, "k", "boom", 1)
 	if err := errors.Join(j.UpdateRunState(ctx, "r1", core.RunStateRunning, ""), j.FinishRun(ctx, "r1", core.RunStateSucceeded, "", ""),
