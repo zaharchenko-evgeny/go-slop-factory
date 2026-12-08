@@ -4,6 +4,7 @@ package markdown
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -48,7 +49,7 @@ func New(name string, cfg trackerkit.Config) (core.Tracker, error) {
 		return nil, fmt.Errorf("tracker %q: markdown adapter requires path", name)
 	}
 	s := &store{dir: cfg.Path}
-	if err := s.Init(); err != nil {
+	if err := s.Init(context.Background()); err != nil {
 		return nil, err
 	}
 	return trackerkit.NewBase(name, cfg, s), nil
@@ -56,7 +57,12 @@ func New(name string, cfg trackerkit.Config) (core.Tracker, error) {
 
 type store struct{ dir string }
 
-func (s *store) Init() error { return os.MkdirAll(s.dir, 0o755) }
+func (s *store) Init(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.MkdirAll(s.dir, 0o755)
+}
 
 func (s *store) path(id string) (string, error) {
 	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
@@ -70,7 +76,10 @@ func (s *store) URL(id string) string {
 	return p
 }
 
-func (s *store) Load(id string) (*trackerkit.Task, error) {
+func (s *store) Load(ctx context.Context, id string) (*trackerkit.Task, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p, err := s.path(id)
 	if err != nil {
 		return nil, err
@@ -90,7 +99,10 @@ func (s *store) Load(id string) (*trackerkit.Task, error) {
 	return t, nil
 }
 
-func (s *store) Save(t *trackerkit.Task) error {
+func (s *store) Save(ctx context.Context, t *trackerkit.Task) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p, err := s.path(t.ID)
 	if err != nil {
 		return err
@@ -116,14 +128,17 @@ func (s *store) Save(t *trackerkit.Task) error {
 	return nil
 }
 
-func (s *store) All() ([]*trackerkit.Task, error) {
+func (s *store) All(ctx context.Context) ([]*trackerkit.Task, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	files, err := filepath.Glob(filepath.Join(s.dir, "*.md"))
 	if err != nil {
 		return nil, err
 	}
 	var out []*trackerkit.Task
 	for _, f := range files {
-		t, err := s.Load(strings.TrimSuffix(filepath.Base(f), ".md"))
+		t, err := s.Load(ctx, strings.TrimSuffix(filepath.Base(f), ".md"))
 		if err != nil {
 			return nil, err
 		}

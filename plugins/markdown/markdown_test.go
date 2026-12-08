@@ -23,12 +23,12 @@ func harness(t *testing.T) kittest.Harness {
 	s := &store{dir: cfg.Path}
 	return kittest.Harness{
 		Tracker: tr,
-		Put:     func(tk *trackerkit.Task) { must(t, s.Save(tk)) },
+		Put:     func(tk *trackerkit.Task) { must(t, s.Save(context.Background(), tk)) },
 		Edit: func(id string, fn func(*trackerkit.Task)) {
-			tk, err := s.Load(id)
+			tk, err := s.Load(context.Background(), id)
 			must(t, err)
 			fn(tk)
-			must(t, s.Save(tk))
+			must(t, s.Save(context.Background(), tk))
 		},
 	}
 }

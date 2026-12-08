@@ -2,7 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"errors"
+	"io"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -22,17 +25,17 @@ func TestConformance(t *testing.T) {
 		cfg := kittest.Config()
 		cfg.Adapter = adapter
 		cfg.Path = filepath.Join(t.TempDir(), "sub", "tasks.db")
-		s, err := openStore(cfg.Path)
+		s, err := openStore(context.Background(), cfg.Path)
 		must(t, err)
 		t.Cleanup(func() { s.db.Close() })
 		return kittest.Harness{
 			Tracker: trackerkit.NewBase("t", cfg, s),
-			Put:     func(tk *trackerkit.Task) { must(t, s.Save(tk)) },
+			Put:     func(tk *trackerkit.Task) { must(t, s.Save(context.Background(), tk)) },
 			Edit: func(id string, fn func(*trackerkit.Task)) {
-				tk, err := s.Load(id)
+				tk, err := s.Load(context.Background(), id)
 				must(t, err)
 				fn(tk)
-				must(t, s.Save(tk))
+				must(t, s.Save(context.Background(), tk))
 			},
 		}
 	})
@@ -45,9 +48,9 @@ func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 	cfg := core.ProviderConfig{Adapter: "sqlite", Config: map[string]any{"path": dbPath}}
 	ctx := context.Background()
 
-	s, err := openStore(dbPath)
+	s, err := openStore(ctx, dbPath)
 	must(t, err)
-	must(t, s.Save(&trackerkit.Task{ID: "S-1", Title: "persist me", Stage: "todo"}))
+	must(t, s.Save(ctx, &trackerkit.Task{ID: "S-1", Title: "persist me", Stage: "todo"}))
 	must(t, s.db.Close())
 
 	tr, err := r.NewTracker("lite", cfg)
@@ -92,5 +95,69 @@ func TestCreateTaskOnFreshDatabasePersistsAcrossReopen(t *testing.T) {
 	}
 	if refs, _ := reopened.ListActive(ctx, nil); len(refs) != 1 || refs[0] != ref {
 		t.Fatalf("active = %v", refs)
+	}
+}
+
+func TestCloseClosesDatabase(t *testing.T) {
+	s, err := openStore(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	must(t, err)
+	var tr core.Tracker = trackerkit.NewBase("t", trackerkit.Config{}, s)
+	c, ok := tr.(io.Closer)
+	if !ok {
+		t.Fatal("sqlite tracker does not implement io.Closer")
+	}
+	must(t, c.Close())
+	if err := s.db.Ping(); err == nil {
+		t.Fatal("database still open after Close")
+	}
+}
+
+func TestCancelledContextIsRespected(t *testing.T) {
+	tr, err := New("t", trackerkit.Config{Path: filepath.Join(t.TempDir(), "t.db")})
+	must(t, err)
+	t.Cleanup(func() { tr.(io.Closer).Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tr.(core.TaskCreator).CreateTask(ctx, core.NewTaskSpec{Title: "x"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CreateTask err = %v, want context.Canceled", err)
+	}
+	if _, err := tr.ListActive(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListActive err = %v, want context.Canceled", err)
+	}
+	if _, err := tr.ReadTask(ctx, core.TaskRef{ID: "T-1"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReadTask err = %v, want context.Canceled", err)
+	}
+}
+
+func TestConcurrentNewOnSameDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	const n = 8
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr, err := New("t", trackerkit.Config{Path: path})
+			if err == nil {
+				_, err = tr.ListActive(context.Background(), nil)
+				err = errors.Join(err, tr.(io.Closer).Close())
+			}
+			errs[i] = err
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("New %d: %v", i, err)
+		}
+	}
+	s, err := openStore(context.Background(), path)
+	must(t, err)
+	defer s.db.Close()
+	var mode string
+	must(t, s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode))
+	if mode != "wal" {
+		t.Fatalf("journal_mode = %q, want wal", mode)
 	}
 }

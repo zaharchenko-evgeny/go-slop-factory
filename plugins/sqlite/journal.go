@@ -132,12 +132,30 @@ func initSchema(ctx context.Context, db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
 		return err
 	}
-	// Switching to WAL takes an exclusive lock without the busy handler, so retry it here.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		_, err = conn.ExecContext(ctx, `PRAGMA journal_mode = WAL`)
+	return enableWAL(ctx, conn)
+}
+
+// enableWAL switches the database to WAL once; journal_mode persists in the file, so a DSN pragma
+// that sets it on every connect is not needed. The switch takes an exclusive lock without the busy
+// handler, so it retries SQLITE_BUSY for up to 5s.
+func enableWAL(ctx context.Context, conn *sql.Conn) error {
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var mode string
+		err := conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
+		if err == nil && mode == "wal" {
+			return nil
+		}
+		if err == nil {
+			_, err = conn.ExecContext(ctx, `PRAGMA journal_mode = WAL`)
+		}
 		var se *msqlite.Error
-		if !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+		if err == nil || !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
 			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

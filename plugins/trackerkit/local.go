@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 	"time"
@@ -53,10 +54,10 @@ type Task struct {
 
 // Store persists tasks. Implementations need not be goroutine-safe: Base serializes access.
 type Store interface {
-	Init() error
-	Load(id string) (*Task, error) // ErrNotFound when missing
-	Save(t *Task) error
-	All() ([]*Task, error)
+	Init(ctx context.Context) error
+	Load(ctx context.Context, id string) (*Task, error) // ErrNotFound when missing
+	Save(ctx context.Context, t *Task) error
+	All(ctx context.Context) ([]*Task, error)
 	URL(id string) string
 }
 
@@ -77,10 +78,20 @@ func NewBase(name string, cfg Config, store Store) *Base {
 
 func (b *Base) Name() string { return b.name }
 
+// Close closes the store when it implements io.Closer.
+func (b *Base) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c, ok := b.store.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
 func (b *Base) EnsureStages(ctx context.Context, stages []string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.store.Init()
+	return b.store.Init(ctx)
 }
 
 // CreateTask creates a standalone root task with the first unused "T-<n>" id.
@@ -90,13 +101,13 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.store.Init(); err != nil {
+	if err := b.store.Init(ctx); err != nil {
 		return core.TaskRef{}, err
 	}
 	var id string
 	for n := 1; ; n++ {
 		id = fmt.Sprintf("T-%d", n)
-		_, err := b.store.Load(id)
+		_, err := b.store.Load(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			break
 		}
@@ -120,14 +131,14 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 			t.State = st
 		}
 	}
-	if err := b.store.Save(t); err != nil {
+	if err := b.store.Save(ctx, t); err != nil {
 		return core.TaskRef{}, err
 	}
 	return core.TaskRef{Tracker: b.name, ID: t.ID}, nil
 }
 
-func (b *Base) get(id string) (*Task, error) {
-	t, err := b.store.Load(id)
+func (b *Base) get(ctx context.Context, id string) (*Task, error) {
+	t, err := b.store.Load(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("tracker %s task %q: %w", b.name, id, err)
 	}
@@ -137,7 +148,7 @@ func (b *Base) get(id string) (*Task, error) {
 func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	t, err := b.get(ref.ID)
+	t, err := b.get(ctx, ref.ID)
 	if err != nil {
 		return core.TaskFacts{}, err
 	}
@@ -158,7 +169,7 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 	}
 	allClosed := func(ids []string) bool {
 		for _, id := range ids {
-			o, err := b.store.Load(id)
+			o, err := b.store.Load(ctx, id)
 			if err != nil || !o.Closed {
 				return false
 			}
@@ -182,7 +193,7 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 func (b *Base) ListActive(ctx context.Context, scope map[string]string) ([]core.TaskRef, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	all, err := b.store.All()
+	all, err := b.store.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +210,7 @@ func (b *Base) ListActive(ctx context.Context, scope map[string]string) ([]core.
 func (b *Base) Poll(ctx context.Context, scope map[string]string, since time.Time) ([]core.Event, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	all, err := b.store.All()
+	all, err := b.store.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -236,19 +247,19 @@ func (b *Base) Poll(ctx context.Context, scope map[string]string, since time.Tim
 func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	t, err := b.get(eff.Target.ID)
+	t, err := b.get(ctx, eff.Target.ID)
 	if err != nil {
 		return err
 	}
 	now := b.Now()
-	if err := b.mutate(t, eff, now); err != nil {
+	if err := b.mutate(ctx, t, eff, now); err != nil {
 		return err
 	}
 	t.UpdatedAt = now
-	return b.store.Save(t)
+	return b.store.Save(ctx, t)
 }
 
-func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
+func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Time) error {
 	switch eff.Kind {
 	case core.EffectStageSet:
 		stage := ArgValue(eff)
@@ -297,7 +308,7 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 	case EffectAssign:
 		t.Assignee = ArgValue(eff)
 	case EffectIssueCreate:
-		return b.createChildren(t, eff, now)
+		return b.createChildren(ctx, t, eff, now)
 	case EffectLessonRecord:
 		l, err := LessonFromArgs(eff.Args)
 		if err != nil {
@@ -312,7 +323,7 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 		t.Comments = append(t.Comments, b.botComment(t, FormatLesson(l), "", now))
 		t.Labels = ScopedReplace(t.Labels, LessonLabel, nil)
 	case EffectBlockerPark:
-		return b.parkBlocker(t, eff, now)
+		return b.parkBlocker(ctx, t, eff, now)
 	default:
 		return fmt.Errorf("tracker %s: unsupported effect %q", b.name, eff.Kind)
 	}
@@ -324,36 +335,44 @@ func (b *Base) botComment(t *Task, body, slot string, now time.Time) Comment {
 }
 
 // newChildID picks the first unused "<parent>-<kind><n>".
-func (b *Base) newChildID(parent, kind string) string {
+func (b *Base) newChildID(ctx context.Context, parent, kind string) (string, error) {
 	for n := 1; ; n++ {
 		id := fmt.Sprintf("%s-%s%d", parent, kind, n)
-		if _, err := b.store.Load(id); errors.Is(err, ErrNotFound) {
-			return id
+		_, err := b.store.Load(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return id, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("tracker %s task %q: %w", b.name, id, err)
 		}
 	}
 }
 
 // findChild returns an existing linked task with title, making creation idempotent.
-func (b *Base) findChild(ids []string, title string) bool {
+func (b *Base) findChild(ctx context.Context, ids []string, title string) bool {
 	for _, id := range ids {
-		if c, err := b.store.Load(id); err == nil && c.Title == title {
+		if c, err := b.store.Load(ctx, id); err == nil && c.Title == title {
 			return true
 		}
 	}
 	return false
 }
 
-func (b *Base) createChildren(parent *Task, eff core.Effect, now time.Time) error {
+func (b *Base) createChildren(ctx context.Context, parent *Task, eff core.Effect, now time.Time) error {
 	specs := ChildSpecs(eff.Args)
 	if len(specs) == 0 {
 		return fmt.Errorf("issue.create requires a title or children")
 	}
 	for _, s := range specs {
-		if b.findChild(parent.Children, s.Title) {
+		if b.findChild(ctx, parent.Children, s.Title) {
 			continue
 		}
+		id, err := b.newChildID(ctx, parent.ID, "c")
+		if err != nil {
+			return err
+		}
 		c := &Task{
-			ID: b.newChildID(parent.ID, "c"), Title: s.Title, Body: s.Body,
+			ID: id, Title: s.Title, Body: s.Body,
 			Labels: append([]string(nil), s.Labels...), Fields: core.CloneMap(s.Fields),
 			UpdatedAt: now,
 		}
@@ -366,7 +385,7 @@ func (b *Base) createChildren(parent *Task, eff core.Effect, now time.Time) erro
 				c.Fields[k] = v
 			}
 		}
-		if err := b.store.Save(c); err != nil {
+		if err := b.store.Save(ctx, c); err != nil {
 			return err
 		}
 		parent.Children = append(parent.Children, c.ID)
@@ -374,18 +393,22 @@ func (b *Base) createChildren(parent *Task, eff core.Effect, now time.Time) erro
 	return nil
 }
 
-func (b *Base) parkBlocker(t *Task, eff core.Effect, now time.Time) error {
+func (b *Base) parkBlocker(ctx context.Context, t *Task, eff core.Effect, now time.Time) error {
 	title := Str(eff.Args["title"])
 	if title == "" {
 		title = "Blocker for " + t.ID
 	}
-	if !b.findChild(t.Blockers, title) {
+	if !b.findChild(ctx, t.Blockers, title) {
 		body := Str(eff.Args["body"])
 		if body == "" {
 			body = Str(eff.Args["reason"])
 		}
-		n := &Task{ID: b.newChildID(t.ID, "blocker"), Title: title, Body: body, Fields: core.CloneMap(t.Fields), UpdatedAt: now}
-		if err := b.store.Save(n); err != nil {
+		id, err := b.newChildID(ctx, t.ID, "blocker")
+		if err != nil {
+			return err
+		}
+		n := &Task{ID: id, Title: title, Body: body, Fields: core.CloneMap(t.Fields), UpdatedAt: now}
+		if err := b.store.Save(ctx, n); err != nil {
 			return err
 		}
 		t.Blockers = append(t.Blockers, n.ID)

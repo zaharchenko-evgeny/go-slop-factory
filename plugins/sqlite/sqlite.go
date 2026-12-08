@@ -2,6 +2,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -55,7 +56,7 @@ func New(name string, cfg trackerkit.Config) (core.Tracker, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("tracker %q: sqlite adapter requires path", name)
 	}
-	s, err := openStore(cfg.Path)
+	s, err := openStore(context.Background(), cfg.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -67,25 +68,41 @@ type store struct {
 	path string
 }
 
-func openStore(path string) (*store, error) {
+func openStore(ctx context.Context, path string) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	s := &store{db: db, path: path}
-	if err := s.Init(); err != nil {
+	if err := s.initWAL(ctx); err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("init tracker %s: %w", path, err)
+	}
+	if err := s.Init(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init tracker %s: %w", path, err)
 	}
 	return s, nil
 }
 
-func (s *store) Init() error {
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS tasks (
+func (s *store) initWAL(ctx context.Context) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return enableWAL(ctx, conn)
+}
+
+// Close closes the database; Engine.Close reaches it through trackerkit.Base.Close.
+func (s *store) Close() error { return s.db.Close() }
+
+func (s *store) Init(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS tasks (
 		id TEXT PRIMARY KEY,
 		updated_at TEXT NOT NULL DEFAULT '',
 		data TEXT NOT NULL)`)
@@ -94,9 +111,9 @@ func (s *store) Init() error {
 
 func (s *store) URL(id string) string { return "sqlite:" + s.path + "#" + id }
 
-func (s *store) Load(id string) (*trackerkit.Task, error) {
+func (s *store) Load(ctx context.Context, id string) (*trackerkit.Task, error) {
 	var data string
-	err := s.db.QueryRow(`SELECT data FROM tasks WHERE id = ?`, id).Scan(&data)
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM tasks WHERE id = ?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, trackerkit.ErrNotFound
 	}
@@ -114,7 +131,7 @@ func decode(data string) (*trackerkit.Task, error) {
 	return &t, nil
 }
 
-func (s *store) Save(t *trackerkit.Task) error {
+func (s *store) Save(ctx context.Context, t *trackerkit.Task) error {
 	if t.ID == "" {
 		return errors.New("task id is empty")
 	}
@@ -122,14 +139,14 @@ func (s *store) Save(t *trackerkit.Task) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO tasks (id, updated_at, data) VALUES (?, ?, ?)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO tasks (id, updated_at, data) VALUES (?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data`,
 		t.ID, t.UpdatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), string(data))
 	return err
 }
 
-func (s *store) All() ([]*trackerkit.Task, error) {
-	rows, err := s.db.Query(`SELECT data FROM tasks ORDER BY id`)
+func (s *store) All(ctx context.Context) ([]*trackerkit.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM tasks ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
