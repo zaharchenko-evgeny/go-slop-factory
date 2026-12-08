@@ -212,22 +212,6 @@ func (p *proc) state() core.RunState {
 	return core.RunStateSucceeded
 }
 
-func (e *Executor) Status(ctx context.Context, id core.RunID) (core.RunState, error) {
-	p := e.proc(id)
-	if p == nil {
-		if _, ok := e.book.Get(id); ok {
-			return core.RunStatePending, nil
-		}
-		return core.RunStateLost, nil
-	}
-	select {
-	case <-p.done:
-		return p.state(), nil
-	default:
-		return core.RunStateRunning, nil
-	}
-}
-
 // Collect waits for the run to finish, then returns its exit status, captured output and outcome.json.
 func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
 	out := core.RunOutput{RunID: ws.RunID}

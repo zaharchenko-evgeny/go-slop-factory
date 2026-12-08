@@ -198,8 +198,8 @@ func TestCreateAndPolicyFailures(t *testing.T) {
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "sandboxd") {
 		t.Fatalf("err = %v", err)
 	}
-	if st, _ := e.Status(ctx, "r"); st != core.RunStatePending {
-		t.Fatalf("status after failed create = %s", st)
+	if _, ok := e.book.Get("r"); !ok || e.run("r") != nil {
+		t.Fatal("run is not pending after failed create")
 	}
 
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
@@ -245,10 +245,6 @@ func TestCollectResults(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(sp.StateDir, "logs", "r", "output.log")); string(b) != "outerr" {
 		t.Fatalf("log = %q", b)
 	}
-	if st, _ := e.Status(ctx, "r"); st != core.RunStateSucceeded {
-		t.Fatalf("status = %s", st)
-	}
-
 	// Non-zero exit of the agent command.
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
 		if args[0] == "exec" {
@@ -295,8 +291,14 @@ func TestStopCancelsRunningExec(t *testing.T) {
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := e.Status(ctx, "r"); st != core.RunStateRunning {
-		t.Fatalf("status = %s", st)
+	if r := e.run("r"); r == nil {
+		t.Fatal("run has no process after start")
+	} else {
+		select {
+		case <-r.done:
+			t.Fatal("run finished while agent command is still blocked")
+		default:
+		}
 	}
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil {
 		t.Fatal("second start must fail while running")
@@ -375,8 +377,8 @@ func TestTeardownAndList(t *testing.T) {
 	if _, err := os.Stat(ws.RootDir); !os.IsNotExist(err) {
 		t.Fatalf("workspace remains: %v", err)
 	}
-	if st, _ := e.Status(ctx, "r"); st != core.RunStateLost {
-		t.Fatalf("status = %s", st)
+	if out, _ := e.Collect(ctx, ws); out.State != core.RunStateLost {
+		t.Fatalf("state after teardown = %s", out.State)
 	}
 
 	f.setFn(func(_ context.Context, args []string) (Result, error) {

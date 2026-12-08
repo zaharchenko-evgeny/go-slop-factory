@@ -257,50 +257,6 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	}
 }
 
-func TestStatusMapsContainerStates(t *testing.T) {
-	ctx := context.Background()
-	state := "running 0"
-	fr := &fakeRunner{fn: func(args []string) (Result, error) {
-		if args[0] == "inspect" {
-			if state == "" {
-				return Result{}, errors.New("Error: No such object: factory-fx-r")
-			}
-			return Result{Stdout: state}, nil
-		}
-		return Result{}, nil
-	}}
-	e := newExec(t, Config{Image: "img"}, fr)
-	cases := []struct {
-		state string
-		want  core.RunState
-	}{
-		{"running 0", core.RunStateRunning}, {"created 0", core.RunStateRunning},
-		{"exited 0", core.RunStateSucceeded}, {"exited 2", core.RunStateFailed},
-		{"", core.RunStateLost}, {"weird 0", core.RunStateLost},
-	}
-	for _, c := range cases {
-		state = c.state
-		got, err := e.Status(ctx, "r")
-		if err != nil || got != c.want {
-			t.Errorf("state %q: got %s, %v; want %s", c.state, got, err, c.want)
-		}
-	}
-	if !reflect.DeepEqual(fr.last()[:3], []string{"inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}"}) {
-		t.Errorf("inspect args = %q", fr.last())
-	}
-	state = ""
-	if _, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{})); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := e.Status(ctx, "r"); got != core.RunStatePending {
-		t.Errorf("prepared but not started = %s", got)
-	}
-	fr.fn = func([]string) (Result, error) { return Result{}, errors.New("cannot connect to daemon") }
-	if _, err := e.Status(ctx, "r"); err == nil {
-		t.Error("want daemon error")
-	}
-}
-
 func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
@@ -414,13 +370,13 @@ func TestStopTeardownAndList(t *testing.T) {
 		t.Fatalf("stop args = %q", got)
 	}
 	fr.fn = func(args []string) (Result, error) {
-		if args[0] == "inspect" {
-			return Result{Stdout: "exited 143"}, nil
+		if args[0] == "wait" {
+			return Result{Stdout: "143"}, nil
 		}
 		return Result{}, nil
 	}
-	if got, _ := e.Status(ctx, "r"); got != core.RunStateCancelled {
-		t.Fatalf("status after stop = %s", got)
+	if out, err := e.Collect(ctx, ws); err != nil || out.State != core.RunStateCancelled {
+		t.Fatalf("state after stop = %+v, %v", out, err)
 	}
 	fr.fn = func([]string) (Result, error) {
 		return Result{}, errors.New("Error response from daemon: No such container")

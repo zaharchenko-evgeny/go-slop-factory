@@ -223,36 +223,6 @@ func isNoSuch(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such")
 }
 
-func (e *Executor) Status(ctx context.Context, id core.RunID) (core.RunState, error) {
-	res, err := e.run(ctx, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", e.containerName(id))
-	if err != nil {
-		if isNoSuch(err) {
-			if _, ok := e.book.Get(id); ok {
-				return core.RunStatePending, nil
-			}
-			return core.RunStateLost, nil
-		}
-		return "", err
-	}
-	status, code, _ := strings.Cut(strings.TrimSpace(res.Stdout), " ")
-	switch status {
-	case "created", "running", "restarting", "paused":
-		return core.RunStateRunning, nil
-	case "exited", "dead":
-		e.mu.Lock()
-		stopped := e.stopped[id]
-		e.mu.Unlock()
-		switch {
-		case stopped:
-			return core.RunStateCancelled, nil
-		case code == "0":
-			return core.RunStateSucceeded, nil
-		}
-		return core.RunStateFailed, nil
-	}
-	return core.RunStateLost, nil
-}
-
 // Collect waits for the container, then fetches its logs and outcome.json.
 func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
 	out := core.RunOutput{RunID: ws.RunID}

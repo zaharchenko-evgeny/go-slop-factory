@@ -252,22 +252,6 @@ func (r *execRun) state() core.RunState {
 	return core.RunStateSucceeded
 }
 
-func (e *Executor) Status(ctx context.Context, id core.RunID) (core.RunState, error) {
-	r := e.run(id)
-	if r == nil {
-		if _, ok := e.book.Get(id); ok {
-			return core.RunStatePending, nil
-		}
-		return core.RunStateLost, nil
-	}
-	select {
-	case <-r.done:
-		return r.state(), nil
-	default:
-		return core.RunStateRunning, nil
-	}
-}
-
 func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
 	out := core.RunOutput{RunID: ws.RunID}
 	r := e.run(ws.RunID)

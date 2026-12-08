@@ -83,8 +83,8 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := e.Status(ctx, "r1"); st != core.RunStatePending {
-		t.Fatalf("status before start = %s", st)
+	if _, ok := e.book.Get("r1"); !ok || e.proc("r1") != nil {
+		t.Fatal("run is not pending before start")
 	}
 	script := `echo out-line; echo err-line >&2; pwd -P; printf '{"node":"dev","outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
 	h, err := e.Start(ctx, ws, shell(script, map[string]string{"FACTORY_OUT": ws.OutDir}))
@@ -117,9 +117,6 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	}
 	if !strings.Contains(string(log), "out-line") || !strings.Contains(string(log), "err-line") {
 		t.Fatalf("log = %q", log)
-	}
-	if st, _ := e.Status(ctx, "r1"); st != core.RunStateSucceeded {
-		t.Fatalf("status after = %s", st)
 	}
 }
 
@@ -232,8 +229,14 @@ func TestStopKillsProcessGroup(t *testing.T) {
 	if _, err := e.Start(ctx, ws, shell("sleep 30 & sleep 30; wait", nil)); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := e.Status(ctx, "r7"); st != core.RunStateRunning {
-		t.Fatalf("status = %s", st)
+	if p := e.proc("r7"); p == nil {
+		t.Fatal("run has no process after start")
+	} else {
+		select {
+		case <-p.done:
+			t.Fatal("run finished before stop")
+		default:
+		}
 	}
 	began := time.Now()
 	if err := e.Stop(ctx, "r7"); err != nil {
@@ -241,9 +244,6 @@ func TestStopKillsProcessGroup(t *testing.T) {
 	}
 	if time.Since(began) > 10*time.Second {
 		t.Fatal("Stop took too long")
-	}
-	if st, _ := e.Status(ctx, "r7"); st != core.RunStateCancelled {
-		t.Fatalf("status after stop = %s", st)
 	}
 	out, err := e.Collect(ctx, ws)
 	if err != nil || out.State != core.RunStateCancelled {
@@ -319,8 +319,8 @@ func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 	if ids, _ := e.List(ctx); len(ids) != 0 {
 		t.Fatalf("list after teardown = %v", ids)
 	}
-	if st, _ := e.Status(ctx, "r10"); st != core.RunStateLost {
-		t.Fatalf("status of torn-down run = %s", st)
+	if out, _ := e.Collect(ctx, ws); out.State != core.RunStateLost {
+		t.Fatalf("state of torn-down run = %s", out.State)
 	}
 	if err := e.Teardown(ctx, "r10"); err != nil {
 		t.Fatalf("teardown is not idempotent: %v", err)

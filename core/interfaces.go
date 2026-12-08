@@ -190,7 +190,6 @@ type Executor interface {
 	Caps() Caps
 	Prepare(ctx context.Context, spec WorkspaceSpec) (Workspace, error)
 	Start(ctx context.Context, ws Workspace, cmd AgentCmd) (RunHandle, error)
-	Status(ctx context.Context, id RunID) (RunState, error)
 	Collect(ctx context.Context, ws Workspace) (RunOutput, error)
 	Stop(ctx context.Context, id RunID) error
 	Teardown(ctx context.Context, id RunID) error
