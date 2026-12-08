@@ -555,9 +555,7 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 	d := l.d
 	ev := dl.Event
 	if ev.Task.ID != "" {
-		d.engMu.Lock()
 		envName, _, tracker, err := d.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
-		d.engMu.Unlock()
 		if err != nil {
 			d.s.logf("event %s: %v", ev.Key, err)
 			d.settle(ctx, ev.Key, err)
@@ -668,8 +666,6 @@ func (d *driver) envNames() []string {
 
 // taskForBranch finds the active task in envs whose PR branch is branch.
 func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string) (string, core.TaskRef, bool) {
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
 	for _, envName := range envs {
 		env := d.def.Factory.Environments[envName]
 		tr, ok := d.eng.Trackers[env.Tracker]
@@ -690,9 +686,10 @@ func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string
 	return "", core.TaskRef{}, false
 }
 
-// spawn drives one task in the background unless it is leased or already being driven; a delivery
-// for a task being driven is queued and drives it again once the current drive ends. Each delivery
-// is settled when its drive ends; one for a leased task stays pending for a later pass.
+// spawn drives one task in the background unless it is leased, locked by another process or
+// already being driven; a delivery for a task being driven is queued and drives it again once the
+// current drive ends. Each delivery is settled when its drive ends; one for a leased or locked task
+// stays pending for a later pass.
 // Concurrency across agent executions is bounded per-run by driver.sem.
 func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery) {
 	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
@@ -712,6 +709,22 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 	}
 	l.inflight[key] = true
 	l.mu.Unlock()
+	lock, err := l.d.sd.AcquireTaskLock(ref.Tracker, ref.ID)
+	if err != nil {
+		if !errors.Is(err, state.ErrTaskLocked) {
+			l.d.s.logf("drive %s: %v", ref, err)
+		}
+		l.mu.Lock()
+		for _, left := range append(l.queued[key], first) {
+			if left != nil {
+				l.d.dl.Release(left.Event.Key)
+			}
+		}
+		delete(l.inflight, key)
+		delete(l.queued, key)
+		l.mu.Unlock()
+		return
+	}
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
@@ -726,6 +739,7 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 			l.mu.Lock()
 			q := l.queued[key]
 			if len(q) == 0 || ctx.Err() != nil {
+				lock.Release() // before inflight clears, so the next spawn of this task can take it
 				for _, left := range q {
 					l.d.dl.Release(left.Event.Key)
 				}
@@ -830,6 +844,11 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	if err != nil {
 		return nil, err
 	}
+	lock, err := sd.AcquireTaskLock(ref.Tracker, ref.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
 	return d.drive(ctx, envName, ref, opts.Step, nil)
 }
 

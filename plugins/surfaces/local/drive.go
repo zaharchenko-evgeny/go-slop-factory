@@ -47,10 +47,9 @@ type driver struct {
 	embedded map[string][]byte
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
-	engMu   sync.Mutex      // serializes engine access: trackers and VCS adapters are not assumed concurrent
-	toolsMu sync.Mutex      // serializes cold host tool installation
-	mu      sync.Mutex      // guards started
-	started map[string]bool // run.start effect keys already executed by this driver
+	toolsMu sync.Mutex              // serializes cold host tool installation
+	mu      sync.Mutex              // guards started
+	started map[string]core.TaskRef // run.start effect keys already executed by this driver, with their task
 }
 
 func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *state.StateDir) (*driver, error) {
@@ -75,7 +74,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	}
 	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, dl: core.NewDeliveries(j), ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
-		sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), started: map[string]bool{}}, nil
+		sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), started: map[string]core.TaskRef{}}, nil
 }
 
 func (d *driver) close() {
@@ -95,15 +94,27 @@ func (d *driver) settle(ctx context.Context, key string, err error) {
 	}
 }
 
-// markStarted records a run.start key; it reports false when the key was already executed.
-func (d *driver) markStarted(key string) bool {
+// markStarted records a run.start key of ref; it reports false when the key was already executed.
+func (d *driver) markStarted(key string, ref core.TaskRef) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.started[key] {
+	if _, ok := d.started[key]; ok {
 		return false
 	}
-	d.started[key] = true
+	d.started[key] = ref
 	return true
+}
+
+// forgetTask drops the keys of a task that reached a final stage. Its keys cannot recur: a run.start
+// key carries the stage attempt, which grows when the task re-enters a stage.
+func (d *driver) forgetTask(ref core.TaskRef) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k, r := range d.started {
+		if r == ref {
+			delete(d.started, k)
+		}
+	}
 }
 
 func (d *driver) unmarkStarted(key string) {
@@ -124,7 +135,7 @@ func runFinishedKey(id core.RunID) string { return core.EffectKey(core.EventRunF
 // its process with the previous daemon and is cleaned up. When its run.finished delivery is
 // durable the agent had finished: the run is finished with that outcome and the first pass
 // replays the delivery. Otherwise it is marked lost and a run.lost delivery is accepted for the
-// first pass.
+// first pass. A run whose task lock another process holds is live there and is left alone.
 func (d *driver) recoverStale(ctx context.Context) {
 	runs, err := d.j.ListActiveRuns(ctx)
 	if err != nil {
@@ -147,27 +158,42 @@ func (d *driver) recoverStale(ctx context.Context) {
 	}
 	bg := context.WithoutCancel(ctx)
 	for _, r := range runs {
-		_ = d.ex.Stop(bg, r.RunID)
-		_ = d.ex.Teardown(bg, r.RunID)
-		_ = d.wm.Teardown(bg, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, r.RunID)})
-		if fin, ok := finished[runFinishedKey(r.RunID)]; ok {
-			st, outcome, note := finishedRun(fin)
-			if err := d.j.FinishRun(bg, r.RunID, st, outcome, note); err != nil {
-				d.s.logf("finish %s: %v", r.RunID, err)
+		var lock *state.Lock
+		if r.TaskID != "" {
+			if lock, err = d.sd.AcquireTaskLock(r.Tracker, r.TaskID); err != nil {
+				if !errors.Is(err, state.ErrTaskLocked) {
+					d.s.logf("lock %s/%s: %v", r.Tracker, r.TaskID, err)
+				}
+				continue
 			}
-			continue
 		}
-		lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
-			Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
-			Data: map[string]any{"node": r.Node, "run_id": string(r.RunID)}, At: time.Now().UTC()}}
-		if _, err := d.dl.Accept(bg, lost); err != nil {
-			d.s.logf("accept run.lost for %s: %v", r.RunID, err)
-			continue
+		d.recoverRun(bg, r, finished)
+		lock.Release()
+	}
+}
+
+// recoverRun cleans up one stale run; see recoverStale.
+func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[string]core.Delivery) {
+	_ = d.ex.Stop(bg, r.RunID)
+	_ = d.ex.Teardown(bg, r.RunID)
+	_ = d.wm.Teardown(bg, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, r.RunID)})
+	if fin, ok := finished[runFinishedKey(r.RunID)]; ok {
+		st, outcome, note := finishedRun(fin)
+		if err := d.j.FinishRun(bg, r.RunID, st, outcome, note); err != nil {
+			d.s.logf("finish %s: %v", r.RunID, err)
 		}
-		d.dl.Release(lost.Event.Key)
-		if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", "daemon restarted while the run was active"); err != nil {
-			d.s.logf("mark %s lost: %v", r.RunID, err)
-		}
+		return
+	}
+	lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
+		Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
+		Data: map[string]any{"node": r.Node, "run_id": string(r.RunID)}, At: time.Now().UTC()}}
+	if _, err := d.dl.Accept(bg, lost); err != nil {
+		d.s.logf("accept run.lost for %s: %v", r.RunID, err)
+		return
+	}
+	d.dl.Release(lost.Event.Key)
+	if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", "daemon restarted while the run was active"); err != nil {
+		d.s.logf("mark %s lost: %v", r.RunID, err)
 	}
 }
 
@@ -203,19 +229,15 @@ func (c runControl) CancelRun(ctx context.Context, eff core.Effect, facts core.F
 	return c.d.cancelRuns(ctx, c.rs, eff, facts)
 }
 
-// processEvent drains a synthetic event (a probe) and its derived domain events under engMu.
+// processEvent drains a synthetic event (a probe) and its derived domain events.
 func (d *driver) processEvent(ctx context.Context, ev core.Event, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	opts.Runs = runControl{d: d, rs: rs}
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
 	return d.eng.ProcessEvent(ctx, ev, nil, opts)
 }
 
-// processDelivery drains a durable delivery through the delivery module under engMu.
+// processDelivery drains a durable delivery through the delivery module.
 func (d *driver) processDelivery(ctx context.Context, dl core.Delivery, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	opts.Runs = runControl{d: d, rs: rs}
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
 	return d.dl.Process(ctx, d.eng, dl, opts)
 }
 
@@ -256,12 +278,6 @@ func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, fa
 func str(v any) string {
 	s, _ := v.(string)
 	return s
-}
-
-func (d *driver) readFacts(ctx context.Context, envName string, ref core.TaskRef) (core.Facts, error) {
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
-	return d.eng.ReadFacts(ctx, envName, ref, nil)
 }
 
 func effectSig(effs []core.Effect) string {
@@ -309,7 +325,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 		if len(pr.Starts) > 0 && !(step && waveLaunched) {
 			for _, eff := range pr.Starts {
-				if !d.markStarted(eff.Key) {
+				if !d.markStarted(eff.Key, ref) {
 					continue
 				}
 				if !rs.Launch(envName, ref, eff, pr.Tick.Facts) {
@@ -369,11 +385,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		if noAgentProbes > maxIterations {
 			return last, fmt.Errorf("task %s still produced effects after %d iterations", ref, maxIterations)
 		}
-		facts, err := d.readFacts(ctx, envName, ref)
+		facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 		if err != nil {
 			return last, err
 		}
 		if facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal {
+			d.forgetTask(ref)
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
@@ -449,7 +466,7 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		}
 		if pr != nil && pr.Tick != nil {
 			for _, eff := range pr.Starts {
-				if d.markStarted(eff.Key) && !rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts) {
+				if d.markStarted(eff.Key, core.TaskRef{}) && !rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts) {
 					d.unmarkStarted(eff.Key)
 				}
 			}
@@ -764,8 +781,6 @@ func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec
 	if !openPR {
 		return nil
 	}
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
 	pr, err := adapter.ReadPR(ctx, repo, branch)
 	if err != nil {
 		return err
