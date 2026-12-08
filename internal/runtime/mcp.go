@@ -145,6 +145,8 @@ var mcpTools = []map[string]any{
 				"summary": map[string]any{"type": "string"},
 				"reason":  map[string]any{"type": "string"},
 				"verdict": map[string]any{"type": "string"},
+				"questions": map[string]any{"type": "string"},
+				"message":   map[string]any{"type": "string"},
 			},
 			"required": []string{"outcome"},
 		},

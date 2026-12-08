@@ -155,11 +155,11 @@ nodes:
         if: 'pr != null && pr.ci in ["green", "pending", "none"]'   # never approve on red CI
         else: changes
         do:
-          - review.put: { verdict: approve, focus: behaviour, expect: { head: "$pr.head" } }
+          - review.put: { verdict: approve, focus: behaviour, body: "$run.summary", expect: { head: "$pr.head" } }
           - stage.set: approved
       changes:
         do:
-          - review.put: { verdict: request_changes, focus: behaviour, expect: { head: "$pr.head" } }
+          - review.put: { verdict: request_changes, focus: behaviour, body: "$run.summary", expect: { head: "$pr.head" } }
           - stage.set: changes-requested
 
   review-high:
@@ -172,11 +172,11 @@ nodes:
         if: 'pr != null && pr.ci in ["green", "pending", "none"]'
         else: changes
         do:
-          - review.put: { verdict: approve, focus: full, expect: { head: "$pr.head" } }
+          - review.put: { verdict: approve, focus: full, body: "$run.summary", expect: { head: "$pr.head" } }
           - stage.set: approved
       changes:
         do:
-          - review.put: { verdict: request_changes, focus: full, expect: { head: "$pr.head" } }
+          - review.put: { verdict: request_changes, focus: full, body: "$run.summary", expect: { head: "$pr.head" } }
           - stage.set: changes-requested
 
   fix:                               # review findings and red CI; bounded by limits.fix_rounds
@@ -241,6 +241,6 @@ nodes:
     settings: { focus: [knowledge] }
     outcomes:
       approve:
-        do: [{ review.put: { verdict: approve, focus: knowledge, expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
+        do: [{ review.put: { verdict: approve, focus: knowledge, body: "$run.summary", expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
       changes:
-        do: [{ review.put: { verdict: request_changes, focus: knowledge, expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
+        do: [{ review.put: { verdict: request_changes, focus: knowledge, body: "$run.summary", expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
