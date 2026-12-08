@@ -35,7 +35,9 @@ type Domain struct {
 	// RunKey appends a domain token (e.g. PR head SHA) to run.start natural idempotency keys.
 	RunKey RunKeyFunc
 	// Filter matches the node filter keys the domain owns (e.g. "label", "review_state").
-	Filter    FilterMatcher
+	Filter FilterMatcher
+	// Rules are pure flat rules contributed by the domain (e.g. handling domain-owned events).
+	Rules     []RawRule
 	Extension EngineExtensionFactory
 }
 
@@ -333,6 +335,14 @@ func (r *Registry) validateHooks() []ValidateHook {
 		if d.Validate != nil {
 			out = append(out, d.Validate)
 		}
+	}
+	return out
+}
+
+func (r *Registry) domainRules() []RawRule {
+	var out []RawRule
+	for _, d := range r.sortedDomains() {
+		out = append(out, d.Rules...)
 	}
 	return out
 }

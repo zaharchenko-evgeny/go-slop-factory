@@ -1,0 +1,144 @@
+package local_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+)
+
+type spyNotifyChannel struct {
+	mu   sync.Mutex
+	msgs []notifications.Message
+}
+
+func (s *spyNotifyChannel) Name() string { return "chat" }
+func (s *spyNotifyChannel) Send(_ context.Context, m notifications.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.msgs = append(s.msgs, m)
+	return nil
+}
+
+// TestRunTaskServesAskSocketWhileHoldingTaskLock verifies that an ask-enabled role running
+// under the local driver receives FACTORY_ASK_SOCKET + FACTORY_ENV/TASK/DIR and can apply
+// the separate `ask` effect immediately while the driver holds the task lock.
+func TestRunTaskServesAskSocketWhileHoldingTaskLock(t *testing.T) {
+	markerFile := filepath.Join(t.TempDir(), "env.json")
+	releaseFile := filepath.Join(t.TempDir(), "release")
+	script := `set -e
+printf '{"dir":"%s","env":"%s","task":"%s","sock":"%s"}\n' "$FACTORY_DIR" "$FACTORY_ENV" "$FACTORY_TASK" "$FACTORY_ASK_SOCKET" > "` + markerFile + `"
+while [ ! -f "` + releaseFile + `" ]; do sleep 0.02; done
+printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outcome.json"
+`
+	f := newFixture(t, script)
+	ch := &spyNotifyChannel{}
+	if err := f.reg.Register(notifications.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(ask.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	notifications.RegisterChannel(f.reg, "chat", func(string, map[string]any) (notifications.Channel, error) {
+		return ch, nil
+	})
+
+	f.def.Factory.Notifications = &core.NotificationsConfig{
+		DefaultChannel: "chat",
+		Channels:       map[string]map[string]any{"chat": {}},
+	}
+	f.def.Factory.Effects = map[string]core.EffectPluginConfig{
+		"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
+	}
+	role := f.def.Factory.Roles["dev"]
+	role.Settings = map[string]any{
+		"ask": map[string]any{
+			"enabled":          true,
+			"fallback_outcome": "ask",
+		},
+	}
+	f.def.Factory.Roles["dev"] = role
+
+	devNode := f.def.Workflow.Nodes["dev"]
+	devNode.Output = core.OutputReadOnly
+	devNode.Outcomes = map[string]core.OutcomeSpec{
+		"done": {Do: effects{{"stage.set": "done"}}},
+		"ask":  {Do: effects{{"stage.set": "done"}}},
+	}
+	f.def.Workflow.Nodes["dev"] = devNode
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := f.surf.RunTask(context.Background(), f.def, core.TaskRef{Tracker: "tasks", ID: "T-1"}, core.RunOpts{Step: true})
+		doneCh <- err
+	}()
+
+	var gotEnv struct {
+		Dir  string `json:"dir"`
+		Env  string `json:"env"`
+		Task string `json:"task"`
+		Sock string `json:"sock"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(markerFile)
+		if err == nil && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &gotEnv); err == nil && gotEnv.Sock != "" {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gotEnv.Sock == "" || gotEnv.Env != "main" || gotEnv.Task != "T-1" || gotEnv.Dir != f.def.Dir {
+		_ = os.WriteFile(releaseFile, []byte("go"), 0o644)
+		t.Fatalf("captured agent env = %+v, want sock + env=main + task=T-1 + dir=%s", gotEnv, f.def.Dir)
+	}
+
+	// While the agent is still running (and the local driver holds the task lock), send an ask event via FACTORY_ASK_SOCKET.
+	applied, err := runtime.SendViaAskSocket(context.Background(), gotEnv.Sock, core.Event{
+		Key:         "ask-live-1",
+		Kind:        ask.EventAskRequested,
+		Environment: gotEnv.Env,
+		Task:        core.TaskRef{Tracker: "tasks", ID: gotEnv.Task},
+		Data: map[string]any{
+			"question_id": "q-live",
+			"asked_at":    time.Now().UTC().Format(time.RFC3339),
+			"question":    "Approve live question?",
+			"channels":    []string{"chat", "tracker"},
+			"node":        "dev",
+		},
+	})
+	_ = os.WriteFile(releaseFile, []byte("go"), 0o644)
+	if err != nil || applied != 1 {
+		t.Fatalf("SendViaAskSocket applied=%d err=%v", applied, err)
+	}
+	if err := <-doneCh; err != nil {
+		t.Fatalf("RunTask failed: %v", err)
+	}
+
+	ch.mu.Lock()
+	msgCount := len(ch.msgs)
+	ch.mu.Unlock()
+	if msgCount != 1 {
+		t.Fatalf("chat notifications = %d, want 1", msgCount)
+	}
+	rawTask, err := os.ReadFile(filepath.Join(f.tasksDir, "T-1.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawTask), "Approve live question?") || !strings.Contains(string(rawTask), "<!-- factory:ask ") {
+		t.Fatalf("tracker task file missing live ask comment:\n%s", rawTask)
+	}
+	if !strings.Contains(string(rawTask), "stage: done") {
+		t.Fatalf("expected task to finish in stage done:\n%s", rawTask)
+	}
+}

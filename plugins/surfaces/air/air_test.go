@@ -1192,3 +1192,35 @@ func TestApplyResolvesConfiguredJournal(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
+	e := newEnv(t)
+	role := e.def.Factory.Roles["dev"]
+	role.Settings = map[string]any{
+		"ask": map[string]any{
+			"enabled":          true,
+			"channels":         []any{"tracker"},
+			"wait_timeout":     "30m",
+			"fallback_outcome": "blocked",
+		},
+	}
+	e.def.Factory.Roles["dev"] = role
+
+	plan, err := e.surf.Plan(context.Background(), e.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.surf.Apply(context.Background(), e.def, plan); err != nil {
+		t.Fatal(err)
+	}
+	devPrompt, _ := e.fake.auto("fx/dev@main")["prompt"].(string)
+	if !strings.Contains(devPrompt, `factory --surface air ask tracker "<question>" --wait 30m`) {
+		t.Fatalf("dev automation prompt missing role-driven ask command:\n%s", devPrompt)
+	}
+	reviewAuto := e.fake.auto("fx/review@main")
+	if reviewAuto != nil {
+		if rp, _ := reviewAuto["prompt"].(string); strings.Contains(rp, " ask ") {
+			t.Fatalf("review automation prompt should not include ask command:\n%s", rp)
+		}
+	}
+}

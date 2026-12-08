@@ -131,6 +131,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdDescribe(*dir, subArgs, *jsonOut)
 	case "outcome":
 		return a.cmdOutcome(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+	case "ask":
+		return a.cmdAsk(ctx, *dir, *surfaceOverride, subArgs)
 	case "tick":
 		return a.cmdTick(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "reconcile": // alias for `tick --all`
@@ -180,6 +182,8 @@ Agent & automation commands:
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
   describe [--node N | N]         Print a node's possible outcomes, effects, guards, and CLI flags
   outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
+  ask [channels] "<question>" [--wait 30m] [--interval 5m]
+                                  Send a question to tracker/notify channels and optionally wait for a reply
   tick [--all | --env E --task ID | --env E --node N] [--dry-run]
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
@@ -814,6 +818,22 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 		"task":         facts.Task,
 		"pr":           vcs.PRFromFacts(facts),
 		"env":          facts.Env,
+	}
+	if askPol, err := runtime.ResolveAskPolicy(def, envResolved, *nodeName); err == nil && askPol.Enabled {
+		out["ask"] = runtime.AskPromptData(askPol, surfaceOverride)
+	}
+	if eligible {
+		if err := runtime.WriteRunContext(def.Dir, runtime.RunContext{
+			Dir:         def.Dir,
+			Surface:     surfaceOverride,
+			Env:         envResolved,
+			Task:        ref.ID,
+			Tracker:     ref.Tracker,
+			Node:        *nodeName,
+			LaunchStage: facts.Task.Stage,
+		}); err != nil {
+			fmt.Fprintf(a.Stderr, "warning: save run context: %v\n", err)
+		}
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err

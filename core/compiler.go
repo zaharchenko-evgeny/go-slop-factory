@@ -234,8 +234,12 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 	}
 
-	// 2. Compile top-level flat rules.
-	for i, rr := range def.Workflow.Rules {
+	// 2. Compile top-level flat rules and domain-contributed rules.
+	rawRules := append([]RawRule(nil), def.Workflow.Rules...)
+	if reg != nil {
+		rawRules = append(rawRules, reg.domainRules()...)
+	}
+	for i, rr := range rawRules {
 		id := rr.ID
 		if id == "" {
 			id = fmt.Sprintf("rule-%d", i+1)

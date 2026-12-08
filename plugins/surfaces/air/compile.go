@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -361,6 +362,10 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 		fmt.Fprintf(&b, "3. Read %s and follow it.\n", role.Prompt)
 	} else {
 		b.WriteString("3. Do the work the begin output describes.\n")
+	}
+	if askPol, err := runtime.ResolveAskPolicy(def, envName, nodeName); err == nil && askPol.Enabled {
+		fmt.Fprintf(&b, "   If you need a person's decision, run `%s` (omit `--wait` to notify without waiting). If waiting times out (exit 124), finish with outcome `%s`.\n",
+			runtime.AskCommandExample(askPol, surface), askPol.FallbackOutcome)
 	}
 	fmt.Fprintf(&b, "4. Finish with `factory --surface %s outcome <outcome> --apply --task <task id> --node %s`", surface, nodeName)
 	if len(outcomes) > 0 {

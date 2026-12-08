@@ -199,7 +199,9 @@ nodes:
     on: [stage.changed, pr.pushed]
     when: 'task.stage == "changes-requested" && pr != null && pr.conflicting'
     output: push-to-source
-    settings: { mode: update }
+    settings:
+      mode: update
+      ask: { enabled: false }
     outcomes:
       resolved: { do: [{ stage.set: in-review }] }
       unresolvable: { do: [{ stage.set: blocked }] }
@@ -221,7 +223,7 @@ nodes:
     agent: notify
     environment: intake
     on: [stage.changed]
-    when: 'task.stage == "blocked" || task.stage == "needs-answers"'
+    when: 'task.stage == "blocked" || (task.stage == "needs-answers" && !ask.notified)'
     output: read-only
     outcomes:
       sent:

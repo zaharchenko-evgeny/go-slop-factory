@@ -67,3 +67,71 @@ func TestProcessEventStartsNoRunWhenTheTickMovesTheStage(t *testing.T) {
 		t.Fatalf("started=%v starts=%v, want none for the stage the task left", runs.started, pr.Starts)
 	}
 }
+
+type bindingHandler struct {
+	bound  *core.Engine
+	binds  int
+	events []core.Effect
+}
+
+func (h *bindingHandler) Name() string              { return "ping" }
+func (h *bindingHandler) Kinds() []string           { return []string{"ping.send"} }
+func (h *bindingHandler) BindEngine(e *core.Engine) { h.bound = e; h.binds++ }
+func (h *bindingHandler) Apply(_ context.Context, eff core.Effect) error {
+	h.events = append(h.events, eff)
+	return nil
+}
+
+func TestDomainRulesAndEngineBinder(t *testing.T) {
+	reg := testRegistry()
+	h := &bindingHandler{}
+	reg.RegisterTracker("stub", func(string, core.ProviderConfig) (core.Tracker, error) {
+		return &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, nil
+	})
+	reg.RegisterDomain(core.Domain{
+		Name:    "ping",
+		Effects: []core.EffectSpec{{Kind: "ping.send", DefaultTarget: "task"}},
+		Rules: []core.RawRule{{
+			ID:   "ping:send",
+			On:   []string{"ping.requested"},
+			When: `event.msg != ""`,
+			Do:   []map[string]any{{"ping.send": map[string]any{"msg": "$event.msg"}}},
+		}},
+		Extension: func(*core.CompiledWorkflow, *core.Registry) (core.Extension, error) {
+			return core.Extension{Effects: h, Value: h}, nil
+		},
+	})
+	cw, err := core.Compile(core.Definition{
+		Factory: core.FactoryConfig{
+			Name:         "f",
+			Trackers:     map[string]core.ProviderConfig{"t": {Adapter: "stub"}},
+			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
+		},
+		Workflow: core.WorkflowConfig{Stages: core.StagesConfig{Final: []string{"done"}}},
+	}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	if h.bound != eng || h.binds != 1 {
+		t.Fatalf("BindEngine called %d times with %p (want 1 with %p)", h.binds, h.bound, eng)
+	}
+	ev := core.Event{
+		Key:         "ping-1",
+		Kind:        "ping.requested",
+		Environment: "main",
+		Task:        core.TaskRef{Tracker: "t", ID: "T-1"},
+		Data:        map[string]any{"msg": "hello"},
+	}
+	pr, err := eng.ProcessEvent(context.Background(), ev, nil, core.ProcessOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Tick == nil || len(h.events) != 1 || h.events[0].Args["msg"] != "hello" {
+		t.Fatalf("applied=%+v want 1 ping.send with msg=hello", h.events)
+	}
+}

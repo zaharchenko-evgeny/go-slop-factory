@@ -66,8 +66,10 @@ The branch conflicts with `main`.
 - A required check fails identically on `origin/main`: it is not the branch's fault. When the rest still
   verifies your change, name it and report `done`. When it stops you from verifying the change, report
   `blocked` with `fails on main too in Air: <check>` so a person sees it.
-- The ticket is already done on `main`, contradicts itself, or needs a decision it does not give: report
-  `ask` with the evidence (for "already done", the commit or pull request that did it). Commit nothing.
+- The ticket is already done on `main`, contradicts itself, or needs a decision it does not give:
+  {{- if and .ask .ask.enabled }} run `{{ .ask.example_cmd }}` (omit `--wait` to notify without waiting; you may run it as a background monitor). If the wait times out (exit 124), report `{{ .ask.fallback_outcome }}` with the questions.
+  {{- else }} report `ask` with the evidence (for "already done", the commit or pull request that did it). Commit nothing.
+  {{- end }}
 - A tool the checks need is missing: report `blocked` naming the check and the missing tool.
 
 ## Rules

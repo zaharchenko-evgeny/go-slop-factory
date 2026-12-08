@@ -49,6 +49,12 @@ type ProcessResult struct {
 	NewStage     string      `json:"new_stage,omitempty"`
 }
 
+// EngineBinder is optionally implemented by effect handlers or domain extensions that need
+// references to the assembled Engine (trackers, other handlers) once NewEngine finishes wiring.
+type EngineBinder interface {
+	BindEngine(e *Engine)
+}
+
 // Engine executes the core read -> decide -> apply loop using registered plugins.
 // After NewEngine and any Register call, an Engine only reads its fields: concurrent ProcessEvent,
 // Tick, ReadFacts and ResolveEnvironment calls are safe, and per-call dependencies go in ProcessOpts.
@@ -139,7 +145,41 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine
 		}
 		e.RegisterExtension(d.Name, ext)
 	}
+	e.bindEngineAware()
 	return e, nil
+}
+
+func (e *Engine) bindEngineAware() {
+	seen := map[any]bool{}
+	bind := func(v any) {
+		b, ok := v.(EngineBinder)
+		if !ok {
+			return
+		}
+		if reflect.TypeOf(v).Comparable() {
+			if seen[v] {
+				return
+			}
+			seen[v] = true
+		}
+		b.BindEngine(e)
+	}
+	for _, hs := range e.Handlers {
+		for _, h := range hs {
+			bind(h)
+		}
+	}
+	for _, hs := range e.TargetHandlers {
+		for _, h := range hs {
+			bind(h)
+		}
+	}
+	for _, fp := range e.FactProviders {
+		bind(fp)
+	}
+	for _, v := range e.extensions {
+		bind(v)
+	}
 }
 
 // RegisterExtension attaches a typed domain runtime Extension to e.

@@ -12,6 +12,7 @@ Never change labels, stages, reviews, or comments directly. Inspect the current 
 | Start a step and read fresh facts, branch, and valid outcomes with their effects and flags | `factory begin --env <env> --task <id> --node <node>` |
 | Inspect a node's possible outcomes, effects, guards, and CLI flags without reading a task | `factory describe --node <node>` (add `--json` for machine output) |
 | Report an outcome inside an engine-managed run (`FACTORY_OUT` set) | `factory outcome <outcome> [flags]` |
+| Ask a person via tracker/notification channels (add `--wait 30m` to poll for a reply) | `factory ask [channels] "<question>" [--wait 30m]` |
 | Report and immediately apply a verified transition in agent-driven CLI mode | `factory outcome <outcome> --apply --env <env> --task <id> --node <node> --launch-stage <stage> [flags]` |
 | Preview `--apply` effects without writing | `factory outcome <outcome> --apply --dry-run --env <env> --task <id> --node <node> --launch-stage <stage> [flags]` |
 | Run a reconcile sweep or single tick | `factory reconcile [--dry-run]` or `factory tick --task <id> --env <env> [--dry-run]` |

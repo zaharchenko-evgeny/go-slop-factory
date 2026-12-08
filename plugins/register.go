@@ -6,6 +6,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
 	evalharbor "github.com/zaharchenko-evgeny/go-slop-factory/plugins/eval/harbor"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
@@ -37,7 +38,7 @@ func All() []core.Plugin {
 	return []core.Plugin{
 		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
-		agents.Plugin(), notifications.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		agents.Plugin(), notifications.Plugin(), ask.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),
 		triggercron.Plugin(), triggerwebhook.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),

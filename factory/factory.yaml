@@ -40,6 +40,13 @@ notifications:
   channels:
     slack: {}
 
+effects:
+  ask:
+    channels: [slack, tracker]
+    wait_timeout: 30m
+    poll_interval: 5m
+    fallback_outcome: ask
+
 # Model aliases: the only place a model ID appears.
 models:
   luna: "codex/gpt-6-luna"
@@ -85,6 +92,12 @@ roles:
     prompt: roles/developer/role.md
     skills: [go-tdd, pr, merge-risk, resolve-merge-conflicts]
     tools: [go-checks]
+    settings:
+      ask:
+        enabled: true
+        wait_timeout: 30m
+        poll_interval: 5m
+        fallback_outcome: ask
   reviewer:
     description: Reviews a PR at its head and pins the verdict to that head
     prompt: roles/reviewer/role.md
