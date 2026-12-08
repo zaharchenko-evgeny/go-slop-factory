@@ -11,6 +11,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/decisions"
 )
 
@@ -75,15 +76,10 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile v1: %v", err)
 	}
-	eng, err := core.NewEngine(cwV1, reg)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	obs, err := core.OpenObserver(cwV1.Definition, reg)
+	obs, err := core.OpenObserver(context.Background(), cwV1.Definition, reg)
 	if err != nil {
 		t.Fatalf("OpenObserver: %v", err)
 	}
-	eng.Observer = obs
 	tr := &stubTracker{
 		task: core.TaskFacts{
 			ID:      "42",
@@ -92,9 +88,13 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 			Data:    map[string]any{"body": "leaked token ghp_1234567890abcdefghijklmnop1234567890"},
 		},
 	}
-	eng.Trackers["t"] = tr
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	eng.Now = func() time.Time { return now }
+	eng, err := core.NewEngine(cwV1, reg, core.EngineOptions{Observer: obs, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.Trackers["t"] = tr
 
 	ev := core.Event{Key: "ev1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "42"}, At: now}
 
@@ -133,7 +133,7 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	}
 
 	// Replay against v1 must produce zero diffs.
-	if diffs := decisions.Replay(cwV1, recs); len(diffs) != 0 {
+	if diffs := observerkit.ReplayDecisions(cwV1, recs); len(diffs) != 0 {
 		t.Fatalf("want 0 diffs against identical workflow, got %+v", diffs)
 	}
 
@@ -142,7 +142,7 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile v2: %v", err)
 	}
-	diffs := decisions.Replay(cwV2, recs)
+	diffs := observerkit.ReplayDecisions(cwV2, recs)
 	if len(diffs) != 1 {
 		t.Fatalf("want 1 diff against v2 workflow, got %d", len(diffs))
 	}
@@ -194,15 +194,15 @@ func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := core.NewEngine(cw, reg)
+	obs, err := core.OpenObserver(context.Background(), def, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := core.OpenObserver(def, reg)
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{Observer: obs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.Observer = obs
+	defer eng.Close()
 	eng.Trackers["t"] = &stubTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "ready"}}
 	if _, err := eng.Tick(context.Background(), core.Event{Key: "e1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}}, nil, core.ProcessOpts{}); err != nil {
 		t.Fatal(err)

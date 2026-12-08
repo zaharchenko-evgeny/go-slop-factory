@@ -1,12 +1,14 @@
 package selfdeliver_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -225,7 +227,11 @@ func TestObservabilityAndEvalDefaults(t *testing.T) {
 	if !otelFound || !otelEnabled {
 		t.Fatalf("expected otel observer configured and enabled by default, got %+v", def.Factory.Observers)
 	}
-	harborCfg, ok := def.Factory.Evaluators["harbor"]
+	evaluators, err := evalkit.LoadConfig(context.Background(), def.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harborCfg, ok := evaluators["harbor"]
 	if !ok {
 		t.Fatalf("expected harbor evaluator configured in factory.yaml")
 	}

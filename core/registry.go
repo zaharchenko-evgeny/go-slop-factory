@@ -58,7 +58,6 @@ type Registry struct {
 	effects     map[string]EffectHandlerFactory
 	journals    map[string]JournalFactory
 	observers   map[string]ObserverFactory
-	evaluators  map[string]EvaluatorFactory
 	runStats    map[string]RunStatsFactory
 	slots       map[string]map[string]any
 	domains     map[string]Domain
@@ -67,18 +66,17 @@ type Registry struct {
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		plugins:    map[string]Plugin{},
-		trackers:   map[string]TrackerFactory{},
-		surfaces:   map[string]SurfaceFactory{},
-		execs:      map[string]ExecutorFactory{},
-		agents:     map[string]Agent{},
-		effects:    map[string]EffectHandlerFactory{},
-		journals:   map[string]JournalFactory{},
-		observers:  map[string]ObserverFactory{},
-		evaluators: map[string]EvaluatorFactory{},
-		runStats:   map[string]RunStatsFactory{},
-		slots:      map[string]map[string]any{},
-		domains:    map[string]Domain{},
+		plugins:   map[string]Plugin{},
+		trackers:  map[string]TrackerFactory{},
+		surfaces:  map[string]SurfaceFactory{},
+		execs:     map[string]ExecutorFactory{},
+		agents:    map[string]Agent{},
+		effects:   map[string]EffectHandlerFactory{},
+		journals:  map[string]JournalFactory{},
+		observers: map[string]ObserverFactory{},
+		runStats:  map[string]RunStatsFactory{},
+		slots:     map[string]map[string]any{},
+		domains:   map[string]Domain{},
 	}
 }
 
@@ -212,13 +210,6 @@ func (r *Registry) RegisterObserver(adapter string, fn ObserverFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	put(r, r.observers, "observer", adapter, fn)
-}
-
-// RegisterEvaluator registers an evaluator plugin under adapter.
-func (r *Registry) RegisterEvaluator(adapter string, fn EvaluatorFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	put(r, r.evaluators, "evaluator", adapter, fn)
 }
 
 // RegisterRunStats registers a run_stats provider under adapter.
@@ -511,27 +502,6 @@ func (r *Registry) HasObserver(adapter string) bool {
 	return ok
 }
 
-func (r *Registry) NewEvaluator(name string, cfg EvalConfig) (Evaluator, error) {
-	adapter := cfg.Adapter
-	if adapter == "" {
-		adapter = name
-	}
-	r.mu.RLock()
-	fn, ok := r.evaluators[adapter]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown evaluator adapter %q (registered: %v)", adapter, r.ListEvaluators())
-	}
-	return fn(name, cfg)
-}
-
-func (r *Registry) HasEvaluator(adapter string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.evaluators[adapter]
-	return ok
-}
-
 func (r *Registry) NewRunStats(name string, cfg RunStatsConfig) (RunStatsProvider, error) {
 	r.mu.RLock()
 	fn, ok := r.runStats[name]
@@ -556,7 +526,6 @@ func (r *Registry) ListAgents() []string         { return sortedKeys(&r.mu, r.ag
 func (r *Registry) ListEffectHandlers() []string { return sortedKeys(&r.mu, r.effects) }
 func (r *Registry) ListJournals() []string       { return sortedKeys(&r.mu, r.journals) }
 func (r *Registry) ListObservers() []string      { return sortedKeys(&r.mu, r.observers) }
-func (r *Registry) ListEvaluators() []string     { return sortedKeys(&r.mu, r.evaluators) }
 func (r *Registry) ListRunStats() []string       { return sortedKeys(&r.mu, r.runStats) }
 func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.plugins) }
 

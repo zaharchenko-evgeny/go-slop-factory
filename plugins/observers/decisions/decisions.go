@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
@@ -51,17 +52,17 @@ func (plugin) Name() string { return "observer-decisions" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterObserver(Name, New)
-	core.ProvideSlot[core.DecisionStoreOpener](r, core.DecisionStoreSlot, Name, func(path string) (core.DecisionReader, error) {
+	core.ProvideSlot[observerkit.DecisionStoreOpener](r, observerkit.DecisionStoreSlot, Name, func(ctx context.Context, def core.Definition, path string) (observerkit.DecisionReader, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if path == "" {
+			path = ResolvePath(def)
+		}
 		return OpenStore(path)
 	})
 	return nil
 }
-
-// DecisionRecord is one append-only redacted snapshot of a live Engine.Tick.
-type DecisionRecord = core.DecisionRecord
-
-// ReplayDiff captures one recorded decision whose effects changed under a candidate workflow.
-type ReplayDiff = core.ReplayDiff
 
 // Store is the SQLite-backed Observer and reader for decision records.
 type Store struct {
@@ -145,7 +146,7 @@ func OpenStore(path string) (*Store, error) {
 
 func (s *Store) Name() string { return s.name }
 
-// StartTick returns a completion callback that persists one redacted DecisionRecord for each live tick.
+// StartTick returns a completion callback that persists one redacted decision record for each live tick.
 func (s *Store) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
 	return ctx, func(obs core.TickObservation) {
 		s.recordTick(ctx, obs)
@@ -160,7 +161,7 @@ func (s *Store) recordTick(ctx context.Context, obs core.TickObservation) {
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	rec := DecisionRecord{
+	rec := observerkit.DecisionRecord{
 		At:          at.UTC(),
 		Factory:     obs.Factory,
 		Environment: obs.Environment,
@@ -203,7 +204,6 @@ func (s *Store) ObserveStageTransition(context.Context, core.StageTransitionObse
 func (s *Store) StartRun(ctx context.Context, _ core.RunStartObservation) (context.Context, map[string]string, func(core.RunEndObservation)) {
 	return ctx, nil, func(core.RunEndObservation) {}
 }
-func (s *Store) ObserveEval(context.Context, core.EvalObservation) {}
 
 func (s *Store) Close(context.Context) error {
 	if s == nil || s.db == nil {
@@ -213,7 +213,7 @@ func (s *Store) Close(context.Context) error {
 }
 
 // List returns stored DecisionRecords in ascending sequence order, optionally filtered by since and limit.
-func (s *Store) List(ctx context.Context, since time.Time, limit int) ([]DecisionRecord, error) {
+func (s *Store) List(ctx context.Context, since time.Time, limit int) ([]observerkit.DecisionRecord, error) {
 	query := `SELECT seq, payload_json FROM decisions`
 	var args []any
 	if !since.IsZero() {
@@ -230,14 +230,14 @@ func (s *Store) List(ctx context.Context, since time.Time, limit int) ([]Decisio
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DecisionRecord
+	var out []observerkit.DecisionRecord
 	for rows.Next() {
 		var seq int64
 		var payload string
 		if err := rows.Scan(&seq, &payload); err != nil {
 			return nil, err
 		}
-		var rec DecisionRecord
+		var rec observerkit.DecisionRecord
 		if err := json.Unmarshal([]byte(payload), &rec); err != nil {
 			return nil, fmt.Errorf("decode decision %d: %w", seq, err)
 		}
@@ -245,9 +245,4 @@ func (s *Store) List(ctx context.Context, since time.Time, limit int) ([]Decisio
 		out = append(out, rec)
 	}
 	return out, rows.Err()
-}
-
-// Replay re-evaluates recorded (Facts, Event) pairs against candidate workflow wf and returns all diffs.
-func Replay(wf *core.CompiledWorkflow, records []DecisionRecord) []ReplayDiff {
-	return core.ReplayDecisions(wf, records)
 }

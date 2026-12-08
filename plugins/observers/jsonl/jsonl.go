@@ -11,21 +11,9 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
-
-// Record types, one per Observer callback.
-const (
-	TypeTick            = core.TelemetryTypeTick
-	TypeEffect          = core.TelemetryTypeEffect
-	TypeStageTransition = core.TelemetryTypeStageTransition
-	TypeRunStart        = core.TelemetryTypeRunStart
-	TypeRunEnd          = core.TelemetryTypeRunEnd
-	TypeEval            = core.TelemetryTypeEval
-)
-
-// Record is one line of the telemetry file: Type names which single payload field is set.
-type Record = core.TelemetryRecord
 
 // Plugin registers the "jsonl" observer adapter.
 func Plugin() core.Plugin { return plugin{} }
@@ -84,27 +72,27 @@ func (o *observer) Name() string { return o.name }
 
 func (o *observer) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
 	return ctx, func(obs core.TickObservation) {
-		o.write(Record{Type: TypeTick, At: obs.At, Tick: &obs})
+		o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeTick, At: obs.At, Tick: &obs})
 	}
 }
 
 func (o *observer) ObserveEffect(_ context.Context, obs core.EffectObservation) {
-	o.write(Record{Type: TypeEffect, At: obs.At, Effect: &obs})
+	o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeEffect, At: obs.At, Effect: &obs})
 }
 
 func (o *observer) ObserveStageTransition(_ context.Context, obs core.StageTransitionObservation) {
-	o.write(Record{Type: TypeStageTransition, At: obs.At, Stage: &obs})
+	o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeStageTransition, At: obs.At, Stage: &obs})
 }
 
 func (o *observer) StartRun(ctx context.Context, obs core.RunStartObservation) (context.Context, map[string]string, func(core.RunEndObservation)) {
-	o.write(Record{Type: TypeRunStart, At: obs.At, RunStart: &obs})
+	o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeRunStart, At: obs.At, RunStart: &obs})
 	return ctx, nil, func(end core.RunEndObservation) {
-		o.write(Record{Type: TypeRunEnd, At: end.At, RunEnd: &end})
+		o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeRunEnd, At: end.At, RunEnd: &end})
 	}
 }
 
-func (o *observer) ObserveEval(_ context.Context, obs core.EvalObservation) {
-	o.write(Record{Type: TypeEval, At: obs.At, Eval: &obs})
+func (o *observer) ObserveEval(_ context.Context, obs observerkit.EvalObservation) {
+	o.write(observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeEval, At: obs.At, Eval: &obs})
 }
 
 func (o *observer) Close(context.Context) error {
@@ -113,7 +101,7 @@ func (o *observer) Close(context.Context) error {
 	return o.err
 }
 
-func (o *observer) write(rec Record) {
+func (o *observer) write(rec observerkit.TelemetryRecord) {
 	if rec.At.IsZero() {
 		rec.At = time.Now().UTC()
 	}

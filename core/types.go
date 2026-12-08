@@ -87,14 +87,15 @@ type OutcomeReport struct {
 	Outcome     string         `json:"outcome"`
 	LaunchStage string         `json:"launch_stage,omitempty"`
 	Note        string         `json:"note,omitempty"`
+	Usage       *RunUsage      `json:"usage,omitempty"`
 	Data        map[string]any `json:"data,omitempty"`
 }
 
 // MarshalJSON writes core envelope fields plus Data entries flat at top level.
 func (r OutcomeReport) MarshalJSON() ([]byte, error) {
-	m := make(map[string]any, len(r.Data)+4)
+	m := make(map[string]any, len(r.Data)+5)
 	for k, v := range r.Data {
-		if v == nil || k == "node" || k == "outcome" || k == "launch_stage" || k == "note" || k == "data" {
+		if v == nil || k == "node" || k == "outcome" || k == "launch_stage" || k == "note" || k == "usage" || k == "data" {
 			continue
 		}
 		m[k] = v
@@ -107,16 +108,28 @@ func (r OutcomeReport) MarshalJSON() ([]byte, error) {
 	if r.Note != "" {
 		m["note"] = r.Note
 	}
+	if r.Usage != nil {
+		m["usage"] = r.Usage
+	}
 	return json.Marshal(m)
 }
 
 // UnmarshalJSON reads core envelope fields and folds all extra top-level keys (plus nested "data") into Data.
 func (r *OutcomeReport) UnmarshalJSON(b []byte) error {
+	var fields struct {
+		Usage *RunUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return fmt.Errorf("decode outcome usage: %w", err)
+	}
+	if fields.Usage != nil && (fields.Usage.InputTokens < 0 || fields.Usage.OutputTokens < 0 || fields.Usage.CacheTokens < 0 || fields.Usage.CostUSD < 0) {
+		return fmt.Errorf("outcome usage must be non-negative")
+	}
 	var raw map[string]any
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
-	var out OutcomeReport
+	out := OutcomeReport{Usage: fields.Usage}
 	if v, ok := raw["node"].(string); ok {
 		out.Node = v
 	}
@@ -135,7 +148,7 @@ func (r *OutcomeReport) UnmarshalJSON(b []byte) error {
 	}
 	for k, v := range raw {
 		switch k {
-		case "node", "outcome", "launch_stage", "note", "data":
+		case "node", "outcome", "launch_stage", "note", "usage", "data":
 			continue
 		default:
 			if v != nil {

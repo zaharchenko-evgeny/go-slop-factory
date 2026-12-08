@@ -90,7 +90,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 	if errs := core.ValidateAgainstRegistry(cw, reg, ""); len(errs) > 0 {
 		t.Fatalf("ValidateAgainstRegistry: %v", errs)
 	}
-	eng, err := core.NewEngine(cw, reg)
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}

@@ -322,3 +322,38 @@ func TestEngineCloseClosesEachCloserOnce(t *testing.T) {
 		t.Fatalf("closed=%d err=%v", tr.closed, err)
 	}
 }
+
+func TestHaltSuspendsDeliveryUntilItCanResume(t *testing.T) {
+	ctx := context.Background()
+	q := core.NewDeliveries(newMemJournal())
+	d := manualDelivery("paused")
+	if fresh, err := q.Accept(ctx, d); err != nil || !fresh {
+		t.Fatalf("accept: fresh=%v err=%v", fresh, err)
+	}
+
+	for i := 0; i <= core.MaxDeliveryAttempts; i++ {
+		halt := &core.HaltError{State: core.HaltState{Halted: true}}
+		if retired, err := q.Settle(ctx, d.Event.Key, halt); err != nil || retired {
+			t.Fatalf("halted attempt %d: retired=%v err=%v", i, retired, err)
+		}
+		recovered, err := q.Recover(ctx)
+		if err != nil || len(recovered) != 1 || recovered[0].Event.Key != d.Event.Key {
+			t.Fatalf("recover halted delivery: %v, %v", recovered, err)
+		}
+	}
+
+	eng, tracker := twoEffectEngine(t, nil)
+	_, err := q.Process(ctx, eng, d, core.ProcessOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Settle(ctx, d.Event.Key, nil); err != nil {
+		t.Fatal(err)
+	}
+	if tracker.count[effCommentPut] != 1 || tracker.count[effLabelSet] != 1 {
+		t.Fatalf("applied effects after resume: %v", tracker.count)
+	}
+	if pending, err := q.Recover(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("recover settled delivery: %v, %v", pending, err)
+	}
+}

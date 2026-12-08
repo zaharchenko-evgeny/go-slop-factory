@@ -328,7 +328,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		}
 	}
 
-	eng, err := core.NewEngine(cw, s.reg)
+	eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{})
 	if err != nil {
 		return err
 	}
@@ -440,27 +440,49 @@ func (s *Surface) Status(ctx context.Context, def core.Definition) (core.Surface
 	return st, nil
 }
 
+func (s *Surface) openTickEngine(ctx context.Context, def core.Definition) (*core.Engine, func(), error) {
+	cw, err := s.validate(def)
+	if err != nil {
+		return nil, nil, err
+	}
+	obs, err := core.OpenObserver(ctx, def, s.reg)
+	if err != nil {
+		return nil, nil, err
+	}
+	stats, closer, err := s.OpenRunStats(ctx, cw, nil)
+	closeResources := func() {
+		if closer != nil {
+			_ = closer.Close()
+		}
+		_ = core.CloseObserver(ctx, obs)
+	}
+	if err != nil {
+		closeResources()
+		return nil, nil, err
+	}
+	eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{Observer: obs, RunStats: stats})
+	if err != nil {
+		closeResources()
+		return nil, nil, err
+	}
+	return eng, func() {
+		_ = eng.Close()
+		closeResources()
+	}, nil
+}
+
 // RunTask executes one tick for a task. In an Air session (AIR_SESSION=1 or AIR_EVENT_KIND set), or
 // with DryRun/Step, run.start is acknowledged only, because the session itself is the agent run.
 // With AIR_GATEWAY_INVOKE=1 or extra.gateway_invoke outside a session, run.start fires the node's
 // automation through the gateway (Run Now). run.cancel always stops the Air run.
 // DryRun decides without applying; Step is Air's gate mode (decide only).
 func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts core.RunOpts) (*core.TickResult, error) {
-	cw, err := s.validate(def)
+	eng, closeEngine, err := s.openTickEngine(ctx, def)
 	if err != nil {
 		return nil, err
 	}
-	eng, err := core.NewEngine(cw, s.reg)
-	if err != nil {
-		return nil, err
-	}
-	defer eng.Close()
-	obs, err := core.OpenObserver(def, s.reg)
-	if err != nil {
-		return nil, err
-	}
-	defer obs.Close(context.Background())
-	eng.Observer = obs
+	defer closeEngine()
+	cw := eng.Workflow
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err
@@ -497,15 +519,11 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 // Submit applies d at once through a local engine. Air keeps no journal, so d is not durable and
 // nothing is queued.
 func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
-	cw, err := s.validate(def)
+	eng, closeEngine, err := s.openTickEngine(ctx, def)
 	if err != nil {
 		return core.SubmitResult{}, err
 	}
-	eng, err := core.NewEngine(cw, s.reg)
-	if err != nil {
-		return core.SubmitResult{}, err
-	}
-	defer eng.Close()
+	defer closeEngine()
 	ev := d.Event
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
 	if err != nil {

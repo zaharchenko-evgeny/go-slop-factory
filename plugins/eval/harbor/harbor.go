@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 )
 
 const (
@@ -35,7 +36,7 @@ type plugin struct{}
 func (plugin) Name() string { return "eval-harbor" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterEvaluator("harbor", New)
+	core.ProvideSlot[evalkit.Factory](r, evalkit.Slot, "harbor", New)
 	return nil
 }
 
@@ -50,7 +51,7 @@ type evaluator struct {
 }
 
 // New builds the evaluator from cfg.Config keys binary, agent, model, extra_args and jobs_dir.
-func New(name string, cfg core.EvalConfig) (core.Evaluator, error) {
+func New(name string, cfg evalkit.EvalConfig) (evalkit.Evaluator, error) {
 	if name == "" {
 		name = "harbor"
 	}
@@ -90,7 +91,7 @@ func (e *evaluator) Name() string { return e.name }
 
 // ExportTasks writes one Harbor task directory per task under outDir and returns their sorted paths.
 // An existing task directory is replaced, so re-running gives the same layout.
-func (e *evaluator) ExportTasks(ctx context.Context, outDir string, tasks []core.EvalTaskSpec) ([]string, error) {
+func (e *evaluator) ExportTasks(ctx context.Context, outDir string, tasks []evalkit.EvalTaskSpec) ([]string, error) {
 	if outDir == "" {
 		return nil, errors.New("harbor export: output directory is empty")
 	}
@@ -128,7 +129,7 @@ func (e *evaluator) ExportTasks(ctx context.Context, outDir string, tasks []core
 	return dirs, nil
 }
 
-func writeTask(dir string, t core.EvalTaskSpec) error {
+func writeTask(dir string, t evalkit.EvalTaskSpec) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
@@ -177,7 +178,7 @@ else
 fi
 `
 
-func instruction(t core.EvalTaskSpec) string {
+func instruction(t evalkit.EvalTaskSpec) string {
 	var b strings.Builder
 	title := t.Title
 	if title == "" {
@@ -193,7 +194,7 @@ func instruction(t core.EvalTaskSpec) string {
 	return b.String()
 }
 
-func taskTOML(t core.EvalTaskSpec) string {
+func taskTOML(t evalkit.EvalTaskSpec) string {
 	var b strings.Builder
 	b.WriteString("version = \"1.0\"\n\n[metadata]\n")
 	fmt.Fprintf(&b, "id = %s\n", tomlString(t.ID))
@@ -210,7 +211,7 @@ func taskTOML(t core.EvalTaskSpec) string {
 	return b.String()
 }
 
-func dockerfile(t core.EvalTaskSpec) string {
+func dockerfile(t evalkit.EvalTaskSpec) string {
 	return fmt.Sprintf("# Environment stub for factory ticket %s.\n# repo: %s\n# base_commit: %s\nFROM golang:1.24\nWORKDIR /workspace\n",
 		oneLine(t.ID), oneLine(t.RepoURL), oneLine(t.BaseCommit))
 }
@@ -267,18 +268,18 @@ func slugify(s string) string {
 }
 
 // Run runs `harbor run` on the suite and parses the trial results Harbor writes into the job directory.
-func (e *evaluator) Run(ctx context.Context, req core.EvalRunRequest) (core.EvalReport, error) {
+func (e *evaluator) Run(ctx context.Context, req evalkit.EvalRunRequest) (evalkit.EvalReport, error) {
 	suite := req.SuiteDir
 	if suite == "" {
 		suite = e.suite
 	}
 	if suite == "" {
-		return core.EvalReport{}, errors.New("harbor run: no suite directory (set suite_dir or the evaluator suite)")
+		return evalkit.EvalReport{}, errors.New("harbor run: no suite directory (set suite_dir or the evaluator suite)")
 	}
 	if fi, err := os.Stat(suite); err != nil {
-		return core.EvalReport{}, fmt.Errorf("harbor run: suite: %w", err)
+		return evalkit.EvalReport{}, fmt.Errorf("harbor run: suite: %w", err)
 	} else if !fi.IsDir() {
-		return core.EvalReport{}, fmt.Errorf("harbor run: suite %s is not a directory", suite)
+		return evalkit.EvalReport{}, fmt.Errorf("harbor run: suite %s is not a directory", suite)
 	}
 	now := time.Now().UTC()
 	base := req.OutputDir
@@ -307,12 +308,12 @@ func (e *evaluator) Run(ctx context.Context, req core.EvalRunRequest) (core.Eval
 	}
 	args = append(args, e.extraArgs...)
 
-	report := core.EvalReport{
+	report := evalkit.EvalReport{
 		Evaluator: e.name,
 		Suite:     suite,
 		Candidate: req.Candidate,
 		Command:   args,
-		Tasks:     []core.EvalTaskResult{},
+		Tasks:     []evalkit.EvalTaskResult{},
 		JobDir:    jobDir,
 		DryRun:    req.DryRun,
 		At:        now,
@@ -396,7 +397,7 @@ type trial struct {
 
 // parseJob walks the job directory. A directory with verifier/ or a result.json naming a task is a
 // trial; any other result.json is a job summary whose trial entries fill in trials missing on disk.
-func parseJob(jobDir string) ([]core.EvalTaskResult, error) {
+func parseJob(jobDir string) ([]evalkit.EvalTaskResult, error) {
 	trials := map[string]trial{}  // by trial name
 	summary := map[string]trial{} // by trial name, from job summaries
 	err := filepath.WalkDir(jobDir, func(path string, d fs.DirEntry, err error) error {
@@ -514,9 +515,9 @@ func fromTrialJSON(tj trialJSON, task string) trial {
 
 // mergeByTask folds repeated attempts into one result per task: mean reward, summed cost and
 // duration, and the task passes only when every attempt passed.
-func mergeByTask(trials map[string]trial) []core.EvalTaskResult {
+func mergeByTask(trials map[string]trial) []evalkit.EvalTaskResult {
 	type acc struct {
-		res    core.EvalTaskResult
+		res    evalkit.EvalTaskResult
 		n      int
 		failed bool
 		errs   []string
@@ -526,7 +527,7 @@ func mergeByTask(trials map[string]trial) []core.EvalTaskResult {
 	for _, t := range trials {
 		a := byTask[t.task]
 		if a == nil {
-			a = &acc{res: core.EvalTaskResult{TaskID: t.task}}
+			a = &acc{res: evalkit.EvalTaskResult{TaskID: t.task}}
 			byTask[t.task] = a
 		}
 		a.n++
@@ -547,7 +548,7 @@ func mergeByTask(trials map[string]trial) []core.EvalTaskResult {
 			a.errs = append(a.errs, t.err)
 		}
 	}
-	out := make([]core.EvalTaskResult, 0, len(byTask))
+	out := make([]evalkit.EvalTaskResult, 0, len(byTask))
 	for _, a := range byTask {
 		a.res.Reward = a.sumRwd / float64(a.n)
 		a.res.Passed = !a.failed

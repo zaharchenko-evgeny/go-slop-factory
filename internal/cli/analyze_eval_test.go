@@ -14,6 +14,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 )
 
@@ -175,7 +177,7 @@ func TestCLIEvalDisabledByDefaultAndForceable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("eval run --force --dry-run: %v", err)
 	}
-	var rep core.EvalReport
+	var rep evalkit.EvalReport
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("unmarshal eval report: %v\n%s", err, out)
 	}
@@ -221,7 +223,7 @@ echo "1" > "$out/t1/verifier/reward.txt"
 	if err != nil {
 		t.Fatalf("eval run: %v", err)
 	}
-	var rep core.EvalReport
+	var rep evalkit.EvalReport
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -236,7 +238,7 @@ echo "1" > "$out/t1/verifier/reward.txt"
 	}
 	foundEval := false
 	for _, r := range recs {
-		if r.Type == obsjsonl.TypeEval && r.Eval != nil && r.Eval.Candidate == "pr-2" && r.Eval.Passed == 1 {
+		if r.Type == observerkit.TelemetryTypeEval && r.Eval != nil && r.Eval.Candidate == "pr-2" && r.Eval.Passed == 1 {
 			foundEval = true
 		}
 	}
@@ -246,9 +248,9 @@ echo "1" > "$out/t1/verifier/reward.txt"
 
 	// Compare regression exits with code 1
 	baseReport := filepath.Join(dir, "base.json")
-	baseBytes, _ := json.Marshal(core.EvalReport{
+	baseBytes, _ := json.Marshal(evalkit.EvalReport{
 		Evaluator: "harbor", Candidate: "main", Total: 2, Passed: 2, PassRate: 1.0,
-		Tasks: []core.EvalTaskResult{{TaskID: "t1", Passed: true, Reward: 1}, {TaskID: "t2", Passed: true, Reward: 1}},
+		Tasks: []evalkit.EvalTaskResult{{TaskID: "t1", Passed: true, Reward: 1}, {TaskID: "t2", Passed: true, Reward: 1}},
 	})
 	if err := os.WriteFile(baseReport, baseBytes, 0o644); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 )
 
 // TaskUsage aggregates run counts, token totals, and dollar spend for one task.
@@ -33,7 +36,7 @@ type RunStatsConfig struct {
 // RunStatsProvider reads accumulated task run counts and spend for cap enforcement.
 type RunStatsProvider interface {
 	Name() string
-	TaskUsage(ctx context.Context, env string, task TaskRef) (TaskUsage, error)
+	TaskUsage(ctx context.Context, env string, task TaskRef, fixNodes []string) (TaskUsage, error)
 }
 
 func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason string, exceeded bool) {
@@ -55,7 +58,7 @@ func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason
 			true
 	}
 	nodeName, _ := eff.Args["node"].(string)
-	if limits.FixRounds > 0 && isFixNode(wf, nodeName) && facts.Run.FixRounds >= limits.FixRounds {
+	if limits.FixRounds > 0 && slices.Contains(limits.FixNodes, nodeName) && facts.Run.FixRounds >= limits.FixRounds {
 		return "fix_rounds",
 			fmt.Sprintf("limit exceeded: fix_rounds %d >= %d", facts.Run.FixRounds, limits.FixRounds),
 			true
@@ -63,63 +66,89 @@ func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason
 	return "", "", false
 }
 
-// TaskUsageOf aggregates run counts, fix rounds, tokens, and spend for one task using the canonical isFixNode rule.
-func TaskUsageOf(wf *CompiledWorkflow, runs []RunRecord, tracker, taskID, env string) TaskUsage {
-	var out TaskUsage
-	for _, r := range runs {
-		if r.State == RunStateCancelled {
-			continue
-		}
-		if r.Tracker != tracker || r.TaskID != taskID {
-			continue
-		}
-		if env != "" && r.Environment != "" && r.Environment != env {
-			continue
-		}
-		out.AgentRuns++
-		if isFixNode(wf, r.Node) {
-			out.FixRounds++
-		}
-		out.TokensIn += r.Usage.InputTokens
-		out.TokensOut += r.Usage.OutputTokens
-		out.CostUSD += r.Usage.CostUSD
+func limitEffects(wf *CompiledWorkflow, facts Facts, ev Event, kind, reason string) []Effect {
+	if facts.Task.ID == "" || wf.Stages[facts.Task.Stage].Kind == StageFinal || len(wf.limitEffects) == 0 {
+		return nil
 	}
-	return out
+	facts.Extras = maps.Clone(facts.Extras)
+	if facts.Extras == nil {
+		facts.Extras = map[string]any{}
+	}
+	facts.Extras["limit"] = map[string]any{"kind": kind, "reason": reason}
+	effects := make([]Effect, 0, len(wf.limitEffects))
+	for _, spec := range wf.limitEffects {
+		eff := instantiateEffect(wf, spec, facts, ev)
+		if stage, ok := eff.Args["value"].(string); eff.Kind == EffectStageSet && ok && stage == facts.Task.Stage {
+			continue
+		}
+		effects = append(effects, eff)
+	}
+	return effects
 }
 
-func isFixNode(wf *CompiledWorkflow, nodeName string) bool {
-	if nodeName == "fix" {
+// NeedsRunStats reports whether the workflow uses cumulative usage. Detecting any
+// authored reference to run also covers dynamic access such as run[field].
+func (wf *CompiledWorkflow) NeedsRunStats() bool {
+	return wf.needsRunStats
+}
+
+func (wf *CompiledWorkflow) usesRunStats() bool {
+	config := wf.Definition.Workflow
+	if config.Settings.Limits.HasUsageCaps() {
 		return true
 	}
-	if wf != nil {
-		if node, ok := wf.Definition.Workflow.Nodes[nodeName]; ok {
-			if mode, _ := node.Settings["mode"].(string); mode == "fix" {
+	for _, stage := range wf.Stages {
+		if strings.Contains(stage.WaitSource, "run") || strings.Contains(stage.EvidenceSource, "run") {
+			return true
+		}
+	}
+	for _, rule := range config.Rules {
+		if strings.Contains(rule.When, "run") {
+			return true
+		}
+	}
+	for _, node := range config.Nodes {
+		if strings.Contains(node.When, "run") {
+			return true
+		}
+		for _, outcome := range node.Outcomes {
+			if strings.Contains(outcome.If, "run") {
 				return true
+			}
+		}
+	}
+	for _, rule := range wf.Rules {
+		for _, eff := range rule.Do {
+			if hasRunReference(eff.Args) || hasRunReference(eff.Expect) {
+				return true
+			}
+			for path := range eff.Expect {
+				if path == "run" || strings.HasPrefix(path, "run.") ||
+					strings.HasPrefix(wf.PreconditionAliases[path], "run.") {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-func limitBlockedEffects(wf *CompiledWorkflow, facts Facts, limitKind, reason string) []Effect {
-	target := Ref{Kind: "task", Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	out := []Effect{{
-		Key:    EffectKey("comment.upsert", target.Kind, target.Tracker, target.ID, "limit"),
-		Kind:   "comment.upsert",
-		Target: target,
-		Args: map[string]any{
-			"slot":  "limit",
-			"body":  reason,
-			"limit": limitKind,
-		},
-	}}
-	if _, hasBlocked := wf.Stages["blocked"]; hasBlocked && facts.Task.Stage != "blocked" && wf.Stages[facts.Task.Stage].Kind != StageFinal {
-		out = append(out, Effect{
-			Key:    EffectKey(EffectStageSet, target.Tracker, target.ID, "blocked"),
-			Kind:   EffectStageSet,
-			Target: target,
-			Args:   map[string]any{"value": "blocked", "reason": reason},
-		})
+func hasRunReference(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return value == "$run" || strings.HasPrefix(value, "$run.")
+	case map[string]any:
+		for _, v := range value {
+			if hasRunReference(v) {
+				return true
+			}
+		}
+	case []any:
+		for _, v := range value {
+			if hasRunReference(v) {
+				return true
+			}
+		}
 	}
-	return out
+	return false
 }

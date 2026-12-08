@@ -92,7 +92,6 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - notifications: {default_channel, channels: map name -> channel config}.
 - logs: list of log sinks, either a name ("jsonl") or {name: jsonl, <config keys>}.
 - observers: list of telemetry observers, either a name ("otel") or {name, adapter, enabled, <config keys>}.
-- evaluators: map name -> {adapter, enabled, suite, <config keys>} for optional evaluation plugins.
 - effects: map handler name -> {adapter, <config keys>} for custom effect handlers.
 - webhooks: map name -> {description, api_key_env, path}; nodes start on them with webhook: <name>.
 - targets: free-form per-target maps for surface-specific overrides.
@@ -152,7 +151,8 @@ Every stage a task can be in must be declared exactly once:
 
 ## settings
 - environments: default environments for nodes that name none.
-- limits: {agent_runs_per_ticket, fix_rounds, run_timeout_minutes, stale_hours, prompt_lines}.
+- limits: {agent_runs_per_ticket, fix_rounds, fix_nodes, max_cost_usd_per_ticket, on_exceeded, run_timeout_minutes, stale_hours, prompt_lines}.
+  List nodes counted by fix_rounds in fix_nodes. on_exceeded is an optional effect list with $extras.limit.kind and $extras.limit.reason available.
 - extra: free-form settings.
 
 ## nodes

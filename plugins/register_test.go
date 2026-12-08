@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -37,7 +38,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications", "webhook"}},
 		{"observers", r.ListObservers(), []string{"decisions", "jsonl", "otel"}},
-		{"evaluators", r.ListEvaluators(), []string{"harbor"}},
+		{"evaluators", core.ListSlot(r, evalkit.Slot), []string{"harbor"}},
 		{"run_stats", r.ListRunStats(), []string{"air", "sqlite"}},
 		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack", "webhook"}},
 		{"event sources", core.ListEventSources(r), []string{"cron", "exec", "github-vcs", "webhook"}},

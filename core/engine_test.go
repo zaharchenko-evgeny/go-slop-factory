@@ -29,7 +29,7 @@ func TestNewEngineClosesBuiltAdaptersWhenInitFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if eng, err := core.NewEngine(cw, reg); err == nil || eng != nil {
+	if eng, err := core.NewEngine(cw, reg, core.EngineOptions{}); err == nil || eng != nil {
 		t.Fatalf("NewEngine = %v, %v; want the extension error", eng, err)
 	}
 	if tr.closed != 1 {

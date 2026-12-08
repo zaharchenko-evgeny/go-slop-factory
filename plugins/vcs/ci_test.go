@@ -56,7 +56,7 @@ func TestCIModeReachesRulesAsPRCIMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			eng, err := core.NewEngine(cw, reg)
+			eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}

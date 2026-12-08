@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,13 +15,37 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, _ core.Journal) (core.RunStatsProvider, io.Closer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	provider := s.cfg.RunStats
+	if provider == "" && s.cfg.ProjectID != "" && cw.NeedsRunStats() {
+		provider = Type
+	}
+	if provider == "" {
+		return nil, nil, nil
+	}
+	extra := make(map[string]any, len(s.cfg.Extra)+1)
+	maps.Copy(extra, s.cfg.Extra)
+	if s.cfg.ProjectID != "" {
+		extra["project_id"] = s.cfg.ProjectID
+	}
+	stats, err := s.reg.NewRunStats(provider, core.RunStatsConfig{Extra: extra})
+	if err != nil {
+		return nil, nil, err
+	}
+	closer, _ := stats.(io.Closer)
+	return stats, closer, nil
+}
+
 const defaultUsagePath = "usage"
 
 // RunStatsProvider queries the Air Cloud REST API for accumulated per-task run counts and spend.
 //
 // Contract (bearer token from extra.token_env or AIR_API_TOKEN):
 //
-//	GET /projects/{project}/{usage_path}?task={id}&tracker={tracker}&env={env}
+//	GET /projects/{project}/{usage_path}?task={id}&tracker={tracker}&env={env}[&fix_node={node}...]
 //	  -> {"agent_runs":3,"fix_rounds":1,"tokens_in":1200,"tokens_out":400,"cost_usd":1.25}
 type RunStatsProvider struct {
 	name      string
@@ -64,13 +89,16 @@ func NewRunStats(name string, cfg core.RunStatsConfig) (*RunStatsProvider, error
 
 func (p *RunStatsProvider) Name() string { return p.name }
 
-func (p *RunStatsProvider) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
+func (p *RunStatsProvider) TaskUsage(ctx context.Context, env string, task core.TaskRef, fixNodes []string) (core.TaskUsage, error) {
 	token := p.getenv(p.tokenEnv)
 	if token == "" {
 		return core.TaskUsage{}, fmt.Errorf("run_stats %q: %s is not set", p.name, p.tokenEnv)
 	}
 	q := url.Values{}
 	q.Set("task", task.ID)
+	for _, node := range fixNodes {
+		q.Add("fix_node", node)
+	}
 	if task.Tracker != "" {
 		q.Set("tracker", task.Tracker)
 	}

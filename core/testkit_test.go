@@ -103,7 +103,7 @@ func testRegistry() *core.Registry {
 			{Kind: effReviewPut, DefaultTarget: "pr"},
 			{Kind: effMerge, DefaultTarget: "pr", CommitLast: true},
 			{Kind: effCommentPut, DefaultTarget: "task"},
-			{Kind: effLogPut, Optional: true},
+			{Kind: effLogPut, Optional: true, AllowWhenHalted: true},
 		},
 		// Tracker "state_rules" analogue: Data["state"] maps to a stage through the tracker config block.
 		Reconcile: func(wf *core.CompiledWorkflow, facts core.Facts, envName string, _ time.Time) ([]core.Effect, []core.RuleTrace, bool) {

@@ -242,7 +242,7 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 		t.Fatalf("GetRun usage mismatch: %+v", gotRun.Usage)
 	}
 
-	tu, err := stats.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	tu, err := stats.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"}, []string{"fix"})
 	if err != nil {
 		t.Fatalf("TaskUsage: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 	if closer, ok := prov.(interface{ Close() error }); ok {
 		defer closer.Close()
 	}
-	tu2, err := prov.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	tu2, err := prov.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"}, []string{"fix"})
 	if err != nil || tu2 != tu {
 		t.Fatalf("registry RunStatsProvider mismatch: %+v (err=%v)", tu2, err)
 	}

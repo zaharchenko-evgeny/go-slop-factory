@@ -58,15 +58,15 @@ func (q *Deliveries) Process(ctx context.Context, eng *Engine, d Delivery, opts 
 }
 
 // Settle ends one attempt of a claimed delivery and releases it. A nil err completes the delivery;
-// any other err records a failed attempt, and retired reports that it was the last one. When ctx
-// has ended the attempt is not counted: the delivery stays pending as it was.
+// an error records a failed attempt. Cancellation and a halt leave the delivery pending
+// without consuming a retry.
 func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired bool, serr error) {
 	defer q.Release(key)
 	bg := context.WithoutCancel(ctx)
 	switch {
 	case err == nil:
 		return false, q.j.CompleteEvent(bg, key)
-	case ctx.Err() != nil:
+	case ctx.Err() != nil || errors.Is(err, ErrHalted):
 		return false, nil
 	}
 	retired, serr = q.j.FailEvent(bg, key, err.Error(), MaxDeliveryAttempts)

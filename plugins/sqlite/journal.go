@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	msqlite "modernc.org/sqlite"
@@ -299,8 +300,8 @@ func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.
 func (j *Journal) Name() string { return adapter }
 
 // TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
-// FixRounds counts runs of the fix node only (not merge-conflict update runs on changes-requested).
-func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
+// FixRounds counts runs whose node is listed in fixNodes.
+func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, fixNodes []string) (core.TaskUsage, error) {
 	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
 	args := []any{task.Tracker, task.ID}
 	if env != "" {
@@ -321,7 +322,7 @@ func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) 
 			return core.TaskUsage{}, err
 		}
 		out.AgentRuns++
-		if node == "fix" {
+		if slices.Contains(fixNodes, node) {
 			out.FixRounds++
 		}
 		out.TokensIn += inTok

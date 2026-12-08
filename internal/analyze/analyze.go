@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 )
 
 // Suggestion thresholds.
@@ -39,17 +40,17 @@ type Options struct {
 }
 
 type Report struct {
-	GeneratedAt time.Time              `json:"generated_at"`
-	Window      string                 `json:"window"`
-	Sources     []string               `json:"sources"`
-	TotalRuns   int                    `json:"total_runs"`
-	Nodes       []NodeStats            `json:"nodes"`
-	Stages      []StageStats           `json:"stages"`
-	Tasks       []TaskStats            `json:"tasks"`
-	Effects     EffectStats            `json:"effects"`
-	Evals       []core.EvalObservation `json:"evals"`
-	Suggestions []Suggestion           `json:"suggestions"`
-	Prometheus  *PrometheusSnapshot    `json:"prometheus,omitempty"`
+	GeneratedAt time.Time                     `json:"generated_at"`
+	Window      string                        `json:"window"`
+	Sources     []string                      `json:"sources"`
+	TotalRuns   int                           `json:"total_runs"`
+	Nodes       []NodeStats                   `json:"nodes"`
+	Stages      []StageStats                  `json:"stages"`
+	Tasks       []TaskStats                   `json:"tasks"`
+	Effects     EffectStats                   `json:"effects"`
+	Evals       []observerkit.EvalObservation `json:"evals"`
+	Suggestions []Suggestion                  `json:"suggestions"`
+	Prometheus  *PrometheusSnapshot           `json:"prometheus,omitempty"`
 }
 
 // NodeStats aggregates finished runs of one node on one agent/model/harness route.
@@ -133,7 +134,7 @@ func fillIf(dst *string, v string) {
 
 // FromData builds the report. Runs are merged by RunID: the journal row is the base,
 // run_start fills its blanks and run_end overrides it. Active runs are left out.
-func FromData(runs []core.RunRecord, telemetry []core.TelemetryRecord, opts Options) Report {
+func FromData(runs []core.RunRecord, telemetry []observerkit.TelemetryRecord, opts Options) Report {
 	rep := Report{
 		GeneratedAt: opts.Now,
 		Window:      "all",
@@ -142,7 +143,7 @@ func FromData(runs []core.RunRecord, telemetry []core.TelemetryRecord, opts Opti
 		Stages:      []StageStats{},
 		Tasks:       []TaskStats{},
 		Effects:     EffectStats{ByKind: map[string]int{}},
-		Evals:       []core.EvalObservation{},
+		Evals:       []observerkit.EvalObservation{},
 		Suggestions: []Suggestion{},
 	}
 	if !opts.Since.IsZero() {
@@ -452,7 +453,7 @@ func suggest(rep Report, precondByKind map[string]int) []Suggestion {
 			Recommendation: "Rules emit this effect on stale state; add a guard to the rule or re-read tracker state before deciding.",
 		})
 	}
-	latest := map[string]core.EvalObservation{} // Evals are sorted by time, so the last one wins
+	latest := map[string]observerkit.EvalObservation{} // Evals are sorted by time, so the last one wins
 	for _, e := range rep.Evals {
 		latest[e.Suite] = e
 	}
@@ -491,13 +492,13 @@ func suggest(rep Report, precondByKind map[string]int) []Suggestion {
 }
 
 // LoadJSONL reads telemetry records. A missing file yields nil, nil; corrupt lines are skipped.
-func LoadJSONL(path string) ([]core.TelemetryRecord, error) {
+func LoadJSONL(path string) ([]observerkit.TelemetryRecord, error) {
 	recs, _, err := LoadJSONLCount(path)
 	return recs, err
 }
 
 // LoadJSONLCount is LoadJSONL that also reports how many corrupt lines it skipped.
-func LoadJSONLCount(path string) ([]core.TelemetryRecord, int, error) {
+func LoadJSONLCount(path string) ([]observerkit.TelemetryRecord, int, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil
@@ -506,13 +507,13 @@ func LoadJSONLCount(path string) ([]core.TelemetryRecord, int, error) {
 		return nil, 0, fmt.Errorf("open telemetry: %w", err)
 	}
 	defer f.Close()
-	var recs []core.TelemetryRecord
+	var recs []observerkit.TelemetryRecord
 	skipped := 0
 	br := bufio.NewReader(f)
 	for {
 		line, rerr := br.ReadBytes('\n')
 		if len(strings.TrimSpace(string(line))) > 0 {
-			var r core.TelemetryRecord
+			var r observerkit.TelemetryRecord
 			if json.Unmarshal(line, &r) == nil && r.Type != "" {
 				recs = append(recs, r)
 			} else {

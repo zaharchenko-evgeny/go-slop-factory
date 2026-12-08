@@ -173,11 +173,11 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	_, envSpec, trName, err := resolveSubmitTarget(f.Def, *envName, *trackerName)
 	if err != nil {
 		return err
@@ -290,11 +290,11 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task attach <ref> [--stage S] [--env E] [--tracker TR]")}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	ref := parseTaskRef(cleanIssueRef(fs.Arg(0)), *trackerName)
 	envResolved, ref, err := bindTask(ctx, f.Engine, *envName, ref)
 	if err != nil {
@@ -353,11 +353,11 @@ func (a *App) cmdTaskList(ctx context.Context, dir, surfaceOverride string, args
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	tasks, err := f.Reader().Tasks(ctx)
 	if err != nil {
 		return err
@@ -389,11 +389,11 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task show <ref> [--env E] [--tracker TR]")}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	ref := parseTaskRef(cleanIssueRef(fs.Arg(0)), *trackerName)
 	envResolved, ref, err := bindTask(ctx, f.Engine, *envName, ref)
 	if err != nil {
@@ -456,11 +456,11 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task open <ref> [--env E] [--tracker TR]")}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	if f.StateDir == nil || f.Workspaces == nil {
 		return errors.New("cannot resolve local state directory for checkout")
 	}
@@ -576,11 +576,11 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task handback <ref> [--outcome O] [--note N] [--push] [--node N] [--env E] [--tracker TR]")}
 	}
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	ref := parseTaskRef(cleanIssueRef(fs.Arg(0)), *trackerName)
 	envResolved, ref, err := bindTask(ctx, f.Engine, *envName, ref)
 	if err != nil {

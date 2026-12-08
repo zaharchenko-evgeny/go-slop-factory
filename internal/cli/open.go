@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -22,19 +24,29 @@ type openedFactory struct {
 	StateDir    *state.StateDir
 	Workspaces  *workspace.Manager
 	Journal     core.Journal
+	observer    core.Observer
+	statsCloser io.Closer
 }
 
-func (f *openedFactory) Close() {
+func (f *openedFactory) Close(ctx context.Context) {
 	if f == nil {
 		return
+	}
+	if f.Engine != nil {
+		_ = f.Engine.Close()
+		f.Engine = nil
+	}
+	if f.statsCloser != nil {
+		_ = f.statsCloser.Close()
+		f.statsCloser = nil
 	}
 	if f.Journal != nil {
 		_ = f.Journal.Close()
 		f.Journal = nil
 	}
-	if f.Engine != nil {
-		_ = f.Engine.Close()
-		f.Engine = nil
+	if f.observer != nil {
+		_ = core.CloseObserver(ctx, f.observer)
+		f.observer = nil
 	}
 }
 
@@ -72,8 +84,8 @@ func resolveSurfaceConfig(def core.Definition, override string) (string, core.Su
 }
 
 // openFactory loads def, compiles workflow, constructs the Engine, resolves effective surface
-// config (honoring --surface), and opens the existing journal read-only if present.
-func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
+// config (honoring --surface), and opens the journal if it already exists.
+func (a *App) openFactory(ctx context.Context, dir, surfaceOverride string) (*openedFactory, error) {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return nil, err
@@ -82,10 +94,11 @@ func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
 	if err != nil {
 		return nil, err
 	}
-	eng, err := core.NewEngine(cw, a.Reg)
-	if err != nil {
-		return nil, err
-	}
+	return a.openCompiledFactory(ctx, cw, surfaceOverride)
+}
+
+func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string) (_ *openedFactory, err error) {
+	def := cw.Definition
 	surfName, surfCfg := resolveSurfaceConfig(def, surfaceOverride)
 	var keys surfaceKeys
 	if err := surfCfg.Decode(&keys); err != nil {
@@ -96,14 +109,39 @@ func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
 		Workflow:    cw,
 		SurfaceName: surfName,
 		SurfaceCfg:  surfCfg,
-		Engine:      eng,
 	}
+	defer func() {
+		if err != nil {
+			f.Close(ctx)
+		}
+	}()
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		f.StateDir = sd
 		f.Workspaces = workspace.New(sd, keys.WorktreeRoot)
 		if j, err := a.openExistingJournal(surfCfg, keys.Extra, sd); err == nil {
 			f.Journal = j
 		}
+	}
+	var stats core.RunStatsProvider
+	if a.Reg.HasSurface(surfCfg.Type) {
+		surf, err := a.Reg.NewSurface(surfName, surfCfg)
+		if err != nil {
+			return nil, err
+		}
+		if provider, ok := surf.(core.RunStatsSurface); ok {
+			stats, f.statsCloser, err = provider.OpenRunStats(ctx, cw, f.Journal)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	f.observer, err = core.OpenObserver(ctx, def, a.Reg)
+	if err != nil {
+		return nil, err
+	}
+	f.Engine, err = core.NewEngine(cw, a.Reg, core.EngineOptions{RunStats: stats, Observer: f.observer})
+	if err != nil {
+		return nil, err
 	}
 	return f, nil
 }

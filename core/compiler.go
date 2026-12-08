@@ -56,6 +56,8 @@ type CompiledStage struct {
 // CompiledWorkflow is the immutable, validated rule IR for Decide.
 // Pure plugin descriptors from Registry are snapshotted here at Compile time so Decide stays zero-I/O.
 type CompiledWorkflow struct {
+	limitEffects        []CompiledEffect
+	needsRunStats       bool
 	Definition          Definition
 	Stages              map[string]CompiledStage
 	Rules               []CompiledRule
@@ -484,6 +486,23 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 	}
 
+	limits := def.Workflow.Settings.Limits
+	for _, name := range limits.FixNodes {
+		if _, ok := def.Workflow.Nodes[name]; !ok {
+			return nil, fmt.Errorf("limits.fix_nodes: unknown node %q", name)
+		}
+	}
+	cw.limitEffects, err = compileEffects(limits.OnExceeded)
+	if err != nil {
+		return nil, fmt.Errorf("limits.on_exceeded: %w", err)
+	}
+	for _, eff := range cw.limitEffects {
+		if eff.Kind == EffectRunStart {
+			return nil, fmt.Errorf("limits.on_exceeded cannot start a run")
+		}
+		cw.EffectKinds[eff.Kind] = true
+	}
+	cw.needsRunStats = cw.usesRunStats()
 	return cw, nil
 }
 
@@ -582,15 +601,6 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		adapter := obs.EffectiveAdapter()
 		if !reg.HasObserver(adapter) {
 			errs = append(errs, fmt.Errorf("observer %q: unknown adapter %q", obs.Name, adapter))
-		}
-	}
-	for name, ev := range fc.Evaluators {
-		adapter := ev.Adapter
-		if adapter == "" {
-			adapter = name
-		}
-		if !reg.HasEvaluator(adapter) {
-			errs = append(errs, fmt.Errorf("evaluator %q: unknown adapter %q", name, adapter))
 		}
 	}
 	customEffectKinds := map[string]bool{}

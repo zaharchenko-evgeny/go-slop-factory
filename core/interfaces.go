@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -88,6 +89,11 @@ type Surface interface {
 	// Submit applies one event of a task, or a taskless one, the way the surface applies its own
 	// events. The surface binds an empty environment or tracker of d.Event.
 	Submit(ctx context.Context, def Definition, d Delivery) (SubmitResult, error)
+}
+
+// RunStatsSurface opens the usage provider for a surface. A supplied journal is borrowed.
+type RunStatsSurface interface {
+	OpenRunStats(context.Context, *CompiledWorkflow, Journal) (RunStatsProvider, io.Closer, error)
 }
 
 // ExecutorSurface is a Surface that runs agents through an executor.
@@ -242,13 +248,14 @@ type FactProvider interface {
 // EffectSpec declares pure, zero-I/O metadata for one domain effect kind so Compile, Decide,
 // and DerivedEvents stay domain-agnostic.
 type EffectSpec struct {
-	Kind          string
-	DefaultTarget string // e.g. "task", "pr", "env"
-	CommitLast    bool   // ordered after non-commit effects (e.g. stage.set)
-	Optional      bool   // no-op when no handler is configured (e.g. log.put, notify)
-	ResolveTarget TargetResolver
-	NaturalKey    func(eff Effect, facts Facts, ev Event) string
-	Derived       func(eff Effect) []DerivedEventSpec
+	Kind            string
+	DefaultTarget   string // e.g. "task", "pr", "env"
+	AllowWhenHalted bool
+	CommitLast      bool // ordered after non-commit effects (e.g. stage.set)
+	Optional        bool // no-op when no handler is configured (e.g. log.put, notify)
+	ResolveTarget   TargetResolver
+	NaturalKey      func(eff Effect, facts Facts, ev Event) string
+	Derived         func(eff Effect) []DerivedEventSpec
 }
 
 // TargetResolver enriches an Effect's Target Ref for a specific target kind (e.g. "pr").
@@ -316,6 +323,5 @@ type (
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
 	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)
-	EvaluatorFactory     func(name string, cfg EvalConfig) (Evaluator, error)
 	RunStatsFactory      func(name string, cfg RunStatsConfig) (RunStatsProvider, error)
 )

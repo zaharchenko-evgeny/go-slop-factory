@@ -16,7 +16,7 @@ type stubRunStats struct {
 }
 
 func (s *stubRunStats) Name() string { return "stub" }
-func (s *stubRunStats) TaskUsage(context.Context, string, core.TaskRef) (core.TaskUsage, error) {
+func (s *stubRunStats) TaskUsage(context.Context, string, core.TaskRef, []string) (core.TaskUsage, error) {
 	return s.usage, s.err
 }
 
@@ -32,10 +32,10 @@ func limitsTestWorkflow(t *testing.T, limits core.LimitsConfig) *core.CompiledWo
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{
 				Final:   []string{"done"},
-				Waiting: map[string]core.WaitingStageSpec{"blocked": {Wait: "task.last_human_comment_after_bot"}},
+				Waiting: map[string]core.WaitingStageSpec{"budget-paused": {Wait: "task.last_human_comment_after_bot"}},
 				Working: map[string]core.WorkingStageSpec{
 					"in-dev":            {Node: "dev", Timeout: "30m"},
-					"changes-requested": {Node: "fix", Timeout: "30m"},
+					"changes-requested": {Node: "repair", Timeout: "30m"},
 				},
 			},
 			Settings: core.WorkflowSettings{Limits: limits},
@@ -48,11 +48,11 @@ func limitsTestWorkflow(t *testing.T, limits core.LimitsConfig) *core.CompiledWo
 						"done": {Do: []map[string]any{{"stage.set": "done"}}},
 					},
 				},
-				"fix": {
-					Agent:    "dev",
-					On:       []string{core.EventStageChanged},
-					When:     `task.stage == "changes-requested"`,
-					Settings: map[string]any{"mode": "fix"},
+				"repair": {
+					Agent: "dev",
+					On:    []string{core.EventStageChanged},
+					When:  `task.stage == "changes-requested"`,
+
 					Outcomes: map[string]core.OutcomeSpec{
 						"done": {Do: []map[string]any{{"stage.set": "done"}}},
 					},
@@ -69,7 +69,12 @@ func limitsTestWorkflow(t *testing.T, limits core.LimitsConfig) *core.CompiledWo
 
 func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 	cw := limitsTestWorkflow(t, core.LimitsConfig{
-		AgentRunsPerTicket:  5,
+		AgentRunsPerTicket: 5,
+		FixNodes:           []string{"repair"},
+		OnExceeded: []map[string]any{
+			{"comment.upsert": map[string]any{"slot": "limit", "body": "$extras.limit.reason"}},
+			{"stage.set": "budget-paused"},
+		},
 		FixRounds:           2,
 		MaxCostUSDPerTicket: 10.0,
 	})
@@ -99,8 +104,8 @@ func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 				t.Fatalf("run.start must be blocked when over cost cap: %+v", effs)
 			}
 		}
-		if len(effs) != 2 || effs[0].Kind != "comment.upsert" || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "blocked" {
-			t.Fatalf("want comment.upsert + stage.set(blocked), got %+v", effs)
+		if len(effs) != 2 || effs[0].Kind != "comment.upsert" || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "budget-paused" {
+			t.Fatalf("want comment.upsert + stage.set(budget-paused), got %+v", effs)
 		}
 		foundTrace := false
 		for _, tr := range traces {
@@ -120,8 +125,8 @@ func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 		}
 		ev := core.Event{Key: "e3", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "lme", ID: "1"}, At: now}
 		effs, _ := core.Decide(cw, facts, ev)
-		if len(effs) != 2 || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "blocked" {
-			t.Fatalf("want stage.set(blocked) on agent_runs cap, got %+v", effs)
+		if len(effs) != 2 || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "budget-paused" {
+			t.Fatalf("want stage.set(budget-paused) on agent_runs cap, got %+v", effs)
 		}
 	})
 
@@ -132,8 +137,8 @@ func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 		}
 		ev := core.Event{Key: "e4", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "lme", ID: "1"}, At: now}
 		effs, _ := core.Decide(cw, facts, ev)
-		if len(effs) != 2 || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "blocked" {
-			t.Fatalf("want stage.set(blocked) on fix_rounds cap, got %+v", effs)
+		if len(effs) != 2 || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "budget-paused" {
+			t.Fatalf("want stage.set(budget-paused) on fix_rounds cap, got %+v", effs)
 		}
 		// Non-fix node is not blocked by fix_rounds alone.
 		facts.Task.Stage = "in-dev"
@@ -148,13 +153,15 @@ func TestEngineReadFactsPopulatesRunStatsAndFailsClosed(t *testing.T) {
 	cw := limitsTestWorkflow(t, core.LimitsConfig{MaxCostUSDPerTicket: 5.0})
 	tr := &obsStubTracker{task: core.TaskFacts{ID: "7", Tracker: "lme", Stage: "in-dev"}}
 
-	eng := &core.Engine{
-		Workflow: cw,
-		Trackers: map[string]core.Tracker{"lme": tr},
-		RunStats: &stubRunStats{usage: core.TaskUsage{AgentRuns: 3, FixRounds: 1, CostUSD: 6.25}},
-		Observer: core.NopObserver{},
-		Now:      time.Now,
+	reg := testRegistry()
+	reg.RegisterTracker("mem", func(string, core.ProviderConfig) (core.Tracker, error) { return tr, nil })
+	cw.Definition.Factory.Trackers = map[string]core.ProviderConfig{"lme": {Adapter: "mem"}}
+	stats := &stubRunStats{usage: core.TaskUsage{AgentRuns: 3, FixRounds: 1, CostUSD: 6.25}}
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{RunStats: stats})
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer eng.Close()
 	ev := core.Event{Key: "ev1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "lme", ID: "7"}}
 	res, err := eng.Tick(context.Background(), ev, nil, core.ProcessOpts{DryRun: true})
 	if err != nil {
@@ -163,14 +170,45 @@ func TestEngineReadFactsPopulatesRunStatsAndFailsClosed(t *testing.T) {
 	if res.Facts.Run == nil || res.Facts.Run.CostUSD != 6.25 || res.Facts.Run.AgentRuns != 3 {
 		t.Fatalf("want RunStats merged into Facts.Run, got %+v", res.Facts.Run)
 	}
-	if len(res.Effects) != 2 || res.Effects[1].Args["value"] != "blocked" {
+	if len(res.Effects) != 0 {
 		t.Fatalf("want cost cap to block run.start, got %+v", res.Effects)
 	}
 
 	// Fail closed when RunStats returns an error.
-	eng.RunStats = &stubRunStats{err: errors.New("rest api unavailable")}
+	stats.err = errors.New("rest api unavailable")
 	_, err = eng.Tick(context.Background(), ev, nil, core.ProcessOpts{})
 	if err == nil || !strings.Contains(err.Error(), "rest api unavailable") {
 		t.Fatalf("want fail-closed error from RunStats, got %v", err)
+	}
+}
+
+func TestWorkflowRequestsStatsForCELAndEffectReferences(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		when string
+		do   []map[string]any
+		want bool
+	}{
+		{name: "plain task guard", when: `task.id != ""`},
+		{name: "dynamic run access", when: `run["agent_runs"] < 2`, want: true},
+		{name: "effect argument", do: []map[string]any{{effCommentPut: "$run.cost_usd"}}, want: true},
+		{name: "precondition", do: []map[string]any{{effCommentPut: map[string]any{"expect": map[string]any{"run.fix_rounds": 2}}}}, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			def := core.Definition{
+				Factory: core.FactoryConfig{Name: "usage"},
+				Workflow: core.WorkflowConfig{
+					Stages: core.StagesConfig{Final: []string{"done"}},
+					Rules:  []core.RawRule{{On: []string{core.EventManual}, When: tt.when, Do: tt.do}},
+				},
+			}
+			cw, err := core.Compile(def, testRegistry())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cw.NeedsRunStats(); got != tt.want {
+				t.Fatalf("NeedsRunStats = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

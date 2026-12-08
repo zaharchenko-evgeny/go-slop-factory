@@ -17,6 +17,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
@@ -121,34 +123,38 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 	return nil
 }
 
-func (a *App) resolveEvaluator(def core.Definition, name string, force bool) (string, core.EvalConfig, core.Evaluator, error) {
+func (a *App) resolveEvaluator(ctx context.Context, def core.Definition, name string, force bool) (string, evalkit.EvalConfig, evalkit.Evaluator, error) {
+	configs, err := evalkit.LoadConfig(ctx, def.Dir)
+	if err != nil {
+		return "", evalkit.EvalConfig{}, nil, err
+	}
 	if name == "" {
-		if len(def.Factory.Evaluators) == 1 {
-			for k := range def.Factory.Evaluators {
+		if len(configs) == 1 {
+			for k := range configs {
 				name = k
 			}
-		} else if _, ok := def.Factory.Evaluators["harbor"]; ok {
+		} else if _, ok := configs["harbor"]; ok {
 			name = "harbor"
 		} else {
-			names := make([]string, 0, len(def.Factory.Evaluators))
-			for k := range def.Factory.Evaluators {
+			names := make([]string, 0, len(configs))
+			for k := range configs {
 				names = append(names, k)
 			}
 			sort.Strings(names)
 			if len(names) == 0 {
-				return "", core.EvalConfig{}, nil, errors.New("no evaluators configured in factory.yaml")
+				return "", evalkit.EvalConfig{}, nil, errors.New("no evaluators configured in factory.yaml")
 			}
-			return "", core.EvalConfig{}, nil, fmt.Errorf("multiple evaluators configured (%s); pass --evaluator", strings.Join(names, ", "))
+			return "", evalkit.EvalConfig{}, nil, fmt.Errorf("multiple evaluators configured (%s); pass --evaluator", strings.Join(names, ", "))
 		}
 	}
-	cfg, ok := def.Factory.Evaluators[name]
+	cfg, ok := configs[name]
 	if !ok {
-		return "", core.EvalConfig{}, nil, fmt.Errorf("evaluator %q is not configured in factory.yaml", name)
+		return "", evalkit.EvalConfig{}, nil, fmt.Errorf("evaluator %q is not configured in factory.yaml", name)
 	}
 	if !cfg.Enabled && !force {
 		return "", cfg, nil, fmt.Errorf("evaluator %q is disabled in factory.yaml (set evaluators.%s.enabled: true or pass --force)", name, name)
 	}
-	ev, err := a.Reg.NewEvaluator(name, cfg)
+	ev, err := evalkit.Open(a.Reg, name, cfg)
 	if err != nil {
 		return "", cfg, nil, err
 	}
@@ -178,7 +184,7 @@ func (a *App) cmdEvalExport(ctx context.Context, dir string, args []string, json
 	evalName := fs.String("evaluator", "", "evaluator name from factory.yaml")
 	force := fs.Bool("force", false, "run even when the evaluator is disabled in factory.yaml")
 	outDir := fs.String("out", "", "output directory for exported evaluation tasks")
-	tasksFile := fs.String("tasks-file", "", "optional JSON file of []core.EvalTaskSpec")
+	tasksFile := fs.String("tasks-file", "", "optional JSON file of []evalkit.EvalTaskSpec")
 	minFixRounds := fs.Int("min-fix-rounds", 0, "only export journaled tasks with at least N fix rounds")
 	limit := fs.Int("limit", 1000, "maximum journal runs to scan")
 	localJSON := fs.Bool("json", false, "output JSON")
@@ -193,12 +199,12 @@ func (a *App) cmdEvalExport(ctx context.Context, dir string, args []string, json
 	if err != nil {
 		return err
 	}
-	_, _, ev, err := a.resolveEvaluator(def, *evalName, *force)
+	_, _, ev, err := a.resolveEvaluator(ctx, def, *evalName, *force)
 	if err != nil {
 		return err
 	}
 
-	var specs []core.EvalTaskSpec
+	var specs []evalkit.EvalTaskSpec
 	if *tasksFile != "" {
 		raw, err := os.ReadFile(*tasksFile)
 		if err != nil {
@@ -226,7 +232,7 @@ func (a *App) cmdEvalExport(ctx context.Context, dir string, args []string, json
 	return nil
 }
 
-func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, minFixRounds, limit int) ([]core.EvalTaskSpec, error) {
+func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, minFixRounds, limit int) ([]evalkit.EvalTaskSpec, error) {
 	sd, err := state.NewStateDir(def.Factory.Name)
 	if err != nil {
 		return nil, err
@@ -276,7 +282,7 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 		}
 	}
 
-	var specs []core.EvalTaskSpec
+	var specs []evalkit.EvalTaskSpec
 	for _, k := range keys {
 		item := byTask[k]
 		fixRounds := core.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
@@ -301,7 +307,7 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 				}
 			}
 		}
-		specs = append(specs, core.EvalTaskSpec{
+		specs = append(specs, evalkit.EvalTaskSpec{
 			ID:          k,
 			Title:       title,
 			Instruction: body,
@@ -335,7 +341,7 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
-	_, cfg, ev, err := a.resolveEvaluator(def, *evalName, *force)
+	_, cfg, ev, err := a.resolveEvaluator(ctx, def, *evalName, *force)
 	if err != nil {
 		return err
 	}
@@ -347,7 +353,7 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		suiteDir = filepath.Join(def.Dir, suiteDir)
 	}
 
-	report, err := ev.Run(ctx, core.EvalRunRequest{
+	report, err := ev.Run(ctx, evalkit.EvalRunRequest{
 		FactoryName: def.Factory.Name,
 		FactoryDir:  def.Dir,
 		SuiteDir:    suiteDir,
@@ -373,19 +379,19 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		}
 	}
 
-	var cmp *core.EvalComparison
+	var cmp *evalkit.EvalComparison
 	if *baselineFile != "" {
 		base, err := readEvalReport(*baselineFile)
 		if err != nil {
 			return err
 		}
-		c := core.CompareEval(base, report)
+		c := evalkit.CompareEval(base, report)
 		cmp = &c
 	}
 
 	if !*dryRun {
-		if obs, err := core.OpenObserver(def, a.Reg); err == nil {
-			eObs := core.EvalObservation{
+		if observers, err := core.OpenObservers(ctx, def, a.Reg); err == nil {
+			eObs := observerkit.EvalObservation{
 				Factory:   def.Factory.Name,
 				Evaluator: report.Evaluator,
 				Suite:     report.Suite,
@@ -401,8 +407,12 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 				eObs.Baseline = cmp.Baseline.Candidate
 				eObs.DeltaRate = cmp.DeltaRate
 			}
-			obs.ObserveEval(ctx, eObs)
-			_ = obs.Close(context.Background())
+			for _, obs := range observers {
+				if sink, ok := obs.(observerkit.EvalObserver); ok {
+					sink.ObserveEval(ctx, eObs)
+				}
+			}
+			_ = core.CloseObserver(ctx, core.NewMultiObserver(observers...))
 		}
 	}
 
@@ -449,7 +459,7 @@ func (a *App) cmdEvalCompare(_ string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
-	cmp := core.CompareEval(base, cand)
+	cmp := evalkit.CompareEval(base, cand)
 	if jsonOut {
 		if err := writeJSON(a.Stdout, cmp); err != nil {
 			return err
@@ -464,14 +474,14 @@ func (a *App) cmdEvalCompare(_ string, args []string, jsonOut bool) error {
 	return nil
 }
 
-func readEvalReport(path string) (core.EvalReport, error) {
+func readEvalReport(path string) (evalkit.EvalReport, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return core.EvalReport{}, fmt.Errorf("read eval report %s: %w", path, err)
+		return evalkit.EvalReport{}, fmt.Errorf("read eval report %s: %w", path, err)
 	}
-	var rep core.EvalReport
+	var rep evalkit.EvalReport
 	if err := json.Unmarshal(raw, &rep); err != nil {
-		return core.EvalReport{}, fmt.Errorf("parse eval report %s: %w", path, err)
+		return evalkit.EvalReport{}, fmt.Errorf("parse eval report %s: %w", path, err)
 	}
 	return rep, nil
 }

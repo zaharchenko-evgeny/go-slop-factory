@@ -18,7 +18,7 @@ const module = "github.com/zaharchenko-evgeny/go-slop-factory"
 // kits are the shared plugin packages that adapters and surfaces may import.
 var kits = []string{
 	"plugins/trackerkit", "plugins/vcs", "plugins/notifications", "plugins/logs", "plugins/redact",
-	"plugins/executors/common",
+	"plugins/executors/common", "plugins/evalkit", "plugins/observerkit",
 }
 
 // coreDeps are the only third-party modules core may import.

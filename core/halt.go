@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -35,3 +36,18 @@ func (e *HaltError) Error() string {
 }
 
 func (e *HaltError) Unwrap() error { return ErrHalted }
+
+// CheckHalt fails closed when the surface cannot read its kill switch.
+func CheckHalt(ctx context.Context, read func(context.Context) (HaltState, error), effectKey string) error {
+	if read == nil {
+		return nil
+	}
+	halt, err := read(ctx)
+	if err != nil {
+		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}}
+	}
+	if halt.Halted {
+		return &HaltError{EffectKey: effectKey, State: halt}
+	}
+	return nil
+}

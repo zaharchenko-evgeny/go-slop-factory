@@ -38,15 +38,15 @@ func decodeInline(m map[string]any, dst any) error {
 
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
-	Name          string                        `yaml:"name" json:"name"`
-	Engine        string                        `yaml:"engine,omitempty" json:"engine,omitempty"`
-	Owner         string                        `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface       string                        `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers      map[string]ProviderConfig     `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS           map[string]ProviderConfig     `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs          []LogSpec                     `yaml:"logs,omitempty" json:"logs,omitempty"`
-	Observers     []ObserverSpec                `yaml:"observers,omitempty" json:"observers,omitempty"`
-	Evaluators    map[string]EvalConfig         `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
+	Name      string                    `yaml:"name" json:"name"`
+	Engine    string                    `yaml:"engine,omitempty" json:"engine,omitempty"`
+	Owner     string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface   string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
+	Trackers  map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	VCS       map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
+	Logs      []LogSpec                 `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
+
 	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
@@ -140,15 +140,6 @@ func (o *ObserverSpec) UnmarshalYAML(n *yaml.Node) error {
 	delete(m, "enabled")
 	*o = ObserverSpec{Name: name, Adapter: adapter, Enabled: enabled, Config: m}
 	return nil
-}
-
-// EvalConfig configures an optional evaluation plugin.
-// Enabled defaults to false so evaluators remain opt-in.
-type EvalConfig struct {
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Enabled bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Suite   string         `yaml:"suite,omitempty" json:"suite,omitempty"`
-	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // EnvVarSpec declares a required or optional environment variable/secret.
@@ -383,12 +374,14 @@ type WorkflowSettings struct {
 
 // LimitsConfig holds operational caps and prompt budgets.
 type LimitsConfig struct {
-	AgentRunsPerTicket  int            `yaml:"agent_runs_per_ticket,omitempty" json:"agent_runs_per_ticket,omitempty"`
-	FixRounds           int            `yaml:"fix_rounds,omitempty" json:"fix_rounds,omitempty"`
-	MaxCostUSDPerTicket float64        `yaml:"max_cost_usd_per_ticket,omitempty" json:"max_cost_usd_per_ticket,omitempty"`
-	RunTimeoutMinutes   int            `yaml:"run_timeout_minutes,omitempty" json:"run_timeout_minutes,omitempty"`
-	StaleHours          int            `yaml:"stale_hours,omitempty" json:"stale_hours,omitempty"`
-	PromptLines         map[string]int `yaml:"prompt_lines,omitempty" json:"prompt_lines,omitempty"`
+	FixNodes            []string         `yaml:"fix_nodes,omitempty" json:"fix_nodes,omitempty"`
+	OnExceeded          []map[string]any `yaml:"on_exceeded,omitempty" json:"on_exceeded,omitempty"`
+	AgentRunsPerTicket  int              `yaml:"agent_runs_per_ticket,omitempty" json:"agent_runs_per_ticket,omitempty"`
+	FixRounds           int              `yaml:"fix_rounds,omitempty" json:"fix_rounds,omitempty"`
+	MaxCostUSDPerTicket float64          `yaml:"max_cost_usd_per_ticket,omitempty" json:"max_cost_usd_per_ticket,omitempty"`
+	RunTimeoutMinutes   int              `yaml:"run_timeout_minutes,omitempty" json:"run_timeout_minutes,omitempty"`
+	StaleHours          int              `yaml:"stale_hours,omitempty" json:"stale_hours,omitempty"`
+	PromptLines         map[string]int   `yaml:"prompt_lines,omitempty" json:"prompt_lines,omitempty"`
 }
 
 // HasUsageCaps reports whether any run-count or dollar spend cap is configured.

@@ -58,72 +58,76 @@ type driver struct {
 	toolsMu sync.Mutex // serializes cold host tool installation
 }
 
-func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *state.StateDir) (*driver, error) {
-	eng, err := core.NewEngine(cw, s.reg)
-	if err != nil {
-		return nil, err
-	}
-	eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
-	obs, err := core.OpenObserver(def, s.reg)
-	if err != nil {
-		_ = eng.Close()
-		return nil, err
-	}
-	eng.Observer = obs
-	j, err := s.openJournal(sd)
-	if err != nil {
-		_ = obs.Close(context.Background())
-		return nil, err
-	}
-	var rsCloser io.Closer
-	if s.cfg.RunStats != "" {
-		rs, rerr := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
-		if rerr != nil {
-			j.Close()
-			_ = obs.Close(context.Background())
-			return nil, rerr
+func (s *Surface) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *state.StateDir) (_ *driver, err error) {
+	d := &driver{s: s, def: def, cw: cw, sd: sd}
+	defer func() {
+		if err != nil {
+			d.close(ctx)
 		}
-		eng.RunStats = rs
-		if c, ok := rs.(io.Closer); ok {
-			rsCloser = c
-		}
-	} else if rs, ok := j.(core.RunStatsProvider); ok {
-		eng.RunStats = rs
-	}
-	ex, exName, err := s.newExecutor(def)
+	}()
+	d.obs, err = core.OpenObserver(ctx, def, s.reg)
 	if err != nil {
-		if rsCloser != nil {
-			_ = rsCloser.Close()
-		}
-		_ = errors.Join(eng.Close(), j.Close(), obs.Close(context.Background()))
 		return nil, err
 	}
-	skills, err := embedded.SkillFiles()
+	d.j, err = s.openJournal(sd)
 	if err != nil {
-		if rsCloser != nil {
-			_ = rsCloser.Close()
-		}
-		_ = errors.Join(eng.Close(), j.Close(), obs.Close(context.Background()))
 		return nil, err
 	}
-	return &driver{s: s, def: def, cw: cw, eng: eng, obs: obs, sd: sd, j: j, dl: core.NewDeliveries(j), rsCloser: rsCloser, ex: ex, exName: exName,
-		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
-		sem: make(chan struct{}, max(1, s.cfg.MaxParallel))}, nil
+	d.dl = core.NewDeliveries(d.j)
+	var stats core.RunStatsProvider
+	stats, d.rsCloser, err = s.OpenRunStats(ctx, cw, d.j)
+	if err != nil {
+		return nil, err
+	}
+	d.eng, err = core.NewEngine(cw, s.reg, core.EngineOptions{
+		Observer:  d.obs,
+		RunStats:  stats,
+		CheckHalt: d.readHalt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	d.ex, d.exName, err = s.newExecutor(def)
+	if err != nil {
+		return nil, err
+	}
+	d.embedded, err = embedded.SkillFiles()
+	if err != nil {
+		return nil, err
+	}
+	d.wm = common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot)
+	d.sem = make(chan struct{}, max(1, s.cfg.MaxParallel))
+	return d, nil
 }
 
-// close releases the engine, journal, run stats provider, and flushes the observers.
-func (d *driver) close() {
+func (d *driver) close(ctx context.Context) {
 	var errs []error
+	if d.eng != nil {
+		errs = append(errs, d.eng.Close())
+	}
 	if d.rsCloser != nil {
 		errs = append(errs, d.rsCloser.Close())
 	}
-	errs = append(errs, d.eng.Close(), d.j.Close())
+	if d.j != nil {
+		errs = append(errs, d.j.Close())
+	}
 	if d.obs != nil {
-		errs = append(errs, d.obs.Close(context.Background()))
+		errs = append(errs, core.CloseObserver(ctx, d.obs))
 	}
 	if err := errors.Join(errs...); err != nil {
 		d.s.logf("close driver: %v", err)
 	}
+}
+
+func (d *driver) readHalt(ctx context.Context) (core.HaltState, error) {
+	if err := ctx.Err(); err != nil {
+		return core.HaltState{}, err
+	}
+	return d.sd.ReadHalt()
+}
+
+func (d *driver) checkHalt(ctx context.Context, effectKey string) error {
+	return core.CheckHalt(ctx, d.readHalt, effectKey)
 }
 
 func (d *driver) identify(nodeName string) core.RunIdentity {
@@ -553,6 +557,9 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 		return "", nil, runCtx.Err()
 	}
 	// Re-check local human leases after acquiring a slot so a lease taken while queued is respected.
+	if err := d.checkHalt(runCtx, eff.Key); err != nil {
+		return "", nil, err
+	}
 	if d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
 		return "", nil, errTaskLeased
 	}
@@ -564,7 +571,7 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, StartKey: eff.Key, StartedAt: time.Now(),
 	}
-	sess, err := core.BeginRun(runCtx, d.j, d.eng.Observer, meta)
+	sess, err := core.BeginRun(runCtx, d.j, d.obs, meta)
 	if err != nil {
 		if errors.Is(err, core.ErrRunAlreadyActive) {
 			return "", nil, d.refused(runCtx, ref, nodeName)
@@ -792,7 +799,9 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		}
 		return nil, fmt.Errorf("collect agent output: %w", err)
 	}
-	if parser, ok := harness.(core.UsageParser); ok {
+	if out.Outcome != nil && out.Outcome.Usage != nil {
+		out.Usage = *out.Outcome.Usage
+	} else if parser, ok := harness.(core.UsageParser); ok && out.Usage.IsZero() {
 		if parsed, ok := parser.ParseUsage(out); ok {
 			out.Usage = parsed
 		}

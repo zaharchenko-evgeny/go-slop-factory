@@ -178,11 +178,11 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 }
 
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
-	f, err := a.openFactory(dir, surfaceOverride)
+	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return core.SurfaceStatus{}, ui.TasksInfo{}, err
 	}
-	defer f.Close()
+	defer f.Close(ctx)
 	surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
 	if err != nil {
 		return core.SurfaceStatus{}, ui.TasksInfo{}, err

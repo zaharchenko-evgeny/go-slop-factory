@@ -9,7 +9,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -86,7 +87,30 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("surface %q: %w", name, err)
 	}
-	return &Surface{name: name, cfg: c, reg: reg, logf: log.Printf}, nil
+	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) }}, nil
+}
+
+func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.Journal) (core.RunStatsProvider, io.Closer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if s.cfg.RunStats == "" {
+		if !cw.NeedsRunStats() {
+			return nil, nil, nil
+		}
+		stats, _ := journal.(core.RunStatsProvider)
+		return stats, nil, nil
+	}
+	sd, err := s.stateDir(cw.Definition)
+	if err != nil {
+		return nil, nil, err
+	}
+	stats, err := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+	if err != nil {
+		return nil, nil, err
+	}
+	closer, _ := stats.(io.Closer)
+	return stats, closer, nil
 }
 
 func (s *Surface) Name() string { return s.name }
@@ -183,7 +207,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	} else {
 		add("create", "journal", sd.JournalPath(), "")
 	}
-	eng, err := core.NewEngine(cw, s.reg)
+	eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{})
 	if err != nil {
 		return core.Plan{}, err
 	}
@@ -226,7 +250,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err := j.Close(); err != nil {
 		return err
 	}
-	eng, err := core.NewEngine(cw, s.reg)
+	eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{})
 	if err != nil {
 		return err
 	}
@@ -393,11 +417,11 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	}
 	defer lock.Release()
 
-	d, err := s.newDriver(def, cw, sd)
+	d, err := s.newDriver(ctx, def, cw, sd)
 	if err != nil {
 		return err
 	}
-	defer d.close()
+	defer d.close(ctx)
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -563,6 +587,10 @@ func (l *loop) recover(ctx context.Context) {
 func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 	d := l.d
 	ev := dl.Event
+	if err := d.checkHalt(ctx, ""); err != nil {
+		d.dl.Release(ev.Key)
+		return
+	}
 	if ev.Task.ID != "" {
 		envName, _, tracker, err := d.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
 		if err != nil {
@@ -624,6 +652,9 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 // reconciles all active tasks.
 func (l *loop) pass(ctx context.Context) {
 	d := l.d
+	if err := d.checkHalt(ctx, ""); err != nil {
+		return
+	}
 	l.recover(ctx)
 	for _, envName := range d.envNames() {
 		env := d.def.Factory.Environments[envName]
@@ -830,7 +861,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	if opts.DryRun {
-		eng, err := core.NewEngine(cw, s.reg)
+		eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{})
 		if err != nil {
 			return nil, err
 		}
@@ -848,11 +879,11 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	if err := sd.Init(ownerID(def)); err != nil {
 		return nil, err
 	}
-	d, err := s.newDriver(def, cw, sd)
+	d, err := s.newDriver(ctx, def, cw, sd)
 	if err != nil {
 		return nil, err
 	}
-	defer d.close()
+	defer d.close(ctx)
 	envName, ref, err := resolveEnv(ctx, d.eng, ref, opts)
 	if err != nil {
 		return nil, err
@@ -916,11 +947,11 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 	if err := sd.Init(ownerID(def)); err != nil {
 		return core.SubmitResult{}, err
 	}
-	dr, err := s.newDriver(def, cw, sd)
+	dr, err := s.newDriver(ctx, def, cw, sd)
 	if err != nil {
 		return core.SubmitResult{}, err
 	}
-	defer dr.close()
+	defer dr.close(ctx)
 	ev := &d.Event
 	envName, _, tracker, err := dr.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
 	if err != nil {

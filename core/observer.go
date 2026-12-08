@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"time"
 )
 
 // RunUsage records optional token and dollar usage collected from an agent run.
-// shortcut: built-in claude/codex/pi adapters still invoke text mode; UsageParser extracts JSON when emitted, switch CLI flags once stdout outcome framing is isolated.
 type RunUsage struct {
 	InputTokens  int64   `json:"input_tokens,omitempty"`
 	OutputTokens int64   `json:"output_tokens,omitempty"`
@@ -104,24 +102,7 @@ type RunEndObservation struct {
 	At          time.Time     `json:"at"`
 }
 
-// EvalObservation captures one completed evaluation suite run.
-type EvalObservation struct {
-	Factory   string        `json:"factory"`
-	Evaluator string        `json:"evaluator"`
-	Suite     string        `json:"suite"`
-	Candidate string        `json:"candidate"`
-	Baseline  string        `json:"baseline,omitempty"`
-	Tasks     int           `json:"tasks"`
-	Passed    int           `json:"passed"`
-	PassRate  float64       `json:"pass_rate"`
-	DeltaRate float64       `json:"delta_rate,omitempty"`
-	CostUSD   float64       `json:"cost_usd,omitempty"`
-	Duration  time.Duration `json:"duration_ns"`
-	Err       string        `json:"error,omitempty"`
-	At        time.Time     `json:"at"`
-}
-
-// Observer receives read-only telemetry from Engine, Surfaces, CLI, and Evaluators.
+// Observer receives read-only telemetry from the engine and its hosts.
 // Implementations must be safe for concurrent use and must never mutate workflow state.
 type Observer interface {
 	Name() string
@@ -132,15 +113,22 @@ type Observer interface {
 	// StartRun opens a span for one agent run and may return extra environment variables
 	// (such as TRACEPARENT) to inject into the child agent process.
 	StartRun(ctx context.Context, obs RunStartObservation) (context.Context, map[string]string, func(RunEndObservation))
-	ObserveEval(ctx context.Context, obs EvalObservation)
 	Close(ctx context.Context) error
 }
 
 // OpenObserver constructs and composes every enabled observer declared in def.Factory.Observers.
 // Callers must invoke Close(ctx) when done to flush buffered telemetry.
-func OpenObserver(def Definition, reg *Registry) (Observer, error) {
+func OpenObserver(ctx context.Context, def Definition, reg *Registry) (Observer, error) {
+	observers, err := OpenObservers(ctx, def, reg)
+	if err != nil {
+		return nil, err
+	}
+	return NewMultiObserver(observers...), nil
+}
+
+func OpenObservers(ctx context.Context, def Definition, reg *Registry) ([]Observer, error) {
 	if reg == nil {
-		return NopObserver{}, nil
+		return nil, nil
 	}
 	var observers []Observer
 	for _, spec := range def.Factory.Observers {
@@ -154,12 +142,12 @@ func OpenObserver(def Definition, reg *Registry) (Observer, error) {
 		}
 		obs, err := reg.NewObserver(spec.Name, spec.EffectiveAdapter(), cfg)
 		if err != nil {
-			_ = NewMultiObserver(observers...).Close(context.Background())
+			_ = CloseObserver(ctx, NewMultiObserver(observers...))
 			return nil, fmt.Errorf("init observer %q (%s): %w", spec.Name, spec.EffectiveAdapter(), err)
 		}
 		observers = append(observers, obs)
 	}
-	return NewMultiObserver(observers...), nil
+	return observers, nil
 }
 
 // NopObserver discards all observations.
@@ -174,8 +162,7 @@ func (NopObserver) ObserveStageTransition(context.Context, StageTransitionObserv
 func (NopObserver) StartRun(ctx context.Context, _ RunStartObservation) (context.Context, map[string]string, func(RunEndObservation)) {
 	return ctx, nil, func(RunEndObservation) {}
 }
-func (NopObserver) ObserveEval(context.Context, EvalObservation) {}
-func (NopObserver) Close(context.Context) error                  { return nil }
+func (NopObserver) Close(context.Context) error { return nil }
 
 // MultiObserver fans observations out to every child Observer in order.
 type MultiObserver struct {
@@ -259,12 +246,6 @@ func (m *MultiObserver) StartRun(ctx context.Context, obs RunStartObservation) (
 	}
 }
 
-func (m *MultiObserver) ObserveEval(ctx context.Context, obs EvalObservation) {
-	for _, o := range m.observers {
-		o.ObserveEval(ctx, obs)
-	}
-}
-
 func (m *MultiObserver) Close(ctx context.Context) error {
 	var errs []error
 	for _, o := range m.observers {
@@ -275,97 +256,9 @@ func (m *MultiObserver) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// TelemetryType values tag one TelemetryRecord line, one per Observer callback.
-const (
-	TelemetryTypeTick            = "tick"
-	TelemetryTypeEffect          = "effect"
-	TelemetryTypeStageTransition = "stage_transition"
-	TelemetryTypeRunStart        = "run_start"
-	TelemetryTypeRunEnd          = "run_end"
-	TelemetryTypeEval            = "eval"
-)
-
-// TelemetryRecord is one serialized observation record: Type names which single payload field is set.
-type TelemetryRecord struct {
-	Type     string                      `json:"type"`
-	At       time.Time                   `json:"at"`
-	Tick     *TickObservation            `json:"tick,omitempty"`
-	Effect   *EffectObservation          `json:"effect,omitempty"`
-	Stage    *StageTransitionObservation `json:"stage_transition,omitempty"`
-	RunStart *RunStartObservation        `json:"run_start,omitempty"`
-	RunEnd   *RunEndObservation          `json:"run_end,omitempty"`
-	Eval     *EvalObservation            `json:"eval,omitempty"`
-}
-
-// DecisionRecord is one append-only redacted snapshot of a live Engine.Tick.
-type DecisionRecord struct {
-	Seq         int64       `json:"seq,omitempty"`
-	At          time.Time   `json:"at"`
-	Factory     string      `json:"factory"`
-	Environment string      `json:"environment,omitempty"`
-	Task        TaskRef     `json:"task,omitempty"`
-	Event       Event       `json:"event"`
-	Facts       Facts       `json:"facts"`
-	Effects     []Effect    `json:"effects,omitempty"`
-	Traces      []RuleTrace `json:"traces,omitempty"`
-	Applied     int         `json:"applied"`
-	DurationNS  int64       `json:"duration_ns,omitempty"`
-	Err         string      `json:"error,omitempty"`
-}
-
-// ReplayDiff captures one recorded decision whose effects changed under a candidate workflow.
-type ReplayDiff struct {
-	Seq        int64     `json:"seq"`
-	At         time.Time `json:"at"`
-	Task       TaskRef   `json:"task"`
-	EventKind  string    `json:"event_kind"`
-	OldEffects []string  `json:"old_effects"`
-	NewEffects []string  `json:"new_effects"`
-}
-
-// DecisionReader reads recorded decision snapshots for offline replay.
-type DecisionReader interface {
-	List(ctx context.Context, since time.Time, limit int) ([]DecisionRecord, error)
-	Close(ctx context.Context) error
-}
-
-// DecisionStoreSlot is the Registry slot for opening a DecisionReader by path.
-const DecisionStoreSlot = "observer.decisions"
-
-// DecisionStoreOpener opens a DecisionReader stored at path.
-type DecisionStoreOpener func(path string) (DecisionReader, error)
-
-// ReplayDecisions re-evaluates recorded (Facts, Event) pairs against wf and returns all diffs.
-func ReplayDecisions(wf *CompiledWorkflow, records []DecisionRecord) []ReplayDiff {
-	var diffs []ReplayDiff
-	for _, rec := range records {
-		var newEffs []Effect
-		if rec.Event.Kind == EventScheduleTick && rec.Event.Task.ID != "" {
-			newEffs, _ = ReconcileDecide(wf, rec.Facts, rec.Environment, rec.At)
-		} else {
-			newEffs, _ = Decide(wf, rec.Facts, rec.Event)
-		}
-		oldKeys := effectKeyList(rec.Effects)
-		newKeys := effectKeyList(newEffs)
-		if slices.Equal(oldKeys, newKeys) {
-			continue
-		}
-		diffs = append(diffs, ReplayDiff{
-			Seq:        rec.Seq,
-			At:         rec.At,
-			Task:       rec.Task,
-			EventKind:  rec.Event.Kind,
-			OldEffects: oldKeys,
-			NewEffects: newKeys,
-		})
-	}
-	return diffs
-}
-
-func effectKeyList(effs []Effect) []string {
-	out := make([]string, len(effs))
-	for i, e := range effs {
-		out[i] = e.Key
-	}
-	return out
+// CloseObserver gives buffered telemetry a bounded flush, even after the caller was cancelled.
+func CloseObserver(ctx context.Context, observer Observer) error {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return observer.Close(closeCtx)
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 )
 
@@ -23,9 +24,9 @@ func jrun(id, task, node string, st core.RunState, outcome string, dur time.Dura
 		State: st, Outcome: outcome, StartedAt: t0, FinishedAt: t0.Add(dur)}
 }
 
-func endRec(id, task, node string, st core.RunState, outcome string, dur time.Duration) obsjsonl.Record {
+func endRec(id, task, node string, st core.RunState, outcome string, dur time.Duration) observerkit.TelemetryRecord {
 	at := t0.Add(dur)
-	return obsjsonl.Record{Type: obsjsonl.TypeRunEnd, At: at, RunEnd: &core.RunEndObservation{
+	return observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeRunEnd, At: at, RunEnd: &core.RunEndObservation{
 		RunID: core.RunID(id), Task: core.TaskRef{Tracker: "gh", ID: task}, Node: node, Model: "m1",
 		State: st, Outcome: outcome, Duration: dur, At: at}}
 }
@@ -69,9 +70,9 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 		// Active with no end anywhere: not counted.
 		{RunID: "r3", Tracker: "gh", TaskID: "2", Node: "implement", State: core.RunStateRunning, StartedAt: t0},
 	}
-	tel := []obsjsonl.Record{
-		{Type: obsjsonl.TypeRunStart, At: t0, RunStart: &core.RunStartObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h", At: t0}},
-		{Type: obsjsonl.TypeRunEnd, At: t0, RunEnd: &core.RunEndObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h",
+	tel := []observerkit.TelemetryRecord{
+		{Type: observerkit.TelemetryTypeRunStart, At: t0, RunStart: &core.RunStartObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h", At: t0}},
+		{Type: observerkit.TelemetryTypeRunEnd, At: t0, RunEnd: &core.RunEndObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h",
 			State: core.RunStateSucceeded, Outcome: "done", Duration: 2 * time.Second, At: t0.Add(2 * time.Second)}},
 		// Telemetry-only run.
 		endRec("r4", "3", "review", core.RunStateSucceeded, "approve", time.Second),
@@ -113,7 +114,7 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 }
 
 func TestNodeDurationsAndOutcomes(t *testing.T) {
-	var tel []obsjsonl.Record
+	var tel []observerkit.TelemetryRecord
 	for i := 1; i <= 10; i++ {
 		tel = append(tel, endRec(fmt.Sprintf("r%d", i), fmt.Sprint(i), "implement", core.RunStateSucceeded, "done", time.Duration(i)*time.Second))
 	}
@@ -133,11 +134,11 @@ func TestSinceFiltersEverything(t *testing.T) {
 		{RunID: "old", Node: "n", State: core.RunStateFailed, StartedAt: old, FinishedAt: old.Add(time.Second)},
 		{RunID: "new", Node: "n", State: core.RunStateSucceeded, StartedAt: recent, FinishedAt: recent.Add(time.Second)},
 	}
-	tel := []obsjsonl.Record{
-		{Type: obsjsonl.TypeEffect, At: old, Effect: &core.EffectObservation{Kind: "stage.set", Status: "applied", At: old}},
-		{Type: obsjsonl.TypeEffect, At: recent, Effect: &core.EffectObservation{Kind: "stage.set", Status: "error", At: recent}},
-		{Type: obsjsonl.TypeStageTransition, At: old, Stage: &core.StageTransitionObservation{FromStage: "dev", ToStage: "review", StageAge: time.Hour, At: old}},
-		{Type: obsjsonl.TypeEval, At: old, Eval: &core.EvalObservation{Suite: "s", DeltaRate: -0.5, At: old}},
+	tel := []observerkit.TelemetryRecord{
+		{Type: observerkit.TelemetryTypeEffect, At: old, Effect: &core.EffectObservation{Kind: "stage.set", Status: "applied", At: old}},
+		{Type: observerkit.TelemetryTypeEffect, At: recent, Effect: &core.EffectObservation{Kind: "stage.set", Status: "error", At: recent}},
+		{Type: observerkit.TelemetryTypeStageTransition, At: old, Stage: &core.StageTransitionObservation{FromStage: "dev", ToStage: "review", StageAge: time.Hour, At: old}},
+		{Type: observerkit.TelemetryTypeEval, At: old, Eval: &observerkit.EvalObservation{Suite: "s", DeltaRate: -0.5, At: old}},
 	}
 	rep := FromData(runs, tel, Options{Since: t0})
 	if rep.TotalRuns != 1 || rep.Nodes[0].Succeeded != 1 {
@@ -155,12 +156,12 @@ func TestSinceFiltersEverything(t *testing.T) {
 }
 
 func TestStageStats(t *testing.T) {
-	var tel []obsjsonl.Record
+	var tel []observerkit.TelemetryRecord
 	for _, m := range []int{30, 10, 20, 40} {
-		tel = append(tel, obsjsonl.Record{Type: obsjsonl.TypeStageTransition, At: t0,
+		tel = append(tel, observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeStageTransition, At: t0,
 			Stage: &core.StageTransitionObservation{FromStage: "review", ToStage: "merge", StageAge: time.Duration(m) * time.Minute}})
 	}
-	tel = append(tel, obsjsonl.Record{Type: obsjsonl.TypeStageTransition, At: t0,
+	tel = append(tel, observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeStageTransition, At: t0,
 		Stage: &core.StageTransitionObservation{FromStage: "", ToStage: "dev"}}) // initial stage: no dwell
 	rep := FromData(nil, tel, Options{})
 	want := []StageStats{{Stage: "review", Transitions: 4, P50AgeMinutes: 20, P90AgeMinutes: 40}}
@@ -198,9 +199,9 @@ func TestSuggestionTriggers(t *testing.T) {
 		add(fmt.Sprintf("y%d", i), "41", "fixer", core.RunStateSucceeded, "done")
 	}
 
-	var tel []obsjsonl.Record
+	var tel []observerkit.TelemetryRecord
 	eff := func(kind, status string) {
-		tel = append(tel, obsjsonl.Record{Type: obsjsonl.TypeEffect, At: t0, Effect: &core.EffectObservation{Kind: kind, Status: status}})
+		tel = append(tel, observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeEffect, At: t0, Effect: &core.EffectObservation{Kind: kind, Status: status}})
 	}
 	for range 3 {
 		eff("stage.set", "precondition_failed")
@@ -212,7 +213,7 @@ func TestSuggestionTriggers(t *testing.T) {
 		eff("label.add", "applied")
 	}
 	eval := func(suite string, delta float64, at time.Time) {
-		tel = append(tel, obsjsonl.Record{Type: obsjsonl.TypeEval, At: at, Eval: &core.EvalObservation{
+		tel = append(tel, observerkit.TelemetryRecord{Type: observerkit.TelemetryTypeEval, At: at, Eval: &observerkit.EvalObservation{
 			Suite: suite, Candidate: "c", Baseline: "b", Tasks: 10, Passed: 6, PassRate: 0.6, DeltaRate: delta, At: at}})
 	}
 	eval("regressed", -0.2, t0)
@@ -296,7 +297,7 @@ func TestLoadJSONL(t *testing.T) {
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	_, _ = f.WriteString("{not json\n\n{\"no\":\"type\"}\n")
 	_ = f.Close()
-	o.ObserveEval(context.Background(), core.EvalObservation{Suite: "s", At: t0})
+	o.(observerkit.EvalObserver).ObserveEval(context.Background(), observerkit.EvalObservation{Suite: "s", At: t0})
 
 	recs, skipped, err := LoadJSONLCount(path)
 	if err != nil || len(recs) != 3 || skipped != 2 {

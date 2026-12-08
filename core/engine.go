@@ -58,23 +58,35 @@ type Engine struct {
 	Handlers       map[string][]EffectHandler       // keyed by effect kind; every handler of a kind runs
 	TargetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
 	FactProviders  []FactProvider
-	Observer       Observer
-	RunStats       RunStatsProvider
-	CheckHalt      func(ctx context.Context) (HaltState, error)
+	observerSink   Observer
+	runStats       RunStatsProvider
+	readHalt       func(context.Context) (HaltState, error)
 	extensions     map[string]any
 	Now            func() time.Time
 }
 
+type EngineOptions struct {
+	Observer  Observer
+	RunStats  RunStatsProvider
+	CheckHalt func(context.Context) (HaltState, error)
+	Now       func() time.Time
+}
+
 // NewEngine constructs an Engine from a CompiledWorkflow and Registry.
-func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
+func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine, error) {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	e := &Engine{
 		Workflow:       cw,
 		Trackers:       map[string]Tracker{},
 		Handlers:       map[string][]EffectHandler{},
 		TargetHandlers: map[string][]TargetEffectHandler{},
-		Observer:       NopObserver{},
+		observerSink:   opts.Observer,
+		runStats:       opts.RunStats,
+		readHalt:       opts.CheckHalt,
 		extensions:     map[string]any{},
-		Now:            time.Now,
+		Now:            opts.Now,
 	}
 	fail := func(err error) (*Engine, error) {
 		_ = e.Close() // the adapters built so far may hold processes or connections
@@ -203,10 +215,10 @@ func (e *Engine) Close() error {
 }
 
 func (e *Engine) observer() Observer {
-	if e == nil || e.Observer == nil {
+	if e == nil || e.observerSink == nil {
 		return NopObserver{}
 	}
-	return e.Observer
+	return e.observerSink
 }
 
 func (e *Engine) factoryName() string {
@@ -282,12 +294,12 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		}
 	}
 
-	if e.RunStats != nil && facts.Task.ID != "" {
+	if e.runStats != nil && facts.Task.ID != "" {
 		taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 		if taskRef.Tracker == "" {
 			taskRef.Tracker = ref.Tracker
 		}
-		usage, err := e.RunStats.TaskUsage(ctx, envName, taskRef)
+		usage, err := e.runStats.TaskUsage(ctx, envName, taskRef, e.Workflow.Definition.Workflow.Settings.Limits.FixNodes)
 		if err != nil {
 			return Facts{}, fmt.Errorf("read run stats for %s: %w", taskRef, err)
 		}
@@ -465,8 +477,8 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 				continue
 			}
 		}
-		if eff.Kind != "log.put" {
-			if haltErr := e.checkHalt(ctx, eff.Key); haltErr != nil {
+		if e.Workflow == nil || !e.Workflow.EffectSpecs[eff.Kind].AllowWhenHalted {
+			if haltErr := CheckHalt(ctx, e.readHalt, eff.Key); haltErr != nil {
 				effObs.Status = "halted"
 				effObs.Duration = e.Now().Sub(effStart)
 				effObs.Err = haltErr.Error()
@@ -522,20 +534,6 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		applied++
 	}
 	return applied, nil
-}
-
-func (e *Engine) checkHalt(ctx context.Context, effectKey string) error {
-	if e.CheckHalt == nil {
-		return nil
-	}
-	hs, err := e.CheckHalt(ctx)
-	if err != nil {
-		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}}
-	}
-	if hs.Halted {
-		return &HaltError{EffectKey: effectKey, State: hs}
-	}
-	return nil
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect, runs RunControl) error {

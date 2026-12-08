@@ -51,7 +51,7 @@ func TestAirRunStatsProviderQueriesRESTAPIAndFailsClosed(t *testing.T) {
 		t.Fatalf("NewRunStats: %v", err)
 	}
 
-	got, err := prov.TaskUsage(context.Background(), "engine", core.TaskRef{Tracker: "issues", ID: "42"})
+	got, err := prov.TaskUsage(context.Background(), "engine", core.TaskRef{Tracker: "issues", ID: "42"}, []string{"fix"})
 	if err != nil {
 		t.Fatalf("TaskUsage: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestAirRunStatsProviderQueriesRESTAPIAndFailsClosed(t *testing.T) {
 	}
 
 	// Non-2xx response must fail closed with an error.
-	if _, err := prov.TaskUsage(context.Background(), "engine", core.TaskRef{Tracker: "issues", ID: "500"}); err == nil || !strings.Contains(err.Error(), "502") {
+	if _, err := prov.TaskUsage(context.Background(), "engine", core.TaskRef{Tracker: "issues", ID: "500"}, []string{"fix"}); err == nil || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("want HTTP 502 error, got %v", err)
 	}
 }

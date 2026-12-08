@@ -18,7 +18,7 @@ gofmt -l .
 | Layer | Packages | May import |
 |---|---|---|
 | Core | `core` | The standard library, `cel-go`, `yaml.v3`. Nothing else from this module. |
-| Kits | `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common` | Core, other kits, `internal` helpers. |
+| Kits | `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
 | Concrete plugins | Every other package under `plugins/` | Core and kits. Never another concrete plugin. |
 | Bundle | `plugins` (`register.go`) | Everything under `plugins/`. It is the only package that names every built-in plugin. |
 | Hosts | `internal/cli`, `internal/ui`, `factorycmd`, `cmd/factory` | Core, kits, the bundle. Never a concrete plugin. |

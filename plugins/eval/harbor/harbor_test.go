@@ -11,11 +11,12 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 )
 
-func newEval(t *testing.T, cfg map[string]any) core.Evaluator {
+func newEval(t *testing.T, cfg map[string]any) evalkit.Evaluator {
 	t.Helper()
-	ev, err := New("harbor", core.EvalConfig{Adapter: "harbor", Config: cfg})
+	ev, err := New("harbor", evalkit.EvalConfig{Adapter: "harbor", Config: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestPluginRegistersHarbor(t *testing.T) {
 	if err := Plugin().Register(r); err != nil {
 		t.Fatal(err)
 	}
-	ev, err := r.NewEvaluator("bench", core.EvalConfig{Adapter: "harbor"})
+	ev, err := evalkit.Open(r, "bench", evalkit.EvalConfig{Adapter: "harbor"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestPluginRegistersHarbor(t *testing.T) {
 
 func TestNewRejectsBadConfig(t *testing.T) {
 	for _, cfg := range []map[string]any{{"binary": 3}, {"extra_args": "--x"}, {"extra_args": []any{"ok", 1}}} {
-		if _, err := New("h", core.EvalConfig{Config: cfg}); err == nil {
+		if _, err := New("h", evalkit.EvalConfig{Config: cfg}); err == nil {
 			t.Errorf("config %v: want error", cfg)
 		}
 	}
@@ -50,7 +51,7 @@ func TestNewRejectsBadConfig(t *testing.T) {
 func TestExportTasksWritesHarborLayout(t *testing.T) {
 	ev := newEval(t, nil)
 	out := t.TempDir()
-	tasks := []core.EvalTaskSpec{
+	tasks := []evalkit.EvalTaskSpec{
 		{ID: "SF-12", Title: `Fix "quoted" bug`, Instruction: "Make the parser accept empty input.", RepoURL: "https://github.com/o/r\nRUN rm -rf /", BaseCommit: "abc123", FixRounds: 2, Outcome: "merged"},
 		{ID: "SF-3", Title: "Custom verifier", Instruction: "Do it.", TestScript: "#!/bin/sh\necho 1 > /logs/verifier/reward.txt"},
 	}
@@ -115,7 +116,7 @@ func TestExportTasksSlugsCannotEscape(t *testing.T) {
 	ev := newEval(t, nil)
 	root := t.TempDir()
 	out := filepath.Join(root, "suite")
-	dirs, err := ev.ExportTasks(context.Background(), out, []core.EvalTaskSpec{{ID: "../../evil"}, {ID: "/abs/path"}, {ID: `..\win`}})
+	dirs, err := ev.ExportTasks(context.Background(), out, []evalkit.EvalTaskSpec{{ID: "../../evil"}, {ID: "/abs/path"}, {ID: `..\win`}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestExportTasksSlugsCannotEscape(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "evil")); !os.IsNotExist(err) {
 		t.Errorf("traversal wrote outside the suite: %v", err)
 	}
-	for _, bad := range [][]core.EvalTaskSpec{{{ID: ".."}}, {{ID: "../"}}, {{ID: ""}}, {{ID: "a/b"}, {ID: "a.b"}}} {
+	for _, bad := range [][]evalkit.EvalTaskSpec{{{ID: ".."}}, {{ID: "../"}}, {{ID: ""}}, {{ID: "a/b"}, {ID: "a.b"}}} {
 		if _, err := ev.ExportTasks(context.Background(), out, bad); err == nil {
 			t.Errorf("tasks %v: want error", bad)
 		}
@@ -137,7 +138,7 @@ func TestExportTasksSlugsCannotEscape(t *testing.T) {
 func TestExportTasksIsIdempotent(t *testing.T) {
 	ev := newEval(t, nil)
 	out := t.TempDir()
-	tasks := []core.EvalTaskSpec{{ID: "b"}, {ID: "a", Title: "first"}}
+	tasks := []evalkit.EvalTaskSpec{{ID: "b"}, {ID: "a", Title: "first"}}
 	first, err := ev.ExportTasks(context.Background(), out, tasks)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +174,7 @@ func TestRunDryRunBuildsCommand(t *testing.T) {
 		"extra_args": []any{"-n", "2"},
 		"jobs_dir":   jobs,
 	})
-	rep, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: suite, Candidate: "feat/x", Model: "override-model", DryRun: true})
+	rep, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: suite, Candidate: "feat/x", Model: "override-model", DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,16 +195,16 @@ func TestRunDryRunBuildsCommand(t *testing.T) {
 
 func TestRunValidatesSuite(t *testing.T) {
 	ev := newEval(t, nil)
-	if _, err := ev.Run(context.Background(), core.EvalRunRequest{DryRun: true}); err == nil {
+	if _, err := ev.Run(context.Background(), evalkit.EvalRunRequest{DryRun: true}); err == nil {
 		t.Error("empty suite: want error")
 	}
-	if _, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: filepath.Join(t.TempDir(), "nope"), DryRun: true}); err == nil {
+	if _, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: filepath.Join(t.TempDir(), "nope"), DryRun: true}); err == nil {
 		t.Error("missing suite: want error")
 	}
 	// The evaluator's configured suite is the fallback.
 	suite := t.TempDir()
-	ev2, _ := New("h", core.EvalConfig{Suite: suite})
-	rep, err := ev2.Run(context.Background(), core.EvalRunRequest{DryRun: true})
+	ev2, _ := New("h", evalkit.EvalConfig{Suite: suite})
+	rep, err := ev2.Run(context.Background(), evalkit.EvalRunRequest{DryRun: true})
 	if err != nil || rep.Suite != suite {
 		t.Errorf("fallback suite: %+v, %v", rep, err)
 	}
@@ -237,7 +238,7 @@ echo '{"reward":0.4,"cost_usd":0.1}' > "$job/sf-3__ccc/verifier/reward-details.j
 echo '{"task_name":"sf-4","exception_info":{"exception_type":"EnvironmentStartError","exception_message":"docker failed"}}' > "$job/sf-4__ddd/result.json"
 `)
 	ev := newEval(t, map[string]any{"binary": bin, "jobs_dir": t.TempDir()})
-	rep, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: t.TempDir(), Candidate: "cand"})
+	rep, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: t.TempDir(), Candidate: "cand"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ echo 1 > "$job/sf-1__a/verifier/reward.txt"
 echo 0 > "$job/sf-1__b/verifier/reward.txt"
 `)
 	ev := newEval(t, map[string]any{"binary": bin})
-	rep, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
+	rep, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +292,7 @@ mkdir -p "$job"
 echo '{"trial_results":[{"task_name":"sf-9","trial_name":"sf-9__x","verifier_result":{"rewards":{"reward":1.0}},"agent_result":{"cost_usd":0.3}}]}' > "$job/result.json"
 `)
 	ev := newEval(t, map[string]any{"binary": bin})
-	rep, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
+	rep, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,19 +304,19 @@ echo '{"trial_results":[{"task_name":"sf-9","trial_name":"sf-9__x","verifier_res
 func TestRunReportsHarborFailure(t *testing.T) {
 	bin := fakeHarbor(t, "echo 'bad suite layout' >&2\nexit 3\n")
 	ev := newEval(t, map[string]any{"binary": bin})
-	_, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
+	_, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), "bad suite layout") {
 		t.Fatalf("err = %v", err)
 	}
 	empty := fakeHarbor(t, "mkdir -p \"$job\"\n")
 	ev = newEval(t, map[string]any{"binary": empty})
-	if _, err := ev.Run(context.Background(), core.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no trial results") {
+	if _, err := ev.Run(context.Background(), evalkit.EvalRunRequest{SuiteDir: t.TempDir(), OutputDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no trial results") {
 		t.Fatalf("empty job err = %v", err)
 	}
 }
 
-func report(cost float64, tasks ...core.EvalTaskResult) core.EvalReport {
-	r := core.EvalReport{Tasks: tasks, Total: len(tasks), CostUSD: cost}
+func report(cost float64, tasks ...evalkit.EvalTaskResult) evalkit.EvalReport {
+	r := evalkit.EvalReport{Tasks: tasks, Total: len(tasks), CostUSD: cost}
 	for _, t := range tasks {
 		if t.Passed {
 			r.Passed++
@@ -328,27 +329,27 @@ func report(cost float64, tasks ...core.EvalTaskResult) core.EvalReport {
 }
 
 func TestCompareVerdicts(t *testing.T) {
-	pass := func(id string) core.EvalTaskResult { return core.EvalTaskResult{TaskID: id, Passed: true} }
-	fail := func(id string) core.EvalTaskResult { return core.EvalTaskResult{TaskID: id} }
+	pass := func(id string) evalkit.EvalTaskResult { return evalkit.EvalTaskResult{TaskID: id, Passed: true} }
+	fail := func(id string) evalkit.EvalTaskResult { return evalkit.EvalTaskResult{TaskID: id} }
 
-	c := core.CompareEval(report(1, pass("a"), fail("b"), fail("c")), report(1.5, pass("a"), pass("c"), pass("b")))
+	c := evalkit.CompareEval(report(1, pass("a"), fail("b"), fail("c")), report(1.5, pass("a"), pass("c"), pass("b")))
 	if c.Verdict != "pass" || !reflect.DeepEqual(c.Improved, []string{"b", "c"}) || len(c.Regressed) != 0 || math.Abs(c.DeltaCost-0.5) > 1e-9 || math.Abs(c.DeltaRate-2.0/3) > 1e-9 {
 		t.Errorf("pass: %+v", c)
 	}
 
 	// One regression outweighs an improvement, even at an equal pass rate.
-	c = core.CompareEval(report(2, pass("a"), pass("z"), fail("b")), report(1, fail("z"), pass("b"), pass("a")))
+	c = evalkit.CompareEval(report(2, pass("a"), pass("z"), fail("b")), report(1, fail("z"), pass("b"), pass("a")))
 	if c.Verdict != "regress" || !reflect.DeepEqual(c.Regressed, []string{"z"}) || !reflect.DeepEqual(c.Improved, []string{"b"}) || math.Abs(c.DeltaRate) > 1e-9 || c.DeltaCost != -1 {
 		t.Errorf("regress: %+v", c)
 	}
 
 	// A task that passed in the baseline and is missing from the candidate regressed.
-	c = core.CompareEval(report(0, pass("a"), pass("b")), report(0, pass("a")))
+	c = evalkit.CompareEval(report(0, pass("a"), pass("b")), report(0, pass("a")))
 	if c.Verdict != "regress" || !reflect.DeepEqual(c.Regressed, []string{"b"}) {
 		t.Errorf("missing task: %+v", c)
 	}
 
-	c = core.CompareEval(report(1, pass("a"), fail("b")), report(1, fail("b"), pass("a")))
+	c = evalkit.CompareEval(report(1, pass("a"), fail("b")), report(1, fail("b"), pass("a")))
 	if c.Verdict != "neutral" || len(c.Regressed) != 0 || len(c.Improved) != 0 || c.DeltaRate != 0 || c.DeltaCost != 0 {
 		t.Errorf("neutral: %+v", c)
 	}

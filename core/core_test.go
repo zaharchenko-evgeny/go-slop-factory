@@ -545,7 +545,7 @@ func TestRunControlCancelDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := core.NewEngine(cw, core.NewRegistry())
+	eng, err := core.NewEngine(cw, core.NewRegistry(), core.EngineOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := core.NewEngine(cw, reg)
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

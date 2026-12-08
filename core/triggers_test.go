@@ -113,7 +113,7 @@ func TestTriggerModuleTable(t *testing.T) {
 	}
 
 	// B7: RunBranch and RunBranchForRun honor push-to-new-branch results_branch_prefix.
-	eng, err := core.NewEngine(cw, core.NewRegistry())
+	eng, err := core.NewEngine(cw, core.NewRegistry(), core.EngineOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

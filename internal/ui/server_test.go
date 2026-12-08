@@ -92,7 +92,7 @@ nodes:
 	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return fakeVCS{}, nil })
 	cw, err := core.Compile(def, reg)
 	must(t, err)
-	eng, err := core.NewEngine(cw, reg)
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
 	must(t, err)
 
 	base := filepath.Join(dir, "factories")

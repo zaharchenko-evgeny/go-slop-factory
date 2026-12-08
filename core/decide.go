@@ -53,7 +53,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 			if eff.Kind == EffectRunStart {
 				if kind, reason, exceeded := checkRunLimits(wf, facts, eff); exceeded {
 					traces = append(traces, RuleTrace{RuleID: "limit:" + kind, Matched: true, Reason: reason})
-					for _, limitEff := range limitBlockedEffects(wf, facts, kind, reason) {
+					for _, limitEff := range limitEffects(wf, facts, ev, kind, reason) {
 						if !seenKeys[limitEff.Key] {
 							seenKeys[limitEff.Key] = true
 							effects = append(effects, limitEff)

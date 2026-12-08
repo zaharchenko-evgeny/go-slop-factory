@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 )
 
 var traceparentRE = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-01$`)
@@ -136,7 +137,7 @@ func TestExportsTracesAndMetrics(t *testing.T) {
 	end(core.RunEndObservation{State: core.RunStateFailed, Note: "Bearer xyz leaked", Duration: 2 * time.Minute})
 	end(core.RunEndObservation{State: core.RunStateSucceeded}) // second call ignored
 
-	obs.ObserveEval(ctx, core.EvalObservation{Factory: "f", Evaluator: "harbor", Suite: "s", Candidate: "c", PassRate: 0.75, DeltaRate: 0.1, CostUSD: 1.25, At: at})
+	obs.(observerkit.EvalObserver).ObserveEval(ctx, observerkit.EvalObservation{Factory: "f", Evaluator: "harbor", Suite: "s", Candidate: "c", PassRate: 0.75, DeltaRate: 0.1, CostUSD: 1.25, At: at})
 
 	if err := obs.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -285,7 +286,7 @@ func TestEndpointFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs.ObserveEval(context.Background(), core.EvalObservation{Suite: "s", PassRate: 1})
+	obs.(observerkit.EvalObserver).ObserveEval(context.Background(), observerkit.EvalObservation{Suite: "s", PassRate: 1})
 	_ = obs.Close(context.Background())
 	if c.calls.Load() != 1 {
 		t.Errorf("calls = %d, want 1 metrics post", c.calls.Load())

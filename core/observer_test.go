@@ -18,7 +18,6 @@ type recordingObserver struct {
 	effs   []core.EffectObservation
 	stages []core.StageTransitionObservation
 	runs   []core.RunEndObservation
-	evals  []core.EvalObservation
 	env    map[string]string
 	closed bool
 }
@@ -48,11 +47,7 @@ func (o *recordingObserver) StartRun(ctx context.Context, _ core.RunStartObserva
 		o.runs = append(o.runs, end)
 	}
 }
-func (o *recordingObserver) ObserveEval(_ context.Context, obs core.EvalObservation) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.evals = append(o.evals, obs)
-}
+
 func (o *recordingObserver) Close(context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -106,20 +101,19 @@ func TestObserverReceivesTickEffectsAndStageTransition(t *testing.T) {
 		return o, nil
 	})
 
-	eng, err := core.NewEngine(cw, reg)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
 	// NewEngine must not initialize observers automatically.
 	if len(created) != 0 {
 		t.Fatalf("NewEngine should default to NopObserver, initialized %d", len(created))
 	}
-	opened, err := core.OpenObserver(def, reg)
+	opened, err := core.OpenObserver(context.Background(), def, reg)
 	if err != nil {
 		t.Fatalf("OpenObserver: %v", err)
 	}
-	eng.Observer = opened
-	eng.Now = func() time.Time { return now }
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{Observer: opened, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
 
 	if len(created) != 1 || created[0].name != "rec" {
 		t.Fatalf("want only enabled observer initialized, got %d", len(created))
@@ -166,11 +160,6 @@ observers:
     adapter: jsonl
     enabled: false
     path: /tmp/t.jsonl
-evaluators:
-  harbor:
-    adapter: harbor
-    enabled: false
-    suite: evals/smoke
 `
 	workflowYAML := `
 stages:
@@ -195,9 +184,6 @@ stages:
 	if def.Factory.Observers[1].IsEnabled() || def.Factory.Observers[1].EffectiveAdapter() != "jsonl" {
 		t.Fatalf("bad second observer: %+v", def.Factory.Observers[1])
 	}
-	if def.Factory.Evaluators["harbor"].Enabled {
-		t.Fatalf("expected harbor disabled by default")
-	}
 
 	reg := core.NewRegistry()
 	cw, err := core.Compile(def, reg)
@@ -206,12 +192,11 @@ stages:
 	}
 	reg.RegisterTracker("sqlite", func(string, core.ProviderConfig) (core.Tracker, error) { return &obsStubTracker{}, nil })
 	errs := core.ValidateAgainstRegistry(cw, reg, "")
-	if len(errs) != 3 {
-		t.Fatalf("want 3 unknown-adapter errors (otel, jsonl, harbor), got %v", errs)
+	if len(errs) != 2 {
+		t.Fatalf("want 2 unknown-adapter errors (otel, jsonl), got %v", errs)
 	}
 	reg.RegisterObserver("otel", func(string, map[string]any) (core.Observer, error) { return core.NopObserver{}, nil })
 	reg.RegisterObserver("jsonl", func(string, map[string]any) (core.Observer, error) { return core.NopObserver{}, nil })
-	reg.RegisterEvaluator("harbor", func(string, core.EvalConfig) (core.Evaluator, error) { return nil, nil })
 	if errs := core.ValidateAgainstRegistry(cw, reg, ""); len(errs) != 0 {
 		t.Fatalf("unexpected validation errors: %v", errs)
 	}

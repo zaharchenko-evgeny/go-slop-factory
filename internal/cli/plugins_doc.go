@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -30,7 +31,7 @@ func (a *App) pluginCategories() []pluginCategory {
 		{"agents", core.DocKindAgent, a.Reg.ListAgents},
 		{"effect_handlers", core.DocKindEffectHandler, a.Reg.ListEffectHandlers},
 		{"observers", "", a.Reg.ListObservers},
-		{"evaluators", "", a.Reg.ListEvaluators},
+		{"evaluators", "", func() []string { return core.ListSlot(a.Reg, evalkit.Slot) }},
 		{"run_stats", "", a.Reg.ListRunStats},
 		{"notification_channels", core.DocKindNotificationChannel, func() []string { return notifications.ListChannels(a.Reg) }},
 		{"event_sources", core.DocKindEventSource, func() []string { return core.ListEventSources(a.Reg) }},

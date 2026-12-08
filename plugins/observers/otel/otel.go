@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
@@ -67,7 +68,7 @@ type Observer struct {
 
 	flushMu   sync.Mutex
 	kick      chan struct{}
-	done      chan struct{}
+	stop      context.CancelFunc
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
@@ -129,9 +130,10 @@ func New(name string, cfg map[string]any) (core.Observer, error) {
 	if o.endpoint != "" {
 		o.client = &http.Client{Timeout: o.timeout}
 		o.kick = make(chan struct{}, 1)
-		o.done = make(chan struct{})
+		ctx, stop := context.WithCancel(context.Background())
+		o.stop = stop
 		o.wg.Add(1)
-		go o.loop()
+		go o.loop(ctx)
 	}
 	return o, nil
 }
@@ -300,7 +302,7 @@ func (o *Observer) endRun(sc spanContext, parent string, start core.RunStartObse
 	o.add("factory.run.duration.seconds", kindHist, metricAttrs(attrs, "factory.name", "factory.node", "factory.run.state"), ended.Sub(started).Seconds(), ended)
 }
 
-func (o *Observer) ObserveEval(_ context.Context, obs core.EvalObservation) {
+func (o *Observer) ObserveEval(_ context.Context, obs observerkit.EvalObservation) {
 	if !o.enabled() {
 		return
 	}
@@ -325,7 +327,7 @@ func (o *Observer) Close(ctx context.Context) error {
 		return nil
 	}
 	o.closeOnce.Do(func() {
-		close(o.done)
+		o.stop()
 		o.wg.Wait()
 		o.flush(ctx)
 	})
@@ -462,18 +464,18 @@ func seriesKey(attrs map[string]any) string {
 	return b.String()
 }
 
-func (o *Observer) loop() {
+func (o *Observer) loop(ctx context.Context) {
 	defer o.wg.Done()
 	t := time.NewTicker(flushInterval)
 	defer t.Stop()
 	for {
 		select {
-		case <-o.done:
+		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-o.kick:
 		}
-		o.flush(context.Background())
+		o.flush(ctx)
 	}
 }
 

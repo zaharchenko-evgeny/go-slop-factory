@@ -295,7 +295,9 @@ func (f *fixture) worktreeLeftovers() []string {
 }
 
 func TestFullFlowDevReviewMerge(t *testing.T) {
-	f := newFixture(t, devScript)
+	script := strings.Replace(devScript, `"summary":"added main.go"`, `"summary":"added main.go","usage":{"input_tokens":42,"cost_usd":1.25}`, 1)
+	script += "\n" + `printf '%s\n' '{"type":"result","usage":{"input_tokens":999},"cost_usd":10}'`
+	f := newFixture(t, script)
 	ctx := context.Background()
 
 	res, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
@@ -339,6 +341,9 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 		if r.State != core.RunStateSucceeded || r.TaskID != "T-1" || r.Environment != "main" || r.Executor != "host" || r.FinishedAt.IsZero() {
 			t.Errorf("run %+v", r)
 		}
+	}
+	if usage := nodes["dev"].Usage; usage.InputTokens != 42 || usage.CostUSD != 1.25 {
+		t.Fatalf("journaled dev usage = %+v", usage)
 	}
 	if nodes["dev"].Outcome != "done" || nodes["review"].Outcome != "approve" {
 		t.Fatalf("outcomes: %+v", nodes)
@@ -966,6 +971,7 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	f.def.Factory.Observers = []core.ObserverSpec{{Name: "usage-spy"}}
 	f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
 	f.def.Workflow.Settings.Limits.MaxCostUSDPerTicket = 2.00
+	f.def.Workflow.Settings.Limits.OnExceeded = effects{{"stage.set": "blocked"}}
 
 	ctx := context.Background()
 	plan, err := f.surf.Plan(ctx, f.def)

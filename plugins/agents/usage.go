@@ -8,6 +8,11 @@ import (
 )
 
 var _ core.UsageParser = harness{}
+var _ core.UsageParser = command{}
+
+func (command) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
+	return parseUsageText(out.Stdout)
+}
 
 // ParseUsage extracts token counts and dollar spend from JSON or JSONL CLI output.
 // A final summary envelope (type == "result") wins over streamed turn events so usage is not double-counted.

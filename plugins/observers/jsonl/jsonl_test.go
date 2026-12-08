@@ -14,14 +14,15 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 )
 
-func decodeLines(t *testing.T, data []byte) []Record {
+func decodeLines(t *testing.T, data []byte) []observerkit.TelemetryRecord {
 	t.Helper()
-	var out []Record
+	var out []observerkit.TelemetryRecord
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
-		var r Record
+		var r observerkit.TelemetryRecord
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			t.Fatalf("line %q is not JSON: %v", sc.Text(), err)
 		}
@@ -63,7 +64,7 @@ func TestWritesOneLinePerObservation(t *testing.T) {
 	// Large nanosecond durations must survive the redaction round trip exactly.
 	end(core.RunEndObservation{RunID: "r1", Node: "implement", State: core.RunStateSucceeded, Outcome: "done",
 		Duration: 1234567890123456789, At: at.Add(time.Minute)})
-	o.ObserveEval(ctx, core.EvalObservation{Suite: "s", PassRate: 0.5, DeltaRate: -0.1})
+	o.(observerkit.EvalObserver).ObserveEval(ctx, observerkit.EvalObservation{Suite: "s", PassRate: 0.5, DeltaRate: -0.1})
 	if err := o.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -118,8 +119,8 @@ func TestDefaultPathUnderFactoryState(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FACTORY_STATE", filepath.Join(dir, "state"))
 	o, _ := New("t", nil)
-	o.ObserveEval(context.Background(), core.EvalObservation{Suite: "a"})
-	o.ObserveEval(context.Background(), core.EvalObservation{Suite: "b"})
+	o.(observerkit.EvalObserver).ObserveEval(context.Background(), observerkit.EvalObservation{Suite: "a"})
+	o.(observerkit.EvalObserver).ObserveEval(context.Background(), observerkit.EvalObservation{Suite: "b"})
 	data, err := os.ReadFile(filepath.Join(dir, "state", "telemetry.jsonl"))
 	if err != nil {
 		t.Fatalf("read default file: %v", err)

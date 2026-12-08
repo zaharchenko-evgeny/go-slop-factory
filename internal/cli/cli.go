@@ -28,6 +28,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -459,15 +460,11 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 	if err != nil {
 		return err
 	}
-	path := *dbPath
-	if path == "" {
-		path = resolveDecisionsPath(def)
-	}
-	openStore, ok := core.LookupSlot[core.DecisionStoreOpener](a.Reg, core.DecisionStoreSlot, "decisions")
+	openStore, ok := core.LookupSlot[observerkit.DecisionStoreOpener](a.Reg, observerkit.DecisionStoreSlot, "decisions")
 	if !ok {
 		return errors.New("decisions observer store is not registered")
 	}
-	store, err := openStore(path)
+	store, err := openStore(ctx, def, *dbPath)
 	if err != nil {
 		return err
 	}
@@ -480,7 +477,7 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 	if err != nil {
 		return err
 	}
-	diffs := core.ReplayDecisions(cw, records)
+	diffs := observerkit.ReplayDecisions(cw, records)
 	if jsonOut {
 		return writeJSON(a.Stdout, map[string]any{
 			"replayed": len(records),
@@ -493,81 +490,6 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 		fmt.Fprintf(a.Stdout, "  #%d task=%s event=%s old=%v new=%v\n", d.Seq, d.Task, d.EventKind, d.OldEffects, d.NewEffects)
 	}
 	return nil
-}
-
-// openEngine constructs an Engine with consistent surface-aware Observer, CheckHalt, and RunStatsProvider wiring.
-func (a *App) openEngine(def core.Definition, cw *core.CompiledWorkflow, surfaceOverride string) (*core.Engine, func(), error) {
-	eng, err := core.NewEngine(cw, a.Reg)
-	if err != nil {
-		return nil, nil, err
-	}
-	obs, err := core.OpenObserver(def, a.Reg)
-	if err != nil {
-		return nil, nil, err
-	}
-	eng.Observer = obs
-	var rsCloser io.Closer
-	cleanup := func() {
-		if rsCloser != nil {
-			_ = rsCloser.Close()
-		}
-		_ = eng.Close()
-		_ = obs.Close(context.Background())
-	}
-
-	_, sc := resolveSurfaceConfig(def, surfaceOverride)
-	var sk struct {
-		ProjectID string         `yaml:"project_id,omitempty"`
-		Extra     map[string]any `yaml:"extra,omitempty"`
-	}
-	_ = sc.Decode(&sk)
-	if sc.Type == "" || sc.Type == "local" {
-		if sd, serr := state.NewStateDir(def.Factory.Name); serr == nil {
-			eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
-			provider := sc.RunStats
-			if provider == "" && sc.Journal != "none" {
-				if _, statErr := os.Stat(sd.JournalPath()); statErr == nil {
-					provider = "sqlite"
-				}
-			}
-			if provider != "" && a.Reg.HasRunStats(provider) {
-				rs, rerr := a.Reg.NewRunStats(provider, core.RunStatsConfig{Path: sd.JournalPath(), Extra: sk.Extra})
-				if rerr != nil {
-					cleanup()
-					return nil, nil, rerr
-				}
-				eng.RunStats = rs
-				if c, ok := rs.(io.Closer); ok {
-					rsCloser = c
-				}
-			}
-		}
-		return eng, cleanup, nil
-	}
-
-	provider := sc.RunStats
-	if provider == "" && sc.Type == "air" && sk.ProjectID != "" && cw.Definition.Workflow.Settings.Limits.HasUsageCaps() {
-		provider = "air"
-	}
-	if provider != "" && a.Reg.HasRunStats(provider) {
-		extra := map[string]any{}
-		for k, v := range sk.Extra {
-			extra[k] = v
-		}
-		if sk.ProjectID != "" {
-			extra["project_id"] = sk.ProjectID
-		}
-		rs, rerr := a.Reg.NewRunStats(provider, core.RunStatsConfig{Extra: extra})
-		if rerr != nil {
-			cleanup()
-			return nil, nil, rerr
-		}
-		eng.RunStats = rs
-		if c, ok := rs.(io.Closer); ok {
-			rsCloser = c
-		}
-	}
-	return eng, cleanup, nil
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
@@ -701,7 +623,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		if err != nil {
 			return err
 		}
-		eng, err := core.NewEngine(cw, a.Reg)
+		eng, err := core.NewEngine(cw, a.Reg, core.EngineOptions{})
 		if err != nil {
 			return err
 		}
@@ -840,11 +762,12 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if *taskArg == "" && !taskless {
 		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
 	}
-	eng, cleanup, err := a.openEngine(def, cw, "")
+	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer f.Close(ctx)
+	eng := f.Engine
 	var envResolved string
 	var ref core.TaskRef
 	if *taskArg == "" {
@@ -1110,11 +1033,12 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	}
 	ref := parseTaskRef(*taskArg, *trackerName)
 	if *dryRun {
-		eng, cleanup, err := a.openEngine(def, cw, surfaceOverride)
+		f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 		if err != nil {
 			return err
 		}
-		defer cleanup()
+		defer f.Close(ctx)
+		eng := f.Engine
 		envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 		if err != nil {
 			return err
@@ -1145,32 +1069,12 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	return a.printSubmit(d.Event.Key, res, jsonOut)
 }
 
-func resolveDecisionsPath(def core.Definition) string {
-	for _, obs := range def.Factory.Observers {
-		if obs.EffectiveAdapter() == "decisions" {
-			if p, ok := obs.Config["path"].(string); ok && p != "" {
-				return p
-			}
-		}
-	}
-	if def.Factory.Name != "" {
-		if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
-			return sd.DecisionsPath()
-		}
-	}
-	dir := os.Getenv("FACTORY_STATE")
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	return filepath.Join(dir, "decisions.sqlite")
-}
-
 func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfaceOverride, envName string, ref core.TaskRef, rep *core.OutcomeReport, tick *core.TickResult) {
-	obs, err := core.OpenObserver(def, a.Reg)
+	obs, err := core.OpenObserver(ctx, def, a.Reg)
 	if err != nil {
 		return
 	}
-	defer obs.Close(context.Background())
+	defer core.CloseObserver(ctx, obs)
 	_, sc := resolveSurfaceConfig(def, surfaceOverride)
 	var sh struct {
 		Harness string `yaml:"harness,omitempty"`
@@ -1250,11 +1154,12 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 		}
 		return a.printSubmit(ev.Key, res, jsonOut)
 	}
-	eng, cleanup, err := a.openEngine(def, cw, surfaceOverride)
+	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer f.Close(ctx)
+	eng := f.Engine
 	if !*all && *nodeName == "" {
 		envResolved, ref, err := bindTask(ctx, eng, *envName, parseTaskRef(*taskArg, *trackerName))
 		if err != nil {
@@ -1456,7 +1361,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng, err := core.NewEngine(cw, a.Reg)
+	eng, err := core.NewEngine(cw, a.Reg, core.EngineOptions{})
 	if err != nil {
 		return err
 	}

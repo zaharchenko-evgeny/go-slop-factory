@@ -17,7 +17,7 @@ func (plugin) Name() string { return "logs" }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:    "logs",
-		Effects: []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true}},
+		Effects: []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true, AllowWhenHalted: true}},
 	})
 	return nil
 }
