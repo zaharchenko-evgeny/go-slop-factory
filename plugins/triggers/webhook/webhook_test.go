@@ -122,8 +122,9 @@ func TestRunServesAndShutsDown(t *testing.T) {
 		t.Fatal("webhook source not registered")
 	}
 	lines := make(chan string, 1)
-	logf := func(f string, a ...any) { lines <- fmt.Sprintf(f, a...) }
-	src, err := fn(testDef(), map[string]any{"listen_addr": "127.0.0.1:0", "logf": logf})
+	defer func(prev func(string, ...any)) { logf = prev }(logf)
+	logf = func(f string, a ...any) { lines <- fmt.Sprintf(f, a...) }
+	src, err := fn(testDef(), map[string]any{"listen_addr": "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}

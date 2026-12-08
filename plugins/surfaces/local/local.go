@@ -477,9 +477,8 @@ func (l *loop) startSources(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		cfg := map[string]any{} // each source gets its own copy, plus the daemon's logger
+		cfg := map[string]any{} // each source gets its own copy
 		maps.Copy(cfg, s.cfg.Extra)
-		cfg["logf"] = s.logf
 		src, err := fn(l.d.def, cfg)
 		if err != nil {
 			s.logf("event source %s: %v", name, err)
