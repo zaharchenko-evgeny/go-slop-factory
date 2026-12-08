@@ -279,6 +279,61 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		}
 	})
 
+	t.Run("concurrent reads, lists, polls and applies lose no update", func(t *testing.T) {
+		h := newOne(t)
+		h.Put(&trackerkit.Task{ID: "T-2", Title: "Second", Stage: "todo", Fields: map[string]string{"Subsystem": "Harbor"}})
+		const n = 8
+		since := time.Now().UTC().Add(-time.Hour)
+		errs := make(chan error, 6*n)
+		var wg sync.WaitGroup
+		run := func(fn func() error) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- fn()
+			}()
+		}
+		for i := 0; i < n; i++ {
+			label := "l" + string(rune('a'+i))
+			run(func() error {
+				return h.Tracker.Apply(ctx, eff(trackerkit.EffectLabelSet, "T-1", map[string]any{"value": label}))
+			})
+			run(func() error {
+				return h.Tracker.Apply(ctx, eff(trackerkit.EffectCommentPut, "T-1", map[string]any{"body": label}))
+			})
+			run(func() error {
+				return h.Tracker.Apply(ctx, eff(trackerkit.EffectLabelSet, "T-2", map[string]any{"value": label}))
+			})
+			run(func() error {
+				_, err := h.Tracker.ReadTask(ctx, core.TaskRef{Tracker: "t", ID: "T-1"})
+				return err
+			})
+			run(func() error {
+				_, err := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
+				return err
+			})
+			run(func() error {
+				_, err := h.Tracker.Poll(ctx, nil, since)
+				return err
+			})
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"T-1", "T-2"} {
+			if got := trackerkit.Labels(read(t, h, id)); len(got) != n {
+				t.Fatalf("%s labels = %v, want %d", id, got, n)
+			}
+		}
+		if got := trackerkit.Comments(read(t, h, "T-1")); len(got) != n {
+			t.Fatalf("comments = %d, want %d", len(got), n)
+		}
+	})
+
 	t.Run("create task picks unused id and stores stage, labels, fields", func(t *testing.T) {
 		h := newOne(t)
 		c, ok := h.Tracker.(core.TaskCreator)
