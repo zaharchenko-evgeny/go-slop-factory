@@ -36,6 +36,32 @@ func TestSkillFilesContainAllSkills(t *testing.T) {
 	}
 }
 
+func TestFactorySetupSkillCoversDiscoveryPlanAndUI(t *testing.T) {
+	files, err := SkillFiles()
+	if err != nil {
+		t.Fatalf("SkillFiles: %v", err)
+	}
+	body := string(files["factory-setup/SKILL.md"])
+	for _, want := range []string{
+		"factory plugins`",
+		"factory plugins <kind> <name>",
+		"factory plugins core workflow",
+		"factory doctor",
+		"factory deploy --plan",
+		"factory -C <dir> ui",
+		"127.0.0.1:8765",
+		"read-only",
+		"Setup never starts it",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("factory-setup/SKILL.md lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "references/") {
+		t.Error("factory-setup/SKILL.md links static adapter references; use factory plugins")
+	}
+}
+
 func TestInstallSkillsWritesAllSkills(t *testing.T) {
 	dest := t.TempDir()
 	paths, err := InstallSkills("claude", dest)
