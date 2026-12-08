@@ -1,8 +1,10 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -93,4 +95,27 @@ func TestListFactories(t *testing.T) {
 	if got, err := ListFactories(filepath.Join(base, "none")); err != nil || got != nil {
 		t.Fatal("missing base")
 	}
+}
+
+func TestTaskLockIsExclusivePerTask(t *testing.T) {
+	s := newDir(t)
+	l, err := s.AcquireTaskLock("tasks", "T-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AcquireTaskLock("tasks", "T-1")
+	if !errors.Is(err, ErrTaskLocked) || !strings.Contains(err.Error(), "pid "+strconv.Itoa(os.Getpid())) {
+		t.Fatalf("second lock: %v", err)
+	}
+	other, err := s.AcquireTaskLock("tasks", "T-2")
+	if err != nil {
+		t.Fatalf("another task must lock independently: %v", err)
+	}
+	other.Release()
+	l.Release()
+	l, err = s.AcquireTaskLock("tasks", "T-1")
+	if err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	l.Release()
 }

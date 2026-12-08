@@ -151,31 +151,64 @@ type Lock struct{ f *os.File }
 // ErrLocked is returned when another process holds the lock.
 var ErrLocked = errors.New("state directory is locked by another process")
 
+// ErrTaskLocked is returned when another driver holds a task's lock.
+var ErrTaskLocked = errors.New("task is being driven by another process")
+
 // AcquireLock takes the exclusive flock and records the current PID in it.
 func (s *StateDir) AcquireLock() (*Lock, error) {
-	f, err := os.OpenFile(s.LockPath(), os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
+	l, pid, err := flock(s.LockPath())
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		if pid > 0 {
+			return nil, fmt.Errorf("%w (pid %d)", ErrLocked, pid)
+		}
+		return nil, ErrLocked
+	}
+	return l, err
+}
+
+// TaskLockPath is the flock file held by whoever drives (tracker, taskID).
+func (s *StateDir) TaskLockPath(tracker, taskID string) string {
+	return filepath.Join(s.root, "task-locks", strings.TrimSuffix(leaseFileName(tracker, taskID), ".json")+".lock")
+}
+
+// AcquireTaskLock takes the exclusive right to drive (tracker, taskID); it fails at once with
+// ErrTaskLocked, naming the holder's PID, while another driver (in any process) holds it.
+func (s *StateDir) AcquireTaskLock(tracker, taskID string) (*Lock, error) {
+	p := s.TaskLockPath(tracker, taskID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
+	}
+	l, pid, err := flock(p)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("%w: %s/%s is held by pid %d (%s)", ErrTaskLocked, tracker, taskID, pid, p)
+	}
+	return l, err
+}
+
+// flock takes a non-blocking exclusive flock on path and records the current PID in it.
+// When the lock is held it returns EWOULDBLOCK and the holder's PID (0 when unreadable).
+func flock(path string) (*Lock, int, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, 0, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			if pid, ok := s.ReadLockPID(); ok {
-				return nil, fmt.Errorf("%w (pid %d)", ErrLocked, pid)
-			}
-			return nil, ErrLocked
+			pid, _ := readPID(path)
+			return nil, pid, syscall.EWOULDBLOCK
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	if err := f.Truncate(0); err != nil {
 		f.Close()
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); err != nil {
 		f.Close()
-		return nil, err
+		return nil, 0, err
 	}
-	return &Lock{f: f}, nil
+	return &Lock{f: f}, 0, nil
 }
 
 // Release clears the PID and drops the lock. Safe to call twice.
@@ -204,7 +237,12 @@ func (s *StateDir) ReadLockPID() (int, bool) {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		return 0, false // nobody holds it
 	}
-	b, err := os.ReadFile(s.LockPath())
+	return readPID(s.LockPath())
+}
+
+// readPID reads the PID a lock holder recorded in path.
+func readPID(path string) (int, bool) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
