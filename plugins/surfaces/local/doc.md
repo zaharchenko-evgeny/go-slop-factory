@@ -30,6 +30,8 @@ It applies every standard effect kind.
 - A node with `min_isolation` above the executor's isolation fails.
 - Host `tools` are installed only for `host` isolation executors.
 - `settings.limits.run_timeout_minutes` in the workflow bounds each agent run.
+- Tracker poll events, event-source events, `run.finished` and `run.lost` are journaled before they are processed. The daemon replays pending ones at start and on each pass. An event that fails 5 times is retired and logged.
+- A run whose agent finished before the daemon died is finished with its outcome on restart, not marked lost.
 
 ## Example
 

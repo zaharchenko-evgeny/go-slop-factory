@@ -1,6 +1,6 @@
 # sqlite journal
 
-Durable record of runs, accepted events and pending effects in one SQLite file.
+Durable record of runs, accepted events and the effects applied for them, in one SQLite file.
 
 ## Options
 
@@ -21,6 +21,9 @@ The file path is not configurable. The surface passes `journal.sqlite` in its st
 - It is the default journal of the `local` surface.
 - The file opens in WAL mode with a 5 second busy timeout and one writer per process.
 - A task and node pair holds at most one active run.
+- An accepted event stays pending, with its full payload, until it is completed or retired after its last failed attempt.
+- The effect ledger records each effect applied for an event, keyed by event key and effect key.
+- A journal from an older version keeps its `inbox` keys as completed events. The `inbox` and `outbox` tables are dropped.
 - The `air` surface passes no path. Use `none` there.
 
 ## Example
