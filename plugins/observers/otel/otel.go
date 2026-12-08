@@ -191,27 +191,33 @@ func (sc spanContext) traceparent() string { return "00-" + sc.traceID + "-" + s
 
 // ---- observations ----
 
-func (o *Observer) ObserveTick(ctx context.Context, obs core.TickObservation) {
-	if !o.enabled() {
-		return
-	}
-	result := "ok"
-	if obs.Err != "" {
-		result = "error"
-	}
-	attrs := base(obs.Factory, obs.Environment, obs.Task)
-	attrs["factory.event_kind"] = obs.EventKind
-	attrs["factory.stage"] = obs.Stage
-	attrs["factory.result"] = result
-	attrs["factory.dry_run"] = fmt.Sprint(obs.DryRun)
-	spanAttrs := clone(attrs)
-	spanAttrs["factory.event_key"] = obs.EventKey
-	spanAttrs["factory.matched_rules"] = obs.MatchedRules
-	spanAttrs["factory.effects"] = obs.Effects
-	spanAttrs["factory.applied"] = obs.Applied
+func (o *Observer) StartTick(ctx context.Context, obs core.TickObservation) (context.Context, func(core.TickObservation)) {
 	sc, parent := child(ctx)
-	o.addSpan("tick "+obs.EventKind, sc, parent, obs.At, obs.At.Add(obs.Duration), spanAttrs, obs.Err)
-	o.add("factory.ticks.total", kindSum, metricAttrs(attrs, "factory.name", "factory.event_kind", "factory.result", "factory.dry_run"), 1, obs.At)
+	if !o.enabled() {
+		return context.WithValue(ctx, spanCtxKey{}, sc), func(core.TickObservation) {}
+	}
+	var once sync.Once
+	end := func(fin core.TickObservation) {
+		once.Do(func() {
+			result := "ok"
+			if fin.Err != "" {
+				result = "error"
+			}
+			attrs := base(fin.Factory, fin.Environment, fin.Task)
+			attrs["factory.event_kind"] = fin.EventKind
+			attrs["factory.stage"] = fin.Stage
+			attrs["factory.result"] = result
+			attrs["factory.dry_run"] = fmt.Sprint(fin.DryRun)
+			spanAttrs := clone(attrs)
+			spanAttrs["factory.event_key"] = fin.EventKey
+			spanAttrs["factory.matched_rules"] = fin.MatchedRules
+			spanAttrs["factory.effects"] = fin.Effects
+			spanAttrs["factory.applied"] = fin.Applied
+			o.addSpan("tick "+fin.EventKind, sc, parent, fin.At, fin.At.Add(fin.Duration), spanAttrs, fin.Err)
+			o.add("factory.ticks.total", kindSum, metricAttrs(attrs, "factory.name", "factory.event_kind", "factory.result", "factory.dry_run"), 1, fin.At)
+		})
+	}
+	return context.WithValue(ctx, spanCtxKey{}, sc), end
 }
 
 func (o *Observer) ObserveEffect(ctx context.Context, obs core.EffectObservation) {
@@ -265,14 +271,6 @@ func (o *Observer) StartRun(ctx context.Context, obs core.RunStartObservation) (
 }
 
 func (o *Observer) endRun(sc spanContext, parent string, start core.RunStartObservation, started time.Time, e core.RunEndObservation) {
-	// Fill identity fields the end observation left blank from the start observation.
-	pick := pickStr
-	node, model, agent, stage := pick(e.Node, start.Node), pick(e.Model, start.Model), pick(e.Agent, start.Agent), pick(e.Stage, start.Stage)
-	factory := pick(e.Factory, start.Factory)
-	task := e.Task
-	if task == (core.TaskRef{}) {
-		task = start.Task
-	}
 	ended := started.Add(e.Duration)
 	if e.Duration <= 0 {
 		ended = e.At
@@ -280,33 +278,26 @@ func (o *Observer) endRun(sc spanContext, parent string, start core.RunStartObse
 			ended = time.Now()
 		}
 	}
-	attrs := base(factory, pick(e.Environment, start.Environment), task)
-	attrs["factory.node"] = node
-	attrs["factory.model"] = model
-	attrs["factory.agent"] = agent
-	attrs["factory.stage"] = stage
+	attrs := base(start.Factory, start.Environment, start.Task)
+	attrs["factory.node"] = start.Node
+	attrs["factory.model"] = start.Model
+	attrs["factory.agent"] = start.Agent
+	attrs["factory.stage"] = start.Stage
 	attrs["factory.run.state"] = string(e.State)
 	spanAttrs := clone(attrs)
-	spanAttrs["factory.run.id"] = pick(string(e.RunID), string(start.RunID))
-	spanAttrs["factory.harness"] = pick(e.Harness, start.Harness)
-	spanAttrs["factory.executor"] = pick(e.Executor, start.Executor)
+	spanAttrs["factory.run.id"] = string(start.RunID)
+	spanAttrs["factory.harness"] = start.Harness
+	spanAttrs["factory.executor"] = start.Executor
 	spanAttrs["factory.run.outcome"] = e.Outcome
 	spanAttrs["factory.run.exit_code"] = e.ExitCode
 	spanAttrs["factory.run.note"] = redact.String(e.Note)
-	spanAttrs["factory.usage.input_tokens"] = e.Usage.InputTokens
-	spanAttrs["factory.usage.output_tokens"] = e.Usage.OutputTokens
-	spanAttrs["factory.usage.cache_tokens"] = e.Usage.CacheTokens
-	spanAttrs["factory.usage.cost_usd"] = e.Usage.CostUSD
 	errMsg := e.Err
 	if errMsg == "" && (e.State == core.RunStateFailed || e.State == core.RunStateLost) {
 		errMsg = string(e.State)
 	}
-	o.addSpan("run "+node, sc, parent, started, ended, spanAttrs, errMsg)
+	o.addSpan("run "+start.Node, sc, parent, started, ended, spanAttrs, errMsg)
 	o.add("factory.runs.total", kindSum, metricAttrs(attrs, "factory.name", "factory.node", "factory.model", "factory.agent", "factory.run.state"), 1, ended)
 	o.add("factory.run.duration.seconds", kindHist, metricAttrs(attrs, "factory.name", "factory.node", "factory.run.state"), ended.Sub(started).Seconds(), ended)
-	if e.Usage.CostUSD > 0 {
-		o.add("factory.run.cost.usd", kindSum, metricAttrs(attrs, "factory.name", "factory.node", "factory.model", "factory.agent"), e.Usage.CostUSD, ended)
-	}
 }
 
 func (o *Observer) ObserveEval(_ context.Context, obs core.EvalObservation) {

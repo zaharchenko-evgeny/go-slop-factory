@@ -31,9 +31,9 @@ func FormatText(r Report) string {
 	if len(r.Nodes) > 0 {
 		w("\nNodes:")
 		for _, n := range r.Nodes {
-			w("  %-32s runs %3d  ok %3.0f%%  fail %d  lost %d  p50 %s  p90 %s  $%.2f%s",
+			w("  %-32s runs %3d  ok %3.0f%%  fail %d  lost %d  p50 %s  p90 %s%s",
 				route(n), n.Runs, n.SuccessRate*100, n.Failed, n.Lost,
-				ms(n.P50DurationMs), ms(n.P90DurationMs), n.TotalCostUSD, outcomes(n.Outcomes))
+				ms(n.P50DurationMs), ms(n.P90DurationMs), outcomes(n.Outcomes))
 		}
 	}
 	if len(r.Stages) > 0 {

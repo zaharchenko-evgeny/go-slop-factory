@@ -253,49 +253,6 @@
       }
     },
     {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Run cost (USD, per 1h) by node / model",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum by (factory_node, factory_model) (increase(factory_run_cost_usd_total[1h]))",
-          "legendFormat": "{{factory_node}} {{factory_model}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "currencyUSD"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
-    },
-    {
       "id": 7,
       "type": "timeseries",
       "title": "Eval pass rate",

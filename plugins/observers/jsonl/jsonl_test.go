@@ -52,7 +52,8 @@ func TestWritesOneLinePerObservation(t *testing.T) {
 	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	task := core.TaskRef{Tracker: "gh", ID: "7"}
 
-	o.ObserveTick(ctx, core.TickObservation{Factory: "f", Task: task, EventKind: "tick", Duration: 3 * time.Millisecond, At: at})
+	_, endTick := o.StartTick(ctx, core.TickObservation{Factory: "f", Task: task, EventKind: "tick", Duration: 3 * time.Millisecond, At: at})
+	endTick(core.TickObservation{Factory: "f", Task: task, EventKind: "tick", Duration: 3 * time.Millisecond, At: at})
 	o.ObserveEffect(ctx, core.EffectObservation{Factory: "f", Key: "k", Kind: "stage.set", Status: "applied", At: at})
 	o.ObserveStageTransition(ctx, core.StageTransitionObservation{Factory: "f", FromStage: "dev", ToStage: "review", StageAge: 90 * time.Minute, At: at})
 	_, env, end := o.StartRun(ctx, core.RunStartObservation{RunID: "r1", Node: "implement", Model: "m", At: at})
@@ -61,7 +62,7 @@ func TestWritesOneLinePerObservation(t *testing.T) {
 	}
 	// Large nanosecond durations must survive the redaction round trip exactly.
 	end(core.RunEndObservation{RunID: "r1", Node: "implement", State: core.RunStateSucceeded, Outcome: "done",
-		Duration: 1234567890123456789, Usage: core.RunUsage{CostUSD: 0.25}, At: at.Add(time.Minute)})
+		Duration: 1234567890123456789, At: at.Add(time.Minute)})
 	o.ObserveEval(ctx, core.EvalObservation{Suite: "s", PassRate: 0.5, DeltaRate: -0.1})
 	if err := o.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -83,7 +84,7 @@ func TestWritesOneLinePerObservation(t *testing.T) {
 		t.Fatalf("stage payload: %+v", recs[2].Stage)
 	}
 	re := recs[4].RunEnd
-	if re == nil || re.RunID != "r1" || re.Duration != 1234567890123456789 || re.Usage.CostUSD != 0.25 || !recs[4].At.Equal(at.Add(time.Minute)) {
+	if re == nil || re.RunID != "r1" || re.Duration != 1234567890123456789 || !recs[4].At.Equal(at.Add(time.Minute)) {
 		t.Fatalf("run_end payload: %+v at %v", re, recs[4].At)
 	}
 	if recs[5].At.IsZero() || recs[5].Eval == nil || recs[5].Eval.DeltaRate != -0.1 {
@@ -136,7 +137,8 @@ func TestDefaultPathUnderFactoryState(t *testing.T) {
 func TestExplicitPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x", "t.jsonl")
 	o, _ := New("t", map[string]any{"path": path})
-	o.ObserveTick(context.Background(), core.TickObservation{EventKind: "e"})
+	_, endTick := o.StartTick(context.Background(), core.TickObservation{EventKind: "e"})
+	endTick(core.TickObservation{EventKind: "e"})
 	if data, err := os.ReadFile(path); err != nil || len(decodeLines(t, data)) != 1 {
 		t.Fatalf("explicit path not written: %v", err)
 	}
@@ -166,7 +168,8 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full")
 
 func TestCloseReportsWriteFailure(t *testing.T) {
 	o, _ := New("t", map[string]any{"writer": failWriter{}})
-	o.ObserveTick(context.Background(), core.TickObservation{})
+	_, endTick := o.StartTick(context.Background(), core.TickObservation{})
+	endTick(core.TickObservation{})
 	if err := o.Close(context.Background()); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("Close = %v, want disk full", err)
 	}

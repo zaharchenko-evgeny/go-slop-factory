@@ -159,7 +159,7 @@ type RunHandle struct {
 	StartedAt  time.Time
 }
 
-// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
+// RunOutput holds the collected exit status, logs, and parsed OutcomeReport from a finished run.
 type RunOutput struct {
 	RunID    RunID
 	State    RunState
@@ -167,7 +167,6 @@ type RunOutput struct {
 	Stdout   string
 	Stderr   string
 	Outcome  *OutcomeReport
-	Usage    RunUsage
 }
 
 // Executor prepares isolated workspaces and runs agent commands inside them.

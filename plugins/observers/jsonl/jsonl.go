@@ -91,8 +91,10 @@ func New(name string, cfg map[string]any) (core.Observer, error) {
 
 func (o *observer) Name() string { return o.name }
 
-func (o *observer) ObserveTick(_ context.Context, obs core.TickObservation) {
-	o.write(Record{Type: TypeTick, At: obs.At, Tick: &obs})
+func (o *observer) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
+	return ctx, func(obs core.TickObservation) {
+		o.write(Record{Type: TypeTick, At: obs.At, Tick: &obs})
+	}
 }
 
 func (o *observer) ObserveEffect(_ context.Context, obs core.EffectObservation) {

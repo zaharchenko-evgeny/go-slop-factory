@@ -706,10 +706,12 @@ type recordingObserver struct {
 
 const testTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
-func (o *recordingObserver) ObserveTick(_ context.Context, obs core.TickObservation) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.ticks = append(o.ticks, obs)
+func (o *recordingObserver) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
+	return ctx, func(obs core.TickObservation) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.ticks = append(o.ticks, obs)
+	}
 }
 
 func (o *recordingObserver) ObserveEffect(_ context.Context, obs core.EffectObservation) {

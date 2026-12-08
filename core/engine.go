@@ -98,20 +98,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			return nil, err
 		}
 	}
-	obs, err := OpenObserver(cw.Definition, reg)
-	if err != nil {
-		return nil, err
-	}
-	e.Observer = obs
 	return e, nil
-}
-
-// Close flushes and closes configured observers.
-func (e *Engine) Close(ctx context.Context) error {
-	if e == nil || e.Observer == nil {
-		return nil
-	}
-	return e.Observer.Close(ctx)
 }
 
 func (e *Engine) observer() Observer {
@@ -211,11 +198,15 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 		DryRun:      dryRun,
 		At:          started,
 	}
-	facts, err := e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts)
+	tickCtx, endTick := e.observer().StartTick(ctx, obs)
+	if tickCtx == nil {
+		tickCtx = ctx
+	}
+	facts, err := e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
 		obs.Duration = e.Now().Sub(started)
 		obs.Err = err.Error()
-		e.observer().ObserveTick(ctx, obs)
+		endTick(obs)
 		return nil, err
 	}
 	obs.Stage = facts.Task.Stage
@@ -246,18 +237,18 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 	}
 	if dryRun || len(effects) == 0 {
 		obs.Duration = e.Now().Sub(started)
-		e.observer().ObserveTick(ctx, obs)
+		endTick(obs)
 		return res, nil
 	}
 
-	applied, err := e.ApplyEffects(ctx, ev.Environment, facts, effects)
+	applied, err := e.ApplyEffects(tickCtx, ev.Environment, facts, effects)
 	res.Applied = applied
 	obs.Applied = applied
 	obs.Duration = e.Now().Sub(started)
 	if err != nil {
 		obs.Err = err.Error()
 	}
-	e.observer().ObserveTick(ctx, obs)
+	endTick(obs)
 	return res, err
 }
 
