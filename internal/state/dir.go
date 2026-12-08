@@ -52,6 +52,7 @@ func NewStateDirAt(root, name string) *StateDir { return &StateDir{root: root, n
 func (s *StateDir) Name() string           { return s.name }
 func (s *StateDir) Root() string           { return s.root }
 func (s *StateDir) JournalPath() string    { return filepath.Join(s.root, "journal.sqlite") }
+func (s *StateDir) TelemetryPath() string  { return filepath.Join(s.root, "telemetry.jsonl") }
 func (s *StateDir) OwnerPath() string      { return filepath.Join(s.root, "owner") }
 func (s *StateDir) LockPath() string       { return filepath.Join(s.root, "lock") }
 func (s *StateDir) MirrorsDir() string     { return filepath.Join(s.root, "mirrors") }

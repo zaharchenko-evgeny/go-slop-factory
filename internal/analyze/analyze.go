@@ -34,8 +34,9 @@ const (
 
 // Options filters the input. Now only stamps Report.GeneratedAt so FromData stays pure.
 type Options struct {
-	Since time.Time
-	Now   time.Time
+	Factory string // when non-empty, keep only records for this factory (or empty factory)
+	Since   time.Time
+	Now     time.Time
 }
 
 type Report struct {
@@ -78,8 +79,8 @@ type StageStats struct {
 	P90AgeMinutes float64 `json:"p90_age_minutes"`
 }
 
-// TaskStats counts runs per task. FixRounds sums, over nodes, the runs beyond the first,
-// the same rule the local surface uses for RunFacts.FixRounds.
+// TaskStats counts finished runs per task. FixRounds sums, over nodes, finished runs beyond the
+// first (matching core.TaskFixRounds).
 type TaskStats struct {
 	Task       string   `json:"task"`
 	Runs       int      `json:"runs"`
@@ -136,7 +137,17 @@ func fillIf(dst *string, v string) {
 // FromData builds the report. Runs are merged by RunID: the journal row is the base,
 // run_start fills its blanks and run_end overrides it. Active runs are left out.
 func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) Report {
-	rep := Report{GeneratedAt: opts.Now, Window: "all", Effects: EffectStats{ByKind: map[string]int{}}}
+	rep := Report{
+		GeneratedAt: opts.Now,
+		Window:      "all",
+		Sources:     []string{},
+		Nodes:       []NodeStats{},
+		Stages:      []StageStats{},
+		Tasks:       []TaskStats{},
+		Effects:     EffectStats{ByKind: map[string]int{}},
+		Evals:       []core.EvalObservation{},
+		Suggestions: []Suggestion{},
+	}
 	if !opts.Since.IsZero() {
 		rep.Window = "since " + opts.Since.UTC().Format(time.RFC3339)
 	}
@@ -147,6 +158,7 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 		rep.Sources = append(rep.Sources, "telemetry")
 	}
 	inWindow := func(t time.Time) bool { return opts.Since.IsZero() || !t.Before(opts.Since) }
+	sameFactory := func(f string) bool { return opts.Factory == "" || f == "" || f == opts.Factory }
 
 	merged := map[core.RunID]*run{}
 	var order []core.RunID
@@ -163,6 +175,9 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 		return r
 	}
 	for _, rr := range runs {
+		if !sameFactory(rr.Factory) {
+			continue
+		}
 		r := get(rr.RunID)
 		r.node, r.agent, r.model, r.harness = rr.Node, rr.Agent, rr.Model, rr.Harness
 		r.task = core.TaskRef{Tracker: rr.Tracker, ID: rr.TaskID}.String()
@@ -184,6 +199,9 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 		switch {
 		case rec.RunStart != nil:
 			s := rec.RunStart
+			if !sameFactory(s.Factory) {
+				continue
+			}
 			r := get(s.RunID)
 			fillIf(&r.node, s.Node)
 			fillIf(&r.agent, s.Agent)
@@ -195,6 +213,9 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 			}
 		case rec.RunEnd != nil:
 			e := rec.RunEnd
+			if !sameFactory(e.Factory) {
+				continue
+			}
 			r := get(e.RunID)
 			setIf(&r.node, e.Node)
 			setIf(&r.agent, e.Agent)
@@ -216,7 +237,7 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 			}
 		case rec.Effect != nil:
 			e := rec.Effect
-			if !inWindow(firstNonZero(e.At, at)) {
+			if !sameFactory(e.Factory) || !inWindow(firstNonZero(e.At, at)) {
 				continue
 			}
 			rep.Effects.ByKind[e.Kind]++
@@ -231,7 +252,7 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 			}
 		case rec.Stage != nil:
 			s := rec.Stage
-			if s.FromStage == "" || !inWindow(firstNonZero(s.At, at)) {
+			if !sameFactory(s.Factory) || s.FromStage == "" || !inWindow(firstNonZero(s.At, at)) {
 				continue
 			}
 			stageCount[s.FromStage]++
@@ -239,7 +260,7 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 				stageAges[s.FromStage] = append(stageAges[s.FromStage], s.StageAge.Minutes())
 			}
 		case rec.Eval != nil:
-			if inWindow(firstNonZero(rec.Eval.At, at)) {
+			if sameFactory(rec.Eval.Factory) && inWindow(firstNonZero(rec.Eval.At, at)) {
 				rep.Evals = append(rep.Evals, *rec.Eval)
 			}
 		}
@@ -379,7 +400,7 @@ func route(n NodeStats) string {
 func pct(f float64) string { return fmt.Sprintf("%.0f%%", f*100) }
 
 func suggest(rep Report, precondByKind map[string]int) []Suggestion {
-	var out []Suggestion
+	out := []Suggestion{}
 	for _, n := range rep.Nodes {
 		if n.Runs < minRuns {
 			continue

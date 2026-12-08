@@ -3,11 +3,13 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 )
 
 // RunUsage records optional token and dollar usage collected from an agent run.
+// shortcut: no built-in agent harness parses token/cost usage into RunOutput yet; wire per-harness JSON output parsing when cost tracking is needed.
 type RunUsage struct {
 	InputTokens  int64   `json:"input_tokens,omitempty"`
 	OutputTokens int64   `json:"output_tokens,omitempty"`
@@ -125,12 +127,38 @@ type Observer interface {
 	Close(ctx context.Context) error
 }
 
+// OpenObserver constructs and composes every enabled observer declared in def.Factory.Observers.
+// Callers must invoke Close(ctx) when done to flush buffered telemetry.
+func OpenObserver(def Definition, reg *Registry) (Observer, error) {
+	if reg == nil {
+		return NopObserver{}, nil
+	}
+	var observers []Observer
+	for _, spec := range def.Factory.Observers {
+		if !spec.IsEnabled() {
+			continue
+		}
+		cfg := make(map[string]any, len(spec.Config)+1)
+		maps.Copy(cfg, spec.Config)
+		if _, has := cfg["factory"]; !has && def.Factory.Name != "" {
+			cfg["factory"] = def.Factory.Name
+		}
+		obs, err := reg.NewObserver(spec.Name, spec.EffectiveAdapter(), cfg)
+		if err != nil {
+			_ = NewMultiObserver(observers...).Close(context.Background())
+			return nil, fmt.Errorf("init observer %q (%s): %w", spec.Name, spec.EffectiveAdapter(), err)
+		}
+		observers = append(observers, obs)
+	}
+	return NewMultiObserver(observers...), nil
+}
+
 // NopObserver discards all observations.
 type NopObserver struct{}
 
-func (NopObserver) Name() string                                             { return "nop" }
-func (NopObserver) ObserveTick(context.Context, TickObservation)             {}
-func (NopObserver) ObserveEffect(context.Context, EffectObservation)         {}
+func (NopObserver) Name() string                                                       { return "nop" }
+func (NopObserver) ObserveTick(context.Context, TickObservation)                       {}
+func (NopObserver) ObserveEffect(context.Context, EffectObservation)                   {}
 func (NopObserver) ObserveStageTransition(context.Context, StageTransitionObservation) {}
 func (NopObserver) StartRun(ctx context.Context, _ RunStartObservation) (context.Context, map[string]string, func(RunEndObservation)) {
 	return ctx, nil, func(RunEndObservation) {}

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"sort"
 	"time"
 )
 
@@ -68,10 +69,56 @@ type EvalComparison struct {
 	Verdict   string     `json:"verdict"` // "pass", "regress", "neutral"
 }
 
-// Evaluator exports tasks, runs evaluation suites, and compares reports.
+// Evaluator exports tasks and runs evaluation suites.
 type Evaluator interface {
 	Name() string
 	ExportTasks(ctx context.Context, outDir string, tasks []EvalTaskSpec) ([]string, error)
 	Run(ctx context.Context, req EvalRunRequest) (EvalReport, error)
-	Compare(baseline, candidate EvalReport) EvalComparison
+}
+
+// CompareEval compares a candidate evaluation report against a baseline report.
+// A task present in only one report counts as failed in the other.
+func CompareEval(baseline, candidate EvalReport) EvalComparison {
+	basePassed := make(map[string]bool, len(baseline.Tasks))
+	candPassed := make(map[string]bool, len(candidate.Tasks))
+	ids := make(map[string]struct{}, len(baseline.Tasks)+len(candidate.Tasks))
+	for _, t := range baseline.Tasks {
+		basePassed[t.TaskID] = t.Passed
+		ids[t.TaskID] = struct{}{}
+	}
+	for _, t := range candidate.Tasks {
+		candPassed[t.TaskID] = t.Passed
+		ids[t.TaskID] = struct{}{}
+	}
+	regressed := []string{}
+	improved := []string{}
+	for id := range ids {
+		b, c := basePassed[id], candPassed[id]
+		if b && !c {
+			regressed = append(regressed, id)
+		} else if !b && c {
+			improved = append(improved, id)
+		}
+	}
+	sort.Strings(regressed)
+	sort.Strings(improved)
+
+	deltaRate := candidate.PassRate - baseline.PassRate
+	deltaCost := candidate.CostUSD - baseline.CostUSD
+	const eps = 1e-9
+	verdict := "neutral"
+	if len(regressed) > 0 || deltaRate < -eps {
+		verdict = "regress"
+	} else if len(improved) > 0 || deltaRate > eps {
+		verdict = "pass"
+	}
+	return EvalComparison{
+		Baseline:  baseline,
+		Candidate: candidate,
+		DeltaRate: deltaRate,
+		DeltaCost: deltaCost,
+		Regressed: regressed,
+		Improved:  improved,
+		Verdict:   verdict,
+	}
 }

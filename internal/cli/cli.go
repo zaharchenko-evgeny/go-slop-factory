@@ -5,6 +5,8 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -499,27 +501,6 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	var traceEnv map[string]string
-	if eligible && eng.Observer != nil {
-		ag := def.Factory.Agents[nodeSpec.Agent]
-		runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
-		if runID == "" {
-			runID = core.RunID(core.EffectKey("cli", *nodeName, ref.Tracker, ref.ID))
-		}
-		_, traceEnv, _ = eng.Observer.StartRun(ctx, core.RunStartObservation{
-			RunID:       runID,
-			Factory:     def.Factory.Name,
-			Environment: envResolved,
-			Task:        ref,
-			Stage:       facts.Task.Stage,
-			Node:        *nodeName,
-			Agent:       nodeSpec.Agent,
-			Model:       def.Factory.ResolveModel(ag.Model),
-			Harness:     ag.Harness,
-			Executor:    "cli",
-			At:          eng.Now(),
-		})
-	}
 	out := map[string]any{
 		"eligible":    eligible,
 		"node":        *nodeName,
@@ -530,9 +511,6 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		"task":        facts.Task,
 		"pr":          facts.PR,
 		"env":         facts.Env,
-	}
-	if len(traceEnv) > 0 {
-		out["trace_env"] = traceEnv
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
@@ -752,11 +730,12 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	if !*dryRun && eng.Observer != nil {
-		nodeSpec := def.Workflow.Nodes[rep.Node]
-		ag := def.Factory.Agents[nodeSpec.Agent]
+		id := core.ResolveRunIdentity(def, def.Factory.Surfaces[def.Factory.Surface].Harness, rep.Node)
 		runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
 		if runID == "" {
-			runID = core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID))
+			var b [4]byte
+			_, _ = rand.Read(b[:])
+			runID = core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID, hex.EncodeToString(b[:])))
 		}
 		now := eng.Now()
 		_, _, endRun := eng.Observer.StartRun(ctx, core.RunStartObservation{
@@ -766,9 +745,9 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 			Task:        ref,
 			Stage:       res.Facts.Task.Stage,
 			Node:        rep.Node,
-			Agent:       nodeSpec.Agent,
-			Model:       def.Factory.ResolveModel(ag.Model),
-			Harness:     ag.Harness,
+			Agent:       id.Agent,
+			Model:       id.Model,
+			Harness:     id.Harness,
 			Executor:    "cli",
 			At:          now,
 		})
@@ -783,9 +762,9 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 			Task:        ref,
 			Stage:       res.Facts.Task.Stage,
 			Node:        rep.Node,
-			Agent:       nodeSpec.Agent,
-			Model:       def.Factory.ResolveModel(ag.Model),
-			Harness:     ag.Harness,
+			Agent:       id.Agent,
+			Model:       id.Model,
+			Harness:     id.Harness,
 			Executor:    "cli",
 			State:       core.RunStateSucceeded,
 			Outcome:     rep.Outcome,

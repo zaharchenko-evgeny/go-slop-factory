@@ -81,15 +81,8 @@ func (d *driver) close() {
 	}
 }
 
-// runIdentity names who runs a node; the journal record and the observer share it.
-type runIdentity struct{ agent, model, harness string }
-
-func (d *driver) identify(nodeName string) runIdentity {
-	fc := d.def.Factory
-	agent := d.def.Workflow.Nodes[nodeName].Agent
-	spec := fc.Agents[agent]
-	return runIdentity{agent: agent, model: fc.ResolveModel(spec.Model),
-		harness: firstNonEmpty(spec.Harness, d.s.cfg.Harness, fc.Defaults.Harness)}
+func (d *driver) identify(nodeName string) core.RunIdentity {
+	return core.ResolveRunIdentity(d.def, d.s.cfg.Harness, nodeName)
 }
 
 // markStarted records a run.start key; it reports false when the key was already executed.
@@ -249,7 +242,7 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	stage := facts.Task.Stage
 	claimed, err := d.j.ClaimRun(ctx, core.RunRecord{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
-		Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness,
+		Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, State: core.RunStatePending,
 	})
 	if err != nil {
@@ -263,7 +256,7 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 
 	startedAt := time.Now()
 	startObs := core.RunStartObservation{RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
-		Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness, Executor: d.exName, At: startedAt}
+		Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness, Executor: d.exName, At: startedAt}
 	runCtx, obsEnv, endRun := d.eng.Observer.StartRun(ctx, startObs)
 	if runCtx == nil {
 		runCtx = ctx
@@ -273,7 +266,7 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 			return
 		}
 		obs := core.RunEndObservation{RunID: runID, Factory: startObs.Factory, Environment: envName, Task: ref,
-			Stage: stage, Node: nodeName, Agent: id.agent, Model: id.model, Harness: id.harness, Executor: d.exName,
+			Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness, Executor: d.exName,
 			State: state, Outcome: outcome, Note: note, Duration: time.Since(startedAt), At: time.Now()}
 		if out != nil {
 			obs.ExitCode, obs.Usage = out.ExitCode, out.Usage
@@ -332,16 +325,12 @@ func (d *driver) runFacts(ctx context.Context, ref core.TaskRef, runID core.RunI
 	rf := rep.ToRunFacts()
 	rf.ActiveRunID = string(runID)
 	if runs, err := d.j.ListRuns(ctx, 1000); err == nil {
-		sameNode := 0
 		for _, r := range runs {
 			if r.Tracker == ref.Tracker && r.TaskID == ref.ID {
 				rf.AgentRuns++
-				if r.Node == rep.Node {
-					sameNode++
-				}
 			}
 		}
-		rf.FixRounds = max(0, sameNode-1)
+		rf.FixRounds = core.NodeFixRounds(runs, ref.Tracker, ref.ID, rep.Node)
 	}
 	return rf
 }
@@ -361,7 +350,7 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 // A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
 // returned once the agent was collected, also on a later failure, so the exit code and usage are known.
 // obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
-func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, id runIdentity, facts core.Facts, obsEnv map[string]string) (*core.RunOutput, error) {
+func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, id core.RunIdentity, facts core.Facts, obsEnv map[string]string) (*core.RunOutput, error) {
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
 	if !ok {
@@ -371,7 +360,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if !ok {
 		return nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
 	}
-	harnessName := id.harness
+	harnessName := id.Harness
 	if harnessName == "human" {
 		return nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
@@ -447,7 +436,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	}
 	maps.Copy(env, obsEnv)
 	cmd, err := harness.BuildCommand(core.AgentRunSpec{
-		RunID: runID, Node: nodeName, Model: id.model, Reasoning: agentSpec.Reasoning,
+		RunID: runID, Node: nodeName, Model: id.Model, Reasoning: agentSpec.Reasoning,
 		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		MCPs: mcps, Env: env,
 		Settings: core.MergeSettings(fc.Defaults.Settings, role.Settings, agentSpec.Settings, node.Settings),
@@ -509,6 +498,9 @@ func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, err
 		"GIT_TERMINAL_PROMPT": "0",
 		"GIT_AUTHOR_NAME":     "factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
 		"GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost",
+	}
+	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
+		env["FACTORY_STATE"] = fs
 	}
 	for _, layer := range []map[string]core.EnvVarSpec{fc.Defaults.Env, role.Env} {
 		for name, spec := range layer {

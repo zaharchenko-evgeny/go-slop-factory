@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -351,5 +352,32 @@ func TestPluginRegistersAdapter(t *testing.T) {
 	o, err := r.NewObserver("telemetry", "otel", nil)
 	if err != nil || o.Name() != "telemetry" {
 		t.Fatalf("NewObserver: %v %v", o, err)
+	}
+}
+
+func TestDistinctServiceInstanceIDsAndTraceparentInheritance(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	o1, err := New("otel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o2, err := New("otel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1 := o1.(*Observer).instanceID
+	id2 := o2.(*Observer).instanceID
+	if id1 == "" || id2 == "" || id1 == id2 {
+		t.Fatalf("expected distinct non-empty service.instance.id values, got %q and %q", id1, id2)
+	}
+
+	parentTrace := "0123456789abcdef0123456789abcdef"
+	parentSpan := "1111222233334444"
+	t.Setenv("TRACEPARENT", "00-"+parentTrace+"-"+parentSpan+"-01")
+	_, env, end := o1.StartRun(context.Background(), core.RunStartObservation{Node: "dev"})
+	end(core.RunEndObservation{State: core.RunStateSucceeded})
+	parts := strings.Split(env["TRACEPARENT"], "-")
+	if len(parts) != 4 || parts[1] != parentTrace || parts[2] == parentSpan {
+		t.Fatalf("expected child TRACEPARENT inheriting trace %s with fresh span, got %q", parentTrace, env["TRACEPARENT"])
 	}
 }

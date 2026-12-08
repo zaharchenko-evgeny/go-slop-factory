@@ -18,12 +18,12 @@ type RunStarter func(ctx context.Context, eff Effect, facts Facts) error
 
 // TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
 type TickResult struct {
-	Event    Event       `json:"event"`
-	Facts    Facts       `json:"facts"`
-	Traces   []RuleTrace `json:"traces"`
-	Effects  []Effect    `json:"effects"`
-	Applied  int         `json:"applied"`
-	DryRun   bool        `json:"dry_run"`
+	Event   Event       `json:"event"`
+	Facts   Facts       `json:"facts"`
+	Traces  []RuleTrace `json:"traces"`
+	Effects []Effect    `json:"effects"`
+	Applied int         `json:"applied"`
+	DryRun  bool        `json:"dry_run"`
 }
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.
@@ -98,19 +98,11 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			return nil, err
 		}
 	}
-	var observers []Observer
-	for _, spec := range cw.Definition.Factory.Observers {
-		if !spec.IsEnabled() {
-			continue
-		}
-		obs, err := reg.NewObserver(spec.Name, spec.EffectiveAdapter(), spec.Config)
-		if err != nil {
-			_ = NewMultiObserver(observers...).Close(context.Background())
-			return nil, fmt.Errorf("init observer %q (%s): %w", spec.Name, spec.EffectiveAdapter(), err)
-		}
-		observers = append(observers, obs)
+	obs, err := OpenObserver(cw.Definition, reg)
+	if err != nil {
+		return nil, err
 	}
-	e.Observer = NewMultiObserver(observers...)
+	e.Observer = obs
 	return e, nil
 }
 

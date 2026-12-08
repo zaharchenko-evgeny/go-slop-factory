@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
@@ -51,6 +52,17 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
+// DefaultPathFor returns the factory's StateDir telemetry path when factoryName is valid,
+// otherwise falling back to DefaultPath.
+func DefaultPathFor(factoryName string) string {
+	if factoryName != "" {
+		if sd, err := state.NewStateDir(factoryName); err == nil {
+			return sd.TelemetryPath()
+		}
+	}
+	return DefaultPath()
+}
+
 // DefaultPath is telemetry.jsonl under $FACTORY_STATE, or under the temp dir when unset.
 func DefaultPath() string {
 	dir := os.Getenv("FACTORY_STATE")
@@ -68,14 +80,15 @@ type observer struct {
 	err  error // first write failure, reported by Close
 }
 
-// New builds the observer. cfg["writer"] (an io.Writer) wins, then cfg["path"], then DefaultPath.
+// New builds the observer. cfg["writer"] (an io.Writer) wins, then cfg["path"], then DefaultPathFor(cfg["factory"]).
 func New(name string, cfg map[string]any) (core.Observer, error) {
 	if w, ok := cfg["writer"].(io.Writer); ok {
 		return &observer{name: name, w: w}, nil
 	}
 	path, _ := cfg["path"].(string)
 	if path == "" {
-		path = DefaultPath()
+		factoryName, _ := cfg["factory"].(string)
+		path = DefaultPathFor(factoryName)
 	}
 	return &observer{name: name, path: path}, nil
 }

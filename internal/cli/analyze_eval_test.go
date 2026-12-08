@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 )
 
@@ -249,5 +250,121 @@ echo "1" > "$out/t1/verifier/reward.txt"
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 1 {
 		t.Fatalf("expected ExitError code 1 on regression, got %v", err)
+	}
+}
+
+func TestCLIEmptyAnalyzeUsesEmptyArraysNotNull(t *testing.T) {
+	dir, _ := writeAnalyzeEvalFactory(t, false, "")
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	out, _, err := runCLI(t, "-C", dir, "analyze", "--json")
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	for _, want := range []string{`"sources": []`, `"nodes": []`, `"stages": []`, `"tasks": []`, `"evals": []`, `"suggestions": []`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %s in analyze JSON:\n%s", want, out)
+		}
+	}
+}
+
+func TestCLIOutcomeTwiceRecordsTwoRunsAndBeginWritesNoHalfRun(t *testing.T) {
+	dir, telPath := writeAnalyzeEvalFactory(t, false, "")
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(tasksDir, "1.md")
+	taskContent := "---\nid: \"1\"\ntitle: Fix parser\nstage: in-dev\n---\nParser drops trailing quote.\n"
+	if err := os.WriteFile(taskFile, []byte(taskContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// begin should not write any half-run record to telemetry.
+	if _, _, err := runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "1", "--node", "work"); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if recs, err := analyze.LoadJSONL(telPath); err != nil || len(recs) != 0 {
+		t.Fatalf("begin should not emit half-run records, got %+v (err=%v)", recs, err)
+	}
+
+	// Two outcome --apply rounds should record two distinct runs and fix_rounds=1.
+	for i := 0; i < 2; i++ {
+		if err := os.WriteFile(taskFile, []byte(taskContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "1", "--node", "work"); err != nil {
+			t.Fatalf("outcome %d: %v", i, err)
+		}
+	}
+
+	out, _, err := runCLI(t, "-C", dir, "analyze", "--json")
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var rep analyze.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if rep.TotalRuns != 2 {
+		t.Fatalf("TotalRuns = %d, want 2", rep.TotalRuns)
+	}
+	if len(rep.Tasks) != 1 || rep.Tasks[0].FixRounds != 1 {
+		t.Fatalf("expected 1 task with fix_rounds=1, got %+v", rep.Tasks)
+	}
+}
+
+func TestCLIEvalExportReadsTrackerBodyNotRunNote(t *testing.T) {
+	dir, _ := writeAnalyzeEvalFactory(t, true, "")
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "7.md"), []byte("---\nid: \"7\"\ntitle: Real tracker title\nstage: done\n---\nReal tracker body with secret ghp_123456789012345678901234567890123456.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sd, err := state.NewStateDir("obs-cli-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sd.Root(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewApp(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := app.Reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rid := range []core.RunID{"r1", "r2"} {
+		if _, err := j.ClaimRun(context.Background(), core.RunRecord{
+			RunID: rid, Factory: "obs-cli-test", Environment: "main", Tracker: "tasks", TaskID: "7", Node: "work",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.FinishRun(context.Background(), rid, core.RunStateFailed, "failed", "RAW_STDERR_SHOULD_NOT_LEAK"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j.Close()
+
+	expOut := filepath.Join(dir, "harvested")
+	if _, _, err := runCLI(t, "-C", dir, "eval", "export", "--out", expOut, "--min-fix-rounds", "1"); err != nil {
+		t.Fatalf("eval export: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(expOut, "tasks-7", "instruction.md"))
+	if err != nil {
+		t.Fatalf("read instruction.md: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "Real tracker title") || !strings.Contains(text, "Real tracker body") {
+		t.Fatalf("expected tracker title/body in instruction.md:\n%s", text)
+	}
+	if strings.Contains(text, "RAW_STDERR_SHOULD_NOT_LEAK") || strings.Contains(text, "ghp_1234567890") {
+		t.Fatalf("instruction.md leaked raw stderr note or secret:\n%s", text)
 	}
 }

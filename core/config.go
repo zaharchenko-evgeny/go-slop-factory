@@ -17,29 +17,29 @@ type Definition struct {
 
 // FactoryConfig represents factory.yaml: trackers, repos, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
-	Name         string                     `yaml:"name" json:"name"`
-	Engine       string                     `yaml:"engine,omitempty" json:"engine,omitempty"`
-	Owner        string                     `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface      string                     `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers      map[string]TrackerConfig       `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS           map[string]VCSConfig           `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs          []LogSpec                      `yaml:"logs,omitempty" json:"logs,omitempty"`
-	Observers     []ObserverSpec                 `yaml:"observers,omitempty" json:"observers,omitempty"`
-	Evaluators    map[string]EvalConfig          `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
-	Effects       map[string]EffectPluginConfig  `yaml:"effects,omitempty" json:"effects,omitempty"`
-	Notifications *NotificationsConfig           `yaml:"notifications,omitempty" json:"notifications,omitempty"`
-	Models        map[string]string              `yaml:"models,omitempty" json:"models,omitempty"`
-	Defaults     DefaultsConfig             `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Skills       map[string]SkillSpec       `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs         map[string]MCPSpec         `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools        map[string]ToolSpec        `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Roles        map[string]RoleSpec        `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Agents       map[string]AgentSpec       `yaml:"agents,omitempty" json:"agents,omitempty"`
-	Environments map[string]EnvironmentSpec `yaml:"environments,omitempty" json:"environments,omitempty"`
-	Surfaces     map[string]SurfaceConfig   `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
-	Executors    map[string]ExecutorConfig  `yaml:"executors,omitempty" json:"executors,omitempty"`
-	Webhooks     map[string]WebhookConfig   `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
-	Targets      map[string]map[string]any  `yaml:"targets,omitempty" json:"targets,omitempty"`
+	Name          string                        `yaml:"name" json:"name"`
+	Engine        string                        `yaml:"engine,omitempty" json:"engine,omitempty"`
+	Owner         string                        `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface       string                        `yaml:"surface,omitempty" json:"surface,omitempty"`
+	Trackers      map[string]TrackerConfig      `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	VCS           map[string]VCSConfig          `yaml:"vcs,omitempty" json:"vcs,omitempty"`
+	Logs          []LogSpec                     `yaml:"logs,omitempty" json:"logs,omitempty"`
+	Observers     []ObserverSpec                `yaml:"observers,omitempty" json:"observers,omitempty"`
+	Evaluators    map[string]EvalConfig         `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
+	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
+	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
+	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
+	Defaults      DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Skills        map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
+	MCPs          map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Tools         map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Roles         map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
+	Agents        map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
+	Environments  map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
+	Surfaces      map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
+	Executors     map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
+	Webhooks      map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	Targets       map[string]map[string]any     `yaml:"targets,omitempty" json:"targets,omitempty"`
 }
 
 // LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
@@ -132,18 +132,18 @@ type EvalConfig struct {
 
 // TrackerConfig configures one named tracker adapter.
 type TrackerConfig struct {
-	Adapter       string            `yaml:"adapter" json:"adapter"` // "github-issues", "youtrack", "sqlite", "markdown"
-	URL           string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Project       string            `yaml:"project,omitempty" json:"project,omitempty"`
-	Repo          string            `yaml:"repo,omitempty" json:"repo,omitempty"`
-	Path          string            `yaml:"path,omitempty" json:"path,omitempty"`
-	TokenEnv      string            `yaml:"token_env,omitempty" json:"token_env,omitempty"`
-	LabelPrefix   string            `yaml:"label_prefix,omitempty" json:"label_prefix,omitempty"`
-	DoneState     string            `yaml:"done_state,omitempty" json:"done_state,omitempty"`
-	StateMirror   map[string]string `yaml:"state_mirror,omitempty" json:"state_mirror,omitempty"`
-	StateRules    map[string]string `yaml:"state_rules,omitempty" json:"state_rules,omitempty"`
-	ScopedPrefix  []string          `yaml:"scoped_prefixes,omitempty" json:"scoped_prefixes,omitempty"` // e.g. ["risk:", "complexity:", "tier:"]
-	Extra         map[string]any    `yaml:"extra,omitempty" json:"extra,omitempty"`
+	Adapter      string            `yaml:"adapter" json:"adapter"` // "github-issues", "youtrack", "sqlite", "markdown"
+	URL          string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Project      string            `yaml:"project,omitempty" json:"project,omitempty"`
+	Repo         string            `yaml:"repo,omitempty" json:"repo,omitempty"`
+	Path         string            `yaml:"path,omitempty" json:"path,omitempty"`
+	TokenEnv     string            `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+	LabelPrefix  string            `yaml:"label_prefix,omitempty" json:"label_prefix,omitempty"`
+	DoneState    string            `yaml:"done_state,omitempty" json:"done_state,omitempty"`
+	StateMirror  map[string]string `yaml:"state_mirror,omitempty" json:"state_mirror,omitempty"`
+	StateRules   map[string]string `yaml:"state_rules,omitempty" json:"state_rules,omitempty"`
+	ScopedPrefix []string          `yaml:"scoped_prefixes,omitempty" json:"scoped_prefixes,omitempty"` // e.g. ["risk:", "complexity:", "tier:"]
+	Extra        map[string]any    `yaml:"extra,omitempty" json:"extra,omitempty"`
 }
 
 // VCSConfig configures one named VCS / PR host adapter.
@@ -354,9 +354,9 @@ type WaitingStageSpec struct {
 
 // WorkingStageSpec defines the owning node, timeout, and optional completion evidence CEL.
 type WorkingStageSpec struct {
-	Node     string `yaml:"node" json:"node"`
-	Timeout  string `yaml:"timeout" json:"timeout"`
-	Evidence string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
+	Node           string `yaml:"node" json:"node"`
+	Timeout        string `yaml:"timeout" json:"timeout"`
+	Evidence       string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
 	NextOnEvidence string `yaml:"next_on_evidence,omitempty" json:"next_on_evidence,omitempty"`
 }
 

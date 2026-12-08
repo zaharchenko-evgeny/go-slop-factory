@@ -601,6 +601,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err != nil {
 		return err
 	}
+	defer eng.Close(context.Background())
 	for _, n := range sortedKeys(eng.Trackers) {
 		if err := eng.Trackers[n].EnsureStages(ctx, stageNames(cw)); err != nil {
 			return fmt.Errorf("ensure stages on tracker %q: %w", n, err)
@@ -700,6 +701,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	if err != nil {
 		return nil, err
 	}
+	defer eng.Close(context.Background())
 	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {

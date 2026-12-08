@@ -48,9 +48,9 @@ type CompiledStage struct {
 
 // CompiledWorkflow is the immutable, validated rule IR for Decide.
 type CompiledWorkflow struct {
-	Definition Definition
-	Stages     map[string]CompiledStage
-	Rules      []CompiledRule
+	Definition  Definition
+	Stages      map[string]CompiledStage
+	Rules       []CompiledRule
 	EffectKinds map[string]bool
 }
 

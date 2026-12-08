@@ -328,29 +328,28 @@ func report(cost float64, tasks ...core.EvalTaskResult) core.EvalReport {
 }
 
 func TestCompareVerdicts(t *testing.T) {
-	ev := newEval(t, nil)
 	pass := func(id string) core.EvalTaskResult { return core.EvalTaskResult{TaskID: id, Passed: true} }
 	fail := func(id string) core.EvalTaskResult { return core.EvalTaskResult{TaskID: id} }
 
-	c := ev.Compare(report(1, pass("a"), fail("b"), fail("c")), report(1.5, pass("a"), pass("c"), pass("b")))
-	if c.Verdict != "pass" || !reflect.DeepEqual(c.Improved, []string{"b", "c"}) || c.Regressed != nil || math.Abs(c.DeltaCost-0.5) > 1e-9 || math.Abs(c.DeltaRate-2.0/3) > 1e-9 {
+	c := core.CompareEval(report(1, pass("a"), fail("b"), fail("c")), report(1.5, pass("a"), pass("c"), pass("b")))
+	if c.Verdict != "pass" || !reflect.DeepEqual(c.Improved, []string{"b", "c"}) || len(c.Regressed) != 0 || math.Abs(c.DeltaCost-0.5) > 1e-9 || math.Abs(c.DeltaRate-2.0/3) > 1e-9 {
 		t.Errorf("pass: %+v", c)
 	}
 
 	// One regression outweighs an improvement, even at an equal pass rate.
-	c = ev.Compare(report(2, pass("a"), pass("z"), fail("b")), report(1, fail("z"), pass("b"), pass("a")))
+	c = core.CompareEval(report(2, pass("a"), pass("z"), fail("b")), report(1, fail("z"), pass("b"), pass("a")))
 	if c.Verdict != "regress" || !reflect.DeepEqual(c.Regressed, []string{"z"}) || !reflect.DeepEqual(c.Improved, []string{"b"}) || math.Abs(c.DeltaRate) > 1e-9 || c.DeltaCost != -1 {
 		t.Errorf("regress: %+v", c)
 	}
 
 	// A task that passed in the baseline and is missing from the candidate regressed.
-	c = ev.Compare(report(0, pass("a"), pass("b")), report(0, pass("a")))
+	c = core.CompareEval(report(0, pass("a"), pass("b")), report(0, pass("a")))
 	if c.Verdict != "regress" || !reflect.DeepEqual(c.Regressed, []string{"b"}) {
 		t.Errorf("missing task: %+v", c)
 	}
 
-	c = ev.Compare(report(1, pass("a"), fail("b")), report(1, fail("b"), pass("a")))
-	if c.Verdict != "neutral" || c.Regressed != nil || c.Improved != nil || c.DeltaRate != 0 || c.DeltaCost != 0 {
+	c = core.CompareEval(report(1, pass("a"), fail("b")), report(1, fail("b"), pass("a")))
+	if c.Verdict != "neutral" || len(c.Regressed) != 0 || len(c.Improved) != 0 || c.DeltaRate != 0 || c.DeltaCost != 0 {
 		t.Errorf("neutral: %+v", c)
 	}
 }

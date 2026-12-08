@@ -17,6 +17,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
 func parseWindowDuration(s string) (time.Duration, error) {
@@ -49,13 +50,7 @@ func resolveTelemetryPath(def core.Definition, flagPath string) string {
 			}
 		}
 	}
-	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
-		candidate := filepath.Join(sd.Root(), "telemetry.jsonl")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return obsjsonl.DefaultPath()
+	return obsjsonl.DefaultPathFor(def.Factory.Name)
 }
 
 func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut bool) error {
@@ -96,7 +91,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 	}
 
 	now := time.Now().UTC()
-	opts := analyze.Options{Now: now}
+	opts := analyze.Options{Factory: def.Factory.Name, Now: now}
 	if win > 0 {
 		opts.Since = now.Add(-win)
 	}
@@ -237,31 +232,25 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 		return nil, err
 	}
 
-	type agg struct {
-		tracker   string
-		taskID    string
-		env       string
-		nodeRuns  map[string]int
-		lastOut   string
-		lastNote  string
+	type taskMeta struct {
+		ref     core.TaskRef
+		env     string
+		lastOut string
 	}
-	byTask := map[string]*agg{}
+	byTask := map[string]*taskMeta{}
 	for _, r := range runs {
-		if r.TaskID == "" {
+		if r.TaskID == "" || r.Active() {
 			continue
 		}
-		key := core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}.String()
+		ref := core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}
+		key := ref.String()
 		item, ok := byTask[key]
 		if !ok {
-			item = &agg{tracker: r.Tracker, taskID: r.TaskID, env: r.Environment, nodeRuns: map[string]int{}}
+			item = &taskMeta{ref: ref, env: r.Environment}
 			byTask[key] = item
-		}
-		if r.Node != "" {
-			item.nodeRuns[r.Node]++
 		}
 		if item.lastOut == "" && r.Outcome != "" {
 			item.lastOut = r.Outcome
-			item.lastNote = r.Note
 		}
 	}
 
@@ -271,15 +260,17 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 	}
 	sort.Strings(keys)
 
+	trackers := map[string]core.Tracker{}
+	for name, tc := range def.Factory.Trackers {
+		if tr, err := a.Reg.NewTracker(name, tc); err == nil {
+			trackers[name] = tr
+		}
+	}
+
 	var specs []core.EvalTaskSpec
 	for _, k := range keys {
 		item := byTask[k]
-		fixRounds := 0
-		for _, n := range item.nodeRuns {
-			if n > 1 {
-				fixRounds += n - 1
-			}
-		}
+		fixRounds := core.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
 		if fixRounds < minFixRounds {
 			continue
 		}
@@ -289,13 +280,21 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 				repoURL = wr.URL
 			}
 		}
-		body := item.lastNote
-		if body == "" {
-			body = fmt.Sprintf("Replay factory task %s (fix_rounds=%d).", k, fixRounds)
+		title := "Task " + k
+		body := fmt.Sprintf("Replay factory task %s (fix_rounds=%d).", k, fixRounds)
+		if tr, ok := trackers[item.ref.Tracker]; ok {
+			if tf, err := tr.ReadTask(ctx, item.ref); err == nil {
+				if tf.Title != "" {
+					title = redact.String(tf.Title)
+				}
+				if tf.Body != "" {
+					body = redact.String(tf.Body)
+				}
+			}
 		}
 		specs = append(specs, core.EvalTaskSpec{
 			ID:          k,
-			Title:       "Task " + k,
+			Title:       title,
 			Instruction: body,
 			RepoURL:     repoURL,
 			FixRounds:   fixRounds,
@@ -324,10 +323,6 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 	}
 	jsonOut = jsonOut || *localJSON
 	def, err := core.LoadDefinition(dir)
-	if err != nil {
-		return err
-	}
-	cw, err := core.Compile(def)
 	if err != nil {
 		return err
 	}
@@ -375,13 +370,13 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		if err != nil {
 			return err
 		}
-		c := ev.Compare(base, report)
+		c := core.CompareEval(base, report)
 		cmp = &c
 	}
 
 	if !*dryRun {
-		if eng, err := core.NewEngine(cw, a.Reg); err == nil {
-			obs := core.EvalObservation{
+		if obs, err := core.OpenObserver(def, a.Reg); err == nil {
+			eObs := core.EvalObservation{
 				Factory:   def.Factory.Name,
 				Evaluator: report.Evaluator,
 				Suite:     report.Suite,
@@ -394,11 +389,11 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 				At:        report.At,
 			}
 			if cmp != nil {
-				obs.Baseline = cmp.Baseline.Candidate
-				obs.DeltaRate = cmp.DeltaRate
+				eObs.Baseline = cmp.Baseline.Candidate
+				eObs.DeltaRate = cmp.DeltaRate
 			}
-			eng.Observer.ObserveEval(ctx, obs)
-			_ = eng.Close(context.Background())
+			obs.ObserveEval(ctx, eObs)
+			_ = obs.Close(context.Background())
 		}
 	}
 
@@ -424,11 +419,9 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 	return nil
 }
 
-func (a *App) cmdEvalCompare(dir string, args []string, jsonOut bool) error {
+func (a *App) cmdEvalCompare(_ string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("eval compare", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	evalName := fs.String("evaluator", "", "evaluator name from factory.yaml")
-	force := fs.Bool("force", false, "compare even when the evaluator is disabled in factory.yaml")
 	baselineFile := fs.String("baseline", "", "baseline EvalReport JSON file")
 	candidateFile := fs.String("candidate", "", "candidate EvalReport JSON file")
 	localJSON := fs.Bool("json", false, "output JSON")
@@ -439,14 +432,6 @@ func (a *App) cmdEvalCompare(dir string, args []string, jsonOut bool) error {
 	if *baselineFile == "" || *candidateFile == "" {
 		return &ExitError{Code: 2, Err: errors.New("eval compare requires --baseline FILE and --candidate FILE")}
 	}
-	def, err := core.LoadDefinition(dir)
-	if err != nil {
-		return err
-	}
-	_, _, ev, err := a.resolveEvaluator(def, *evalName, *force)
-	if err != nil {
-		return err
-	}
 	base, err := readEvalReport(*baselineFile)
 	if err != nil {
 		return err
@@ -455,7 +440,7 @@ func (a *App) cmdEvalCompare(dir string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
-	cmp := ev.Compare(base, cand)
+	cmp := core.CompareEval(base, cand)
 	if jsonOut {
 		if err := writeJSON(a.Stdout, cmp); err != nil {
 			return err

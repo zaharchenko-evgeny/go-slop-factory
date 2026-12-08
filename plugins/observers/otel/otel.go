@@ -50,13 +50,15 @@ func (plugin) Register(r *core.Registry) error {
 
 // Observer buffers spans and cumulative metrics and posts them to an OTLP/HTTP collector.
 type Observer struct {
-	name     string
-	endpoint string // base URL without trailing slash; empty disables export
-	service  string
-	headers  map[string]string
-	timeout  time.Duration
-	client   *http.Client
-	start    time.Time
+	name       string
+	endpoint   string // base URL without trailing slash; empty disables export
+	service    string
+	instanceID string
+	pid        int
+	headers    map[string]string
+	timeout    time.Duration
+	client     *http.Client
+	start      time.Time
 
 	mu      sync.Mutex
 	spans   []span
@@ -73,12 +75,14 @@ type Observer struct {
 // New builds the observer from cfg keys endpoint, endpoint_env, service_name, headers, timeout.
 func New(name string, cfg map[string]any) (core.Observer, error) {
 	o := &Observer{
-		name:    name,
-		service: defaultService,
-		headers: map[string]string{},
-		timeout: defaultTimeout,
-		start:   time.Now(),
-		metrics: map[string]*metric{},
+		name:       name,
+		service:    defaultService,
+		instanceID: randHex(16),
+		pid:        os.Getpid(),
+		headers:    map[string]string{},
+		timeout:    defaultTimeout,
+		start:      time.Now(),
+		metrics:    map[string]*metric{},
 	}
 	envName := defaultEndpointEnv
 	if v, _ := cfg["endpoint_env"].(string); v != "" {
@@ -153,9 +157,30 @@ func parentFrom(ctx context.Context) (spanContext, bool) {
 	return sc, ok
 }
 
-// child returns a new span context in the parent's trace (or a fresh trace) plus the parent span id.
+func parseTraceparent(raw string) (spanContext, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), "-")
+	if len(parts) != 4 || len(parts[0]) != 2 || len(parts[1]) != 32 || len(parts[2]) != 16 || len(parts[3]) != 2 {
+		return spanContext{}, false
+	}
+	if _, err := hex.DecodeString(parts[1]); err != nil {
+		return spanContext{}, false
+	}
+	if _, err := hex.DecodeString(parts[2]); err != nil {
+		return spanContext{}, false
+	}
+	if strings.Trim(parts[1], "0") == "" || strings.Trim(parts[2], "0") == "" {
+		return spanContext{}, false
+	}
+	return spanContext{traceID: strings.ToLower(parts[1]), spanID: strings.ToLower(parts[2])}, true
+}
+
+// child returns a new span context in the parent's trace (from ctx or TRACEPARENT env)
+// or a fresh trace, plus the parent span id.
 func child(ctx context.Context) (sc spanContext, parent string) {
 	if p, ok := parentFrom(ctx); ok {
+		return spanContext{traceID: p.traceID, spanID: randHex(8)}, p.spanID
+	}
+	if p, ok := parseTraceparent(os.Getenv("TRACEPARENT")); ok {
 		return spanContext{traceID: p.traceID, spanID: randHex(8)}, p.spanID
 	}
 	return spanContext{traceID: randHex(16), spanID: randHex(8)}, ""
@@ -547,7 +572,11 @@ func kvs(attrs map[string]any) []map[string]any {
 }
 
 func (o *Observer) resource() map[string]any {
-	return map[string]any{"attributes": kvs(map[string]any{"service.name": o.service})}
+	return map[string]any{"attributes": kvs(map[string]any{
+		"service.name":        o.service,
+		"service.instance.id": o.instanceID,
+		"process.pid":         o.pid,
+	})}
 }
 
 var scope = map[string]any{"name": "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/otel"}

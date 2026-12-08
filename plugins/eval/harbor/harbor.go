@@ -307,7 +307,16 @@ func (e *evaluator) Run(ctx context.Context, req core.EvalRunRequest) (core.Eval
 	}
 	args = append(args, e.extraArgs...)
 
-	report := core.EvalReport{Evaluator: e.name, Suite: suite, Candidate: req.Candidate, Command: args, JobDir: jobDir, DryRun: req.DryRun, At: now}
+	report := core.EvalReport{
+		Evaluator: e.name,
+		Suite:     suite,
+		Candidate: req.Candidate,
+		Command:   args,
+		Tasks:     []core.EvalTaskResult{},
+		JobDir:    jobDir,
+		DryRun:    req.DryRun,
+		At:        now,
+	}
 	if req.DryRun {
 		return report, nil
 	}
@@ -569,49 +578,4 @@ func parseTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
-}
-
-// Compare reports per-task regressions and improvements of candidate against baseline.
-// A task missing from one report counts as failed there.
-func (e *evaluator) Compare(baseline, candidate core.EvalReport) core.EvalComparison {
-	c := core.EvalComparison{
-		Baseline:  baseline,
-		Candidate: candidate,
-		DeltaRate: candidate.PassRate - baseline.PassRate,
-		DeltaCost: candidate.CostUSD - baseline.CostUSD,
-	}
-	passed := func(r core.EvalReport) map[string]bool {
-		m := map[string]bool{}
-		for _, t := range r.Tasks {
-			m[t.TaskID] = t.Passed
-		}
-		return m
-	}
-	base, cand := passed(baseline), passed(candidate)
-	ids := map[string]bool{}
-	for id := range base {
-		ids[id] = true
-	}
-	for id := range cand {
-		ids[id] = true
-	}
-	for id := range ids {
-		switch {
-		case base[id] && !cand[id]:
-			c.Regressed = append(c.Regressed, id)
-		case !base[id] && cand[id]:
-			c.Improved = append(c.Improved, id)
-		}
-	}
-	sort.Strings(c.Regressed)
-	sort.Strings(c.Improved)
-	switch {
-	case len(c.Regressed) > 0 || c.DeltaRate < -1e-9:
-		c.Verdict = "regress"
-	case len(c.Improved) > 0 || c.DeltaRate > 1e-9:
-		c.Verdict = "pass"
-	default:
-		c.Verdict = "neutral"
-	}
-	return c
 }
