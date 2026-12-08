@@ -1,0 +1,20 @@
+{
+  "name": "go-slop-factory-pi",
+  "version": "0.1.0",
+  "description": "Pi extension for go-slop-factory: config, deploy, task submit, progress board and local task work.",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node --test pi-extension/extension.test.ts pi-extension/e2e.test.ts"
+  },
+  "pi": {
+    "extensions": ["./pi-extension/index.ts"],
+    "skills": ["./internal/embedded/assets/skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}

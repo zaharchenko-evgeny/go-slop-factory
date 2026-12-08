@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+// Pi supplies typebox at runtime; outside Pi a tiny stand-in keeps tools.ts importable.
+const typeboxStub = `export const Type = new Proxy({}, { get: (_, kind) => (...args) => ({ kind, args }) });`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") return { url: `data:text/javascript,${encodeURIComponent(typeboxStub)}`, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+
+const { platformAssetName, resolveFactoryBinary, factoryCachePath } = await import("./binary.ts");
+const { FactoryClient } = await import("./client.ts");
+const { formatStatusBar, formatWidgetLines, renderBoardLines } = await import("./board.ts");
+const { formatDoctor, parseCommandArgs, parseTaskLines } = await import("./commands.ts");
+const { LOCAL_TASK_ENTRY, restoreActiveLocalTask } = await import("./local-work.ts");
+const { createFactoryExtension } = await import("./index.ts");
+
+type ExecCall = { command: string; args: string[] };
+
+/** CLI args after the global flags. */
+function afterJson(args: string[] | undefined): string[] {
+  return args ? args.slice(args.indexOf("--json") + 1) : [];
+}
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), "factory-pi-test-"));
+}
+
+function executable(path: string, content = "#!/bin/sh\n"): string {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, content);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+const overview = {
+  generated_at: "2026-12-08T10:00:00Z",
+  factories: [
+    {
+      name: "slop",
+      dir: "/work/slop",
+      surface: "local",
+      status: { surface: "local", deployed: true, running: true, active_runs: 1 },
+      tasks: {
+        stages: [
+          { stage: "backlog", kind: "waiting", tasks: [{ tracker: "gh", id: "12", environment: "prod", title: "Fix login", stage: "backlog", labels: [], stage_age_minutes: 5, overdue: true }] },
+          { stage: "review", kind: "agent", tasks: [] },
+        ],
+        total: 1,
+        overdue: 1,
+        errors: [],
+      },
+    },
+    { name: "docs", dir: "/work/docs", surface: "air", status: { surface: "air", deployed: false, running: false, active_runs: 0 }, tasks: { stages: [], total: 0, overdue: 0, errors: null } },
+  ],
+};
+
+const opened = {
+  factory: "slop",
+  environment: "prod",
+  task: { id: "12", tracker: "gh", title: "Fix login", stage: "backlog" },
+  root_dir: "/ws/12",
+  work_dir: "/ws/12/repo",
+  repo_dirs: { repo: "/ws/12/repo" },
+  branch: "factory/12",
+  eligible_node: "implement",
+  outcomes: ["done", "blocked"],
+  lease_id: "lease-1",
+};
+
+test("platformAssetName maps Node platforms to Go release assets", () => {
+  assert.equal(platformAssetName("darwin", "arm64"), "factory-darwin-arm64");
+  assert.equal(platformAssetName("linux", "x64"), "factory-linux-amd64");
+  assert.throws(() => platformAssetName("win32", "x64"), /no factory release/);
+  assert.throws(() => platformAssetName("aix", "ppc64"), /no factory release/);
+});
+
+test("resolveFactoryBinary prefers FACTORY_BIN, then package binary, then PATH", async () => {
+  const root = tempDir();
+  const envBin = executable(join(root, "custom", "factory"));
+  const base = { packageRoot: root, version: "0.1.0", homeDir: root, platform: "darwin" as const };
+  assert.deepEqual(await resolveFactoryBinary({ ...base, env: { FACTORY_BIN: envBin } }), { path: envBin, source: "env" });
+  await assert.rejects(resolveFactoryBinary({ ...base, env: { FACTORY_BIN: join(root, "missing") } }), /FACTORY_BIN/);
+
+  const pathDir = join(root, "pathbin");
+  const onPath = executable(join(pathDir, "factory"));
+  assert.deepEqual(await resolveFactoryBinary({ ...base, env: { PATH: pathDir } }), { path: onPath, source: "path" });
+
+  const packaged = executable(join(root, "bin", "factory"));
+  assert.deepEqual(await resolveFactoryBinary({ ...base, env: { PATH: pathDir } }), { path: packaged, source: "package" });
+});
+
+test("resolveFactoryBinary builds from source with CGO disabled and then reuses the cache", async () => {
+  const root = tempDir();
+  const home = tempDir();
+  executable(join(root, "cmd", "factory", "main.go"), "package main\n");
+  const goDir = join(root, "gobin");
+  const goBin = executable(join(goDir, "go"));
+  const builds: { command: string; args: string[]; cwd: string; cgo?: string }[] = [];
+  const opts = {
+    packageRoot: root,
+    version: "0.1.0",
+    homeDir: home,
+    platform: "linux" as const,
+    env: { PATH: goDir },
+    buildExec: async (command: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => {
+      builds.push({ command, args, cwd: o.cwd, cgo: o.env.CGO_ENABLED });
+      writeFileSync(args[2], "binary");
+      return { code: 0, stderr: "" };
+    },
+  };
+  const target = factoryCachePath(home, "0.1.0");
+  assert.deepEqual(await resolveFactoryBinary(opts), { path: target, source: "build" });
+  assert.equal(builds.length, 1);
+  assert.equal(builds[0].command, goBin);
+  assert.deepEqual(builds[0].args.filter((a) => !a.includes(".tmp-")), ["build", "-o", "./cmd/factory"]);
+  assert.equal(builds[0].cwd, root);
+  assert.equal(builds[0].cgo, "0");
+  assert.equal(readFileSync(target, "utf8"), "binary");
+  assert.deepEqual(await resolveFactoryBinary(opts), { path: target, source: "cache" });
+  assert.equal(builds.length, 1);
+
+  const failing = { ...opts, homeDir: tempDir(), buildExec: async () => ({ code: 2, stderr: "syntax error" }) };
+  await assert.rejects(resolveFactoryBinary(failing), /go build .* failed \(exit 2\): syntax error/);
+  assert.equal(existsSync(factoryCachePath(failing.homeDir, "0.1.0")), false);
+});
+
+test("resolveFactoryBinary downloads the release asset and checks its SHA-256", async () => {
+  const bytes = Buffer.from("release-binary");
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const urls: string[] = [];
+  const fetchFn = (async (url: string) => {
+    urls.push(url);
+    if (url.endsWith(".sha256")) return new Response(`${sha}  factory-darwin-arm64\n`);
+    return new Response(bytes);
+  }) as typeof fetch;
+  const home = tempDir();
+  const base = { packageRoot: tempDir(), version: "0.1.0", platform: "darwin" as const, arch: "arm64", fetchFn };
+  const got = await resolveFactoryBinary({ ...base, homeDir: home, env: { PATH: "" } });
+  assert.equal(got.source, "download");
+  assert.equal(readFileSync(got.path, "utf8"), "release-binary");
+  assert.equal(urls[0], "https://github.com/zaharchenko-evgeny/go-slop-factory/releases/download/v0.1.0/factory-darwin-arm64");
+
+  await assert.rejects(
+    resolveFactoryBinary({ ...base, homeDir: tempDir(), env: { PATH: "", FACTORY_BIN_SHA256: "00" } }),
+    /checksum mismatch/,
+  );
+});
+
+function fakeClient(respond: (args: string[]) => { stdout?: string; stderr?: string; code?: number }, surface?: string) {
+  const calls: ExecCall[] = [];
+  const client = new FactoryClient({
+    bin: async () => "/bin/factory",
+    dir: "/work/slop",
+    surface,
+    exec: async (command, args) => {
+      calls.push({ command, args });
+      const r = respond(args.slice(args.indexOf("--json") + 1));
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", code: r.code ?? 0 };
+    },
+  });
+  return { client, calls };
+}
+
+test("FactoryClient puts global flags first and parses JSON", async () => {
+  const status = { surface: "air", deployed: true, running: false, active_runs: 0 };
+  const { client, calls } = fakeClient(() => ({ stdout: JSON.stringify(status) }), "air");
+  assert.deepEqual(await client.status(), status);
+  assert.deepEqual(calls[0], { command: "/bin/factory", args: ["-C", "/work/slop", "--surface", "air", "--json", "status"] });
+
+  await client.deploy({ plan: true });
+  await client.handbackTask("12", { outcome: "done", note: "ok", push: true, env: "prod", tracker: "gh" });
+  await client.openTask("12", { env: "prod" });
+  await client.listTasks({ stage: "backlog" });
+  await client.attachTask("PROJ-1", { stage: "ready" });
+  assert.deepEqual(
+    calls.slice(1).map((c) => c.args.slice(5)),
+    [
+      ["deploy", "--plan"],
+      ["task", "handback", "12", "--outcome", "done", "--note", "ok", "--push", "--env", "prod", "--tracker", "gh"],
+      ["task", "open", "12", "--env", "prod"],
+      ["task", "list", "--stage", "backlog"],
+      ["task", "attach", "PROJ-1", "--stage", "ready"],
+    ],
+  );
+});
+
+test("FactoryClient submits one task as flags and several as a batch file", async () => {
+  let batch: unknown;
+  const { client, calls } = fakeClient((args) => {
+    const i = args.indexOf("--batch");
+    if (i >= 0) batch = JSON.parse(readFileSync(args[i + 1], "utf8"));
+    return { stdout: JSON.stringify({ created: [{ tracker: "sqlite", id: "1", title: "A", stage: "backlog" }] }) };
+  });
+  await client.submitTasks([{ title: "A", body: "B", labels: ["x", "y"] }], { env: "local", stage: "ready" });
+  assert.deepEqual(afterJson(calls[0].args), ["task", "submit", "--title", "A", "--body", "B", "--stage", "ready", "--env", "local", "--labels", "x,y"]);
+
+  const tasks = [{ title: "A" }, { title: "B", body: "b" }];
+  await client.submitTasks(tasks, { tracker: "sqlite" });
+  assert.deepEqual(batch, tasks);
+  const args = afterJson(calls[1].args);
+  assert.deepEqual([...args.slice(0, 3), ...args.slice(4)], ["task", "submit", "--batch", "--tracker", "sqlite"]);
+  assert.equal(existsSync(args[3]), false, "batch file is removed");
+  await assert.rejects(client.submitTasks([]), /no tasks/);
+});
+
+test("FactoryClient reports CLI failures and bad JSON readably", async () => {
+  const failing = fakeClient(() => ({ code: 1, stderr: "factory: no factory.yaml in /work/slop\n" }));
+  await assert.rejects(failing.client.doctor(), { message: "factory doctor failed (exit 1): no factory.yaml in /work/slop" });
+  const garbage = fakeClient(() => ({ stdout: "not json" }));
+  await assert.rejects(garbage.client.overview(), /returned invalid JSON/);
+  const text = fakeClient(() => ({ stdout: "started pid 42\n" }));
+  assert.equal(await text.client.start(), "started pid 42");
+});
+
+test("board formatters summarize factories and tasks", () => {
+  assert.equal(formatStatusBar(undefined), undefined);
+  assert.equal(formatStatusBar(overview), "factory 1/2 running · 1 tasks · 1 overdue");
+  assert.deepEqual(formatWidgetLines(overview), [
+    "● slop [local] running · 1 tasks · 1 overdue",
+    "  backlog 1",
+    "○ docs [air] stopped · 0 tasks",
+  ]);
+  assert.deepEqual(formatWidgetLines(overview, 1).at(-1), "  … 1 more (/factory board)");
+
+  const lines = renderBoardLines({ overview, factoryIndex: 0, taskIndex: 0, focus: "tasks" }, 200);
+  assert.ok(lines.includes("• ● slop [local] running · 1 tasks · 1 overdue"));
+  assert.ok(lines.includes("  › gh/12 Fix login (overdue)"));
+  assert.ok(lines.some((l) => l.includes("o open locally")));
+  assert.ok(renderBoardLines({ overview, factoryIndex: 0, taskIndex: 0, focus: "factories" }, 20).every((l) => l.length <= 20));
+  assert.ok(renderBoardLines({ factoryIndex: 0, taskIndex: 0, focus: "factories" }, 80)[0].includes("loading"));
+});
+
+test("command argument parsing and multi-task lines", () => {
+  assert.deepEqual(parseCommandArgs(`submit "Fix login" --body 'two words' --labels=a,b --push`), {
+    positional: ["submit", "Fix login"],
+    flags: { body: "two words", labels: "a,b", push: true },
+  });
+  assert.deepEqual(parseCommandArgs("open 12 --pane --env prod").flags, { pane: true, env: "prod" });
+  assert.deepEqual(parseTaskLines("A\n# comment\n\nB | body | more"), [{ title: "A" }, { title: "B", body: "body | more" }]);
+  assert.equal(formatDoctor({ factory: "slop", surface: "local", ok: true, findings: null }), "slop [local]: ok");
+});
+
+test("restoreActiveLocalTask takes the last entry and honours handback", () => {
+  const task = { taskId: "12" };
+  const entries = [
+    { type: "custom", customType: LOCAL_TASK_ENTRY, data: { task } },
+    { type: "message" },
+  ];
+  assert.deepEqual(restoreActiveLocalTask(entries), task);
+  assert.equal(restoreActiveLocalTask([...entries, { type: "custom", customType: LOCAL_TASK_ENTRY, data: { task: null } }]), undefined);
+});
+
+function fakePi(respond: (args: string[]) => unknown) {
+  const handlers = new Map<string, ((event: any, ctx: any) => unknown)[]>();
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const entries: { type: string; customType: string; data: unknown }[] = [];
+  const execCalls: string[][] = [];
+  const pi = {
+    on: (name: string, handler: (event: any, ctx: any) => unknown) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+    registerTool: (tool: any) => tools.set(tool.name, tool),
+    registerCommand: (name: string, command: any) => commands.set(name, command),
+    appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+    exec: async (_command: string, args: string[]) => {
+      execCalls.push(args);
+      return { stdout: JSON.stringify(respond(args.slice(args.indexOf("--json") + 1))), stderr: "", code: 0, killed: false };
+    },
+  };
+  const emit = async (name: string, event: unknown, ctx: unknown) => {
+    let last: unknown;
+    for (const h of handlers.get(name) ?? []) last = await h(event, ctx);
+    return last;
+  };
+  return { pi, tools, commands, entries, execCalls, emit };
+}
+
+function fakeCtx(branch: unknown[]) {
+  const status = new Map<string, unknown>();
+  const widgets = new Map<string, unknown>();
+  return {
+    status,
+    widgets,
+    ctx: {
+      cwd: "/work/slop",
+      hasUI: true,
+      mode: "tui",
+      sessionManager: { getBranch: () => branch },
+      ui: {
+        setStatus: (key: string, value: unknown) => status.set(key, value),
+        setWidget: (key: string, value: unknown) => widgets.set(key, value),
+        notify: () => {},
+        confirm: async () => true,
+      },
+    },
+  };
+}
+
+test("extension polls the overview from session_start until session_shutdown", async () => {
+  const fake = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  assert.deepEqual([...fake.commands.keys()], ["factory"]);
+  assert.deepEqual([...fake.tools.keys()].sort(), [
+    "factory_configure",
+    "factory_deploy",
+    "factory_handback_task",
+    "factory_lifecycle",
+    "factory_open_task",
+    "factory_overview",
+    "factory_submit_task",
+  ]);
+  assert.equal(fake.execCalls.length, 0, "nothing runs at load time");
+
+  const { ctx, status, widgets } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(fake.execCalls.length >= 2, "initial refresh plus polling");
+  assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
+  assert.deepEqual((widgets.get("factory") as string[])[0], "● slop [local] running · 1 tasks · 1 overdue");
+
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+  await new Promise((r) => setTimeout(r, 10));
+  const calls = fake.execCalls.length;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(fake.execCalls.length, calls, "polling stopped");
+});
+
+test("extension does not poll without a UI", async () => {
+  const fake = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, { ...ctx, hasUI: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fake.execCalls.length, 0);
+});
+
+test("open/handback tools persist the local task and drive before_agent_start injection", async () => {
+  const fake = fakePi((args) => {
+    if (args[0] === "task" && args[1] === "open") return opened;
+    if (args[0] === "task" && args[1] === "handback") return { released: true, pushed: true, head_sha: "abc" };
+    return overview;
+  });
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
+  const { ctx, widgets } = fakeCtx([]);
+  const start = { messageType: "user", prompt: "go", systemPrompt: "BASE" };
+  assert.equal(await fake.emit("before_agent_start", start, ctx), undefined);
+
+  await fake.tools.get("factory_open_task").execute("t1", { ref: "12", env: "prod" }, undefined, undefined, ctx);
+  assert.deepEqual(afterJson(fake.execCalls.find((a) => a.includes("open"))), ["task", "open", "12", "--env", "prod"]);
+  assert.equal(fake.entries.at(-1)?.customType, LOCAL_TASK_ENTRY);
+  assert.ok((widgets.get("factory-local-task") as string[])[0].includes("gh/12"));
+
+  const injected = (await fake.emit("before_agent_start", start, ctx)) as { systemPrompt: string };
+  assert.ok(injected.systemPrompt.startsWith("BASE\n\n"));
+  assert.match(injected.systemPrompt, /Work directory: \/ws\/12\/repo/);
+  assert.match(injected.systemPrompt, /Branch: factory\/12/);
+  assert.match(injected.systemPrompt, /Valid outcomes: done, blocked/);
+
+  await assert.rejects(
+    fake.tools.get("factory_handback_task").execute("t2", { outcome: "nope" }, undefined, undefined, ctx),
+    /not one of: done, blocked/,
+  );
+  await fake.tools.get("factory_handback_task").execute("t3", { outcome: "done", push: true }, undefined, undefined, ctx);
+  assert.deepEqual(afterJson(fake.execCalls.find((a) => a.includes("handback"))), [
+    "task", "handback", "12", "--outcome", "done", "--push", "--env", "prod", "--tracker", "gh",
+  ]);
+  assert.deepEqual(fake.entries.at(-1)?.data, { task: null });
+  assert.equal(await fake.emit("before_agent_start", start, ctx), undefined);
+
+  // A restarted session restores the task from the persisted entry.
+  const restarted = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(restarted.pi as any);
+  const persisted = fake.entries.filter((e) => e.customType === LOCAL_TASK_ENTRY).slice(0, 1);
+  const second = fakeCtx(persisted);
+  await restarted.emit("session_start", { reason: "resume" }, { ...second.ctx, hasUI: false });
+  const again = (await restarted.emit("before_agent_start", start, second.ctx)) as { systemPrompt: string };
+  assert.match(again.systemPrompt, /factory task gh\/12/i);
+});
+
+test("factory_deploy only plans by default", async () => {
+  const fake = fakePi(() => ({ surface: "local", items: [{ action: "create", kind: "stage", name: "backlog" }] }));
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory" })(fake.pi as any);
+  const { ctx } = fakeCtx([]);
+  const res = await fake.tools.get("factory_deploy").execute("d1", {}, undefined, undefined, ctx);
+  assert.equal(res.details.applied, false);
+  assert.deepEqual(fake.execCalls.map(afterJson), [["deploy", "--plan"]]);
+  const applied = await fake.tools.get("factory_deploy").execute("d2", { planOnly: false }, undefined, undefined, ctx);
+  assert.equal(applied.details.applied, true);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["deploy"]);
+});
