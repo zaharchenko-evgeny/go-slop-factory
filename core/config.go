@@ -113,11 +113,6 @@ type SkillSpec struct {
 	SHA256 string `yaml:"sha256,omitempty" json:"sha256,omitempty"`
 }
 
-// AirMCPBinding maps an MCP name to an Air Cloud connector.
-type AirMCPBinding struct {
-	Connector string `yaml:"connector" json:"connector"`
-}
-
 // LocalMCPBinding configures a local stdio or HTTP MCP server.
 type LocalMCPBinding struct {
 	Command string            `yaml:"command,omitempty" json:"command,omitempty"`
@@ -127,11 +122,26 @@ type LocalMCPBinding struct {
 	Headers map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
 }
 
-// MCPSpec declares a portable MCP server across Air and local surfaces.
+// MCPSpec declares a portable MCP server. Local is the server agent harnesses start. Every other
+// key is a binding for the surface type of the same name, which decodes it with DecodeBinding.
 type MCPSpec struct {
-	Air      *AirMCPBinding   `yaml:"air,omitempty" json:"air,omitempty"`
 	Local    *LocalMCPBinding `yaml:"local,omitempty" json:"local,omitempty"`
 	ReadOnly bool             `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	Bindings map[string]any   `yaml:",inline" json:"bindings,omitempty"`
+}
+
+// DecodeBinding unmarshals the binding under key into dst via YAML. It reports false when the
+// spec has no such binding.
+func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
+	v, ok := m.Bindings[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+	raw, err := yaml.Marshal(v)
+	if err != nil {
+		return true, err
+	}
+	return true, yaml.Unmarshal(raw, dst)
 }
 
 // BinToolSpec declares a checksum-pinned downloadable binary tool.

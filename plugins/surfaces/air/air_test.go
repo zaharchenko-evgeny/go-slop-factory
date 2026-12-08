@@ -446,8 +446,8 @@ func newEnv(t *testing.T) *env {
 			Models:   map[string]string{"fast": "model-fast-1"},
 			Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}},
 			MCPs: map[string]core.MCPSpec{
-				"gh":    {Air: &core.AirMCPBinding{Connector: "github"}, ReadOnly: true},
-				"slack": {Air: &core.AirMCPBinding{Connector: "slack"}},
+				"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
+				"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
 				"local": {Local: &core.LocalMCPBinding{Command: "x"}},
 			},
 			Roles: map[string]core.RoleSpec{

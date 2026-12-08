@@ -35,3 +35,31 @@ max_parallel: 3
 		t.Fatalf("type = %q, journal = %q", s.cfg.Type, s.cfg.Journal)
 	}
 }
+
+func TestMCPConnectorsDecodeTheAirBinding(t *testing.T) {
+	var fc core.FactoryConfig
+	if err := yaml.Unmarshal([]byte(`
+defaults: {mcps: [gh, docs]}
+roles: {dev: {mcps: [slack]}}
+mcps:
+  gh: {air: {connector: github}, local: {url: "https://example.com/mcp"}, read_only: true}
+  slack: {air: {connector: slack}}
+  docs: {local: {command: npx, args: [docs-mcp]}}
+`), &fc); err != nil {
+		t.Fatal(err)
+	}
+	if gh := fc.MCPs["gh"]; gh.Local == nil || gh.Local.URL != "https://example.com/mcp" || !gh.ReadOnly {
+		t.Fatalf("gh = %+v", gh)
+	}
+	got, err := mcpConnectors(core.Definition{Factory: fc}, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"github", "slack"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("connectors = %v, want %v", got, want)
+	}
+	fc.MCPs["slack"] = core.MCPSpec{Bindings: map[string]any{"air": "slack"}}
+	if _, err := mcpConnectors(core.Definition{Factory: fc}, "dev"); err == nil {
+		t.Fatal("a scalar air binding must fail")
+	}
+}
