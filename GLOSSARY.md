@@ -53,4 +53,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Outbox.** An optional seam, `core.OutboxStore`. The engine calls `RecordPending` before applying effects and `MarkApplied` after each one, so effects survive a crash. The `sqlite` Journal implements it.
 
+**Observer.** A read-only telemetry plugin, `core.Observer`, configured under `observers:` in `factory.yaml`. Observers receive ticks, effects, stage transitions, agent runs (returning trace context env vars such as `TRACEPARENT`), and evaluation runs without mutating workflow state. Built-in observers are `otel` (OTLP/HTTP JSON) and `jsonl`.
+
+**Evaluator.** An optional evaluation plugin, `core.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
+
 **Reconcile.** A sweep, `ReconcileAll` / `ReconcileDecide`, that re-reads every active task in every environment and decides its effects again. It catches events that were missed.

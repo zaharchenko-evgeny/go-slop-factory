@@ -30,6 +30,10 @@ go test ./...
 | `plugins/slack` | Notification channel `slack`. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`. |
 | `plugins/logs/air`, `plugins/logs/jsonl` | Run-log effect handlers `air` and `jsonl`. |
+| `plugins/observers/otel`, `plugins/observers/jsonl` | Read-only telemetry observers: zero-dep OTLP/HTTP JSON (`otel`, enabled in `factory/`) and local JSONL (`jsonl`). |
+| `plugins/eval/harbor` | Optional Harbor evaluator plugin (`harbor`, disabled by default). |
+| `internal/analyze` | Deterministic run and telemetry aggregator with improvement suggestions and optional Prometheus queries. |
+| `deploy/observability` | Local `grafana/otel-lgtm` Docker Compose stack and provisioned Grafana dashboard. |
 | `plugins/redact` | Secret redaction for messages and logs. |
 | `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
 | `plugins/executors/common` | Helpers shared by executors: workspace bookkeeping, logs, environment, network policy. Not yet committed. |
@@ -80,6 +84,8 @@ Support:
 | `mcp` | Serve the local MCP tool server over stdio (`internal/runtime`). |
 | `skills` | Verify and materialize skills for a role. |
 | `ui` | Serve the read-only progress UI (`internal/ui`). |
+| `analyze` | Aggregate journal and telemetry data and print deterministic improvement suggestions. |
+| `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
 
 ## Writing a plugin
 

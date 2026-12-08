@@ -116,6 +116,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdMCP(ctx, subArgs)
 	case "ui":
 		return a.cmdUI(ctx, *dir, subArgs)
+	case "analyze":
+		return a.cmdAnalyze(ctx, *dir, subArgs, *jsonOut)
+	case "eval":
+		return a.cmdEval(ctx, *dir, subArgs, *jsonOut)
 	default:
 		return &ExitError{Code: 2, Err: fmt.Errorf("unknown command %q (run 'factory help')", cmd)}
 	}
@@ -151,6 +155,10 @@ Setup & observability commands:
   doctor                          Validate definition, CEL rules, plugins, skills, prompts, env
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
+  analyze [--window 7d] [--telemetry path] [--prometheus url]
+                                  Aggregate run and telemetry stats and suggest improvements
+  eval <export|run|compare> [args]
+                                  Run optional evaluation plugin (disabled by default unless enabled)
   plugins                         List all registered plugins and extension slots`)
 }
 
@@ -164,12 +172,14 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 		"executors":             a.Reg.ListExecutors(),
 		"agents":                a.Reg.ListAgents(),
 		"effect_handlers":       a.Reg.ListEffectHandlers(),
+		"observers":             a.Reg.ListObservers(),
+		"evaluators":            a.Reg.ListEvaluators(),
 		"notification_channels": notifications.ListChannels(a.Reg),
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, info)
 	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels"}
+	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "observers", "evaluators", "notification_channels"}
 	for _, k := range keys {
 		list, _ := info[k].([]string)
 		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))
@@ -456,6 +466,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer eng.Close(context.Background())
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -488,6 +499,27 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	var traceEnv map[string]string
+	if eligible && eng.Observer != nil {
+		ag := def.Factory.Agents[nodeSpec.Agent]
+		runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
+		if runID == "" {
+			runID = core.RunID(core.EffectKey("cli", *nodeName, ref.Tracker, ref.ID))
+		}
+		_, traceEnv, _ = eng.Observer.StartRun(ctx, core.RunStartObservation{
+			RunID:       runID,
+			Factory:     def.Factory.Name,
+			Environment: envResolved,
+			Task:        ref,
+			Stage:       facts.Task.Stage,
+			Node:        *nodeName,
+			Agent:       nodeSpec.Agent,
+			Model:       def.Factory.ResolveModel(ag.Model),
+			Harness:     ag.Harness,
+			Executor:    "cli",
+			At:          eng.Now(),
+		})
+	}
 	out := map[string]any{
 		"eligible":    eligible,
 		"node":        *nodeName,
@@ -498,6 +530,9 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		"task":        facts.Task,
 		"pr":          facts.PR,
 		"env":         facts.Env,
+	}
+	if len(traceEnv) > 0 {
+		out["trace_env"] = traceEnv
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
@@ -699,6 +734,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
+	defer eng.Close(context.Background())
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -714,6 +750,48 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	res, err := eng.Tick(ctx, ev, runFacts, *dryRun)
 	if err != nil {
 		return err
+	}
+	if !*dryRun && eng.Observer != nil {
+		nodeSpec := def.Workflow.Nodes[rep.Node]
+		ag := def.Factory.Agents[nodeSpec.Agent]
+		runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
+		if runID == "" {
+			runID = core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID))
+		}
+		now := eng.Now()
+		_, _, endRun := eng.Observer.StartRun(ctx, core.RunStartObservation{
+			RunID:       runID,
+			Factory:     def.Factory.Name,
+			Environment: envResolved,
+			Task:        ref,
+			Stage:       res.Facts.Task.Stage,
+			Node:        rep.Node,
+			Agent:       nodeSpec.Agent,
+			Model:       def.Factory.ResolveModel(ag.Model),
+			Harness:     ag.Harness,
+			Executor:    "cli",
+			At:          now,
+		})
+		note := rep.Note
+		if note == "" {
+			note = rep.Summary
+		}
+		endRun(core.RunEndObservation{
+			RunID:       runID,
+			Factory:     def.Factory.Name,
+			Environment: envResolved,
+			Task:        ref,
+			Stage:       res.Facts.Task.Stage,
+			Node:        rep.Node,
+			Agent:       nodeSpec.Agent,
+			Model:       def.Factory.ResolveModel(ag.Model),
+			Harness:     ag.Harness,
+			Executor:    "cli",
+			State:       core.RunStateSucceeded,
+			Outcome:     rep.Outcome,
+			Note:        note,
+			At:          now,
+		})
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, res)
@@ -747,6 +825,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
+	defer eng.Close(context.Background())
 	// run.start is acknowledged, not launched: the calling session (an Air automation) is the agent run.
 	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
 	var results []*core.TickResult
@@ -911,6 +990,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer eng.Close(context.Background())
 	opts := ui.Options{Engine: eng}
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		opts.StateDir = sd
