@@ -42,7 +42,11 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "tracker-youtrack" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+	r.RegisterTracker(adapter, func(name string, pc core.ProviderConfig) (core.Tracker, error) {
+		cfg, err := trackerkit.ParseConfig(pc)
+		if err != nil {
+			return nil, fmt.Errorf("tracker %q config: %w", name, err)
+		}
 		return New(name, cfg)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
@@ -56,7 +60,7 @@ var doc string
 // Tracker implements core.Tracker over YouTrack.
 type Tracker struct {
 	name     string
-	cfg      core.TrackerConfig
+	cfg      trackerkit.Config
 	prefix   string
 	c        *trackerkit.Client
 	botLogin string
@@ -67,7 +71,7 @@ type Tracker struct {
 // New builds a YouTrack tracker. Optional cfg.Extra keys: bot_login (string),
 // simple_fields ([]string of fields written as plain values), inherit_fields
 // ([]string of parent fields copied to created children).
-func New(name string, cfg core.TrackerConfig) (*Tracker, error) {
+func New(name string, cfg trackerkit.Config) (*Tracker, error) {
 	if cfg.URL == "" || cfg.Project == "" {
 		return nil, fmt.Errorf("tracker %q: youtrack requires url and project", name)
 	}
@@ -179,8 +183,8 @@ func (i ytIssue) tagNames() []string {
 
 func ms(v int64) time.Time { return time.UnixMilli(v).UTC() }
 
-func (t *Tracker) coreComment(c ytComment) core.Comment {
-	cc := core.Comment{ID: c.ID, Author: c.Author.Login, Body: c.Text, CreatedAt: ms(c.Created),
+func (t *Tracker) coreComment(c ytComment) trackerkit.Comment {
+	cc := trackerkit.Comment{ID: c.ID, Author: c.Author.Login, Body: c.Text, CreatedAt: ms(c.Created),
 		IsBot: strings.Contains(c.Text, "<!-- factory:") || (t.botLogin != "" && c.Author.Login == t.botLogin)}
 	if m := slotRe.FindStringSubmatch(c.Text); m != nil {
 		cc.Slot = m[1]
@@ -210,9 +214,11 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	}
 	tags := is.tagNames()
 	f := core.TaskFacts{
-		ID: is.ID, Tracker: t.name, Title: is.Summary, Body: is.Description, Stage: t.stageOf(tags),
-		State: is.field("State"), Labels: tags, Fields: map[string]string{}, Assignee: is.field("Assignee"),
-		Closed: is.Resolved != nil, URL: strings.TrimRight(t.cfg.URL, "/") + "/issue/" + is.ID,
+		ID: is.ID, Tracker: t.name, Title: is.Summary, Stage: t.stageOf(tags),
+		Fields: map[string]string{}, Closed: is.Resolved != nil, URL: strings.TrimRight(t.cfg.URL, "/") + "/issue/" + is.ID,
+	}
+	info := trackerkit.TaskInfo{
+		Body: is.Description, State: is.field("State"), Labels: tags, Assignee: is.field("Assignee"),
 		BlockersClosed: true, ChildrenClosed: true,
 	}
 	if f.ID == "" {
@@ -225,9 +231,9 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	}
 	sort.Slice(is.Comments, func(a, b int) bool { return is.Comments[a].Created < is.Comments[b].Created })
 	for _, c := range is.Comments {
-		f.Comments = append(f.Comments, t.coreComment(c))
+		info.Comments = append(info.Comments, t.coreComment(c))
 	}
-	f.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(f.Comments)
+	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
 	for _, l := range is.Links {
 		open := false
 		for _, o := range l.Issues {
@@ -235,11 +241,12 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 		}
 		switch {
 		case l.LinkType.Name == "Subtask" && l.Direction == "OUTWARD":
-			f.ChildrenClosed = f.ChildrenClosed && !open
+			info.ChildrenClosed = info.ChildrenClosed && !open
 		case l.LinkType.Name == "Depend" && l.Direction == "INWARD":
-			f.BlockersClosed = f.BlockersClosed && !open
+			info.BlockersClosed = info.BlockersClosed && !open
 		}
 	}
+	trackerkit.SetTaskData(&f, info)
 	return f, nil
 }
 
@@ -364,8 +371,8 @@ func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.
 				continue
 			}
 			out = append(out, core.Event{
-				Key:  core.EffectKey(core.EventHumanComment, t.name, i.ID, cc.ID),
-				Kind: core.EventHumanComment, Task: ref, At: cc.CreatedAt,
+				Key:  core.EffectKey(trackerkit.EventHumanComment, t.name, i.ID, cc.ID),
+				Kind: trackerkit.EventHumanComment, Task: ref, At: cc.CreatedAt,
 				Data: map[string]any{"comment_id": cc.ID, "author": cc.Author},
 			})
 		}
@@ -440,7 +447,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 	switch eff.Kind {
 	case core.EffectStageSet:
 		return t.stageSet(ctx, id, trackerkit.ArgValue(eff))
-	case core.EffectLabelSet:
+	case trackerkit.EffectLabelSet:
 		l := trackerkit.ArgValue(eff)
 		if l == "" {
 			return errors.New("label.set requires a value")
@@ -450,7 +457,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 			return err
 		}
 		return t.replaceTag(ctx, is, l, t.cfg.ScopedPrefix)
-	case core.EffectLabelUnset:
+	case trackerkit.EffectLabelUnset:
 		is, err := t.issue(ctx, id)
 		if err != nil {
 			return err
@@ -461,23 +468,23 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 			}
 		}
 		return nil
-	case core.EffectFieldSet:
+	case trackerkit.EffectFieldSet:
 		fs, err := trackerkit.ResolveField(eff.Args)
 		if err != nil {
 			return err
 		}
 		return t.setFields(ctx, id, t.customField(fs.Name, fs.Value))
-	case core.EffectAssign:
+	case trackerkit.EffectAssign:
 		return t.setFields(ctx, id, t.customField("Assignee", trackerkit.ArgValue(eff)))
-	case core.EffectCommentPut:
+	case trackerkit.EffectCommentPut:
 		return t.postComment(ctx, id, trackerkit.Str(eff.Args["body"])+"\n\n"+putMark)
-	case core.EffectCommentUpsert:
+	case trackerkit.EffectCommentUpsert:
 		return t.upsertComment(ctx, id, trackerkit.Str(eff.Args["slot"]), trackerkit.Str(eff.Args["body"]))
-	case core.EffectIssueCreate:
+	case trackerkit.EffectIssueCreate:
 		return t.createChildren(ctx, id, eff)
-	case core.EffectLessonRecord:
+	case trackerkit.EffectLessonRecord:
 		return t.recordLesson(ctx, id, eff)
-	case core.EffectBlockerPark:
+	case trackerkit.EffectBlockerPark:
 		return t.parkBlocker(ctx, id, eff)
 	default:
 		return fmt.Errorf("tracker %s: unsupported effect %q", t.name, eff.Kind)

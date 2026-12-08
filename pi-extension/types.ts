@@ -199,7 +199,7 @@ export interface TickResult {
   dry_run: boolean;
 }
 
-/** `factory trigger --json`: a TickResult when processed locally, the receiver's JSON reply with `--url`. */
-export interface TriggerResult extends Partial<TickResult> {
-  [key: string]: unknown;
-}
+/** `factory trigger --json`: the local engine's tick, or the receiver's reply with `--url`. */
+export type TriggerResult =
+  | { mode: "local"; webhook: string; tick: TickResult | null }
+  | { mode: "remote"; webhook: string; status: number; response: unknown };

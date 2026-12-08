@@ -47,7 +47,7 @@ type Task struct {
 	UpdatedAt  time.Time         `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
 	History    []Transition      `yaml:"history,omitempty" json:"history,omitempty"`
 	Comments   []Comment         `yaml:"comments,omitempty" json:"comments,omitempty"`
-	Lessons    []core.Lesson     `yaml:"lessons,omitempty" json:"lessons,omitempty"`
+	Lessons    []Lesson          `yaml:"lessons,omitempty" json:"lessons,omitempty"`
 	Body       string            `yaml:"-" json:"body,omitempty"`
 }
 
@@ -63,7 +63,7 @@ type Store interface {
 // Base implements core.Tracker on top of a Store.
 type Base struct {
 	name  string
-	cfg   core.TrackerConfig
+	cfg   Config
 	store Store
 	mu    sync.Mutex
 	// Now is the clock; tests may replace it before use.
@@ -71,7 +71,7 @@ type Base struct {
 }
 
 // NewBase builds a Tracker over store.
-func NewBase(name string, cfg core.TrackerConfig, store Store) *Base {
+func NewBase(name string, cfg Config, store Store) *Base {
 	return &Base{name: name, cfg: cfg, store: store, Now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -142,20 +142,16 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 		return core.TaskFacts{}, err
 	}
 	f := core.TaskFacts{
-		ID: t.ID, Tracker: b.name, Title: t.Title, Body: t.Body, Stage: t.Stage, State: t.State,
-		Labels: append([]string{}, t.Labels...), Fields: core.CloneMap(t.Fields),
-		Assignee: t.Assignee, StageSince: t.StageSince, Closed: t.Closed, URL: b.store.URL(t.ID),
-		BlockersClosed: true, ChildrenClosed: true,
+		ID: t.ID, Tracker: b.name, Title: t.Title, Stage: t.Stage,
+		Fields: core.CloneMap(t.Fields), StageSince: t.StageSince, Closed: t.Closed, URL: b.store.URL(t.ID),
 	}
 	if f.Fields == nil {
 		f.Fields = map[string]string{}
 	}
-	for _, c := range t.Comments {
-		f.Comments = append(f.Comments, core.Comment{ID: c.ID, Author: c.Author, IsBot: c.IsBot, Body: c.Body, Slot: c.Slot, CreatedAt: c.CreatedAt})
-	}
-	f.LastHumanCommentAfterBot = LastHumanAfterBot(f.Comments)
+	comments := append([]Comment(nil), t.Comments...)
+	history := make([]StageTransition, 0, len(t.History))
 	for _, h := range t.History {
-		f.History = append(f.History, core.StageTransition{Stage: h.Stage, At: h.At, By: h.By})
+		history = append(history, StageTransition{Stage: h.Stage, At: h.At, By: h.By})
 		if h.Stage == t.Stage {
 			f.StageAttempts++
 		}
@@ -169,8 +165,17 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 		}
 		return true
 	}
-	f.BlockersClosed = allClosed(t.Blockers)
-	f.ChildrenClosed = allClosed(t.Children)
+	SetTaskData(&f, TaskInfo{
+		Body:                     t.Body,
+		State:                    t.State,
+		Labels:                   append([]string{}, t.Labels...),
+		Assignee:                 t.Assignee,
+		BlockersClosed:           allClosed(t.Blockers),
+		ChildrenClosed:           allClosed(t.Children),
+		Comments:                 comments,
+		LastHumanCommentAfterBot: LastHumanAfterBot(comments),
+		History:                  history,
+	})
 	return f, nil
 }
 
@@ -218,8 +223,8 @@ func (b *Base) Poll(ctx context.Context, scope map[string]string, since time.Tim
 				continue
 			}
 			out = append(out, core.Event{
-				Key:  core.EffectKey(core.EventHumanComment, b.name, t.ID, c.ID),
-				Kind: core.EventHumanComment, Task: ref, At: c.CreatedAt,
+				Key:  core.EffectKey(EventHumanComment, b.name, t.ID, c.ID),
+				Kind: EventHumanComment, Task: ref, At: c.CreatedAt,
 				Data: map[string]any{"comment_id": c.ID, "author": c.Author},
 			})
 		}
@@ -261,15 +266,15 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 		if stage == "done" || (b.cfg.DoneState != "" && t.State == b.cfg.DoneState) {
 			t.Closed = true
 		}
-	case core.EffectLabelSet:
+	case EffectLabelSet:
 		l := ArgValue(eff)
 		if l == "" {
 			return fmt.Errorf("label.set requires a value")
 		}
 		t.Labels = ScopedReplace(t.Labels, l, b.cfg.ScopedPrefix)
-	case core.EffectLabelUnset:
+	case EffectLabelUnset:
 		t.Labels = Without(t.Labels, ArgValue(eff))
-	case core.EffectFieldSet:
+	case EffectFieldSet:
 		fs, err := ResolveField(eff.Args)
 		if err != nil {
 			return err
@@ -278,9 +283,9 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 			t.Fields = map[string]string{}
 		}
 		t.Fields[fs.Name] = fs.Value
-	case core.EffectCommentPut:
+	case EffectCommentPut:
 		t.Comments = append(t.Comments, b.botComment(t, Str(eff.Args["body"]), "", now))
-	case core.EffectCommentUpsert:
+	case EffectCommentUpsert:
 		slot, body := Str(eff.Args["slot"]), Str(eff.Args["body"])
 		for i := range t.Comments {
 			if slot != "" && t.Comments[i].Slot == slot {
@@ -289,11 +294,11 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 			}
 		}
 		t.Comments = append(t.Comments, b.botComment(t, body, slot, now))
-	case core.EffectAssign:
+	case EffectAssign:
 		t.Assignee = ArgValue(eff)
-	case core.EffectIssueCreate:
+	case EffectIssueCreate:
 		return b.createChildren(t, eff, now)
-	case core.EffectLessonRecord:
+	case EffectLessonRecord:
 		l, err := LessonFromArgs(eff.Args)
 		if err != nil {
 			return err
@@ -306,7 +311,7 @@ func (b *Base) mutate(t *Task, eff core.Effect, now time.Time) error {
 		t.Lessons = append(t.Lessons, l)
 		t.Comments = append(t.Comments, b.botComment(t, FormatLesson(l), "", now))
 		t.Labels = ScopedReplace(t.Labels, LessonLabel, nil)
-	case core.EffectBlockerPark:
+	case EffectBlockerPark:
 		return b.parkBlocker(t, eff, now)
 	default:
 		return fmt.Errorf("tracker %s: unsupported effect %q", b.name, eff.Kind)

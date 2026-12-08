@@ -19,7 +19,7 @@ func TestJSONLAppendsRedactedLines(t *testing.T) {
 	}
 	eff := core.Effect{
 		Key:  "run:1",
-		Kind: core.EffectLogPut,
+		Kind: EffectLogPut,
 		Args: map[string]any{
 			"header": "Authorization: Bearer secret-token",
 			"url":    "https://files.example/x?X-Amz-Signature=abc123&n=1",
@@ -49,7 +49,7 @@ func TestJSONLAppendsRedactedLines(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
 		t.Fatalf("line is not JSON: %v", err)
 	}
-	if rec["key"] != "run:1" || rec["kind"] != core.EffectLogPut {
+	if rec["key"] != "run:1" || rec["kind"] != EffectLogPut {
 		t.Fatalf("record = %v", rec)
 	}
 }
@@ -61,7 +61,7 @@ func TestJSONLDefaultsPathUnderFactoryState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New without path: %v", err)
 	}
-	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil {
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: EffectLogPut}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "runs.jsonl")); err != nil {
@@ -75,7 +75,7 @@ func TestJSONLWriterOption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil || buf.Len() == 0 {
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: EffectLogPut}); err != nil || buf.Len() == 0 {
 		t.Fatalf("Apply err=%v wrote=%q", err, buf.String())
 	}
 }

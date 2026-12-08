@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // VCS implements core.VCS over GitHub.
@@ -26,7 +27,7 @@ type VCS struct {
 }
 
 // NewVCS builds the adapter. cfg.Extra["label_prefix"] (default "stage:") is used by pr.mirror_stage.
-func NewVCS(name string, cfg core.VCSConfig) (*VCS, error) {
+func NewVCS(name string, cfg vcs.Config) (*VCS, error) {
 	c := trackerkit.NewClient(cfg.URL, defaultURL, cfg.TokenEnv)
 	c.Accept = "application/vnd.github+json"
 	prefix := trackerkit.Str(cfg.Extra["label_prefix"])
@@ -120,8 +121,8 @@ func (v *VCS) full(ctx context.Context, repo string, p *ghPR) (*ghPR, error) {
 	return &out, nil
 }
 
-func (r ghReview) toCore() core.Review {
-	rv := core.Review{ID: fmt.Sprint(r.ID), Author: r.User.Login, Body: r.Body, Head: r.Commit, CreatedAt: r.SubmittedAt,
+func (r ghReview) toCore() vcs.Review {
+	rv := vcs.Review{ID: fmt.Sprint(r.ID), Author: r.User.Login, Body: r.Body, Head: r.Commit, CreatedAt: r.SubmittedAt,
 		IsBot: r.User.Type == "Bot"}
 	switch r.State {
 	case "APPROVED":
@@ -137,12 +138,12 @@ func (r ghReview) toCore() core.Review {
 	return rv
 }
 
-func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]core.Review, error) {
+func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]vcs.Review, error) {
 	rs, err := getAll[ghReview](ctx, v.c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n))
 	if err != nil {
 		return nil, err
 	}
-	out := make([]core.Review, 0, len(rs))
+	out := make([]vcs.Review, 0, len(rs))
 	for _, r := range rs {
 		if r.State == "PENDING" || r.State == "DISMISSED" {
 			continue
@@ -203,7 +204,7 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 	return "none", nil
 }
 
-func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
+func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
 	r, err := slug(repo)
 	if err != nil {
 		return nil, err
@@ -212,7 +213,7 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*c
 	if err != nil || pr == nil {
 		return nil, err
 	}
-	f := &core.PRFacts{
+	f := &vcs.PRFacts{
 		Number: pr.Number, Repo: repo.Name, Branch: branch, Head: pr.Head.SHA, Base: pr.Base.Ref,
 		Author: pr.User.Login, URL: pr.HTMLURL, Merged: pr.MergedAt != nil, CI: "none",
 		Conflicting: (pr.Mergeable != nil && !*pr.Mergeable) || pr.MergeableState == "dirty",
@@ -275,18 +276,18 @@ func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, 
 func str(x any) string { return trackerkit.Str(x) }
 
 func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
-	repo, branch := eff.Target.Repo, eff.Target.Branch
+	repo, branch := vcs.TargetRepo(eff), vcs.TargetBranch(eff)
 	if strings.Count(repo, "/") != 1 {
 		return fmt.Errorf("effect %s: target repo %q must be owner/name", eff.Kind, repo)
 	}
 	if branch == "" {
 		return fmt.Errorf("effect %s has no target branch", eff.Kind)
 	}
-	if eff.Kind == core.EffectPROpen {
+	if eff.Kind == vcs.EffectPROpen {
 		return v.open(ctx, repo, branch, eff)
 	}
 	switch eff.Kind {
-	case core.EffectReviewPut, core.EffectPRRequestReviewers, core.EffectPRMirrorStage, core.EffectBranchUpdate, core.EffectMerge:
+	case vcs.EffectReviewPut, vcs.EffectPRRequestReviewers, vcs.EffectPRMirrorStage, vcs.EffectBranchUpdate, vcs.EffectMerge:
 	default:
 		return fmt.Errorf("vcs %s: unsupported effect %q", v.name, eff.Kind)
 	}
@@ -294,17 +295,17 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 	if err != nil {
 		return err
 	}
-	if pr == nil || (pr.State != "open" && eff.Kind != core.EffectPRMirrorStage) {
+	if pr == nil || (pr.State != "open" && eff.Kind != vcs.EffectPRMirrorStage) {
 		return fmt.Errorf("no open pull request for %s %s", repo, branch)
 	}
 	switch eff.Kind {
-	case core.EffectReviewPut:
+	case vcs.EffectReviewPut:
 		return v.review(ctx, repo, pr, eff)
-	case core.EffectPRRequestReviewers:
+	case vcs.EffectPRRequestReviewers:
 		return v.requestReviewers(ctx, repo, pr, eff)
-	case core.EffectPRMirrorStage:
+	case vcs.EffectPRMirrorStage:
 		return v.mirrorStage(ctx, repo, pr, str(eff.Args["value"]))
-	case core.EffectBranchUpdate:
+	case vcs.EffectBranchUpdate:
 		if err := checkHead(eff, pr.Head.SHA); err != nil {
 			return err
 		}
@@ -491,17 +492,17 @@ func (v *VCS) PollEvents(ctx context.Context, repo core.RepoSpec, since time.Tim
 		}
 		opened := !p.CreatedAt.Before(since)
 		if opened {
-			add(core.EventPROpened, p.CreatedAt, prData(), n)
+			add(vcs.EventPROpened, p.CreatedAt, prData(), n)
 		}
 		if p.MergedAt != nil && !p.MergedAt.Before(since) {
-			add(core.EventPRMerged, *p.MergedAt, prData(), n)
+			add(vcs.EventPRMerged, *p.MergedAt, prData(), n)
 		}
 		if p.State != "open" {
 			continue
 		}
 		if !opened {
 			// shortcut: any update of an open PR counts as a push; the head in the key makes it one event per head.
-			add(core.EventPRPush, p.UpdatedAt, prData(), n, p.Head.SHA)
+			add(vcs.EventPRPush, p.UpdatedAt, prData(), n, p.Head.SHA)
 		}
 		var reviews []ghReview
 		if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=%d", r, p.Number, perPage), nil, &reviews); err != nil {
@@ -511,7 +512,7 @@ func (v *VCS) PollEvents(ctx context.Context, repo core.RepoSpec, since time.Tim
 			if rv.State != "APPROVED" && rv.State != "CHANGES_REQUESTED" || rv.SubmittedAt.Before(since) {
 				continue
 			}
-			add(core.EventPRReviewed, rv.SubmittedAt, map[string]any{"pr_number": p.Number, "branch": p.Head.Ref, "head": rv.Commit,
+			add(vcs.EventPRReviewed, rv.SubmittedAt, map[string]any{"pr_number": p.Number, "branch": p.Head.Ref, "head": rv.Commit,
 				"review_state": strings.ToLower(rv.State), "reviewer": rv.User.Login, "pr_author": p.User.Login, "is_pr_draft": p.Draft},
 				n, fmt.Sprint(rv.ID))
 		}
@@ -531,7 +532,7 @@ func (v *VCS) PollEvents(ctx context.Context, repo core.RepoSpec, since time.Tim
 		if wr.UpdatedAt.Before(since) {
 			continue
 		}
-		add(core.EventCIUpdated, wr.UpdatedAt, map[string]any{"conclusion": wr.Conclusion, "workflow_name": wr.Name,
+		add(vcs.EventCIUpdated, wr.UpdatedAt, map[string]any{"conclusion": wr.Conclusion, "workflow_name": wr.Name,
 			"branch": wr.HeadBranch, "head": wr.HeadSHA}, fmt.Sprint(wr.ID), wr.Conclusion)
 	}
 	return out, nil

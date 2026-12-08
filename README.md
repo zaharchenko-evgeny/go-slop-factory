@@ -24,7 +24,8 @@ go test ./...
 | `plugins/github` | Tracker `github-issues` and VCS `github`. |
 | `plugins/youtrack` | Tracker `youtrack`. |
 | `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` and `markdown`. `plugins/sqlite` also provides the `sqlite` journal. |
-| `plugins/trackerkit` | Shared helpers for tracker adapters (HTTP client, base tracker, string helpers). |
+| `plugins/trackerkit` | Issue-tracker domain kit (tracker events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, `Comment`/`Lesson`/`ChildIssueSpec`, HTTP client, local store base). |
+| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact provider, PR effect specs and target handler). |
 | `plugins/localgit` | VCS `local-git`. |
 | `plugins/notifications` | `notify` effect handler and the `notifications.channel` slot. |
 | `plugins/slack` | Notification channel `slack`. |

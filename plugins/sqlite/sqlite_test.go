@@ -41,10 +41,11 @@ func TestConformance(t *testing.T) {
 func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 	r := core.NewRegistry()
 	must(t, r.Register(Plugin()))
-	cfg := core.TrackerConfig{Adapter: "sqlite", Path: filepath.Join(t.TempDir(), "t.db")}
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	cfg := core.ProviderConfig{Adapter: "sqlite", Config: map[string]any{"path": dbPath}}
 	ctx := context.Background()
 
-	s, err := openStore(cfg.Path)
+	s, err := openStore(dbPath)
 	must(t, err)
 	must(t, s.Save(&trackerkit.Task{ID: "S-1", Title: "persist me", Stage: "todo"}))
 	must(t, s.db.Close())
@@ -56,7 +57,7 @@ func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 	if f.Title != "persist me" || f.Tracker != "lite" {
 		t.Fatalf("facts: %+v", f)
 	}
-	if _, err := r.NewTracker("x", core.TrackerConfig{Adapter: "sqlite"}); err == nil {
+	if _, err := r.NewTracker("x", core.ProviderConfig{Adapter: "sqlite"}); err == nil {
 		t.Fatal("path is required")
 	}
 }
@@ -64,7 +65,8 @@ func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 func TestCreateTaskOnFreshDatabasePersistsAcrossReopen(t *testing.T) {
 	r := core.NewRegistry()
 	must(t, r.Register(Plugin()))
-	cfg := core.TrackerConfig{Adapter: "sqlite", Path: filepath.Join(t.TempDir(), ".factory", "tasks.sqlite")}
+	dbPath := filepath.Join(t.TempDir(), ".factory", "tasks.sqlite")
+	cfg := core.ProviderConfig{Adapter: "sqlite", Config: map[string]any{"path": dbPath}}
 	ctx := context.Background()
 	tr, err := r.NewTracker("local", cfg)
 	must(t, err)
@@ -85,7 +87,7 @@ func TestCreateTaskOnFreshDatabasePersistsAcrossReopen(t *testing.T) {
 	must(t, err)
 	f, err := reopened.ReadTask(ctx, ref)
 	must(t, err)
-	if f.Title != "root" || f.Stage != "todo" || f.Closed || len(f.Labels) != 1 || f.Fields["Area"] != "core" {
+	if f.Title != "root" || f.Stage != "todo" || f.Closed || len(trackerkit.Labels(f)) != 1 || f.Fields["Area"] != "core" {
 		t.Fatalf("facts: %+v", f)
 	}
 	if refs, _ := reopened.ListActive(ctx, nil); len(refs) != 1 || refs[0] != ref {

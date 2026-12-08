@@ -28,8 +28,9 @@ CREATE TABLE IF NOT EXISTS runs (
 	note        TEXT NOT NULL DEFAULT ''
 );
 DROP INDEX IF EXISTS runs_one_active_per_task;
+DROP INDEX IF EXISTS runs_one_active_per_task_node;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
-	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running');
+	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running') AND task_id != '';
 CREATE TABLE IF NOT EXISTS inbox (
 	event_key   TEXT PRIMARY KEY,
 	kind        TEXT NOT NULL,

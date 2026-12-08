@@ -18,7 +18,7 @@ func TestAirFormatsRedactedRecord(t *testing.T) {
 	}
 	eff := core.Effect{
 		Key:  "run:r1:air",
-		Kind: core.EffectLogPut,
+		Kind: EffectLogPut,
 		Args: map[string]any{
 			"run_id":    "r1",
 			"node":      "implement",
@@ -58,7 +58,7 @@ func TestAirWithoutPathDiscards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New without path: %v", err)
 	}
-	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectLogPut}); err != nil {
+	if err := h.Apply(context.Background(), core.Effect{Key: "k", Kind: EffectLogPut}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 }

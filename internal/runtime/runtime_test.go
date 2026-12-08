@@ -192,7 +192,7 @@ func TestServeStdioMCP(t *testing.T) {
 		t.Fatal("unknown method should error")
 	}
 	rep, err := ReadOutcome(out)
-	if err != nil || rep.Outcome != "done" || rep.Node != "n" || rep.Summary != "s" {
+	if err != nil || rep.Outcome != "done" || rep.Node != "n" || rep.DataString("summary") != "s" {
 		t.Fatalf("outcome %+v %v", rep, err)
 	}
 }
@@ -291,5 +291,21 @@ func TestOutcomeAtomicWriteRead(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("temp files left behind: %v", entries)
+	}
+}
+
+func TestOutcomeFileKeepsDataFlat(t *testing.T) {
+	dir := t.TempDir()
+	rep := core.OutcomeReport{Node: "n", Outcome: "done", Data: map[string]any{"summary": "s", "reviewers": []any{"a"}}}
+	if err := WriteOutcome(dir, rep); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, outcomeFile))
+	if err != nil || !strings.Contains(string(raw), `"summary"`) || strings.Contains(string(raw), `"data"`) {
+		t.Fatalf("outcome file must be flat: %s %v", raw, err)
+	}
+	got, err := ReadOutcome(dir)
+	if err != nil || got.DataString("summary") != "s" || len(got.Data["reviewers"].([]any)) != 1 {
+		t.Fatalf("got %+v %v", got, err)
 	}
 }

@@ -16,6 +16,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
@@ -29,7 +31,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 	}{
 		{"trackers", r.ListTrackers(), []string{"exec", "github-issues", "markdown", "sqlite", "youtrack"}},
 		{"journals", r.ListJournals(), []string{"none", "sqlite"}},
-		{"vcs", r.ListVCS(), []string{"exec", "github", "local-git"}},
+		{"vcs", vcs.ListAdapters(r), []string{"exec", "github", "local-git"}},
 		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
@@ -89,7 +91,7 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 	providers := map[string][]string{
 		core.DocKindTracker:             r.ListTrackers(),
 		core.DocKindJournal:             r.ListJournals(),
-		core.DocKindVCS:                 r.ListVCS(),
+		core.DocKindVCS:                 vcs.ListAdapters(r),
 		core.DocKindAgent:               r.ListAgents(),
 		core.DocKindExecutor:            r.ListExecutors(),
 		core.DocKindSurface:             r.ListSurfaces(),
@@ -166,7 +168,7 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 					}
 				}
 				def := core.Definition{Factory: fc, Workflow: wc}
-				if _, err := core.Compile(def); err != nil {
+				if _, err := core.Compile(def, r); err != nil {
 					t.Errorf("%s does not compile: %v\n%s", label, err, src)
 					continue
 				}
@@ -185,6 +187,32 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 	}
 }
 
+// strictKitConfig decodes the inline provider keys into the kit's config struct, rejecting unknown keys
+// that ProviderConfig.Decode would silently drop.
+func strictKitConfig(pc core.ProviderConfig, dst any) error {
+	raw, err := yaml.Marshal(pc.Config)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil && err != io.EOF {
+		return err
+	}
+	return nil
+}
+
+// tempPath returns a copy of cfg with a relative cfg[key] moved under t.TempDir().
+func tempPath(t *testing.T, cfg map[string]any, key string) map[string]any {
+	p, _ := cfg[key].(string)
+	if p == "" {
+		return cfg
+	}
+	cfg = maps.Clone(cfg)
+	cfg[key] = filepath.Join(t.TempDir(), p)
+	return cfg
+}
+
 // constructExample builds every provider a factory example declares through the real registered
 // constructors, and records each (kind/name) it configured in exercised. Paths go under t.TempDir().
 func constructExample(t *testing.T, r *core.Registry, label string, def core.Definition, exercised map[string]bool) {
@@ -193,9 +221,10 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 	fail := func(what string, err error) { t.Errorf("%s: %s: %v", label, what, err) }
 	for name, cfg := range fc.Trackers {
 		exercised[core.DocKindTracker+"/"+cfg.Adapter] = true
-		if cfg.Path != "" {
-			cfg.Path = filepath.Join(t.TempDir(), cfg.Path)
+		if err := strictKitConfig(cfg, &trackerkit.Config{}); err != nil {
+			fail("tracker "+name, err)
 		}
+		cfg.Config = tempPath(t, cfg.Config, "path")
 		tr, err := r.NewTracker(name, cfg)
 		if err != nil {
 			fail("tracker "+name, err)
@@ -204,10 +233,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 	}
 	for name, cfg := range fc.VCS {
 		exercised[core.DocKindVCS+"/"+cfg.Adapter] = true
-		if cfg.BaseDir != "" {
-			cfg.BaseDir = filepath.Join(t.TempDir(), cfg.BaseDir)
+		if err := strictKitConfig(cfg, &vcs.Config{}); err != nil {
+			fail("vcs "+name, err)
 		}
-		v, err := r.NewVCS(name, cfg)
+		cfg.Config = tempPath(t, cfg.Config, "base_dir")
+		v, err := vcs.NewAdapter(r, name, cfg)
 		if err != nil {
 			fail("vcs "+name, err)
 		}

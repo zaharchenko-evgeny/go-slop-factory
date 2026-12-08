@@ -14,6 +14,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const localLeaseLabel = "factory:local"
@@ -44,7 +46,7 @@ type LocalCheckout struct {
 	Factory      string            `json:"factory"`
 	Environment  string            `json:"environment"`
 	Task         core.TaskFacts    `json:"task"`
-	PR           *core.PRFacts     `json:"pr,omitempty"`
+	PR           *vcs.PRFacts      `json:"pr,omitempty"`
 	RootDir      string            `json:"root_dir"`
 	WorkDir      string            `json:"work_dir"`
 	RepoDirs     map[string]string `json:"repo_dirs"`
@@ -306,7 +308,7 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 		if facts.Fields[k] != v {
 			eff := core.Effect{
 				Key:    core.EffectKey("attach.field", ref.Tracker, ref.ID, k, v),
-				Kind:   core.EffectFieldSet,
+				Kind:   trackerkit.EffectFieldSet,
 				Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
 				Args:   map[string]any{"field": k, "value": v},
 			}
@@ -422,7 +424,7 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 }
 
 func probeEligibleNode(cw *core.CompiledWorkflow, envName string, ref core.TaskRef, facts core.Facts) (string, []string) {
-	for _, ev := range core.ProbeEvents(envName, ref, facts.Task.Stage, "local-open") {
+	for _, ev := range core.ProbeEvents(cw, envName, ref, facts.Task.Stage, "local-open") {
 		effs, _ := core.Decide(cw, facts, ev)
 		for _, ef := range effs {
 			if ef.Kind == core.EffectRunStart {
@@ -490,7 +492,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 				Factory:      f.Def.Factory.Name,
 				Environment:  existing.Environment,
 				Task:         facts.Task,
-				PR:           facts.PR,
+				PR:           vcs.PRFromFacts(facts),
 				RootDir:      existing.RootDir,
 				WorkDir:      existing.WorkDir,
 				RepoDirs:     existing.RepoDirs,
@@ -531,7 +533,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 	if tr := f.Engine.Trackers[ref.Tracker]; tr != nil {
 		_ = tr.Apply(ctx, core.Effect{
 			Key:    core.EffectKey("local.lease.set", ref.Tracker, ref.ID),
-			Kind:   core.EffectLabelSet,
+			Kind:   trackerkit.EffectLabelSet,
 			Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
 			Args:   map[string]any{"value": localLeaseLabel},
 		})
@@ -541,7 +543,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 		Factory:      f.Def.Factory.Name,
 		Environment:  envResolved,
 		Task:         facts.Task,
-		PR:           facts.PR,
+		PR:           vcs.PRFromFacts(facts),
 		RootDir:      ws.RootDir,
 		WorkDir:      ws.WorkDir,
 		RepoDirs:     ws.RepoDirs,
@@ -681,7 +683,7 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	if tr := f.Engine.Trackers[ref.Tracker]; tr != nil {
 		_ = tr.Apply(ctx, core.Effect{
 			Key:    core.EffectKey("local.lease.unset", ref.Tracker, ref.ID),
-			Kind:   core.EffectLabelUnset,
+			Kind:   trackerkit.EffectLabelUnset,
 			Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
 			Args:   map[string]any{"value": localLeaseLabel},
 		})

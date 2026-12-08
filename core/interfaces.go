@@ -3,12 +3,15 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
+
+	"cel.dev/cel-go/cel"
 )
 
-// Tracker reads and mutates task state in an external or local issue tracker.
+// Tracker reads and mutates work-item state in an external or local store.
 type Tracker interface {
 	Name() string
 	ReadTask(ctx context.Context, ref TaskRef) (TaskFacts, error)
@@ -30,14 +33,6 @@ type NewTaskSpec struct {
 // TaskCreator is implemented by trackers that can create standalone root tasks.
 type TaskCreator interface {
 	CreateTask(ctx context.Context, spec NewTaskSpec) (TaskRef, error)
-}
-
-// VCS reads pull request / branch state and applies git/PR mutations.
-type VCS interface {
-	Name() string
-	ReadPR(ctx context.Context, repo RepoSpec, branch string) (*PRFacts, error)
-	PushBranch(ctx context.Context, worktree, branch string) (headSHA string, err error)
-	Apply(ctx context.Context, eff Effect) error
 }
 
 // PlanItem describes a single planned infrastructure or tracker change during deploy.
@@ -203,12 +198,62 @@ type Agent interface {
 	BuildCommand(spec AgentRunSpec) (AgentCmd, error)
 }
 
-// EffectHandler applies one or more custom or cross-cutting effect kinds (e.g. log.put, notify).
+// EffectHandler applies one or more effect kinds (e.g. log.put, notify, custom plugins).
 type EffectHandler interface {
 	Name() string
 	Kinds() []string
 	Apply(ctx context.Context, eff Effect) error
 }
+
+// TargetEffectHandler handles any effect directed at a specific target kind (e.g. "pr").
+type TargetEffectHandler interface {
+	Name() string
+	TargetKind() string
+	Apply(ctx context.Context, eff Effect) error
+}
+
+// FactProvider enriches Facts with a plugin-owned namespace during Engine.ReadFacts.
+type FactProvider interface {
+	Name() string
+	Namespace() string
+	Read(ctx context.Context, envName string, env EnvironmentSpec, ref TaskRef, current Facts) (any, error)
+}
+
+// EffectSpec declares pure, zero-I/O metadata for one domain effect kind so Compile, Decide,
+// and DerivedEvents stay domain-agnostic.
+type EffectSpec struct {
+	Kind          string
+	DefaultTarget string // e.g. "task", "pr", "env"
+	CommitLast    bool   // ordered after non-commit effects (e.g. stage.set)
+	Optional      bool   // no-op when no handler is configured (e.g. log.put, notify)
+	ResolveTarget TargetResolver
+	NaturalKey    func(eff Effect, facts Facts, ev Event) string
+	Derived       func(eff Effect) []DerivedEventSpec
+}
+
+// TargetResolver enriches an Effect's Target Ref for a specific target kind (e.g. "pr").
+type TargetResolver func(ref Ref, facts Facts, ev Event) Ref
+
+// CELVarProvider computes extra top-level CEL variables from Facts (e.g. trackerkit's "labels").
+type CELVarProvider func(facts Facts) map[string]any
+
+// ReconcileHook runs before stage-level reconcile in ReconcileDecide (e.g. tracker state_rules).
+// Returning handled=true short-circuits further reconcile for that task.
+type ReconcileHook func(wf *CompiledWorkflow, facts Facts, envName string, now time.Time) ([]Effect, []RuleTrace, bool)
+
+// ValidateHook performs plugin-specific static validation during ValidateAgainstRegistry.
+type ValidateHook func(cw *CompiledWorkflow, reg *Registry, surfaceName string) []error
+
+// Extension describes the explicit engine seams provided by a per-Engine domain runtime.
+type Extension struct {
+	Facts   FactProvider
+	Effects EffectHandler
+	Target  TargetEffectHandler
+	Value   any
+}
+
+// EngineExtensionFactory attaches a per-Engine domain runtime during NewEngine.
+type EngineExtensionFactory func(cw *CompiledWorkflow, reg *Registry) (Extension, error)
 
 // EventSourceSlot is the Registry slot name for pluggable event sources (cron, webhooks, VCS pollers).
 const EventSourceSlot = "event.source"
@@ -237,7 +282,7 @@ func ListEventSources(r *Registry) []string {
 	return ListSlot(r, EventSourceSlot)
 }
 
-// Plugin registers one or more providers into a core Registry.
+// Plugin registers one or more providers and domain specs into a core Registry.
 type Plugin interface {
 	Name() string
 	Register(r *Registry) error
@@ -245,40 +290,56 @@ type Plugin interface {
 
 // Factory constructors registered by plugins.
 type (
-	TrackerFactory       func(name string, cfg TrackerConfig) (Tracker, error)
-	VCSFactory           func(name string, cfg VCSConfig) (VCS, error)
+	TrackerFactory       func(name string, cfg ProviderConfig) (Tracker, error)
 	SurfaceFactory       func(name string, cfg SurfaceConfig, reg *Registry) (Surface, error)
 	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
 )
 
-// Registry holds all registered pluggable providers and plugin-declared typed slots.
+// Registry holds all registered pluggable providers, domain specs, and typed slots.
 type Registry struct {
-	mu       sync.RWMutex
-	plugins  map[string]Plugin
-	trackers map[string]TrackerFactory
-	vcs      map[string]VCSFactory
-	surfaces map[string]SurfaceFactory
-	execs    map[string]ExecutorFactory
-	agents   map[string]Agent
-	effects  map[string]EffectHandlerFactory
-	journals map[string]JournalFactory
-	slots    map[string]map[string]any
+	mu               sync.RWMutex
+	plugins          map[string]Plugin
+	trackers         map[string]TrackerFactory
+	surfaces         map[string]SurfaceFactory
+	execs            map[string]ExecutorFactory
+	agents           map[string]Agent
+	effects          map[string]EffectHandlerFactory
+	journals         map[string]JournalFactory
+	slots               map[string]map[string]any
+	effectSpecs         map[string]EffectSpec
+	targetResolvers     map[string]TargetResolver
+	preconditionAliases map[string]string
+	factNamespaces      map[string]bool
+	celOptions          []cel.EnvOption
+	celVarProviders     []CELVarProvider
+	reconcileHooks      map[string]ReconcileHook
+	validateHooks       map[string]ValidateHook
+	probeKinds          []string
+	waitWakeEvents      []string
+	runKeyFuncs         []RunKeyFunc
+	engineExtensions    map[string]EngineExtensionFactory
 }
 
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		plugins:  map[string]Plugin{},
-		trackers: map[string]TrackerFactory{},
-		vcs:      map[string]VCSFactory{},
-		surfaces: map[string]SurfaceFactory{},
-		execs:    map[string]ExecutorFactory{},
-		agents:   map[string]Agent{},
-		effects:  map[string]EffectHandlerFactory{},
-		journals: map[string]JournalFactory{},
-		slots:    map[string]map[string]any{},
+		plugins:             map[string]Plugin{},
+		trackers:            map[string]TrackerFactory{},
+		surfaces:            map[string]SurfaceFactory{},
+		execs:               map[string]ExecutorFactory{},
+		agents:              map[string]Agent{},
+		effects:             map[string]EffectHandlerFactory{},
+		journals:            map[string]JournalFactory{},
+		slots:               map[string]map[string]any{},
+		effectSpecs:         map[string]EffectSpec{},
+		targetResolvers:     map[string]TargetResolver{},
+		preconditionAliases: map[string]string{},
+		factNamespaces:      map[string]bool{},
+		reconcileHooks:      map[string]ReconcileHook{},
+		validateHooks:       map[string]ValidateHook{},
+		engineExtensions:    map[string]EngineExtensionFactory{},
 	}
 }
 
@@ -353,12 +414,6 @@ func (r *Registry) RegisterTracker(adapter string, fn TrackerFactory) {
 	r.trackers[adapter] = fn
 }
 
-func (r *Registry) RegisterVCS(adapter string, fn VCSFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.vcs[adapter] = fn
-}
-
 func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -390,6 +445,274 @@ func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
 	r.journals[name] = fn
 }
 
+// RegisterEffectSpec registers pure metadata for a domain effect kind.
+func (r *Registry) RegisterEffectSpec(spec EffectSpec) {
+	if spec.Kind == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.effectSpecs[spec.Kind] = spec
+}
+
+// EffectSpecs returns a snapshot copy of all registered EffectSpecs.
+func (r *Registry) EffectSpecs() map[string]EffectSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]EffectSpec, len(r.effectSpecs))
+	maps.Copy(out, r.effectSpecs)
+	return out
+}
+
+// ListEffectKinds returns sorted names of engine-built-in plus all plugin-registered effect kinds.
+func (r *Registry) ListEffectKinds() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]bool{
+		EffectStageSet:  true,
+		EffectRunStart:  true,
+		EffectRunCancel: true,
+	}
+	for k := range r.effectSpecs {
+		seen[k] = true
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RegisterTargetResolver registers a resolver invoked for any Effect targeting targetKind (e.g. "pr").
+func (r *Registry) RegisterTargetResolver(targetKind string, fn TargetResolver) {
+	if targetKind == "" || fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.targetResolvers[targetKind] = fn
+}
+
+// TargetResolvers returns a snapshot copy of all registered TargetResolvers.
+func (r *Registry) TargetResolvers() map[string]TargetResolver {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]TargetResolver, len(r.targetResolvers))
+	maps.Copy(out, r.targetResolvers)
+	return out
+}
+
+// RegisterPreconditionAlias maps a short Expect key (e.g. "head") to a dotted fact path (e.g. "pr.head").
+func (r *Registry) RegisterPreconditionAlias(alias, path string) {
+	if alias == "" || path == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.preconditionAliases[alias] = path
+}
+
+// PreconditionAliases returns a snapshot copy of all registered precondition aliases.
+func (r *Registry) PreconditionAliases() map[string]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.preconditionAliases))
+	maps.Copy(out, r.preconditionAliases)
+	return out
+}
+
+// RegisterFactNamespace declares a top-level CEL variable namespace provided by a FactProvider (e.g. "pr").
+func (r *Registry) RegisterFactNamespace(namespace string) {
+	if namespace == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.factNamespaces[namespace] = true
+}
+
+// FactNamespaces returns the sorted list of registered fact namespaces.
+func (r *Registry) FactNamespaces() []string {
+	return sortedKeys(&r.mu, r.factNamespaces)
+}
+
+// RegisterCELOption adds a plugin CEL environment option (functions, macros, variables).
+func (r *Registry) RegisterCELOption(opts ...cel.EnvOption) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.celOptions = append(r.celOptions, opts...)
+}
+
+// CELOptions returns a snapshot of registered plugin CEL options.
+func (r *Registry) CELOptions() []cel.EnvOption {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]cel.EnvOption(nil), r.celOptions...)
+}
+
+// RegisterCELVarProvider registers a pure function that injects extra top-level CEL variables from Facts.
+func (r *Registry) RegisterCELVarProvider(fn CELVarProvider) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.celVarProviders = append(r.celVarProviders, fn)
+}
+
+// CELVarProviders returns a snapshot of registered CELVarProviders.
+func (r *Registry) CELVarProviders() []CELVarProvider {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]CELVarProvider(nil), r.celVarProviders...)
+}
+
+// RegisterReconcileHook registers a named pure pre-reconcile hook.
+func (r *Registry) RegisterReconcileHook(name string, fn ReconcileHook) {
+	if name == "" || fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reconcileHooks[name] = fn
+}
+
+// ReconcileHooks returns registered reconcile hooks in deterministic name order.
+func (r *Registry) ReconcileHooks() []ReconcileHook {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.reconcileHooks))
+	for k := range r.reconcileHooks {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := make([]ReconcileHook, 0, len(names))
+	for _, n := range names {
+		out = append(out, r.reconcileHooks[n])
+	}
+	return out
+}
+
+// RegisterValidateHook registers a named plugin validator invoked during ValidateAgainstRegistry.
+func (r *Registry) RegisterValidateHook(name string, fn ValidateHook) {
+	if name == "" || fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.validateHooks[name] = fn
+}
+
+// ValidateHooks returns registered validate hooks in deterministic name order.
+func (r *Registry) ValidateHooks() []ValidateHook {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.validateHooks))
+	for k := range r.validateHooks {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := make([]ValidateHook, 0, len(names))
+	for _, n := range names {
+		out = append(out, r.validateHooks[n])
+	}
+	return out
+}
+
+// RegisterProbeKinds appends domain event kinds probed by surfaces to discover next work.
+func (r *Registry) RegisterProbeKinds(kinds ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, k := range kinds {
+		if k != "" {
+			r.probeKinds = append(r.probeKinds, k)
+		}
+	}
+}
+
+// ProbeKinds returns deduplicated probe event kinds in registration order, starting with stage.changed
+// and ending with schedule.tick.
+func (r *Registry) ProbeKinds() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]bool{EventStageChanged: true}
+	out := []string{EventStageChanged}
+	for _, k := range r.probeKinds {
+		if k == EventScheduleTick || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	out = append(out, EventScheduleTick)
+	return out
+}
+
+// RegisterWaitWakeEvents appends event kinds emitted when a waiting stage's wait condition becomes true.
+func (r *Registry) RegisterWaitWakeEvents(kinds ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, k := range kinds {
+		if k != "" {
+			r.waitWakeEvents = append(r.waitWakeEvents, k)
+		}
+	}
+}
+
+// WaitWakeEvents returns deduplicated wait-wake event kinds in registration order.
+func (r *Registry) WaitWakeEvents() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range r.waitWakeEvents {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// RegisterRunKeyFunc registers a pure function that appends a domain token (e.g. PR head SHA)
+// to run.start natural idempotency keys.
+func (r *Registry) RegisterRunKeyFunc(fn RunKeyFunc) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runKeyFuncs = append(r.runKeyFuncs, fn)
+}
+
+// RunKeyFuncs returns a snapshot of registered RunKeyFuncs.
+func (r *Registry) RunKeyFuncs() []RunKeyFunc {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]RunKeyFunc(nil), r.runKeyFuncs...)
+}
+
+// RegisterEngineExtension registers a per-Engine extension factory instantiated by NewEngine.
+func (r *Registry) RegisterEngineExtension(name string, fn EngineExtensionFactory) {
+	if name == "" || fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.engineExtensions[name] = fn
+}
+
+func (r *Registry) engineExtensionNames() []string {
+	return sortedKeys(&r.mu, r.engineExtensions)
+}
+
+func (r *Registry) engineExtension(name string) EngineExtensionFactory {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.engineExtensions[name]
+}
+
 // NewJournal opens the journal plugin registered under name.
 func (r *Registry) NewJournal(name string, cfg JournalConfig) (Journal, error) {
 	r.mu.RLock()
@@ -409,22 +732,12 @@ func (r *Registry) HasJournal(name string) bool {
 	return ok
 }
 
-func (r *Registry) NewTracker(name string, cfg TrackerConfig) (Tracker, error) {
+func (r *Registry) NewTracker(name string, cfg ProviderConfig) (Tracker, error) {
 	r.mu.RLock()
 	fn, ok := r.trackers[cfg.Adapter]
 	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("unknown tracker adapter %q (registered: %v)", cfg.Adapter, r.ListTrackers())
-	}
-	return fn(name, cfg)
-}
-
-func (r *Registry) NewVCS(name string, cfg VCSConfig) (VCS, error) {
-	r.mu.RLock()
-	fn, ok := r.vcs[cfg.Adapter]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown vcs adapter %q (registered: %v)", cfg.Adapter, r.ListVCS())
 	}
 	return fn(name, cfg)
 }
@@ -473,13 +786,6 @@ func (r *Registry) HasTracker(adapter string) bool {
 	return ok
 }
 
-func (r *Registry) HasVCS(adapter string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.vcs[adapter]
-	return ok
-}
-
 func (r *Registry) HasSurface(kind string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -502,7 +808,6 @@ func (r *Registry) HasEffectHandler(name string) bool {
 }
 
 func (r *Registry) ListTrackers() []string       { return sortedKeys(&r.mu, r.trackers) }
-func (r *Registry) ListVCS() []string            { return sortedKeys(&r.mu, r.vcs) }
 func (r *Registry) ListSurfaces() []string       { return sortedKeys(&r.mu, r.surfaces) }
 func (r *Registry) ListExecutors() []string      { return sortedKeys(&r.mu, r.execs) }
 func (r *Registry) ListAgents() []string         { return sortedKeys(&r.mu, r.agents) }

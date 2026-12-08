@@ -26,7 +26,11 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "tracker-sqlite" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+	r.RegisterTracker(adapter, func(name string, pc core.ProviderConfig) (core.Tracker, error) {
+		cfg, err := trackerkit.ParseConfig(pc)
+		if err != nil {
+			return nil, fmt.Errorf("tracker %q config: %w", name, err)
+		}
 		return New(name, cfg)
 	})
 	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.Journal, error) {
@@ -47,7 +51,7 @@ var (
 )
 
 // New opens (creating if needed) the database at cfg.Path.
-func New(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+func New(name string, cfg trackerkit.Config) (core.Tracker, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("tracker %q: sqlite adapter requires path", name)
 	}

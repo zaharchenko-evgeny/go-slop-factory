@@ -2,6 +2,9 @@ package core
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -15,8 +18,8 @@ type CoreTopic struct {
 var coreTopics = []CoreTopic{
 	{Topic: "factory", Summary: "factory.yaml: trackers, vcs, roles, agents, environments, surfaces, executors, logs, effects"},
 	{Topic: "workflow", Summary: "workflow.yaml: stages, settings.limits, nodes, outcomes, output modes, rules, CEL variables"},
-	{Topic: "effects", Summary: "standard effect kinds with their default target and args"},
-	{Topic: "events", Summary: "core event kinds plus registered event sources"},
+	{Topic: "effects", Summary: "engine effect kinds plus effect kinds registered by plugins"},
+	{Topic: "events", Summary: "engine event kinds plus registered event sources"},
 }
 
 // CoreTopics lists the core topics with their summaries, without the guide bodies.
@@ -31,7 +34,8 @@ func CoreTopicNames() []string {
 	return out
 }
 
-// DescribeCoreTopic returns topic with its guide; the events guide lists the event sources registered in r.
+// DescribeCoreTopic returns topic with its guide. The workflow, effects and events guides add what
+// plugins registered in r (fact namespaces, CEL names, effect specs, event sources); r may be nil.
 func DescribeCoreTopic(r *Registry, topic string) (CoreTopic, bool) {
 	for _, t := range coreTopics {
 		if t.Topic != topic {
@@ -41,9 +45,9 @@ func DescribeCoreTopic(r *Registry, topic string) (CoreTopic, bool) {
 		case "factory":
 			t.Doc = fence(factoryGuide)
 		case "workflow":
-			t.Doc = fence(workflowGuide)
+			t.Doc = workflowGuide(r)
 		case "effects":
-			t.Doc = effectsGuide()
+			t.Doc = effectsGuide(r)
 		case "events":
 			t.Doc = eventsGuide(r)
 		}
@@ -63,9 +67,11 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - engine: optional engine version pin.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
-- trackers: map name -> {adapter, url, project, repo, path, token_env, label_prefix, done_state,
-  state_mirror, state_rules, scoped_prefixes, extra}. adapter picks the tracker plugin.
-- vcs: map name -> {adapter, url, token_env, base_dir, extra}. adapter picks the VCS plugin.
+- trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; trackerkit
+  adapters take url, project, repo, path, token_env, label_prefix, done_state, state_mirror,
+  state_rules, scoped_prefixes, extra.
+- vcs: map name -> {adapter, <adapter config>}. adapter picks the VCS plugin; vcs adapters take
+  url, token_env, base_dir, extra.
 - models: map alias -> concrete model id; agents and defaults may use an alias.
 - defaults: {model, harness, env, mcps, skills, tools, settings} inherited by every role and agent.
 - skills: map name -> {source, path, sha256}; local path or pinned external source.
@@ -127,7 +133,7 @@ logs: [jsonl]
 ~~~
 `
 
-const workflowGuide = `# workflow.yaml
+const workflowGuideHead = `# workflow.yaml
 
 Top-level keys (core.WorkflowConfig); compiled by core.Compile into flat rules.
 
@@ -165,23 +171,9 @@ Effects use the concise form "- stage.set: review" or "- review.put: {verdict: a
 facts with $task.id, $task.title, $task.stage, $pr.head, $pr.branch, $pr.repo, $env.name, ...
 List them all with: factory plugins core effects.
 
-## CEL variables
-- task: id, tracker, title, stage, state, labels, fields, assignee, blockers_closed,
-  children_closed, last_human_comment_after_bot, stage_attempts, closed.
-- pr: null without a PR, else number, repo, branch, head, base, author, ci, approved_at_head,
-  changes_requested_at_head, product_changed, conflicting, behind, merged, external_review_wait_expired.
-- run: active_run_id, node, outcome, fix_rounds, agent_runs, size_estimate.
-- env: name, write_repo, ci_mode, main_red.
-- event: kind, key, environment and the event data (node, outcome, run_id, launch_stage, webhook, ...).
-- extras: free-form facts from the surface.
-- labels: the task labels (list of strings).
-- stage_age_minutes: minutes since the task entered its stage.
-- hasLabel("name"): true when the task has that exact label.
-- hasPrefix("prefix:"): true when a task label starts with that prefix (for example hasPrefix("risk:")).
-settings.limits values are not CEL variables; write the number in the expression
-(for example run.fix_rounds < 3).
+`
 
-~~~yaml workflow
+const workflowGuideExample = `~~~yaml workflow
 stages:
   final: [done]
   waiting:
@@ -219,67 +211,132 @@ rules:
 ~~~
 `
 
-var effectDocs = []struct{ kind, args string }{
+// celCoreDocs documents the CEL names newCELEnv declares without a registry.
+var celCoreDocs = []struct{ name, desc string }{
+	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
+	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs."},
+	{"env", "name, write_repo, ci_mode, main_red, plus surface data."},
+	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
+	{"extras", "free-form facts from the surface."},
+	{"stage_age_minutes", "minutes since the task entered its stage."},
+}
+
+func workflowGuide(r *Registry) string {
+	var b strings.Builder
+	b.WriteString(workflowGuideHead)
+	b.WriteString("## CEL variables\n")
+	for _, v := range celCoreDocs {
+		fmt.Fprintf(&b, "- %s: %s\n", v.name, v.desc)
+	}
+	core := map[string]bool{}
+	for _, v := range celCoreDocs {
+		core[v.name] = true
+	}
+	var namespaces []string
+	if r != nil {
+		namespaces = r.FactNamespaces()
+		for _, ns := range namespaces {
+			fmt.Fprintf(&b, "- %s: plugin fact namespace; null when its provider has no facts.\n", ns)
+			core[ns] = true
+		}
+	}
+	// Other names come from plugin CEL options; diff against the registry-free env to find them.
+	if full, err := newCELEnv(r); err == nil && r != nil {
+		base, _ := newCELEnv(nil)
+		var vars, funcs []string
+		for _, v := range full.Variables() {
+			if !core[v.Name()] {
+				vars = append(vars, v.Name())
+			}
+		}
+		for name := range full.Functions() {
+			if !base.HasFunction(name) {
+				funcs = append(funcs, name)
+			}
+		}
+		sort.Strings(vars)
+		sort.Strings(funcs)
+		for _, v := range vars {
+			fmt.Fprintf(&b, "- %s: plugin variable.\n", v)
+		}
+		for _, f := range funcs {
+			fmt.Fprintf(&b, "- %s(...): plugin function.\n", f)
+		}
+	}
+	b.WriteString("settings.limits values are not CEL variables; write the number in the expression\n(for example run.fix_rounds < 3).\n\n")
+	b.WriteString(workflowGuideExample)
+	return fence(b.String())
+}
+
+// engineEffectDocs documents the effects the engine itself applies.
+var engineEffectDocs = []struct{ kind, args string }{
 	{EffectStageSet, "value: stage (- stage.set: review)"},
-	{EffectLabelSet, "value: label; a scoped prefix (risk:) replaces its sibling"},
-	{EffectLabelUnset, "value: label"},
-	{EffectFieldSet, "name, value or from, optional sizes map"},
-	{EffectCommentPut, "body"},
-	{EffectCommentUpsert, "slot, body (rewrites the comment with that slot)"},
-	{EffectAssign, "value: assignee"},
-	{EffectIssueCreate, "title, body, repo, labels, fields; or children: [{title, ...}]"},
-	{EffectLessonRecord, "text (or value), scope, target, evidence; or lesson: {...}"},
-	{EffectBlockerPark, "title, body or reason"},
-	{EffectPROpen, "title, body, base, draft"},
-	{EffectReviewPut, "verdict (approve|request_changes|comment), focus, body; expect: {head: $pr.head}"},
-	{EffectPRRequestReviewers, "reviewers: list"},
-	{EffectPRMirrorStage, "value: stage to mirror on the PR"},
-	{EffectBranchUpdate, "base; expect: {head: $pr.head}"},
-	{EffectMerge, "expect: {head: $pr.head}"},
 	{EffectRunStart, "node (the surface adds run_id and output)"},
 	{EffectRunCancel, "run_id, else node (or value), else every run of the task"},
-	{EffectNotify, "channel, recipient, title, text (routed to notifications.channels)"},
-	{EffectLogPut, "free-form fields written to each logs: sink"},
 }
 
 // defaultTarget is the target kind the engine picks for an effect without "target:".
-func defaultTarget(kind string) string {
-	return resolveTarget(CompiledEffect{Kind: kind}, Facts{}, Event{}).Kind
+func defaultTarget(specs map[string]EffectSpec, kind string) string {
+	return resolveTarget(&CompiledWorkflow{EffectSpecs: specs}, CompiledEffect{Kind: kind}, Facts{}, Event{}).Kind
 }
 
-func effectsGuide() string {
+func effectsGuide(r *Registry) string {
+	var specs map[string]EffectSpec
+	var aliases map[string]string
+	if r != nil {
+		specs, aliases = r.EffectSpecs(), r.PreconditionAliases()
+	}
 	var b strings.Builder
 	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do. \"target:\" overrides the default target.\n\n")
-	b.WriteString("| kind | default target | args |\n|---|---|---|\n")
-	for _, e := range effectDocs {
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", e.kind, defaultTarget(e.kind), e.args)
+	b.WriteString("## Engine effects\n\n| kind | default target | args |\n|---|---|---|\n")
+	for _, e := range engineEffectDocs {
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", e.kind, defaultTarget(specs, e.kind), e.args)
+	}
+	b.WriteString("\n## Plugin effects\n\n")
+	kinds := slices.Sorted(maps.Keys(specs))
+	if len(kinds) == 0 {
+		b.WriteString("(none registered)\n")
+	} else {
+		b.WriteString("Args: see the guide of the plugin that handles the kind (factory plugins <kind> <name>).\n\n")
+		b.WriteString("| kind | default target | flags |\n|---|---|---|\n")
+		for _, k := range kinds {
+			var flags []string
+			if specs[k].CommitLast {
+				flags = append(flags, "commit-last")
+			}
+			if specs[k].Optional {
+				flags = append(flags, "optional")
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", k, defaultTarget(specs, k), strings.Join(flags, ", "))
+		}
+		b.WriteString("\ncommit-last: applied after the other effects of the same decision. optional: a no-op when no handler is configured.\n")
+	}
+	if len(aliases) > 0 {
+		b.WriteString("\n## Precondition aliases\n\nShort keys for expect: {<alias>: value}, checked against fresh facts before the effect applies.\n\n")
+		for _, k := range slices.Sorted(maps.Keys(aliases)) {
+			fmt.Fprintf(&b, "- %s: %s\n", k, aliases[k])
+		}
 	}
 	return b.String()
 }
 
 var eventDocs = []struct{ kind, desc string }{
 	{EventStageChanged, "task moved to another stage"},
-	{EventLabelAdded, "label added to a task"},
-	{EventPROpened, "pull request opened"},
-	{EventPRPush, "new commits pushed to the PR branch"},
-	{EventPRReviewed, "review submitted on the PR"},
-	{EventPRMerged, "PR merged"},
-	{EventCIUpdated, "CI status changed"},
 	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},
 	{EventWebhook, "inbound webhook (data: webhook)"},
-	{EventTicketClosed, "task closed in the tracker"},
-	{EventHumanComment, "a person commented"},
 	{EventManual, "manual trigger (factory run / tick)"},
 }
 
 func eventsGuide(r *Registry) string {
 	var b strings.Builder
 	b.WriteString("# Events\n\nEvent kinds for rules[].on and nodes.*.on. Events only wake the engine; facts are re-read.\n\n")
+	b.WriteString("## Engine events\n\n")
 	for _, e := range eventDocs {
 		fmt.Fprintf(&b, "- %s: %s\n", e.kind, e.desc)
 	}
+	b.WriteString("\nTracker and VCS plugins emit domain kinds (for example label.added, pr.opened, pr.merged);\nsee factory plugins tracker <name> and factory plugins vcs <name>.\n")
 	sources := "(none)"
 	if r != nil {
 		if names := ListEventSources(r); len(names) > 0 {

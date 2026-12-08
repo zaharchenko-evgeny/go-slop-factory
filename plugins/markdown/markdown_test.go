@@ -45,11 +45,11 @@ func TestConformance(t *testing.T) { kittest.Run(t, harness) }
 func TestPluginRegisters(t *testing.T) {
 	r := core.NewRegistry()
 	must(t, r.Register(Plugin()))
-	tr, err := r.NewTracker("md", core.TrackerConfig{Adapter: "markdown", Path: t.TempDir()})
+	tr, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown", Config: map[string]any{"path": t.TempDir()}})
 	if err != nil || tr.Name() != "md" {
 		t.Fatalf("tracker %v err %v", tr, err)
 	}
-	if _, err := r.NewTracker("md", core.TrackerConfig{Adapter: "markdown"}); err == nil {
+	if _, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown"}); err == nil {
 		t.Fatal("path is required")
 	}
 }
@@ -64,7 +64,7 @@ func TestFileRoundTripAndHandEditedFrontmatter(t *testing.T) {
 	if !strings.HasPrefix(string(raw), "---\n") {
 		t.Fatalf("not a frontmatter file:\n%s", raw)
 	}
-	if f.Title != "Hello: world" || f.Body != "line1\n\n---\nline after rule" {
+	if f.Title != "Hello: world" || trackerkit.Body(f) != "line1\n\n---\nline after rule" {
 		t.Fatalf("round trip lost data: %+v", f)
 	}
 	// A human edits the file: add a comment by hand.
@@ -72,7 +72,7 @@ func TestFileRoundTripAndHandEditedFrontmatter(t *testing.T) {
 	must(t, os.WriteFile(cfgPath, []byte(edited), 0o644))
 	f, err = h.Tracker.ReadTask(context.Background(), core.TaskRef{ID: "A-1"})
 	must(t, err)
-	if f.Stage != "review" || len(f.Comments) != 1 || f.Comments[0].IsBot {
+	if f.Stage != "review" || len(trackerkit.Comments(f)) != 1 || trackerkit.Comments(f)[0].IsBot {
 		t.Fatalf("hand edit not read: %+v", f)
 	}
 	// No temp files are left behind by atomic writes.
@@ -93,7 +93,7 @@ func TestInvalidIDsRejected(t *testing.T) {
 
 func TestCreateTaskWritesMarkdownFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tasks")
-	tr, err := New("md", core.TrackerConfig{Adapter: adapter, Path: dir})
+	tr, err := New("md", trackerkit.Config{Adapter: adapter, Path: dir})
 	must(t, err)
 	c := tr.(core.TaskCreator)
 	ctx := context.Background()
@@ -109,7 +109,7 @@ func TestCreateTaskWritesMarkdownFile(t *testing.T) {
 	}
 	f, err := tr.ReadTask(ctx, ref)
 	must(t, err)
-	if f.Title != "root" || f.Stage != "todo" || f.Fields["Area"] != "core" || len(f.Labels) != 1 {
+	if f.Title != "root" || f.Stage != "todo" || f.Fields["Area"] != "core" || len(trackerkit.Labels(f)) != 1 {
 		t.Fatalf("facts: %+v", f)
 	}
 }

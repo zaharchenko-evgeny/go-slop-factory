@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 type yLink struct{ typ, dir, other string }
@@ -68,7 +69,7 @@ func newFake(t *testing.T, extra map[string]any) (*fakeYT, *Tracker) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Setenv("YT_TEST_TOKEN", "perm:abc")
-	tr, err := New("yt", core.TrackerConfig{
+	tr, err := New("yt", trackerkit.Config{
 		Adapter: adapter, URL: srv.URL, Project: "PRJ", TokenEnv: "YT_TEST_TOKEN", LabelPrefix: "stage:",
 		DoneState:    "Done",
 		StateMirror:  map[string]string{"in-progress": "In Progress", "done": "Done"},
@@ -414,12 +415,12 @@ func TestReadTaskMapsStateStageFieldsAndComments(t *testing.T) {
 		{ID: "c3", Text: "thanks", Created: 3000, Login: "bob"},
 	}
 	got := read(t, tr, "PRJ-1")
-	if got.State != "Won't fix" || got.Stage != "review" || got.Assignee != "alice" || got.Title != "Fix" || got.Body != "desc" ||
-		got.Fields["Subsystem"] != "Harbor" || !got.HasLabel("bug") || got.Closed {
+	if trackerkit.State(got) != "Won't fix" || got.Stage != "review" || trackerkit.Assignee(got) != "alice" || got.Title != "Fix" || trackerkit.Body(got) != "desc" ||
+		got.Fields["Subsystem"] != "Harbor" || !trackerkit.HasLabel(got, "bug") || got.Closed {
 		t.Fatalf("facts %+v", got)
 	}
-	if len(got.Comments) != 3 || got.Comments[0].ID != "c2" || got.Comments[0].Slot != "x" || !got.Comments[1].IsBot || got.Comments[2].IsBot || !got.LastHumanCommentAfterBot {
-		t.Fatalf("comments %+v", got.Comments)
+	if len(trackerkit.Comments(got)) != 3 || trackerkit.Comments(got)[0].ID != "c2" || trackerkit.Comments(got)[0].Slot != "x" || !trackerkit.Comments(got)[1].IsBot || trackerkit.Comments(got)[2].IsBot || !trackerkit.ReadTaskData(got).LastHumanCommentAfterBot {
+		t.Fatalf("comments %+v", trackerkit.Comments(got))
 	}
 	if _, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "PRJ-99"}); err == nil {
 		t.Fatal("missing issue must error")
@@ -442,7 +443,7 @@ func TestStageSetSwapsTagsMirrorsStateAndResolves(t *testing.T) {
 	}
 	apply(t, tr, eff(core.EffectStageSet, "PRJ-1", map[string]any{"value": "done"}))
 	got := read(t, tr, "PRJ-1")
-	if !got.Closed || got.State != "Done" || got.Stage != "done" {
+	if !got.Closed || trackerkit.State(got) != "Done" || got.Stage != "done" {
 		t.Fatalf("facts %+v", got)
 	}
 	before := len(f.writes)
@@ -458,52 +459,52 @@ func TestStageSetSwapsTagsMirrorsStateAndResolves(t *testing.T) {
 func TestScopedLabelsFieldsAndAssign(t *testing.T) {
 	f, tr := newFake(t, map[string]any{"simple_fields": []any{"Estimate"}})
 	i := f.add("T", nil)
-	apply(t, tr, eff(core.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:low"}))
-	apply(t, tr, eff(core.EffectLabelSet, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(core.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
-	apply(t, tr, eff(core.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
+	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:low"}))
+	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "bug"}))
+	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
+	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
 	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"bug", "risk:high"}) {
 		t.Fatalf("tags %v", got)
 	}
-	apply(t, tr, eff(core.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(core.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
+	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
+	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
 	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"risk:high"}) {
 		t.Fatalf("tags %v", got)
 	}
 	sizes := map[string]any{"XS": 50, "S": 150, "M": 400}
-	apply(t, tr, eff(core.EffectFieldSet, "PRJ-1", map[string]any{"name": "Effort", "from": 120, "sizes": sizes}))
-	apply(t, tr, eff(core.EffectFieldSet, "PRJ-1", map[string]any{"name": "Estimate", "value": "5"}))
-	apply(t, tr, eff(core.EffectAssign, "PRJ-1", map[string]any{"value": "carol"}))
+	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Effort", "from": 120, "sizes": sizes}))
+	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Estimate", "value": "5"}))
+	apply(t, tr, eff(trackerkit.EffectAssign, "PRJ-1", map[string]any{"value": "carol"}))
 	if i.Fields["Effort"] != "S" || i.Fields["Estimate"] != "5" || i.Fields["Assignee"] != "carol" {
 		t.Fatalf("fields %v", i.Fields)
 	}
-	if got := read(t, tr, "PRJ-1"); got.Assignee != "carol" {
-		t.Fatalf("assignee %q", got.Assignee)
+	if got := read(t, tr, "PRJ-1"); trackerkit.Assignee(got) != "carol" {
+		t.Fatalf("assignee %q", trackerkit.Assignee(got))
 	}
 }
 
 func TestCommentPutUpsertAndLesson(t *testing.T) {
 	f, tr := newFake(t, nil)
 	i := f.add("T", nil)
-	apply(t, tr, eff(core.EffectCommentUpsert, "PRJ-1", map[string]any{"slot": "status", "body": "v1"}))
-	apply(t, tr, eff(core.EffectCommentUpsert, "PRJ-1", map[string]any{"slot": "status", "body": "v2"}))
-	apply(t, tr, eff(core.EffectCommentPut, "PRJ-1", map[string]any{"body": "note"}))
+	apply(t, tr, eff(trackerkit.EffectCommentUpsert, "PRJ-1", map[string]any{"slot": "status", "body": "v1"}))
+	apply(t, tr, eff(trackerkit.EffectCommentUpsert, "PRJ-1", map[string]any{"slot": "status", "body": "v2"}))
+	apply(t, tr, eff(trackerkit.EffectCommentPut, "PRJ-1", map[string]any{"body": "note"}))
 	l := map[string]any{"scope": "project", "target": "AGENTS.md", "text": "run tests"}
-	apply(t, tr, eff(core.EffectLessonRecord, "PRJ-1", l))
-	apply(t, tr, eff(core.EffectLessonRecord, "PRJ-1", l))
+	apply(t, tr, eff(trackerkit.EffectLessonRecord, "PRJ-1", l))
+	apply(t, tr, eff(trackerkit.EffectLessonRecord, "PRJ-1", l))
 	if len(i.Comments) != 3 || !strings.HasPrefix(i.Comments[0].Text, "v2") {
 		t.Fatalf("comments %+v", i.Comments)
 	}
 	got := read(t, tr, "PRJ-1")
-	if !got.HasLabel("factory:lesson") {
-		t.Fatalf("labels %v", got.Labels)
+	if !trackerkit.HasLabel(got, "factory:lesson") {
+		t.Fatalf("labels %v", trackerkit.Labels(got))
 	}
-	for _, c := range got.Comments {
+	for _, c := range trackerkit.Comments(got) {
 		if !c.IsBot {
 			t.Fatalf("factory comment not bot: %+v", c)
 		}
 	}
-	if err := tr.Apply(context.Background(), eff(core.EffectCommentUpsert, "PRJ-1", map[string]any{"body": "x"})); err == nil {
+	if err := tr.Apply(context.Background(), eff(trackerkit.EffectCommentUpsert, "PRJ-1", map[string]any{"body": "x"})); err == nil {
 		t.Fatal("slot required")
 	}
 }
@@ -512,8 +513,8 @@ func TestIssueCreateAndBlockerPark(t *testing.T) {
 	f, tr := newFake(t, map[string]any{"inherit_fields": []any{"Subsystem"}})
 	p := f.add("parent", map[string]string{"Subsystem": "Harbor"})
 	args := map[string]any{"children": []any{map[string]any{"title": "child", "body": "do it", "labels": []any{"x"}, "fields": map[string]any{"Area": "ui"}}}}
-	apply(t, tr, eff(core.EffectIssueCreate, "PRJ-1", args))
-	apply(t, tr, eff(core.EffectIssueCreate, "PRJ-1", args)) // idempotent
+	apply(t, tr, eff(trackerkit.EffectIssueCreate, "PRJ-1", args))
+	apply(t, tr, eff(trackerkit.EffectIssueCreate, "PRJ-1", args)) // idempotent
 	if len(f.issues) != 2 {
 		t.Fatalf("issues %d", len(f.issues))
 	}
@@ -521,23 +522,23 @@ func TestIssueCreateAndBlockerPark(t *testing.T) {
 	if c.Summary != "child" || c.Desc != "do it" || c.Fields["Subsystem"] != "Harbor" || c.Fields["Area"] != "ui" || !reflect.DeepEqual(f.tagNames(c), []string{"x"}) {
 		t.Fatalf("child %+v tags %v", c, f.tagNames(c))
 	}
-	if read(t, tr, "PRJ-1").ChildrenClosed {
+	if trackerkit.ReadTaskData(read(t, tr, "PRJ-1")).ChildrenClosed {
 		t.Fatal("child open")
 	}
 	now := int64(1)
 	c.Resolved = &now
-	if !read(t, tr, "PRJ-1").ChildrenClosed {
+	if !trackerkit.ReadTaskData(read(t, tr, "PRJ-1")).ChildrenClosed {
 		t.Fatal("child resolved")
 	}
 
-	apply(t, tr, eff(core.EffectBlockerPark, "PRJ-1", map[string]any{"title": "creds", "reason": "need token"}))
-	apply(t, tr, eff(core.EffectBlockerPark, "PRJ-1", map[string]any{"title": "creds", "reason": "need token"}))
+	apply(t, tr, eff(trackerkit.EffectBlockerPark, "PRJ-1", map[string]any{"title": "creds", "reason": "need token"}))
+	apply(t, tr, eff(trackerkit.EffectBlockerPark, "PRJ-1", map[string]any{"title": "creds", "reason": "need token"}))
 	got := read(t, tr, "PRJ-1")
-	if len(f.issues) != 3 || got.BlockersClosed || !got.HasLabel("factory:blocked") {
+	if len(f.issues) != 3 || trackerkit.ReadTaskData(got).BlockersClosed || !trackerkit.HasLabel(got, "factory:blocked") {
 		t.Fatalf("issues=%d facts=%+v", len(f.issues), got)
 	}
 	f.issues["PRJ-3"].Resolved = &now
-	if !read(t, tr, "PRJ-1").BlockersClosed {
+	if !trackerkit.ReadTaskData(read(t, tr, "PRJ-1")).BlockersClosed {
 		t.Fatal("blocker resolved")
 	}
 	_ = p
@@ -566,7 +567,7 @@ func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 			t.Fatalf("event for %v", e.Task)
 		}
 	}
-	if kinds[core.EventStageChanged] != 1 || kinds[core.EventHumanComment] != 1 || !strings.Contains(f.lastQ, "updated: ") {
+	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 || !strings.Contains(f.lastQ, "updated: ") {
 		t.Fatalf("kinds %v q=%q", kinds, f.lastQ)
 	}
 }
@@ -576,7 +577,7 @@ func TestConfigErrorsUnsupportedEffectAndPlugin(t *testing.T) {
 	if err := tr.Apply(context.Background(), eff("bogus", "PRJ-1", nil)); err == nil {
 		t.Fatal("unsupported effect must error")
 	}
-	if _, err := New("x", core.TrackerConfig{Adapter: adapter, URL: "http://x"}); err == nil {
+	if _, err := New("x", trackerkit.Config{Adapter: adapter, URL: "http://x"}); err == nil {
 		t.Fatal("project required")
 	}
 	r := core.NewRegistry()
@@ -610,7 +611,7 @@ func TestCreateTaskSetsFieldsStageTagAndMirroredState(t *testing.T) {
 		t.Fatalf("tags = %v", got)
 	}
 	got := read(t, tr, ref.ID)
-	if got.Title != "Root" || got.Body != "do it" || got.Stage != "in-progress" || got.State != "In Progress" || got.Closed || got.Fields["Subsystem"] != "Harbor" {
+	if got.Title != "Root" || trackerkit.Body(got) != "do it" || got.Stage != "in-progress" || trackerkit.State(got) != "In Progress" || got.Closed || got.Fields["Subsystem"] != "Harbor" {
 		t.Fatalf("facts %+v", got)
 	}
 	if refs, err := tr.ListActive(ctx, nil); err != nil || len(refs) != 1 || refs[0] != ref {

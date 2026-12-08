@@ -11,13 +11,14 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // ServerHandlers holds the Go implementations exposed by an external plugin binary via Serve.
 // Populate whichever seams your plugin implements.
 type ServerHandlers struct {
 	Tracker core.Tracker
-	VCS     core.VCS
+	VCS     vcs.VCS
 	Effect  core.EffectHandler
 	Channel notifications.Channel
 }

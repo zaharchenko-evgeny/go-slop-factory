@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"cel.dev/cel-go/cel"
 	"gopkg.in/yaml.v3"
 )
 
@@ -65,28 +66,49 @@ func TestFactoryGuideCoversEveryKey(t *testing.T) {
 	}
 }
 
+// docRegistry stands in for the tracker and VCS kits, which core cannot import.
+func docRegistry() *Registry {
+	r := NewRegistry()
+	r.RegisterFactNamespace("pr")
+	r.RegisterPreconditionAlias("head", "pr.head")
+	r.RegisterEffectSpec(EffectSpec{Kind: "merge", DefaultTarget: "pr", CommitLast: true})
+	r.RegisterEffectSpec(EffectSpec{Kind: "notify", DefaultTarget: "task", Optional: true})
+	r.RegisterEffectSpec(EffectSpec{Kind: "blocker.park", DefaultTarget: "task"})
+	r.RegisterCELOption(
+		cel.Variable("labels", cel.ListType(cel.StringType)),
+		cel.Function("hasLabel", cel.Overload("hasLabel_list_string",
+			[]*cel.Type{cel.ListType(cel.StringType), cel.StringType}, cel.BoolType)),
+	)
+	return r
+}
+
 func TestEffectsGuideCoversEveryEffect(t *testing.T) {
-	doc := guide(t, "effects")
 	consts := stringConsts(t, "types.go", "Effect")
-	if len(consts) < 20 {
-		t.Fatalf("found only %d Effect constants in types.go", len(consts))
+	if len(consts) != len(engineEffectDocs) {
+		t.Fatalf("types.go has %d Effect constants, engineEffectDocs %d", len(consts), len(engineEffectDocs))
 	}
-	documented := map[string]bool{}
-	for _, e := range effectDocs {
-		documented[e.kind] = true
-	}
-	for name, kind := range consts {
-		if !documented[kind] {
-			t.Errorf("effectDocs lacks %s (%q)", name, kind)
-			continue
+	r := docRegistry()
+	for _, reg := range []*Registry{nil, r} {
+		ct, _ := DescribeCoreTopic(reg, "effects")
+		var specs map[string]EffectSpec
+		if reg != nil {
+			specs = reg.EffectSpecs()
 		}
-		want := "| " + kind + " | " + resolveTarget(CompiledEffect{Kind: kind}, Facts{}, Event{}).Kind + " |"
-		if !strings.Contains(doc, want) {
-			t.Errorf("effects guide lacks %q", want)
+		for name, kind := range consts {
+			want := "| " + kind + " | " + resolveTarget(&CompiledWorkflow{EffectSpecs: specs}, CompiledEffect{Kind: kind}, Facts{}, Event{}).Kind + " |"
+			if !strings.Contains(ct.Doc, want) {
+				t.Errorf("effects guide lacks %s %q", name, want)
+			}
 		}
 	}
-	if len(documented) != len(effectDocs) {
-		t.Error("effectDocs lists an effect twice")
+	ct, _ := DescribeCoreTopic(r, "effects")
+	for _, want := range []string{"| merge | pr | commit-last |", "| notify | task | optional |", "| blocker.park | task |  |", "- head: pr.head"} {
+		if !strings.Contains(ct.Doc, want) {
+			t.Errorf("effects guide lacks %q:\n%s", want, ct.Doc)
+		}
+	}
+	if !strings.Contains(guide(t, "effects"), "(none registered)") {
+		t.Error("nil registry should list no plugin effects")
 	}
 }
 
@@ -142,7 +164,7 @@ func celNames(t *testing.T) []string {
 func TestWorkflowGuideCoversCELEnv(t *testing.T) {
 	doc := guide(t, "workflow")
 	names := celNames(t)
-	for _, want := range []string{"task", "pr", "run", "env", "event", "extras", "labels", "stage_age_minutes", "hasLabel", "hasPrefix"} {
+	for _, want := range []string{"task", "run", "env", "event", "extras", "stage_age_minutes"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("newCELEnv no longer declares %q; update this test and the guide", want)
 		}
@@ -151,6 +173,18 @@ func TestWorkflowGuideCoversCELEnv(t *testing.T) {
 		if !strings.Contains(doc, "- "+n+":") && !strings.Contains(doc, "- "+n+"(") {
 			t.Errorf("workflow guide lacks CEL name %q", n)
 		}
+	}
+	if _, err := newCELEnv(nil); err != nil {
+		t.Fatalf("newCELEnv(nil): %v", err)
+	}
+	ct, _ := DescribeCoreTopic(docRegistry(), "workflow")
+	for _, want := range []string{"- pr: plugin fact namespace", "- labels: plugin variable", "- hasLabel(...): plugin function"} {
+		if !strings.Contains(ct.Doc, want) {
+			t.Errorf("workflow guide lacks %q", want)
+		}
+	}
+	if strings.Contains(doc, "plugin") && strings.Contains(doc, "- pr:") {
+		t.Error("nil registry should list no plugin CEL names")
 	}
 }
 
@@ -163,8 +197,10 @@ func TestCoreGuideExamplesCompile(t *testing.T) {
 			t.Fatalf("decode: %v\n%s", err, src)
 		}
 	}
+	r := docRegistry()
 	fb := ExtractFencedYAML(guide(t, "factory"), "factory")
-	wb := ExtractFencedYAML(guide(t, "workflow"), "workflow")
+	wt, _ := DescribeCoreTopic(r, "workflow")
+	wb := ExtractFencedYAML(wt.Doc, "workflow")
 	if len(fb) != 1 || len(wb) != 1 {
 		t.Fatalf("want one factory and one workflow example, got %d and %d", len(fb), len(wb))
 	}
@@ -172,7 +208,7 @@ func TestCoreGuideExamplesCompile(t *testing.T) {
 	var wc WorkflowConfig
 	strict(fb[0], &fc)
 	strict(wb[0], &wc)
-	if _, err := Compile(Definition{Factory: fc, Workflow: wc}); err != nil {
+	if _, err := Compile(Definition{Factory: fc, Workflow: wc}, r); err != nil {
 		t.Fatalf("guide examples do not compile together: %v", err)
 	}
 }

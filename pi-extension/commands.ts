@@ -89,14 +89,19 @@ export function formatStatus(status: FactoryStatus): string {
   return `surface ${status.surface} · ${status.deployed ? "deployed" : "not deployed"} · ${running} · ${status.active_runs} active runs${status.detail ? ` · ${status.detail}` : ""}`;
 }
 
-/** One line per effect; a remote trigger reply (no `event`) is shown as JSON. */
-export function formatTick(res: TickResult | TriggerResult | null): string {
+/** One line per effect. */
+export function formatTick(res: TickResult | null): string {
   if (!res) return "nothing ran";
-  if (!res.event) return JSON.stringify(res, null, 2);
   const effects = res.effects ?? [];
   const task = res.facts?.task;
   const head = `${res.dry_run ? "dry-run" : "applied"} ${res.applied ?? 0}/${effects.length} effects${task?.id ? ` · ${task.tracker}/${task.id} [${task.stage}]` : ""}`;
   return [head, ...effects.map((e) => `  ${e.kind}${e.args ? ` ${JSON.stringify(e.args)}` : ""}`)].join("\n");
+}
+
+/** A local trigger shows its tick; a remote one shows the receiver's HTTP status and reply. */
+export function formatTrigger(res: TriggerResult): string {
+  if (res.mode === "local") return formatTick(res.tick);
+  return `${res.webhook}: HTTP ${res.status}\n${JSON.stringify(res.response, null, 2)}`;
 }
 
 /** Parses the multi-task editor format: one task per line, `Title | optional body`. */
@@ -317,7 +322,7 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
         env: target.env,
         dryRun: args.flags["dry-run"] === true,
       });
-      ctx.ui.notify(formatTick(fired), "info");
+      ctx.ui.notify(formatTrigger(fired), "info");
       return;
     }
     default:

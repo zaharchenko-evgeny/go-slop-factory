@@ -9,7 +9,21 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
+
+// domainRegistry carries the CEL vocabulary, fact namespaces and effect specs the templates use.
+func domainRegistry(t *testing.T) *core.Registry {
+	t.Helper()
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
 
 var wantSkills = []string{"factory-deploy", "factory-setup", "factory-step", "factory-troubleshoot"}
 
@@ -121,7 +135,7 @@ func TestTemplatesScaffoldAndCompile(t *testing.T) {
 			if _, ok := def.Factory.Trackers["main"]; !ok {
 				t.Fatal("tracker main not rendered")
 			}
-			if _, err := core.Compile(def); err != nil {
+			if _, err := core.Compile(def, domainRegistry(t)); err != nil {
 				t.Fatalf("Compile: %v", err)
 			}
 			for _, p := range written {

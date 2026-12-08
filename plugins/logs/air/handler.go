@@ -13,11 +13,15 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
 //go:embed doc.md
 var docMD string
+
+// EffectLogPut is the run-log effect kind handled by log sinks.
+const EffectLogPut = logs.EffectLogPut
 
 // Plugin registers the "air" effect handler for log.put.
 func Plugin() core.Plugin { return plugin{} }
@@ -27,6 +31,7 @@ type plugin struct{}
 func (plugin) Name() string { return "effects-air" }
 
 func (plugin) Register(r *core.Registry) error {
+	r.RegisterEffectSpec(core.EffectSpec{Kind: EffectLogPut, DefaultTarget: "task", Optional: true})
 	r.RegisterEffectHandler("air", New)
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEffectHandler, Name: "air", ConfigPath: "factory.yaml: logs",
@@ -57,7 +62,7 @@ func New(name string, cfg map[string]any) (core.EffectHandler, error) {
 }
 
 func (h *handler) Name() string    { return h.name }
-func (h *handler) Kinds() []string { return []string{core.EffectLogPut} }
+func (h *handler) Kinds() []string { return []string{EffectLogPut} }
 
 // Apply appends one line: timestamp, effect key and kind, then sorted key=value pairs.
 // Keys ending in "url" lose their query string, so signed links never reach the log.

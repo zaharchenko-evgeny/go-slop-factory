@@ -3,7 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
-	"net"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,13 +113,6 @@ func TestRejectedRequestsEmitNothing(t *testing.T) {
 }
 
 func TestRunServesAndShutsDown(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
 	r := core.NewRegistry()
 	if err := r.Register(Plugin()); err != nil {
 		t.Fatal(err)
@@ -128,7 +121,9 @@ func TestRunServesAndShutsDown(t *testing.T) {
 	if !ok {
 		t.Fatal("webhook source not registered")
 	}
-	src, err := fn(testDef(), map[string]any{"listen_addr": addr})
+	lines := make(chan string, 1)
+	logf := func(f string, a ...any) { lines <- fmt.Sprintf(f, a...) }
+	src, err := fn(testDef(), map[string]any{"listen_addr": "127.0.0.1:0", "logf": logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +132,12 @@ func TestRunServesAndShutsDown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- src.Run(ctx, rec.emit) }()
 
-	var resp *http.Response
-	for i := 0; i < 50; i++ {
-		if resp, err = http.Post("http://"+addr+"/hooks/open", "application/json", strings.NewReader(`{}`)); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The random port is only discoverable from the log line.
+	url, ok := strings.CutPrefix(<-lines, "webhook listening on ")
+	if !ok || strings.HasSuffix(url, ":0") {
+		t.Fatalf("listen log = %q", url)
 	}
+	resp, err := http.Post(url+"/hooks/open", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}

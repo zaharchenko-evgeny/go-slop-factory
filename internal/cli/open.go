@@ -62,7 +62,7 @@ func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
 	if err != nil {
 		return nil, err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return nil, err
 	}

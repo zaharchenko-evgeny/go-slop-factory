@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
@@ -24,6 +25,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // ExitIneligible is returned by `factory begin` when the gate rejects the node on fresh facts.
@@ -108,7 +111,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "run":
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "trigger":
-		return a.cmdTrigger(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdTrigger(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "begin":
 		return a.cmdBegin(ctx, *dir, subArgs)
 	case "describe":
@@ -146,12 +149,13 @@ Lifecycle commands:
                                   Submit, inspect, open locally, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
-  trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]
-                                  POST a configured webhook to U (or FACTORY_WEBHOOK_URL); without a URL,
-                                  process it locally (run.start is reported, not launched)
+  trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]
+                                  POST a configured webhook to U (or FACTORY_WEBHOOK_URL); without a URL
+                                  or with --local, process it locally (run.start is reported, not launched)
 
 Agent & automation commands:
-  begin --env E --task ID --node N [--tracker T]
+  begin --node N [--task ID] [--env E] [--tracker T]
+                                  (--task may be omitted for schedule, webhook and after: nodes)
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
   describe [--node N | N]         Print a node's possible outcomes, effects, guards, and CLI flags
   outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
@@ -234,7 +238,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -406,10 +410,11 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 }
 
 // cmdTrigger fires a webhook declared in factory.yaml: over HTTP when a URL is given, else through the local engine.
-func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut bool) error {
+func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("trigger", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	baseURL := fs.String("url", os.Getenv("FACTORY_WEBHOOK_URL"), "webhook receiver base URL (default $FACTORY_WEBHOOK_URL)")
+	local := fs.Bool("local", false, "process through the local engine even when $FACTORY_WEBHOOK_URL is set")
 	payload := fs.String("payload", "{}", "JSON payload")
 	tokenEnv := fs.String("token-env", "", "env var holding the API key (default: the webhook's api_key_env)")
 	envName := fs.String("env", "", "environment name (local mode)")
@@ -418,7 +423,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut
 		return &ExitError{Code: 2, Err: err}
 	}
 	if fs.NArg() < 1 {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]")}
 	}
 	name := fs.Arg(0)
 	def, err := core.LoadDefinition(dir)
@@ -438,6 +443,13 @@ func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut
 	if err := json.Unmarshal([]byte(*payload), &body); err != nil {
 		return &ExitError{Code: 2, Err: fmt.Errorf("--payload is not valid JSON: %w", err)}
 	}
+	if *local {
+		*baseURL = ""
+	}
+	// An Air factory has no local loop to receive the event, so silently evaluating locally would mislead.
+	if _, sc := resolveSurfaceConfig(def, surfaceOverride); sc.Type == "air" && *baseURL == "" && !*local {
+		return &ExitError{Code: 2, Err: errors.New("air surface requires --url (or pass --local to evaluate against the local engine)")}
+	}
 	if *baseURL != "" {
 		keyEnv := *tokenEnv
 		if keyEnv == "" {
@@ -447,10 +459,10 @@ func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut
 		if path == "" {
 			path = "/events/" + name
 		}
-		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload)
+		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload, name, jsonOut)
 	}
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -458,28 +470,35 @@ func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
-	envResolved, _, err := bindTask(ctx, eng, *envName, core.TaskRef{})
+	ev := core.ParseWebhookEvent(name, body, "", time.Now().UTC())
+	preferredEnv := *envName
+	if preferredEnv == "" {
+		preferredEnv = ev.Environment
+	}
+	envResolved, ref, err := bindTask(ctx, eng, preferredEnv, ev.Task)
 	if err != nil {
 		return err
 	}
-	pr, err := eng.ProcessEvent(ctx, core.Event{
-		Key:         core.EffectKey("webhook", envResolved, name, *payload),
-		Kind:        core.EventWebhook,
-		Environment: envResolved,
-		Data:        map[string]any{"webhook": name, "payload": body},
-	}, nil, core.ProcessOpts{DryRun: *dryRun})
+	if ev.Task.ID != "" {
+		ev.Task = ref
+	}
+	ev.Environment = envResolved
+	ev.Key = core.EffectKey("webhook", envResolved, name, *payload)
+	pr, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: *dryRun})
 	if err != nil {
 		return err
 	}
 	if jsonOut {
-		return writeJSON(a.Stdout, pr.Tick)
+		return writeJSON(a.Stdout, map[string]any{"mode": "local", "webhook": name, "tick": pr.Tick})
 	}
-	printTickResult(a.Stdout, pr.Tick)
+	if pr.Tick != nil {
+		printTickResult(a.Stdout, pr.Tick)
+	}
 	return nil
 }
 
 // postWebhook sends payload to url with the API key from keyEnv and prints the receiver's reply.
-func (a *App) postWebhook(ctx context.Context, url, keyEnv, payload string) error {
+func (a *App) postWebhook(ctx context.Context, url, keyEnv, payload, name string, jsonOut bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
 	if err != nil {
 		return err
@@ -504,11 +523,16 @@ func (a *App) postWebhook(ctx context.Context, url, keyEnv, payload string) erro
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("POST %s: %s: %s", url, resp.Status, strings.TrimSpace(string(raw)))
 	}
-	if !json.Valid(raw) {
-		return writeJSON(a.Stdout, map[string]any{"status": resp.StatusCode, "body": string(raw)})
+	text := strings.TrimSpace(string(raw))
+	if !jsonOut {
+		_, err = fmt.Fprintln(a.Stdout, text)
+		return err
 	}
-	_, err = fmt.Fprintln(a.Stdout, strings.TrimSpace(string(raw)))
-	return err
+	var response any = text
+	if json.Valid(raw) {
+		response = json.RawMessage(raw)
+	}
+	return writeJSON(a.Stdout, map[string]any{"mode": "remote", "webhook": name, "status": resp.StatusCode, "response": response})
 }
 
 // cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
@@ -523,14 +547,14 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	if *taskArg == "" || *nodeName == "" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --task ID --node NODE [--env ENV] [--tracker T]")}
+	if *nodeName == "" {
+		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -538,12 +562,21 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
-	ref := parseTaskRef(*taskArg, *trackerName)
+	taskless := nodeSpec.Schedule != "" || nodeSpec.Webhook != "" || len(nodeSpec.After) > 0
+	if *taskArg == "" && !taskless {
+		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
+	}
 	eng, err := core.NewEngine(cw, a.Reg)
 	if err != nil {
 		return err
 	}
-	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
+	var envResolved string
+	var ref core.TaskRef
+	if *taskArg == "" {
+		envResolved, _, _, err = eng.ResolveEnvironment(ctx, *envName, *trackerName, "")
+	} else {
+		envResolved, ref, err = bindTask(ctx, eng, *envName, parseTaskRef(*taskArg, *trackerName))
+	}
 	if err != nil {
 		return err
 	}
@@ -552,13 +585,9 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		return err
 	}
 
-	// Evaluate every trigger kind declared on this node against fresh facts.
+	// Evaluate every trigger declared on this node (on, schedule, webhook, after) against fresh facts.
 	eligible := false
-	triggers := append([]string(nil), nodeSpec.On...)
-	if len(triggers) == 0 {
-		triggers = []string{core.EventStageChanged}
-	}
-	for _, ev := range core.ProbeEvents(envResolved, ref, facts.Task.Stage, "begin:"+*nodeName, triggers...) {
+	for _, ev := range core.NodeProbeEvents(def, envResolved, ref, facts.Task.Stage, *nodeName) {
 		effs, _ := core.Decide(cw, facts, ev)
 		for _, ef := range effs {
 			if ef.Kind == core.EffectRunStart && fmt.Sprint(ef.Args["node"]) == *nodeName {
@@ -585,7 +614,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		"settings":     core.NodeSettings(def, envResolved, *nodeName),
 		"outcomes":     desc.Outcomes,
 		"task":         facts.Task,
-		"pr":           facts.PR,
+		"pr":           vcs.PRFromFacts(facts),
 		"env":          facts.Env,
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
@@ -613,7 +642,7 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -696,6 +725,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	sizeEstimate := fs.Int("size-estimate", 0, "estimated changed lines")
 	reviewers := fs.String("reviewers", "", "comma-separated reviewer logins")
 	childrenFile := fs.String("children-file", "", "path to JSON file of child issues ([]ChildIssueSpec)")
+	fs.StringVar(childrenFile, "children", "", "alias for --children-file")
 	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
 	applyNow := fs.Bool("apply", false, "apply verified transition directly via Engine.Tick (agent-driven CLI mode)")
 	dryRun := fs.Bool("dry-run", false, "preview --apply effects without writing")
@@ -705,6 +735,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	launchStage := fs.String("launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
 	var lessonsFlag stringSliceFlag
 	fs.Var(&lessonsFlag, "lesson", "repeatable lesson as scope:target:text")
+	fs.Var(&lessonsFlag, "lessons", "alias for --lesson")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -716,42 +747,59 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	rep := core.OutcomeReport{
-		Node:         *nodeName,
-		Outcome:      fs.Arg(0),
-		LaunchStage:  *launchStage,
-		Note:         noteText,
-		Summary:      *summary,
-		Reason:       *reason,
-		Verdict:      *verdict,
-		Questions:    *questions,
-		Walkthrough:  *walkthrough,
-		Message:      *message,
-		FailingCheck: *failingCheck,
-		SizeEstimate: *sizeEstimate,
+		Node:        *nodeName,
+		Outcome:     fs.Arg(0),
+		LaunchStage: *launchStage,
+		Note:        noteText,
 	}
-	if *reviewers != "" {
-		for _, r := range strings.Split(*reviewers, ",") {
-			if r = strings.TrimSpace(r); r != "" {
-				rep.Reviewers = append(rep.Reviewers, r)
-			}
+	data := map[string]any{}
+	for k, v := range map[string]string{
+		"summary": *summary, "reason": *reason, "verdict": *verdict, "questions": *questions,
+		"walkthrough": *walkthrough, "message": *message, "failing_check": *failingCheck,
+	} {
+		if v != "" {
+			data[k] = v
 		}
+	}
+	if *sizeEstimate != 0 {
+		data["size_estimate"] = *sizeEstimate
+	}
+	var reviewerList []string
+	for _, r := range strings.Split(*reviewers, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			reviewerList = append(reviewerList, r)
+		}
+	}
+	if len(reviewerList) > 0 {
+		data["reviewers"] = reviewerList
 	}
 	if *childrenFile != "" {
 		raw, err := os.ReadFile(*childrenFile)
 		if err != nil {
 			return fmt.Errorf("read --children-file: %w", err)
 		}
-		if err := json.Unmarshal(raw, &rep.Children); err != nil {
+		var children []trackerkit.ChildIssueSpec
+		if err := json.Unmarshal(raw, &children); err != nil {
 			return fmt.Errorf("parse --children-file: %w", err)
 		}
+		if len(children) > 0 {
+			data["children"] = children
+		}
 	}
+	var lessons []trackerkit.Lesson
 	for _, raw := range lessonsFlag {
 		parts := strings.SplitN(raw, ":", 3)
 		if len(parts) == 3 {
-			rep.Lessons = append(rep.Lessons, core.Lesson{Scope: parts[0], Target: parts[1], Text: parts[2]})
+			lessons = append(lessons, trackerkit.Lesson{Scope: parts[0], Target: parts[1], Text: parts[2]})
 		} else {
-			rep.Lessons = append(rep.Lessons, core.Lesson{Scope: "project", Text: raw})
+			lessons = append(lessons, trackerkit.Lesson{Scope: "project", Text: raw})
 		}
+	}
+	if len(lessons) > 0 {
+		data["lessons"] = lessons
+	}
+	if len(data) > 0 {
+		rep.Data = data
 	}
 
 	shouldApply := *applyNow || (*outDir == "" && *taskArg != "")
@@ -778,7 +826,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -822,7 +870,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -929,7 +977,7 @@ func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engin
 		if err != nil {
 			return results, err
 		}
-		for _, ev := range core.ProbeEvents(t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
+		for _, ev := range core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
 			res, err := eng.Tick(ctx, ev, nil, dryRun)
 			if err != nil {
 				return results, err
@@ -986,7 +1034,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}

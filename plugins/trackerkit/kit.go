@@ -155,7 +155,7 @@ func ResolveField(args map[string]any) (FieldSet, error) {
 
 // LastHumanAfterBot reports whether the factory has already commented and a
 // human has commented since its last comment.
-func LastHumanAfterBot(comments []core.Comment) bool {
+func LastHumanAfterBot(comments []Comment) bool {
 	lastBot := -1
 	for i, c := range comments {
 		if c.IsBot {
@@ -175,13 +175,13 @@ func LastHumanAfterBot(comments []core.Comment) bool {
 
 // ChildSpecs extracts child issue specs from issue.create args: either
 // args.children (list of maps) or a single issue in args itself.
-func ChildSpecs(args map[string]any) []core.ChildIssueSpec {
-	one := func(m map[string]any) (core.ChildIssueSpec, bool) {
+func ChildSpecs(args map[string]any) []ChildIssueSpec {
+	one := func(m map[string]any) (ChildIssueSpec, bool) {
 		title := Str(m["title"])
 		if title == "" {
-			return core.ChildIssueSpec{}, false
+			return ChildIssueSpec{}, false
 		}
-		spec := core.ChildIssueSpec{
+		spec := ChildIssueSpec{
 			Title:  title,
 			Body:   Str(m["body"]),
 			Repo:   Str(m["repo"]),
@@ -197,9 +197,9 @@ func ChildSpecs(args map[string]any) []core.ChildIssueSpec {
 		}
 		return spec, true
 	}
-	var out []core.ChildIssueSpec
+	var out []ChildIssueSpec
 	switch t := args["children"].(type) {
-	case []core.ChildIssueSpec:
+	case []ChildIssueSpec:
 		return t
 	case []any:
 		for _, x := range t {
@@ -208,7 +208,7 @@ func ChildSpecs(args map[string]any) []core.ChildIssueSpec {
 				if s, ok := one(m); ok {
 					out = append(out, s)
 				}
-			case core.ChildIssueSpec:
+			case ChildIssueSpec:
 				out = append(out, m)
 			}
 		}
@@ -222,7 +222,7 @@ func ChildSpecs(args map[string]any) []core.ChildIssueSpec {
 }
 
 // LessonFromArgs extracts a lesson from lesson.record args (flat or under "lesson").
-func LessonFromArgs(args map[string]any) (core.Lesson, error) {
+func LessonFromArgs(args map[string]any) (Lesson, error) {
 	m := args
 	if l, ok := args["lesson"].(map[string]any); ok {
 		m = l
@@ -232,13 +232,13 @@ func LessonFromArgs(args map[string]any) (core.Lesson, error) {
 		text = Str(m["value"])
 	}
 	if text == "" {
-		return core.Lesson{}, fmt.Errorf("lesson.record requires text")
+		return Lesson{}, fmt.Errorf("lesson.record requires text")
 	}
-	return core.Lesson{Scope: Str(m["scope"]), Target: Str(m["target"]), Text: text, Evidence: Str(m["evidence"])}, nil
+	return Lesson{Scope: Str(m["scope"]), Target: Str(m["target"]), Text: text, Evidence: Str(m["evidence"])}, nil
 }
 
 // FormatLesson renders a lesson as a comment body.
-func FormatLesson(l core.Lesson) string {
+func FormatLesson(l Lesson) string {
 	var b strings.Builder
 	b.WriteString("Lesson")
 	if l.Scope != "" || l.Target != "" {

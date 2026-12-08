@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 type env struct {
@@ -43,7 +44,7 @@ func newEnv(t *testing.T) *env {
 	sh(t, work, "add", ".")
 	sh(t, work, "commit", "-m", "init")
 	sh(t, work, "push", "origin", "main")
-	v, err := New("local", core.VCSConfig{Adapter: adapter, BaseDir: base})
+	v, err := New("local", vcs.Config{Adapter: adapter, BaseDir: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func (e *env) commitOn(branch, file, content string) string {
 }
 
 func (e *env) eff(kind, branch string, args, expect map[string]any) core.Effect {
-	return core.Effect{Key: kind + branch, Kind: kind, Target: core.Ref{Kind: "pr", Repo: "proj", Branch: branch}, Args: args, Expect: expect}
+	return core.Effect{Key: kind + branch, Kind: kind, Target: vcs.PRTarget("", "proj", branch), Args: args, Expect: expect}
 }
 
 func (e *env) apply(eff core.Effect) error { return e.v.Apply(context.Background(), eff) }
@@ -93,7 +94,7 @@ func (e *env) mustApply(eff core.Effect) {
 	}
 }
 
-func (e *env) read(branch string) *core.PRFacts {
+func (e *env) read(branch string) *vcs.PRFacts {
 	e.t.Helper()
 	pr, err := e.v.ReadPR(context.Background(), e.repo, branch)
 	if err != nil {
@@ -103,7 +104,7 @@ func (e *env) read(branch string) *core.PRFacts {
 }
 
 func (e *env) open(branch string) {
-	e.mustApply(e.eff(core.EffectPROpen, branch, map[string]any{"title": "T " + branch, "base": "main"}, nil))
+	e.mustApply(e.eff(vcs.EffectPROpen, branch, map[string]any{"title": "T " + branch, "base": "main"}, nil))
 }
 
 func TestPushBranchReturnsRealHeadAndPublishes(t *testing.T) {
@@ -136,7 +137,7 @@ func TestReadPRNilWithoutPRAndFactsAfterOpen(t *testing.T) {
 	if n := e.read("feat2").Number; n != 2 {
 		t.Fatalf("second PR number %d", n)
 	}
-	if err := e.apply(e.eff(core.EffectPROpen, "ghost", nil, nil)); err == nil {
+	if err := e.apply(e.eff(vcs.EffectPROpen, "ghost", nil, nil)); err == nil {
 		t.Fatal("opening a PR for a missing branch must fail")
 	}
 }
@@ -166,12 +167,12 @@ func TestBehindConflictingAndBranchUpdate(t *testing.T) {
 		t.Fatalf("want behind only: %+v", pr)
 	}
 	stale := pr.Head
-	e.mustApply(e.eff(core.EffectBranchUpdate, "feat", nil, map[string]any{"head": pr.Head}))
+	e.mustApply(e.eff(vcs.EffectBranchUpdate, "feat", nil, map[string]any{"head": pr.Head}))
 	pr = e.read("feat")
 	if pr.Behind || pr.Head == stale {
 		t.Fatalf("branch not updated: %+v", pr)
 	}
-	err := e.apply(e.eff(core.EffectBranchUpdate, "feat", nil, map[string]any{"head": stale}))
+	err := e.apply(e.eff(vcs.EffectBranchUpdate, "feat", nil, map[string]any{"head": stale}))
 	var pe *core.PreconditionError
 	if !errors.As(err, &pe) {
 		t.Fatalf("want precondition error, got %v", err)
@@ -188,10 +189,10 @@ func TestBehindConflictingAndBranchUpdate(t *testing.T) {
 	if !pr.Conflicting || !pr.Behind {
 		t.Fatalf("want conflicting: %+v", pr)
 	}
-	if err := e.apply(e.eff(core.EffectBranchUpdate, "clash", nil, map[string]any{"head": pr.Head})); err == nil {
+	if err := e.apply(e.eff(vcs.EffectBranchUpdate, "clash", nil, map[string]any{"head": pr.Head})); err == nil {
 		t.Fatal("conflicting update must fail")
 	}
-	if err := e.apply(e.eff(core.EffectMerge, "clash", nil, map[string]any{"head": pr.Head})); err == nil {
+	if err := e.apply(e.eff(vcs.EffectMerge, "clash", nil, map[string]any{"head": pr.Head})); err == nil {
 		t.Fatal("conflicting merge must fail")
 	}
 }
@@ -201,7 +202,7 @@ func TestReviewPutDedupesAndApprovalIsPinnedToHead(t *testing.T) {
 	head := e.commitOn("feat", "a.go", "package a\n")
 	e.open("feat")
 	put := func(focus, verdict, h string) error {
-		return e.apply(e.eff(core.EffectReviewPut, "feat", map[string]any{"focus": focus, "verdict": verdict, "body": "b"}, map[string]any{"head": h}))
+		return e.apply(e.eff(vcs.EffectReviewPut, "feat", map[string]any{"focus": focus, "verdict": verdict, "body": "b"}, map[string]any{"head": h}))
 	}
 	if err := put("correctness", "approve", head); err != nil {
 		t.Fatal(err)
@@ -237,17 +238,17 @@ func TestMergeVerifiesHeadAndMergesIntoBaseWithRealGit(t *testing.T) {
 	head := e.commitOn("feat", "a.go", "package a\n")
 	e.open("feat")
 	var pe *core.PreconditionError
-	if err := e.apply(e.eff(core.EffectMerge, "feat", nil, map[string]any{"head": "badsha"})); !errors.As(err, &pe) {
+	if err := e.apply(e.eff(vcs.EffectMerge, "feat", nil, map[string]any{"head": "badsha"})); !errors.As(err, &pe) {
 		t.Fatalf("want precondition error, got %v", err)
 	}
-	if err := e.apply(e.eff(core.EffectMerge, "feat", nil, nil)); err == nil {
+	if err := e.apply(e.eff(vcs.EffectMerge, "feat", nil, nil)); err == nil {
 		t.Fatal("merge without expect.head must fail")
 	}
 	bare := filepath.Join(e.base, "proj.git")
 	if out := sh(t, bare, "ls-tree", "--name-only", "main"); strings.Contains(out, "a.go") {
 		t.Fatal("merged too early")
 	}
-	e.mustApply(e.eff(core.EffectMerge, "feat", nil, map[string]any{"head": head}))
+	e.mustApply(e.eff(vcs.EffectMerge, "feat", nil, map[string]any{"head": head}))
 	if out := sh(t, bare, "ls-tree", "--name-only", "main"); !strings.Contains(out, "a.go") {
 		t.Fatalf("a.go not on main: %s", out)
 	}
@@ -258,7 +259,7 @@ func TestMergeVerifiesHeadAndMergesIntoBaseWithRealGit(t *testing.T) {
 	if !pr.Merged || pr.Head != head {
 		t.Fatalf("facts %+v", pr)
 	}
-	if err := e.apply(e.eff(core.EffectMerge, "feat", nil, map[string]any{"head": head})); err == nil {
+	if err := e.apply(e.eff(vcs.EffectMerge, "feat", nil, map[string]any{"head": head})); err == nil {
 		t.Fatal("merging a merged PR must fail")
 	}
 }
@@ -267,9 +268,9 @@ func TestRequestReviewersMirrorStageAndRecordFile(t *testing.T) {
 	e := newEnv(t)
 	e.commitOn("feat", "a.go", "package a\n")
 	e.open("feat")
-	e.mustApply(e.eff(core.EffectPRRequestReviewers, "feat", map[string]any{"reviewers": []any{"alice", "bob"}}, nil))
-	e.mustApply(e.eff(core.EffectPRRequestReviewers, "feat", map[string]any{"reviewers": []string{"bob", "carol"}}, nil))
-	e.mustApply(e.eff(core.EffectPRMirrorStage, "feat", map[string]any{"value": "in-review"}, nil))
+	e.mustApply(e.eff(vcs.EffectPRRequestReviewers, "feat", map[string]any{"reviewers": []any{"alice", "bob"}}, nil))
+	e.mustApply(e.eff(vcs.EffectPRRequestReviewers, "feat", map[string]any{"reviewers": []string{"bob", "carol"}}, nil))
+	e.mustApply(e.eff(vcs.EffectPRMirrorStage, "feat", map[string]any{"value": "in-review"}, nil))
 	f, err := e.v.load("proj")
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +288,7 @@ func TestRequestReviewersMirrorStageAndRecordFile(t *testing.T) {
 	if err := e.apply(e.eff("bogus", "feat", nil, nil)); err == nil {
 		t.Fatal("unsupported effect must fail")
 	}
-	if err := e.apply(e.eff(core.EffectReviewPut, "nobranch", nil, nil)); err == nil {
+	if err := e.apply(e.eff(vcs.EffectReviewPut, "nobranch", nil, nil)); err == nil {
 		t.Fatal("no PR must fail")
 	}
 }
@@ -299,7 +300,7 @@ func TestRepoResolvedFromSpecURLAndPlugin(t *testing.T) {
 	// Same adapter instance, repo found only through RepoSpec.URL.
 	other := t.TempDir()
 	sh(t, other, "clone", "--bare", filepath.Join(e.base, "proj.git"), "elsewhere.git")
-	v2, _ := New("l2", core.VCSConfig{BaseDir: e.base})
+	v2, _ := New("l2", vcs.Config{BaseDir: e.base})
 	spec := core.RepoSpec{Name: "proj2", URL: filepath.Join(other, "elsewhere.git")}
 	data, _ := os.ReadFile(filepath.Join(e.base, "proj.prs.json"))
 	_ = os.WriteFile(filepath.Join(e.base, "proj2.prs.json"), data, 0o644)
@@ -309,10 +310,10 @@ func TestRepoResolvedFromSpecURLAndPlugin(t *testing.T) {
 	}
 
 	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasVCS("local-git") {
+	if err := r.Register(Plugin()); err != nil || !vcs.HasAdapter(r, "local-git") {
 		t.Fatalf("register: %v", err)
 	}
-	if _, err := New("x", core.VCSConfig{}); err == nil {
+	if _, err := New("x", vcs.Config{}); err == nil {
 		t.Fatal("base_dir required")
 	}
 }

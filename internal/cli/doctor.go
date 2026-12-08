@@ -50,7 +50,7 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	}
 	report.Surface = surfName
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{

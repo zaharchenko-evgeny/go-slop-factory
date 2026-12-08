@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // ---- Air wire types (CreateAutomationRequest and its parts) ----
@@ -312,7 +313,8 @@ func outboundWebhooks(def core.Definition) []webhook {
 	if n := def.Factory.Notifications; n != nil {
 		for _, name := range sortedKeys(n.Channels) {
 			ch := n.Channels[name]
-			if t, _ := ch["type"].(string); t == "webhook" {
+			// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
+			if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
 				if u, _ := ch["url"].(string); u != "" {
 					urls = append(urls, u)
 				}
@@ -507,7 +509,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 // mapEvent asks the tracker's mapper, then the VCS's mapper, to translate one workflow event.
 func (s *Surface) mapEvent(def core.Definition, envName, nodeName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
 	env := def.Factory.Environments[envName]
-	tracker := def.Factory.Trackers[env.Tracker]
+	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
 	vcs := def.Factory.VCS[env.VCS].Adapter
 	if vcs == "" {
 		if primary, _, err := splitRepos(envName, env); err == nil {

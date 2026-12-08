@@ -214,7 +214,7 @@ export class FactoryClient {
     );
   }
 
-  /** Fires a configured webhook: POSTed to `url` when given, otherwise processed by the local engine. */
+  /** Fires a configured webhook: POSTed to `url` when given, otherwise processed by the local engine (even with $FACTORY_WEBHOOK_URL set). */
   triggerWebhook(
     name: string,
     opts: { payload?: unknown; url?: string; env?: string; dryRun?: boolean } = {},
@@ -225,7 +225,7 @@ export class FactoryClient {
         "trigger",
         name,
         ...flag("--payload", opts.payload === undefined ? undefined : JSON.stringify(opts.payload)),
-        ...flag("--url", opts.url),
+        ...(opts.url ? ["--url", opts.url] : ["--local"]),
         ...flag("--env", opts.env),
         ...(opts.dryRun ? ["--dry-run"] : []),
       ],

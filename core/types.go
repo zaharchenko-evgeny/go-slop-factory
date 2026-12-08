@@ -1,54 +1,31 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
 
-// Standard event kinds emitted by sources, surfaces, and the engine loop.
+// Engine-owned event kinds. Domain-specific events (PR, CI, labels, comments) live in plugins.
 const (
 	EventStageChanged = "stage.changed"
-	EventLabelAdded   = "label.added"
-	EventPROpened     = "pr.opened"
-	EventPRPush       = "pr.pushed"
-	EventPRReviewed   = "pr.reviewed"
-	EventPRMerged     = "pr.merged"
-	EventCIUpdated    = "ci.updated"
 	EventRunFinished  = "run.finished"
 	EventRunLost      = "run.lost"
 	EventScheduleTick = "schedule.tick"
 	EventWebhook      = "webhook"
-	EventTicketClosed = "ticket.closed"
-	EventHumanComment = "comment.by_person"
 	EventManual       = "manual"
 )
 
-// Standard effect kinds produced by Decide and applied by Tracker, VCS, Surface, or EffectHandlers.
+// Engine-owned effect kinds. Domain-specific effects live in plugins and register EffectSpecs.
 const (
-	EffectStageSet           = "stage.set"
-	EffectLabelSet           = "label.set"
-	EffectLabelUnset         = "label.unset"
-	EffectFieldSet           = "field.set"
-	EffectCommentPut         = "comment.put"
-	EffectCommentUpsert      = "comment.upsert"
-	EffectAssign             = "assign"
-	EffectIssueCreate        = "issue.create"
-	EffectLessonRecord       = "lesson.record"
-	EffectBlockerPark        = "blocker.park"
-	EffectPROpen             = "pr.open"
-	EffectReviewPut          = "review.put"
-	EffectPRRequestReviewers = "pr.request_reviewers"
-	EffectPRMirrorStage      = "pr.mirror_stage"
-	EffectBranchUpdate       = "branch.update"
-	EffectMerge              = "merge"
-	EffectRunStart           = "run.start"
-	EffectRunCancel          = "run.cancel"
-	EffectNotify             = "notify"
-	EffectLogPut             = "log.put"
+	EffectStageSet  = "stage.set"
+	EffectRunStart  = "run.start"
+	EffectRunCancel = "run.cancel"
 )
 
-// TaskRef uniquely identifies a task inside one named tracker.
+// TaskRef uniquely identifies a work item inside one named tracker.
 type TaskRef struct {
 	Tracker string `json:"tracker" yaml:"tracker"`
 	ID      string `json:"id" yaml:"id"`
@@ -61,13 +38,21 @@ func (t TaskRef) String() string {
 	return t.Tracker + ":" + t.ID
 }
 
-// Ref identifies the target of an Effect (a task, pull request, repository, or environment).
+// Ref identifies the target of an Effect. Domain plugins attach target-specific attributes in Attrs.
 type Ref struct {
-	Kind    string `json:"kind" yaml:"kind"` // "task", "pr", "repo", "env", "run"
-	Tracker string `json:"tracker,omitempty" yaml:"tracker,omitempty"`
-	Repo    string `json:"repo,omitempty" yaml:"repo,omitempty"`
-	ID      string `json:"id,omitempty" yaml:"id,omitempty"`
-	Branch  string `json:"branch,omitempty" yaml:"branch,omitempty"`
+	Kind    string            `json:"kind" yaml:"kind"` // e.g. "task", "env", or plugin-defined like "pr"
+	Env     string            `json:"env,omitempty" yaml:"env,omitempty"`
+	Tracker string            `json:"tracker,omitempty" yaml:"tracker,omitempty"`
+	ID      string            `json:"id,omitempty" yaml:"id,omitempty"`
+	Attrs   map[string]string `json:"attrs,omitempty" yaml:"attrs,omitempty"`
+}
+
+// Attr returns the target attribute k, or "" if absent.
+func (r Ref) Attr(k string) string {
+	if r.Attrs == nil {
+		return ""
+	}
+	return r.Attrs[k]
 }
 
 // Event is a wake hint for the core. State is always re-read fresh from fact providers.
@@ -80,170 +65,165 @@ type Event struct {
 	At          time.Time      `json:"at"`
 }
 
-// Comment represents a tracker or PR comment.
-type Comment struct {
-	ID        string    `json:"id"`
-	Author    string    `json:"author"`
-	IsBot     bool      `json:"is_bot"`
-	Body      string    `json:"body"`
-	Slot      string    `json:"slot,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// StageTransition records one historical stage change from the tracker.
-type StageTransition struct {
-	Stage string    `json:"stage"`
-	At    time.Time `json:"at"`
-	By    string    `json:"by,omitempty"`
-}
-
-// Review records a code review pinned to a commit head and focus.
-type Review struct {
-	ID        string    `json:"id"`
-	Author    string    `json:"author"`
-	IsBot     bool      `json:"is_bot"`
-	Verdict   string    `json:"verdict"` // "approve", "request_changes", "comment"
-	Focus     string    `json:"focus,omitempty"`
-	Head      string    `json:"head"`
-	Body      string    `json:"body,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// TaskFacts holds fresh state read from a Tracker.
+// TaskFacts holds core stage-machine state for a task plus tracker-specific facts in Data.
 type TaskFacts struct {
-	ID                       string            `json:"id"`
-	Tracker                  string            `json:"tracker"`
-	Title                    string            `json:"title"`
-	Body                     string            `json:"body"`
-	Stage                    string            `json:"stage"`
-	State                    string            `json:"state"` // native tracker state, e.g. "Won't fix"
-	Labels                   []string          `json:"labels"`
-	Fields                   map[string]string `json:"fields"`
-	Assignee                 string            `json:"assignee"`
-	BlockersClosed           bool              `json:"blockers_closed"`
-	ChildrenClosed           bool              `json:"children_closed"`
-	Comments                 []Comment         `json:"comments"`
-	LastHumanCommentAfterBot bool              `json:"last_human_comment_after_bot"`
-	StageSince               time.Time         `json:"stage_since"`
-	StageAttempts            int               `json:"stage_attempts"`
-	History                  []StageTransition `json:"history"`
-	Closed                   bool              `json:"closed"`
-	URL                      string            `json:"url"`
-}
-
-// HasLabel reports whether the task carries exact label l.
-func (t TaskFacts) HasLabel(l string) bool {
-	for _, existing := range t.Labels {
-		if existing == l {
-			return true
-		}
-	}
-	return false
-}
-
-// PRFacts holds fresh pull request state read from a VCS host.
-type PRFacts struct {
-	Number                    int      `json:"number"`
-	Repo                      string   `json:"repo"`
-	Branch                    string   `json:"branch"`
-	Head                      string   `json:"head"`
-	Base                      string   `json:"base"`
-	Author                    string   `json:"author"`
-	CI                        string   `json:"ci"` // "green", "red", "pending", "none"
-	Reviews                   []Review `json:"reviews"`
-	ApprovedAtHead            bool     `json:"approved_at_head"`
-	ChangesRequestedAtHead    bool     `json:"changes_requested_at_head"`
-	ProductChanged            bool     `json:"product_changed"`
-	Conflicting               bool     `json:"conflicting"`
-	Behind                    bool     `json:"behind"`
-	Merged                    bool     `json:"merged"`
-	ExternalReviewWaitExpired bool     `json:"external_review_wait_expired"`
-	URL                       string   `json:"url"`
-}
-
-// Lesson is an actionable takeaway emitted by an agent run for the knowledge base.
-type Lesson struct {
-	Scope    string `json:"scope" yaml:"scope"` // "project", "factory", "engine"
-	Target   string `json:"target" yaml:"target"`
-	Text     string `json:"text" yaml:"text"`
-	Evidence string `json:"evidence,omitempty" yaml:"evidence,omitempty"`
-}
-
-// ChildIssueSpec describes a split child or follow-up ticket to create.
-type ChildIssueSpec struct {
-	Title  string            `json:"title" yaml:"title"`
-	Body   string            `json:"body" yaml:"body"`
-	Repo   string            `json:"repo,omitempty" yaml:"repo,omitempty"`
-	Labels []string          `json:"labels,omitempty" yaml:"labels,omitempty"`
-	Fields map[string]string `json:"fields,omitempty" yaml:"fields,omitempty"`
+	ID            string            `json:"id"`
+	Tracker       string            `json:"tracker"`
+	Title         string            `json:"title,omitempty"`
+	Stage         string            `json:"stage"`
+	StageSince    time.Time         `json:"stage_since,omitempty"`
+	StageAttempts int               `json:"stage_attempts,omitempty"`
+	Closed        bool              `json:"closed,omitempty"`
+	URL           string            `json:"url,omitempty"`
+	Fields        map[string]string `json:"fields,omitempty"`
+	Data          map[string]any    `json:"data,omitempty"`
 }
 
 // OutcomeReport is written by an agent via `factory outcome` (or the local MCP tool) into FACTORY_OUT.
+// Domain-specific payload fields (summary, questions, verdict, children, lessons, ...) live in Data
+// and serialize flat at the top level of JSON for ergonomic CLI/MCP payloads.
 type OutcomeReport struct {
-	Node         string           `json:"node"`
-	Outcome      string           `json:"outcome"`
-	LaunchStage  string           `json:"launch_stage,omitempty"`
-	Note         string           `json:"note,omitempty"`
-	Summary      string           `json:"summary,omitempty"`
-	Reason       string           `json:"reason,omitempty"`
-	Verdict      string           `json:"verdict,omitempty"`
-	Questions    string           `json:"questions,omitempty"`
-	Walkthrough  string           `json:"walkthrough,omitempty"`
-	Message      string           `json:"message,omitempty"`
-	FailingCheck string           `json:"failing_check,omitempty"`
-	SizeEstimate int              `json:"size_estimate,omitempty"`
-	Reviewers    []string         `json:"reviewers,omitempty"`
-	Children     []ChildIssueSpec `json:"children,omitempty"`
-	Lessons      []Lesson         `json:"lessons,omitempty"`
-	Data         map[string]any   `json:"data,omitempty"`
+	Node        string         `json:"node"`
+	Outcome     string         `json:"outcome"`
+	LaunchStage string         `json:"launch_stage,omitempty"`
+	Note        string         `json:"note,omitempty"`
+	Data        map[string]any `json:"data,omitempty"`
+}
+
+// MarshalJSON writes core envelope fields plus Data entries flat at top level.
+func (r OutcomeReport) MarshalJSON() ([]byte, error) {
+	m := make(map[string]any, len(r.Data)+4)
+	for k, v := range r.Data {
+		if v == nil || k == "node" || k == "outcome" || k == "launch_stage" || k == "note" || k == "data" {
+			continue
+		}
+		m[k] = v
+	}
+	m["node"] = r.Node
+	m["outcome"] = r.Outcome
+	if r.LaunchStage != "" {
+		m["launch_stage"] = r.LaunchStage
+	}
+	if r.Note != "" {
+		m["note"] = r.Note
+	}
+	return json.Marshal(m)
+}
+
+// UnmarshalJSON reads core envelope fields and folds all extra top-level keys (plus nested "data") into Data.
+func (r *OutcomeReport) UnmarshalJSON(b []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	var out OutcomeReport
+	if v, ok := raw["node"].(string); ok {
+		out.Node = v
+	}
+	if v, ok := raw["outcome"].(string); ok {
+		out.Outcome = v
+	}
+	if v, ok := raw["launch_stage"].(string); ok {
+		out.LaunchStage = v
+	}
+	if v, ok := raw["note"].(string); ok {
+		out.Note = v
+	}
+	data := map[string]any{}
+	if nested, ok := raw["data"].(map[string]any); ok {
+		maps.Copy(data, nested)
+	}
+	for k, v := range raw {
+		switch k {
+		case "node", "outcome", "launch_stage", "note", "data":
+			continue
+		default:
+			if v != nil {
+				data[k] = v
+			}
+		}
+	}
+	if len(data) > 0 {
+		out.Data = data
+	}
+	*r = out
+	return nil
+}
+
+// DataString returns string field k from r.Data, or "".
+func (r OutcomeReport) DataString(k string) string {
+	if r.Data == nil {
+		return ""
+	}
+	s, _ := r.Data[k].(string)
+	return s
 }
 
 // ToRunFacts maps a reported outcome to the run facts rules evaluate.
 func (r OutcomeReport) ToRunFacts() *RunFacts {
+	var data map[string]any
+	if len(r.Data) > 0 {
+		data = make(map[string]any, len(r.Data))
+		maps.Copy(data, r.Data)
+	}
 	return &RunFacts{
-		Node: r.Node, Outcome: r.Outcome, Note: r.Note, Summary: r.Summary, Reason: r.Reason,
-		Verdict: r.Verdict, Questions: r.Questions, Walkthrough: r.Walkthrough, Message: r.Message,
-		FailingCheck: r.FailingCheck, SizeEstimate: r.SizeEstimate, Reviewers: r.Reviewers,
-		Children: r.Children, Lessons: r.Lessons,
+		Node:    r.Node,
+		Outcome: r.Outcome,
+		Note:    r.Note,
+		Data:    data,
 	}
 }
 
 // RunFacts holds execution history and the latest run outcome for a task.
 type RunFacts struct {
-	ActiveRunID  string           `json:"active_run_id"`
-	Node         string           `json:"node"`
-	Outcome      string           `json:"outcome"`
-	Note         string           `json:"note"`
-	Summary      string           `json:"summary"`
-	Reason       string           `json:"reason"`
-	Verdict      string           `json:"verdict"`
-	Questions    string           `json:"questions"`
-	Walkthrough  string           `json:"walkthrough"`
-	Message      string           `json:"message"`
-	FailingCheck string           `json:"failing_check"`
-	SizeEstimate int              `json:"size_estimate"`
-	Reviewers    []string         `json:"reviewers"`
-	Children     []ChildIssueSpec `json:"children"`
-	Lessons      []Lesson         `json:"lessons"`
-	FixRounds    int              `json:"fix_rounds"`
-	AgentRuns    int              `json:"agent_runs"`
+	ActiveRunID string         `json:"active_run_id,omitempty"`
+	Node        string         `json:"node,omitempty"`
+	Outcome     string         `json:"outcome,omitempty"`
+	Note        string         `json:"note,omitempty"`
+	FixRounds   int            `json:"fix_rounds,omitempty"`
+	AgentRuns   int            `json:"agent_runs,omitempty"`
+	Data        map[string]any `json:"data,omitempty"`
 }
 
 // EnvFacts holds environment context evaluated by rules.
 type EnvFacts struct {
-	Name      string `json:"name"`
-	WriteRepo string `json:"write_repo"`
-	CIMode    string `json:"ci_mode"` // "checks", "workflow", "none"
-	MainRed   bool   `json:"main_red"`
+	Name      string         `json:"name"`
+	WriteRepo string         `json:"write_repo,omitempty"`
+	CIMode    string         `json:"ci_mode,omitempty"` // "checks", "workflow", "none"
+	MainRed   bool           `json:"main_red,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
+}
+
+// FactMap is implemented by plugin fact structs that project into CEL and variable interpolation maps.
+type FactMap interface {
+	ToFactMap() map[string]any
 }
 
 // Facts is the complete, freshly-read state passed to Decide.
+// Plugin fact providers attach domain values under Namespaces (e.g. "pr").
 type Facts struct {
-	Task   TaskFacts      `json:"task"`
-	PR     *PRFacts       `json:"pr,omitempty"`
-	Run    *RunFacts      `json:"run,omitempty"`
-	Env    EnvFacts       `json:"env"`
-	Extras map[string]any `json:"extras,omitempty"`
+	Task       TaskFacts      `json:"task"`
+	Run        *RunFacts      `json:"run,omitempty"`
+	Env        EnvFacts       `json:"env"`
+	Namespaces map[string]any `json:"namespaces,omitempty"`
+	Extras     map[string]any `json:"extras,omitempty"`
+}
+
+// SetNamespace attaches a plugin fact value under namespace name.
+func (f *Facts) SetNamespace(name string, val any) {
+	if f.Namespaces == nil {
+		f.Namespaces = map[string]any{}
+	}
+	f.Namespaces[name] = val
+}
+
+// Namespace returns the plugin fact value stored under name, if any.
+func (f Facts) Namespace(name string) (any, bool) {
+	if f.Namespaces == nil {
+		return nil, false
+	}
+	v, ok := f.Namespaces[name]
+	return v, ok
 }
 
 // Effect is a single idempotent state mutation decided by Decide.
@@ -332,65 +312,59 @@ func FormatNodeBranch(pattern, ticketID, title, node string) string {
 	return r.Replace(pattern)
 }
 
-var effectToEvent = map[string]string{
-	EffectStageSet:     EventStageChanged,
-	EffectLabelSet:     EventLabelAdded,
-	EffectReviewPut:    EventPRReviewed,
-	EffectMerge:        EventPRMerged,
-	EffectPROpen:       EventPRPush,
-	EffectBranchUpdate: EventPRPush,
+// DerivedEventSpec describes one follow-up domain event emitted when an effect succeeds.
+type DerivedEventSpec struct {
+	Kind     string
+	DedupKey string // defaults to Kind when empty
+	Data     map[string]any
 }
 
-// DerivedEvents maps applied effects to the follow-up domain events they cause, in order.
-// Distinct labels each produce a label.added event; other kinds deduplicate per batch.
-func DerivedEvents(envName string, task TaskRef, applied []Effect, at time.Time) []Event {
+// DerivedEvents maps applied effects to follow-up domain events in order, using core rules for
+// stage.set and plugin-registered EffectSpecs for all domain effects.
+func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied []Effect, at time.Time) []Event {
 	var out []Event
 	seen := map[string]int{}
 	for _, eff := range applied {
-		kind, ok := effectToEvent[eff.Kind]
-		if !ok {
-			continue
-		}
-		dedupKey := kind
-		if eff.Kind == EffectLabelSet {
-			dedupKey = kind + ":" + fmt.Sprint(eff.Args["value"])
-		}
-		if idx, dup := seen[dedupKey]; dup {
-			out[idx].Key = EffectKey("derived", kind, envName, task.Tracker, task.ID, eff.Key)
-			continue
-		}
-		data := map[string]any{}
-		switch eff.Kind {
-		case EffectStageSet:
+		var specs []DerivedEventSpec
+		if eff.Kind == EffectStageSet {
+			data := map[string]any{}
 			if v, ok := eff.Args["value"]; ok {
 				data["stage"] = v
 			}
-		case EffectLabelSet:
-			if v, ok := eff.Args["value"]; ok {
-				data["label"] = v
-			}
-		case EffectReviewPut:
-			if v, ok := eff.Args["verdict"]; ok {
-				data["verdict"] = v
-			}
-			if v, ok := eff.Args["focus"]; ok {
-				data["focus"] = v
+			specs = []DerivedEventSpec{{Kind: EventStageChanged, Data: data}}
+		} else if cw != nil {
+			if es, ok := cw.EffectSpecs[eff.Kind]; ok && es.Derived != nil {
+				specs = es.Derived(eff)
 			}
 		}
-		seen[dedupKey] = len(out)
-		out = append(out, Event{
-			Key:         EffectKey("derived", kind, envName, task.Tracker, task.ID, eff.Key),
-			Kind:        kind,
-			Environment: envName,
-			Task:        task,
-			Data:        data,
-			At:          at,
-		})
+		for _, ds := range specs {
+			if ds.Kind == "" {
+				continue
+			}
+			dedupKey := ds.DedupKey
+			if dedupKey == "" {
+				dedupKey = ds.Kind
+			}
+			key := EffectKey("derived", ds.Kind, envName, task.Tracker, task.ID, eff.Key)
+			if idx, dup := seen[dedupKey]; dup {
+				out[idx].Key = key
+				continue
+			}
+			seen[dedupKey] = len(out)
+			out = append(out, Event{
+				Key:         key,
+				Kind:        ds.Kind,
+				Environment: envName,
+				Task:        task,
+				Data:        ds.Data,
+				At:          at,
+			})
+		}
 	}
 	return out
 }
 
-// PreconditionError indicates an optimistic Expect check failed (e.g., PR head moved).
+// PreconditionError indicates an optimistic Expect check failed (e.g., head moved or stage changed).
 type PreconditionError struct {
 	EffectKey string
 	Field     string

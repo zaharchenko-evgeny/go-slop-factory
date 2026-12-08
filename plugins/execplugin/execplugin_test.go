@@ -11,6 +11,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // TestHelperProcess runs an in-binary stdio JSON-RPC plugin subprocess when GO_WANT_EXECPLUGIN_HELPER=1.
@@ -58,8 +60,8 @@ func (m *memTracker) Poll(_ context.Context, _ map[string]string, _ time.Time) (
 type memVCS struct{}
 
 func (m *memVCS) Name() string { return "mem-vcs" }
-func (m *memVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
-	return &core.PRFacts{Number: 7, Repo: repo.Name, Branch: branch, Head: "abc123", CI: "green"}, nil
+func (m *memVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
+	return &vcs.PRFacts{Number: 7, Repo: repo.Name, Branch: branch, Head: "abc123", CI: "green"}, nil
 }
 func (m *memVCS) PushBranch(_ context.Context, _, _ string) (string, error) { return "abc123", nil }
 func (m *memVCS) Apply(_ context.Context, _ core.Effect) error              { return nil }
@@ -94,8 +96,10 @@ func helperConfig(t *testing.T, recordFile string) map[string]any {
 
 func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 	reg := core.NewRegistry()
-	if err := reg.Register(notifications.Plugin()); err != nil {
-		t.Fatal(err)
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), notifications.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := reg.Register(execplugin.Plugin()); err != nil {
 		t.Fatal(err)
@@ -110,11 +114,11 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "exec-test",
-			Trackers: map[string]core.TrackerConfig{
-				"ext": {Adapter: "exec", Extra: helperConfig(t, effRecord)},
+			Trackers: map[string]core.ProviderConfig{
+				"ext": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
 			},
-			VCS: map[string]core.VCSConfig{
-				"extvcs": {Adapter: "exec", Extra: helperConfig(t, effRecord)},
+			VCS: map[string]core.ProviderConfig{
+				"extvcs": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
 			},
 			Effects: map[string]core.EffectPluginConfig{
 				"ping": {Adapter: "exec", Config: effCfg},
@@ -155,7 +159,7 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 		},
 	}
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, reg)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -170,8 +174,10 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 		if c, ok := eng.Trackers["ext"].(interface{ Close() error }); ok {
 			_ = c.Close()
 		}
-		if c, ok := eng.VCS["extvcs"].(interface{ Close() error }); ok {
-			_ = c.Close()
+		if rt, ok := core.EngineExtension[*vcs.Runtime](eng, vcs.ExtensionName); ok {
+			if c, ok := rt.Adapters()["extvcs"].(interface{ Close() error }); ok {
+				_ = c.Close()
+			}
 		}
 	}()
 

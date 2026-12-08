@@ -112,7 +112,7 @@ func TestOutboxPendingToApplied(t *testing.T) {
 	ctx := context.Background()
 	effs := []core.Effect{
 		{Key: "e1", Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", ID: "1"}, Args: map[string]any{"stage": "done"}},
-		{Key: "e2", Kind: core.EffectNotify},
+		{Key: "e2", Kind: "notify"},
 	}
 	if err := j.RecordPending(ctx, effs); err != nil {
 		t.Fatal(err)

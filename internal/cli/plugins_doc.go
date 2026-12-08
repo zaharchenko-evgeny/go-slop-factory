@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 type pluginCategory struct {
@@ -22,7 +23,7 @@ func (a *App) pluginCategories() []pluginCategory {
 	return []pluginCategory{
 		{"plugins", "", a.Reg.ListPlugins},
 		{"trackers", core.DocKindTracker, a.Reg.ListTrackers},
-		{"vcs", core.DocKindVCS, a.Reg.ListVCS},
+		{"vcs", core.DocKindVCS, func() []string { return vcs.ListAdapters(a.Reg) }},
 		{"surfaces", core.DocKindSurface, a.Reg.ListSurfaces},
 		{"journals", core.DocKindJournal, a.Reg.ListJournals},
 		{"executors", core.DocKindExecutor, a.Reg.ListExecutors},
