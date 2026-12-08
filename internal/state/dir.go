@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,6 +17,18 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
+
+// OwnerID identifies who may use a factory's state directory: the git origin URL
+// of the definition directory (stable across checkouts), else the directory path.
+func OwnerID(defDir string) string {
+	cmd := exec.Command("git", "-C", defDir, "remote", "get-url", "origin")
+	if out, err := cmd.Output(); err == nil {
+		if u := strings.TrimSpace(string(out)); u != "" {
+			return u
+		}
+	}
+	return defDir
+}
 
 // BaseDir returns the directory holding all factory state directories.
 func BaseDir() (string, error) {

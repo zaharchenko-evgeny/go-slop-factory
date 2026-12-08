@@ -35,8 +35,9 @@ CREATE TABLE IF NOT EXISTS runs (
 	cache_tokens  INTEGER NOT NULL DEFAULT 0,
 	cost_usd      REAL NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task
-	ON runs (tracker, task_id) WHERE state IN ('pending', 'running');
+DROP INDEX IF EXISTS runs_one_active_per_task;
+CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
+	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running');
 CREATE TABLE IF NOT EXISTS inbox (
 	event_key   TEXT PRIMARY KEY,
 	kind        TEXT NOT NULL,
@@ -133,7 +134,7 @@ func parseTS(s string) time.Time {
 	return t
 }
 
-// ClaimRun inserts rec unless its task already has an active run (or the run id exists).
+// ClaimRun inserts rec unless its (task, node) already has an active run (or the run id exists).
 // It reports whether the claim succeeded.
 func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error) {
 	if rec.RunID == "" {
@@ -189,7 +190,7 @@ func (j *Journal) Name() string { return adapter }
 // TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
 // FixRounds counts runs of the fix node only (not merge-conflict update runs on changes-requested).
 func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
-	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ?`
+	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
 	args := []any{task.Tracker, task.ID}
 	if env != "" {
 		q += ` AND (environment = ? OR environment = '')`

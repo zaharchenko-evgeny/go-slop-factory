@@ -3,19 +3,30 @@
 package github
 
 import (
+	"context"
+	"fmt"
+	"log"
+	"sort"
+	"time"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 const (
-	trackerAdapter = "github-issues"
-	vcsAdapter     = "github"
-	defaultURL     = "https://api.github.com"
-	perPage        = 100
+	trackerAdapter      = "github-issues"
+	vcsAdapter          = "github"
+	eventSourceName     = "github-vcs"
+	defaultURL          = "https://api.github.com"
+	perPage             = 100
+	defaultPollInterval = 30 * time.Second
+	pollOverlap         = time.Minute
 )
 
 type plugin struct{}
 
-// Plugin registers GitHub's tracker ("github-issues") and VCS/PR ("github") adapters.
+// Plugin registers GitHub's tracker ("github-issues"), VCS/PR ("github") adapters and the
+// "github-vcs" event source that polls pull requests, reviews and failed workflow runs.
 func Plugin() core.Plugin { return plugin{} }
 
 func (plugin) Name() string { return "github" }
@@ -27,5 +38,99 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterVCS(vcsAdapter, func(name string, cfg core.VCSConfig) (core.VCS, error) {
 		return NewVCS(name, cfg)
 	})
+	core.RegisterEventSource(r, eventSourceName, NewEventSource)
 	return nil
+}
+
+type pollTarget struct {
+	env  string
+	vcs  *VCS
+	repo core.RepoSpec
+}
+
+// EventSource polls every repo of every environment whose VCS uses the "github" adapter.
+type EventSource struct {
+	PollInterval time.Duration
+	targets      []pollTarget
+	logf         func(format string, args ...any)
+}
+
+// NewEventSource builds the "github-vcs" source; cfg["poll_interval"] (default 30s) sets the poll
+// period. It returns nil when no environment uses a GitHub VCS.
+func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, error) {
+	interval := defaultPollInterval
+	if s := trackerkit.Str(cfg["poll_interval"]); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("%s: invalid poll_interval %q", eventSourceName, s)
+		}
+		interval = d
+	}
+	envs := make([]string, 0, len(def.Factory.Environments))
+	for n := range def.Factory.Environments {
+		envs = append(envs, n)
+	}
+	sort.Strings(envs)
+	src := &EventSource{PollInterval: interval, logf: log.Printf}
+	clients := map[string]*VCS{}
+	for _, envName := range envs {
+		env := def.Factory.Environments[envName]
+		vcfg, ok := def.Factory.VCS[env.VCS]
+		if !ok || vcfg.Adapter != vcsAdapter {
+			continue
+		}
+		v := clients[env.VCS]
+		if v == nil {
+			var err error
+			if v, err = NewVCS(env.VCS, vcfg); err != nil {
+				return nil, err
+			}
+			clients[env.VCS] = v
+		}
+		for _, repo := range env.Repos {
+			src.targets = append(src.targets, pollTarget{env: envName, vcs: v, repo: repo})
+		}
+	}
+	if len(src.targets) == 0 {
+		return nil, nil
+	}
+	return src, nil
+}
+
+func (s *EventSource) Name() string { return eventSourceName }
+
+// Run polls until ctx ends. Each target only reports changes since its last successful poll, and
+// the first poll starts from the moment Run began, so history is never replayed.
+func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
+	start := time.Now().UTC()
+	since := make([]time.Time, len(s.targets))
+	for i := range since {
+		since[i] = start
+	}
+	t := time.NewTicker(s.PollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		for i, tg := range s.targets {
+			began := time.Now().UTC()
+			events, err := tg.vcs.PollEvents(ctx, tg.repo, since[i])
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				s.logf("%s: poll %s/%s: %v", eventSourceName, tg.env, tg.repo.Name, err)
+				continue
+			}
+			// Overlap the next window to absorb clock skew with GitHub; event keys dedupe the repeats.
+			since[i] = began.Add(-pollOverlap)
+			for _, ev := range events {
+				ev.Environment = tg.env
+				emit(ev)
+			}
+		}
+	}
 }

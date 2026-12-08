@@ -1,0 +1,273 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, formatTick, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
+import { handbackTask, openTaskLocally, renderLocalTaskWidget } from "./local-work.ts";
+
+const dirParam = Type.Optional(Type.String({ description: "Factory definition directory (default: the current directory)" }));
+const envParam = Type.Optional(Type.String({ description: "Factory environment name" }));
+const trackerParam = Type.Optional(Type.String({ description: "Tracker name when the environment has several" }));
+const labelsParam = Type.Optional(Type.Array(Type.String()));
+
+function result(text: string, details: unknown) {
+  return { content: [{ type: "text" as const, text }], details };
+}
+
+export function registerFactoryTools(rt: FactoryRuntime): void {
+  const clientFor = (ctx: ExtensionContext, dir?: string) => rt.client(dir ?? ctx.cwd);
+
+  rt.pi.registerTool({
+    name: "factory_configure",
+    label: "Factory configure",
+    description:
+      "Inspect or set up a go-slop-factory definition: run doctor, list plugins, create a factory (init), switch the session surface (local/air), or manage the multi-factory overview registry.",
+    promptSnippet: "Check, create or configure a go-slop-factory definition",
+    parameters: Type.Object({
+      action: Type.Union(
+        [
+          Type.Literal("doctor"),
+          Type.Literal("plugins"),
+          Type.Literal("init"),
+          Type.Literal("set_surface"),
+          Type.Literal("registry_list"),
+          Type.Literal("registry_add"),
+          Type.Literal("registry_remove"),
+        ],
+        { description: "What to do" },
+      ),
+      name: Type.Optional(Type.String({ description: "init: factory name; registry_remove: factory name" })),
+      tracker: Type.Optional(Type.String({ description: "init: tracker plugin, e.g. sqlite or github-issues" })),
+      surface: Type.Optional(Type.String({ description: "init or set_surface: local or air; set_surface with empty string resets" })),
+      template: Type.Optional(Type.Union([Type.Literal("minimal"), Type.Literal("multi-repo")], { description: "init template" })),
+      dir: dirParam,
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const client = clientFor(ctx, params.dir);
+      switch (params.action) {
+        case "doctor": {
+          const report = await client.doctor();
+          return result(formatDoctor(report), report);
+        }
+        case "plugins": {
+          const plugins = await client.plugins();
+          return result(JSON.stringify(plugins, null, 2), plugins);
+        }
+        case "init": {
+          if (!params.name) throw new Error("init needs name");
+          const output = await client.init(params.name, { tracker: params.tracker, surface: params.surface, template: params.template });
+          return result(output || `created factory ${params.name}`, { output });
+        }
+        case "set_surface": {
+          rt.settings.surface = params.surface || undefined;
+          rt.pi.appendEntry(SETTINGS_ENTRY, { ...rt.settings });
+          return result(`surface for this session: ${rt.settings.surface ?? "factory default"}`, { ...rt.settings });
+        }
+        case "registry_list": {
+          const list = await client.registryList();
+          return result(JSON.stringify(list, null, 2), list);
+        }
+        case "registry_add": {
+          const output = await client.registryAdd(params.dir ?? ctx.cwd);
+          return result(output || "registered", { output });
+        }
+        case "registry_remove": {
+          if (!params.name) throw new Error("registry_remove needs name");
+          const output = await client.registryRemove(params.name);
+          return result(output || `removed ${params.name}`, { output });
+        }
+      }
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_deploy",
+    label: "Factory deploy",
+    description:
+      "Show (planOnly, the default) or apply the deploy plan of a go-slop-factory: surface setup and tracker stages. Applying asks the user to confirm when a UI is available.",
+    promptSnippet: "Preview or apply a go-slop-factory deploy",
+    promptGuidelines: ["Call factory_deploy with planOnly true first and show the plan before applying it."],
+    parameters: Type.Object({
+      planOnly: Type.Optional(Type.Boolean({ description: "Only show the plan (default true)", default: true })),
+      dir: dirParam,
+    }),
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const client = clientFor(ctx, params.dir);
+      const plan = await client.deploy({ plan: true }, { signal });
+      if (params.planOnly !== false || plan.items.length === 0) return result(formatDeployPlan(plan), { applied: false, plan });
+      if (ctx.hasUI && !(await ctx.ui.confirm("Apply deploy plan?", formatDeployPlan(plan)))) {
+        return result("user declined the deploy", { applied: false, plan });
+      }
+      const applied = await client.deploy({ plan: false }, { signal });
+      return result(`deployed\n${formatDeployPlan(applied)}`, { applied: true, plan: applied });
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_submit_task",
+    label: "Factory submit task",
+    description:
+      "Put work into a go-slop-factory: attach an existing tracker ticket (ref), create one task (title/body), or create several (tasks[]). Local trackers (sqlite, markdown) store tasks in the factory's local database.",
+    promptSnippet: "Submit or attach tasks to a go-slop-factory",
+    parameters: Type.Object({
+      ref: Type.Optional(Type.String({ description: "Existing tracker ticket to attach, e.g. 123 or PROJ-45" })),
+      title: Type.Optional(Type.String()),
+      body: Type.Optional(Type.String()),
+      labels: labelsParam,
+      tasks: Type.Optional(
+        Type.Array(
+          Type.Object({ title: Type.String(), body: Type.Optional(Type.String()), stage: Type.Optional(Type.String()), labels: labelsParam }),
+          { description: "Several tasks submitted as one batch" },
+        ),
+      ),
+      stage: Type.Optional(Type.String({ description: "Starting stage" })),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const client = clientFor(ctx, params.dir);
+      const target = { env: params.env, tracker: params.tracker, stage: params.stage };
+      if (params.ref) {
+        const task = await client.attachTask(params.ref, target);
+        return result(`attached ${task.tracker}/${task.id} [${task.stage}] ${task.title}`, task);
+      }
+      const tasks = params.tasks?.length ? params.tasks : params.title ? [{ title: params.title, body: params.body, labels: params.labels }] : [];
+      if (tasks.length === 0) throw new Error("give ref, title, or tasks");
+      const submitted = await client.submitTasks(tasks, target);
+      void rt.refresh(ctx);
+      return result(`submitted ${submitted.created.length} task(s):\n${formatCreated(submitted.created)}`, submitted);
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_overview",
+    label: "Factory overview",
+    description:
+      "Progress of go-slop-factory factories: with no dir, every registered factory with its stage counts; with dir, that factory's task list (optionally filtered by env/stage).",
+    promptSnippet: "Show progress of registered go-slop-factory factories and their tasks",
+    parameters: Type.Object({ dir: dirParam, env: envParam, stage: Type.Optional(Type.String()) }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      if (!params.dir) {
+        const overview = (await rt.refresh(ctx)) ?? (await clientFor(ctx).overview());
+        return result(JSON.stringify(overview, null, 2), overview);
+      }
+      const tasks = await clientFor(ctx, params.dir).listTasks({ env: params.env, stage: params.stage });
+      return result(JSON.stringify(tasks, null, 2), tasks);
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_lifecycle",
+    label: "Factory lifecycle",
+    description:
+      "Start, stop, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations); run drives one task (ref) to a waiting or final stage; trigger fires a configured webhook (POST to url, otherwise processed locally).",
+    promptSnippet: "Start, stop, undeploy or check a go-slop-factory; run one task or fire a webhook",
+    promptGuidelines: ["Use factory_lifecycle run or trigger with dryRun true first to preview the effects."],
+    parameters: Type.Object({
+      action: Type.Union(
+        [Type.Literal("status"), Type.Literal("start"), Type.Literal("stop"), Type.Literal("undeploy"), Type.Literal("run"), Type.Literal("trigger")],
+        { description: "Lifecycle action" },
+      ),
+      ref: Type.Optional(Type.String({ description: "run: task reference" })),
+      step: Type.Optional(Type.Boolean({ description: "run: at most one node" })),
+      dryRun: Type.Optional(Type.Boolean({ description: "run/trigger: decide without applying effects" })),
+      env: envParam,
+      tracker: trackerParam,
+      webhook: Type.Optional(Type.String({ description: "trigger: webhook name from factory.yaml" })),
+      payload: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "trigger: JSON payload" })),
+      url: Type.Optional(Type.String({ description: "trigger: receiver base URL; omit to process locally" })),
+      now: Type.Optional(Type.Boolean({ description: "stop: do not wait for active runs" })),
+      purge: Type.Optional(
+        Type.Boolean({ description: "undeploy: delete the entire state directory (journal, logs, and leased local checkouts)" }),
+      ),
+      dir: dirParam,
+    }),
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const client = clientFor(ctx, params.dir);
+      if (params.action === "run") {
+        if (!params.ref) throw new Error("run needs ref");
+        const tick = await client.runTask(params.ref, { step: params.step, dryRun: params.dryRun, env: params.env, tracker: params.tracker }, { signal });
+        if (!params.dryRun) void rt.refresh(ctx);
+        return result(formatTick(tick), tick);
+      }
+      if (params.action === "trigger") {
+        if (!params.webhook) throw new Error("trigger needs webhook");
+        const fired = await client.triggerWebhook(
+          params.webhook,
+          { payload: params.payload, url: params.url, env: params.env, dryRun: params.dryRun },
+          { signal },
+        );
+        return result(formatTick(fired), fired);
+      }
+      if (params.action === "status") {
+        const status = await client.status({ signal });
+        return result(formatStatus(status), status);
+      }
+      if (params.action === "undeploy") {
+        if (params.purge && !ctx.hasUI) {
+          return result("refusing undeploy --purge without interactive confirmation (deletes journal, logs, and leased checkouts)", {
+            action: params.action,
+            done: false,
+          });
+        }
+        if (
+          ctx.hasUI &&
+          !(await ctx.ui.confirm(
+            "Undeploy factory?",
+            params.purge
+              ? "Deletes the entire state directory, including journal, logs, and any leased local checkouts."
+              : "Keeps journal, logs, and leased local checkouts.",
+          ))
+        ) {
+          return result("user declined the undeploy", { action: params.action, done: false });
+        }
+      }
+      const output =
+        params.action === "start" ? await client.start() : params.action === "stop" ? await client.stop({ now: params.now }) : await client.undeploy({ purge: params.purge });
+      void rt.refresh(ctx);
+      return result(output || `${params.action}: done`, { action: params.action, done: true, output });
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_open_task",
+    label: "Factory open task",
+    description:
+      "Lease a go-slop-factory task for local work: prepares its checkout and branch. mode session (default) works on it in this session; mode pane starts pi in a new tmux pane.",
+    promptSnippet: "Open a go-slop-factory task locally to work on it by hand",
+    parameters: Type.Object({
+      ref: Type.String({ description: "Task reference" }),
+      mode: Type.Optional(Type.Union([Type.Literal("session"), Type.Literal("pane")], { description: "Where to work (default session)" })),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const task = await openTaskLocally({ pi: rt.pi, store: rt.store }, clientFor(ctx, params.dir), params.ref, {
+        env: params.env,
+        tracker: params.tracker,
+        mode: params.mode ?? "session",
+      });
+      renderLocalTaskWidget(ctx, rt.store);
+      return result(`opened ${task.tracker}/${task.taskId} in ${task.workDir} on ${task.branch}; outcomes: ${task.outcomes.join(", ") || "none"}`, task);
+    },
+  });
+
+  rt.pi.registerTool({
+    name: "factory_handback_task",
+    label: "Factory handback task",
+    description: "Hand the locally open go-slop-factory task back: releases the lease, optionally reports an outcome and pushes the branch.",
+    promptSnippet: "Hand a locally worked go-slop-factory task back to the factory",
+    promptGuidelines: ["Call factory_handback_task with one of the task's valid outcomes once the local work is committed."],
+    parameters: Type.Object({
+      outcome: Type.Optional(Type.String({ description: "One of the outcomes listed when the task was opened" })),
+      note: Type.Optional(Type.String()),
+      push: Type.Optional(Type.Boolean({ description: "Push the branch before handing back" })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const { task, result: handback } = await handbackTask({ pi: rt.pi, store: rt.store }, clientFor(ctx), params);
+      renderLocalTaskWidget(ctx, rt.store);
+      void rt.refresh(ctx);
+      return result(`handed back ${task.tracker}/${task.taskId}${params.outcome ? ` with ${params.outcome}` : ""}`, handback);
+    },
+  });
+}

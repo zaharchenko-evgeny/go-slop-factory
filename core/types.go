@@ -10,6 +10,7 @@ import (
 const (
 	EventStageChanged = "stage.changed"
 	EventLabelAdded   = "label.added"
+	EventPROpened     = "pr.opened"
 	EventPRPush       = "pr.pushed"
 	EventPRReviewed   = "pr.reviewed"
 	EventPRMerged     = "pr.merged"
@@ -17,6 +18,7 @@ const (
 	EventRunFinished  = "run.finished"
 	EventRunLost      = "run.lost"
 	EventScheduleTick = "schedule.tick"
+	EventWebhook      = "webhook"
 	EventTicketClosed = "ticket.closed"
 	EventHumanComment = "comment.by_person"
 	EventManual       = "manual"
@@ -180,6 +182,7 @@ type ChildIssueSpec struct {
 type OutcomeReport struct {
 	Node         string           `json:"node"`
 	Outcome      string           `json:"outcome"`
+	LaunchStage  string           `json:"launch_stage,omitempty"`
 	Note         string           `json:"note,omitempty"`
 	Summary      string           `json:"summary,omitempty"`
 	Reason       string           `json:"reason,omitempty"`
@@ -307,17 +310,85 @@ func Slugify(s string, maxLen int) string {
 
 // FormatBranch expands a branch_pattern template such as "ez/factory/{ticket}-{slug}".
 func FormatBranch(pattern, ticketID, title string) string {
+	return FormatNodeBranch(pattern, ticketID, title, "")
+}
+
+// FormatNodeBranch expands a branch_pattern template including an optional {node} placeholder.
+func FormatNodeBranch(pattern, ticketID, title, node string) string {
 	if pattern == "" {
 		pattern = "factory/{ticket}-{slug}"
 	}
 	slug := Slugify(title, 32)
 	safeTicket := Slugify(ticketID, 40)
+	safeNode := ""
+	if node != "" {
+		safeNode = Slugify(node, 40)
+	}
 	r := strings.NewReplacer(
 		"{ticket}", safeTicket,
 		"{id}", safeTicket,
 		"{slug}", slug,
+		"{node}", safeNode,
 	)
 	return r.Replace(pattern)
+}
+
+var effectToEvent = map[string]string{
+	EffectStageSet:     EventStageChanged,
+	EffectLabelSet:     EventLabelAdded,
+	EffectReviewPut:    EventPRReviewed,
+	EffectMerge:        EventPRMerged,
+	EffectPROpen:       EventPRPush,
+	EffectBranchUpdate: EventPRPush,
+}
+
+// DerivedEvents maps applied effects to the follow-up domain events they cause, in order.
+// Distinct labels each produce a label.added event; other kinds deduplicate per batch.
+func DerivedEvents(envName string, task TaskRef, applied []Effect, at time.Time) []Event {
+	var out []Event
+	seen := map[string]int{}
+	for _, eff := range applied {
+		kind, ok := effectToEvent[eff.Kind]
+		if !ok {
+			continue
+		}
+		dedupKey := kind
+		if eff.Kind == EffectLabelSet {
+			dedupKey = kind + ":" + fmt.Sprint(eff.Args["value"])
+		}
+		if idx, dup := seen[dedupKey]; dup {
+			out[idx].Key = EffectKey("derived", kind, envName, task.Tracker, task.ID, eff.Key)
+			continue
+		}
+		data := map[string]any{}
+		switch eff.Kind {
+		case EffectStageSet:
+			if v, ok := eff.Args["value"]; ok {
+				data["stage"] = v
+			}
+		case EffectLabelSet:
+			if v, ok := eff.Args["value"]; ok {
+				data["label"] = v
+			}
+		case EffectReviewPut:
+			if v, ok := eff.Args["verdict"]; ok {
+				data["verdict"] = v
+			}
+			if v, ok := eff.Args["focus"]; ok {
+				data["focus"] = v
+			}
+		}
+		seen[dedupKey] = len(out)
+		out = append(out, Event{
+			Key:         EffectKey("derived", kind, envName, task.Tracker, task.ID, eff.Key),
+			Kind:        kind,
+			Environment: envName,
+			Task:        task,
+			Data:        data,
+			At:          at,
+		})
+	}
+	return out
 }
 
 // PreconditionError indicates an optimistic Expect check failed (e.g., PR head moved).

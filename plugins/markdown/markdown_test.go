@@ -90,3 +90,26 @@ func TestInvalidIDsRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateTaskWritesMarkdownFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tasks")
+	tr, err := New("md", core.TrackerConfig{Adapter: adapter, Path: dir})
+	must(t, err)
+	c := tr.(core.TaskCreator)
+	ctx := context.Background()
+	if _, err := c.CreateTask(ctx, core.NewTaskSpec{Title: ""}); err == nil {
+		t.Fatal("expected error for empty title")
+	}
+	ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "root", Body: "hello", Stage: "todo", Labels: []string{"bug"}, Fields: map[string]string{"Area": "core"}})
+	must(t, err)
+	raw, err := os.ReadFile(filepath.Join(dir, ref.ID+".md"))
+	must(t, err)
+	if s := string(raw); !strings.Contains(s, "title: root") || !strings.Contains(s, "stage: todo") || !strings.Contains(s, "hello") {
+		t.Fatalf("file:\n%s", s)
+	}
+	f, err := tr.ReadTask(ctx, ref)
+	must(t, err)
+	if f.Title != "root" || f.Stage != "todo" || f.Fields["Area"] != "core" || len(f.Labels) != 1 {
+		t.Fatalf("facts: %+v", f)
+	}
+}

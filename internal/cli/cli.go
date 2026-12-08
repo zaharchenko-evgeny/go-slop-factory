@@ -108,8 +108,16 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdResume(*dir, *surfaceOverride, *jsonOut)
 	case "status":
 		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
+	case "overview":
+		return a.cmdOverview(ctx, *dir, *surfaceOverride, *jsonOut)
+	case "registry":
+		return a.cmdRegistry(subArgs, *jsonOut)
+	case "task":
+		return a.cmdTask(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "run":
 		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+	case "trigger":
+		return a.cmdTrigger(ctx, *dir, subArgs, *jsonOut)
 	case "begin":
 		return a.cmdBegin(ctx, *dir, *surfaceOverride, subArgs)
 	case "describe":
@@ -149,8 +157,15 @@ Lifecycle commands:
   halt [--reason R] [--by U]      Activate kill switch to freeze outbound mutations
   resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
+  overview                        Show status and tasks across all registered factories
+  registry <list|add|remove>      Manage the local factory registry
+  task <submit|attach|list|show|open|handback> [args]
+                                  Submit, inspect, open locally, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
+  trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]
+                                  POST a configured webhook to U (or FACTORY_WEBHOOK_URL); without a URL,
+                                  process it locally (run.start is reported, not launched)
 
 Agent & automation commands:
   begin --env E --task ID --node N [--tracker T]
@@ -190,11 +205,12 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 		"evaluators":            a.Reg.ListEvaluators(),
 		"run_stats":             a.Reg.ListRunStats(),
 		"notification_channels": notifications.ListChannels(a.Reg),
+		"event_sources":         core.ListEventSources(a.Reg),
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, info)
 	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "observers", "evaluators", "run_stats", "notification_channels"}
+	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "observers", "evaluators", "run_stats", "notification_channels", "event_sources"}
 	for _, k := range keys {
 		list, _ := info[k].([]string)
 		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))
@@ -222,6 +238,7 @@ func (a *App) cmdInit(dir string, args []string) error {
 	for _, p := range written {
 		fmt.Fprintf(a.Stdout, "created %s\n", p)
 	}
+	a.maybeRegisterDir(dir)
 	return nil
 }
 
@@ -247,20 +264,7 @@ func (a *App) cmdSkills(dir string, args []string) error {
 }
 
 func (a *App) resolveSurface(def core.Definition, override string) (core.Surface, string, error) {
-	name := override
-	if name == "" {
-		name = def.Factory.Surface
-	}
-	if name == "" {
-		name = "local"
-	}
-	sc, ok := def.Factory.Surfaces[name]
-	if !ok {
-		sc = core.SurfaceConfig{Type: name}
-	}
-	if sc.Type == "" {
-		sc.Type = name
-	}
+	name, sc := resolveSurfaceConfig(def, override)
 	surf, err := a.Reg.NewSurface(name, sc)
 	if err != nil {
 		return nil, name, err
@@ -304,6 +308,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err := surf.Apply(ctx, def, plan); err != nil {
 		return err
 	}
+	_ = a.registerDefinition(def)
 	if jsonOut {
 		return writeJSON(a.Stdout, plan)
 	}
@@ -390,24 +395,6 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 		fmt.Fprintf(a.Stdout, "stopped %s on surface %s\n", def.Factory.Name, surfName)
 	}
 	return nil
-}
-
-func resolveSurfaceConfig(def core.Definition, surfaceOverride string) (string, core.SurfaceConfig) {
-	name := surfaceOverride
-	if name == "" {
-		name = def.Factory.Surface
-	}
-	if name == "" {
-		return "", core.SurfaceConfig{}
-	}
-	sc, ok := def.Factory.Surfaces[name]
-	if !ok {
-		return name, core.SurfaceConfig{Type: name}
-	}
-	if sc.Type == "" {
-		sc.Type = name
-	}
-	return name, sc
 }
 
 func requireLocalSurface(def core.Definition, surfaceOverride, cmd string) error {
@@ -659,6 +646,112 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 	return nil
 }
 
+// cmdTrigger fires a webhook declared in factory.yaml: over HTTP when a URL is given, else through the local engine.
+func (a *App) cmdTrigger(ctx context.Context, dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("trigger", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	baseURL := fs.String("url", os.Getenv("FACTORY_WEBHOOK_URL"), "webhook receiver base URL (default $FACTORY_WEBHOOK_URL)")
+	payload := fs.String("payload", "{}", "JSON payload")
+	tokenEnv := fs.String("token-env", "", "env var holding the API key (default: the webhook's api_key_env)")
+	envName := fs.String("env", "", "environment name (local mode)")
+	dryRun := fs.Bool("dry-run", false, "decide without applying effects (local mode)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	if fs.NArg() < 1 {
+		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--token-env V] [--env E] [--dry-run]")}
+	}
+	name := fs.Arg(0)
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	wh, ok := def.Factory.Webhooks[name]
+	if !ok {
+		names := make([]string, 0, len(def.Factory.Webhooks))
+		for k := range def.Factory.Webhooks {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown webhook %q (configured: %s)", name, strings.Join(names, ", "))}
+	}
+	var body any
+	if err := json.Unmarshal([]byte(*payload), &body); err != nil {
+		return &ExitError{Code: 2, Err: fmt.Errorf("--payload is not valid JSON: %w", err)}
+	}
+	if *baseURL != "" {
+		keyEnv := *tokenEnv
+		if keyEnv == "" {
+			keyEnv = wh.APIKeyEnv
+		}
+		path := wh.Path
+		if path == "" {
+			path = "/events/" + name
+		}
+		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload)
+	}
+
+	cw, err := core.Compile(def)
+	if err != nil {
+		return err
+	}
+	eng, err := core.NewEngine(cw, a.Reg)
+	if err != nil {
+		return err
+	}
+	envResolved, _, err := bindTask(ctx, eng, *envName, core.TaskRef{})
+	if err != nil {
+		return err
+	}
+	pr, err := eng.ProcessEvent(ctx, core.Event{
+		Key:         core.EffectKey("webhook", envResolved, name, *payload),
+		Kind:        core.EventWebhook,
+		Environment: envResolved,
+		Data:        map[string]any{"webhook": name, "payload": body},
+	}, nil, core.ProcessOpts{DryRun: *dryRun})
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, pr.Tick)
+	}
+	printTickResult(a.Stdout, pr.Tick)
+	return nil
+}
+
+// postWebhook sends payload to url with the API key from keyEnv and prints the receiver's reply.
+func (a *App) postWebhook(ctx context.Context, url, keyEnv, payload string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if keyEnv != "" {
+		token := os.Getenv(keyEnv)
+		if token == "" {
+			return fmt.Errorf("webhook API key env %s is empty", keyEnv)
+		}
+		req.Header.Set("Authorization", "ApiKey "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("POST %s: %s: %s", url, resp.Status, strings.TrimSpace(string(raw)))
+	}
+	if !json.Valid(raw) {
+		return writeJSON(a.Stdout, map[string]any{"status": resp.StatusCode, "body": string(raw)})
+	}
+	_, err = fmt.Fprintln(a.Stdout, strings.TrimSpace(string(raw)))
+	return err
+}
+
 // cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
 // Exits with ExitIneligible (10) if the gate rejects the node.
 func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
@@ -725,15 +818,17 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 		return err
 	}
 	out := map[string]any{
-		"eligible":    eligible,
-		"node":        *nodeName,
-		"environment": envResolved,
-		"branch":      eng.BranchFor(facts.Task),
-		"output":      desc.Output,
-		"outcomes":    desc.Outcomes,
-		"task":        facts.Task,
-		"pr":          facts.PR,
-		"env":         facts.Env,
+		"eligible":     eligible,
+		"node":         *nodeName,
+		"environment":  envResolved,
+		"branch":       eng.RunBranch(envResolved, *nodeName, facts.Task),
+		"launch_stage": facts.Task.Stage,
+		"output":       desc.Output,
+		"settings":     core.NodeSettings(def, envResolved, *nodeName),
+		"outcomes":     desc.Outcomes,
+		"task":         facts.Task,
+		"pr":           facts.PR,
+		"env":          facts.Env,
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
@@ -849,6 +944,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	envName := fs.String("env", "", "environment name (for --apply)")
 	taskArg := fs.String("task", "", "task ID (for --apply)")
 	trackerName := fs.String("tracker", "", "tracker name (for --apply)")
+	launchStage := fs.String("launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
 	var lessonsFlag stringSliceFlag
 	fs.Var(&lessonsFlag, "lesson", "repeatable lesson as scope:target:text")
 	if err := parseFlagsFlexible(fs, args); err != nil {
@@ -864,6 +960,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	rep := core.OutcomeReport{
 		Node:         *nodeName,
 		Outcome:      fs.Arg(0),
+		LaunchStage:  *launchStage,
 		Note:         noteText,
 		Summary:      *summary,
 		Reason:       *reason,
@@ -940,15 +1037,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
-	runFacts := rep.ToRunFacts()
-	ev := core.Event{
-		Key:         core.EffectKey("outcome", envResolved, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
-		Kind:        core.EventRunFinished,
-		Environment: envResolved,
-		Task:        ref,
-		Data:        map[string]any{"node": rep.Node, "outcome": rep.Outcome},
-	}
-	res, err := eng.Tick(ctx, ev, runFacts, *dryRun)
+	res, err := eng.ApplyOutcome(ctx, envResolved, ref, rep, *dryRun)
 	if err != nil {
 		return err
 	}
@@ -1025,16 +1114,16 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 		if envResolved, ref, err = bindTask(ctx, eng, *envName, ref); err != nil {
 			return err
 		}
-		var res *core.TickResult
-		res, err = eng.Tick(ctx, core.Event{
+		pr, err := eng.ProcessEvent(ctx, core.Event{
 			Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, *eventKind),
 			Kind:        *eventKind,
 			Environment: envResolved,
 			Task:        ref,
-		}, nil, *dryRun)
+		}, nil, core.ProcessOpts{DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
+		res := pr.Tick
 		if jsonOut {
 			return writeJSON(a.Stdout, res)
 		}

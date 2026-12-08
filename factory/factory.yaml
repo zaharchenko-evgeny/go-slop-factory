@@ -60,12 +60,17 @@ defaults:
     bot_login: "jetbrains-air[bot]"
 
 # Skills are local and self-contained; sha256 pins each directory (internal/runtime HashPath).
+# pr, merge-risk and resolve-merge-conflicts are copies of JetBrains/offline-eval-factory skills/ (2026-12-08),
+# adapted: script paths use $FACTORY_SKILLS_DIR, no tracker publishing, no Air automations.
 skills:
-  simplified-technical-english: { path: skills/simplified-technical-english, sha256: 65b2fe503301927c3634d634f160a6572737cf7c267534674256c3c3a1f651c8 }
-  go-tdd: { path: skills/go-tdd, sha256: 2b27fb3452e25b1385c1b0088648edd3214f31b7a247e18accd89014daac4edb }
-  code-review: { path: skills/code-review, sha256: 152c8f06faca31be2ed46b132afd79619b3a890d759a0b6cf83c70dd328a3d5c }
-  retro: { path: skills/retro, sha256: 644649f0f211379d81c396e0f5dd28b19cea576833d8f36b6e80940c099b58a1 }
-  to-tickets: { path: skills/to-tickets, sha256: b208826bf15bfd0045392d72fc76a9a3207e7a122ed30daf12eb345a2238a75a }
+  simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
+  go-tdd: { path: skills/go-tdd, sha256: a0d7b2485b9694f0d33c01b4ae19bdc2468364c6b633cd42c5fc7e6f953b42b2 }
+  code-review: { path: skills/code-review, sha256: f7560d4d981aa8019a4b84a9f13815f19cba08e619acce99ef79462267eb8a17 }
+  retro: { path: skills/retro, sha256: 78eb09c5069af7f6f74fa58347ea38dffda62060bbc85c473657bd16208bd9bf }
+  to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }
+  pr: { path: skills/pr, sha256: d7579b2cc9ebcfac9815a95326a20f27461b0e5bfd89253099b15c14d39aa5a4 }
+  merge-risk: { path: skills/merge-risk, sha256: 8c8f21ed68cb6cd634782dd80369b14ecd6480f544f2c3842cf59af384435119 }
+  resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: fe09252e63af7ccfa37498cd194af3097e1ce40467343dee44d245a98f7e6c80 }
 
 tools:
   go-checks: { script: tools/go-checks.sh }   # go vet + go test -race
@@ -78,16 +83,17 @@ roles:
   developer:
     description: Implements a ticket, fixes review findings, resolves merge conflicts
     prompt: roles/developer/role.md
-    skills: [go-tdd]
+    skills: [go-tdd, pr, merge-risk, resolve-merge-conflicts]
     tools: [go-checks]
   reviewer:
     description: Reviews a PR at its head and pins the verdict to that head
     prompt: roles/reviewer/role.md
-    skills: [code-review]
+    skills: [code-review, merge-risk, pr]
     tools: [go-checks]
   approver:
     description: Decides whether an approved PR merges automatically or goes to a person
     prompt: roles/approver/role.md
+    skills: [merge-risk]
   notify:
     description: Tells the owner about a state that needs them, in Slack
     prompt: roles/notify/role.md

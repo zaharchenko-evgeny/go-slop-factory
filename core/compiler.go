@@ -71,6 +71,21 @@ func LoadDefinition(dir string) (Definition, error) {
 	if strings.TrimSpace(fc.Name) == "" {
 		return Definition{}, fmt.Errorf("factory.yaml: name is required")
 	}
+	if len(fc.Trackers) == 0 {
+		fc.Trackers = map[string]TrackerConfig{"local": {Adapter: "sqlite", Path: filepath.Join(abs, ".factory", "tasks.sqlite")}}
+		for name, env := range fc.Environments {
+			if env.Tracker == "" {
+				env.Tracker = "local"
+				fc.Environments[name] = env
+			}
+		}
+	}
+	for name, tc := range fc.Trackers {
+		if (tc.Adapter == "sqlite" || tc.Adapter == "markdown") && tc.Path != "" && !filepath.IsAbs(tc.Path) {
+			tc.Path = filepath.Join(abs, tc.Path)
+			fc.Trackers[name] = tc
+		}
+	}
 	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
 	if err != nil {
 		return Definition{}, fmt.Errorf("read workflow.yaml: %w", err)
@@ -202,8 +217,17 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init CEL environment: %w", err)
 	}
-	// Validate environments: at most one write repo per environment.
+	// Validate environments: at most one write repo per environment, and canonical PR branch patterns cannot use {node}.
+	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		return nil, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat)
+	}
+	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		return nil, fmt.Errorf("workflow settings branch_pattern %q cannot contain {node}", pat)
+	}
 	for envName, envSpec := range def.Factory.Environments {
+		if pat, _ := envSpec.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+			return nil, fmt.Errorf("environment %q: branch_pattern %q cannot contain {node}", envName, pat)
+		}
 		writes := 0
 		for _, repo := range envSpec.Repos {
 			if repo.Name == "" || repo.URL == "" {
@@ -312,35 +336,119 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
 		envSet := toSet(envs)
 
-		// Entry rule (skip human/manual-only nodes without triggers).
+		if node.Output != "" {
+			switch node.Output {
+			case "read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed":
+			default:
+				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
+			}
+		}
+		if node.Timezone != "" {
+			if _, err := time.LoadLocation(node.Timezone); err != nil {
+				return nil, fmt.Errorf("node %q: invalid timezone %q: %w", nodeName, node.Timezone, err)
+			}
+		}
+		if node.Webhook != "" {
+			if _, ok := def.Factory.Webhooks[node.Webhook]; !ok {
+				return nil, fmt.Errorf("node %q: unknown webhook %q", nodeName, node.Webhook)
+			}
+		}
+		for _, prev := range node.After {
+			if _, ok := def.Workflow.Nodes[prev]; !ok {
+				return nil, fmt.Errorf("node %q: after references unknown node %q", nodeName, prev)
+			}
+		}
+
+		// create-pr nodes must publish to the environment's PR branch so ReadFacts observes the PR.
+		if node.Output == "create-pr" {
+			checkEnvs := envs
+			if len(checkEnvs) == 0 {
+				checkEnvs = []string{""}
+			}
+			for _, envName := range checkEnvs {
+				prPat, _ := EnvSettings(def, envName)["branch_pattern"].(string)
+				runPat, _ := NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
+				if strings.Contains(runPat, "{node}") || runPat != prPat {
+					return nil, fmt.Errorf("node %q (create-pr): branch_pattern %q must match environment PR branch_pattern %q", nodeName, runPat, prPat)
+				}
+			}
+		}
+
+		startDo := []CompiledEffect{{
+			Kind: EffectRunStart,
+			Args: map[string]any{
+				"node":          nodeName,
+				"agent":         node.Agent,
+				"output":        node.Output,
+				"min_isolation": node.MinIsolation,
+			},
+		}}
+
+		// Entry rules (skip human/manual-only nodes without triggers).
 		onEvents := append([]string(nil), node.On...)
 		if node.Schedule != "" {
 			onEvents = append(onEvents, EventScheduleTick)
 		}
 		agentSpec, hasAgent := def.Factory.Agents[node.Agent]
 		isHuman := hasAgent && agentSpec.Harness == "human"
-		if len(onEvents) > 0 && !isHuman {
-			prg, err := compileCEL(celEnv, node.When)
-			if err != nil {
-				return nil, fmt.Errorf("node %q when: %w", nodeName, err)
+		if !isHuman {
+			if len(onEvents) > 0 {
+				prg, err := compileCEL(celEnv, node.When)
+				if err != nil {
+					return nil, fmt.Errorf("node %q when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start", nodeName),
+					Environments: envSet,
+					On:           toSet(onEvents),
+					WhenSource:   node.When,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
 			}
-			cw.EffectKinds[EffectRunStart] = true
-			cw.Rules = append(cw.Rules, CompiledRule{
-				ID:           fmt.Sprintf("node:%s:start", nodeName),
-				Environments: envSet,
-				On:           toSet(onEvents),
-				WhenSource:   node.When,
-				WhenProg:     prg,
-				Do: []CompiledEffect{{
-					Kind: EffectRunStart,
-					Args: map[string]any{
-						"node":          nodeName,
-						"agent":         node.Agent,
-						"output":        node.Output,
-						"min_isolation": node.MinIsolation,
-					},
-				}},
-			})
+			if node.Webhook != "" {
+				cond := fmt.Sprintf("event.webhook == %q", node.Webhook)
+				if strings.TrimSpace(node.When) != "" {
+					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
+				}
+				prg, err := compileCEL(celEnv, cond)
+				if err != nil {
+					return nil, fmt.Errorf("node %q webhook when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start:webhook", nodeName),
+					Environments: envSet,
+					On:           map[string]bool{EventWebhook: true},
+					WhenSource:   cond,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
+			}
+			if len(node.After) > 0 {
+				quoted := make([]string, len(node.After))
+				for i, prev := range node.After {
+					quoted[i] = fmt.Sprintf("%q", prev)
+				}
+				cond := fmt.Sprintf("event.node in [%s]", strings.Join(quoted, ", "))
+				if strings.TrimSpace(node.When) != "" {
+					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
+				}
+				prg, err := compileCEL(celEnv, cond)
+				if err != nil {
+					return nil, fmt.Errorf("node %q after when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start:after", nodeName),
+					Environments: envSet,
+					On:           map[string]bool{EventRunFinished: true},
+					WhenSource:   cond,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
+			}
 		}
 
 		// Outcome rules (deterministic sorted order).
@@ -355,7 +463,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 			if err := checkElseCycle(nodeName, outcomeName, node.Outcomes); err != nil {
 				return nil, err
 			}
-			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q`, nodeName, outcomeName)
+			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, nodeName, outcomeName)
 			if spec.If != "" {
 				// Positive branch.
 				cond := fmt.Sprintf("(%s) && (%s)", baseCond, spec.If)

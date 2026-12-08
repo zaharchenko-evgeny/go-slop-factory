@@ -60,3 +60,35 @@ func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 		t.Fatal("path is required")
 	}
 }
+
+func TestCreateTaskOnFreshDatabasePersistsAcrossReopen(t *testing.T) {
+	r := core.NewRegistry()
+	must(t, r.Register(Plugin()))
+	cfg := core.TrackerConfig{Adapter: "sqlite", Path: filepath.Join(t.TempDir(), ".factory", "tasks.sqlite")}
+	ctx := context.Background()
+	tr, err := r.NewTracker("local", cfg)
+	must(t, err)
+	c, ok := tr.(core.TaskCreator)
+	if !ok {
+		t.Fatal("sqlite tracker does not implement core.TaskCreator")
+	}
+	if _, err := c.CreateTask(ctx, core.NewTaskSpec{}); err == nil {
+		t.Fatal("expected error for empty title")
+	}
+	ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "root", Stage: "todo", Labels: []string{"bug"}, Fields: map[string]string{"Area": "core"}})
+	must(t, err)
+	if ref != (core.TaskRef{Tracker: "local", ID: "T-1"}) {
+		t.Fatalf("ref = %+v", ref)
+	}
+
+	reopened, err := r.NewTracker("local", cfg)
+	must(t, err)
+	f, err := reopened.ReadTask(ctx, ref)
+	must(t, err)
+	if f.Title != "root" || f.Stage != "todo" || f.Closed || len(f.Labels) != 1 || f.Fields["Area"] != "core" {
+		t.Fatalf("facts: %+v", f)
+	}
+	if refs, _ := reopened.ListActive(ctx, nil); len(refs) != 1 || refs[0] != ref {
+		t.Fatalf("active = %v", refs)
+	}
+}

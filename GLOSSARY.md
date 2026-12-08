@@ -10,10 +10,12 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `core.Workspace` is made by an `Executor` from a `WorkspaceSpec`.
 
+**Local Lease.** A human reservation on one task's persistent local checkout, stored outside the engine `Journal` under `<state>/<factory>/leases/`. While leased, the local daemon skips automated runs on that task and non-purge `undeploy` preserves the checkout; `task handback` releases the lease.
+
 **Stage.** The tracked state of one task, stored as a tracker label or field. `StagesConfig` puts each stage in one of three kinds:
 - **Final.** Terminal. No node runs and nothing moves the task out.
 - **Waiting.** Blocked until a `wait` CEL condition becomes true.
-- **Working.** Owned by one `node`. It has a `timeout`, an optional `evidence` CEL that shows the work is done, and an optional `next_on_evidence` stage.
+- **Working.** Has a primary `node` for timeout recovery, a `timeout`, an optional `evidence` CEL that shows the work is done, and an optional `next_on_evidence` stage. Several parallel nodes may run concurrently in one working stage (fan-out).
 
 **Rule.** A flat `when` + `do` entry in `workflow.yaml` `rules`. It fires on the listed `on` events and applies its effects, with no agent involved. `RawRule` is the authored form and `CompiledRule` the compiled one.
 
@@ -23,7 +25,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `PR`, `Run`, `Env`, and `Extras`. CEL sees facts as `task`, `pr`, `run`, `env`, `extras`, and `labels`. Facts are always re-read, never taken from the event.
 
-**Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.merged`, `run.finished`, or `schedule.tick`. An event says that something may have changed. It does not carry the state.
+**Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.opened`, `pr.merged`, `run.finished`, `webhook`, or `schedule.tick`. An event says that something may have changed. It does not carry the state.
+
+**Event Source.** A pluggable wake producer, `core.EventSource`, registered into the `event.source` slot (`cron`, `webhook`, `github-vcs`). The `local` surface runs every registered event source alongside tracker polling; the `air` surface translates node triggers (`on`, `schedule` + `timezone`, `webhook`, `after`, `filters`) into Air Automations triggers.
 
 **Effect.** One idempotent mutation decided by `Decide`: `core.Effect` with a `Key`, a `Kind` (for example `stage.set`, `review.put`, `merge`), a `Target`, and `Args`. Effects are applied by the engine and each has a stable key.
 
@@ -49,7 +53,15 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Notification Channel.** A transport that delivers a `notifications.Message`, such as Slack. `notifications.Channel` is the interface. Channels register into the `notifications.channel` slot, and the `notifications` effect handler routes `notify` effects to them.
 
-**Journal.** The run record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal`. It stores run records and claims (`ClaimRun`). `sqlite` (`plugins/sqlite/`) is the journal for `local`, a SQLite file in the state directory. `none` (`plugins/journals/none/`) is the journal for `air`, which keeps no local record.
+**Journal.** The run record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal`. It stores run records and claims (`ClaimRun`, unique per active `(task, node)`). `sqlite` (`plugins/sqlite/`) is the journal for `local`, a SQLite file in the state directory. `none` (`plugins/journals/none/`) is the journal for `air`, which keeps no local record.
+
+**Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. Concurrent write nodes in the same stage must use `output: push-to-source` with a `{node}` `branch_pattern` so their worktrees and pushes never collide.
+
+**Candidate.** One parallel node run inside a fan-out that writes its result (a label, comment slot, review, or candidate branch) without advancing the canonical PR directly.
+
+**Join.** A deterministic rule watching candidate completion labels (wait-for-all or wait-for-first) that moves the task to the next stage (for example a selector stage) once the join condition holds.
+
+**Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`.
 
 **Outbox.** An optional seam, `core.OutboxStore`. The engine calls `RecordPending` before applying effects and `MarkApplied` after each one, so effects survive a crash. The `sqlite` Journal implements it.
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ func newFake(t *testing.T) (*fakeGH, *Tracker) {
 	mux.HandleFunc("POST "+p+"/issues", f.h(f.createIssue))
 	mux.HandleFunc("GET "+p+"/issues/{n}", f.h(f.getIssue))
 	mux.HandleFunc("PATCH "+p+"/issues/{n}", f.h(f.patchIssue))
+	mux.HandleFunc("POST "+p+"/issues/{n}/labels", f.h(f.addLabels))
 	mux.HandleFunc("PUT "+p+"/issues/{n}/labels", f.h(f.putLabels))
 	mux.HandleFunc("DELETE "+p+"/issues/{n}/labels/{name}", f.h(f.delLabel))
 	mux.HandleFunc("GET "+p+"/issues/{n}/comments", f.h(f.listComments))
@@ -213,6 +215,19 @@ func (f *fakeGH) patchIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	i.UpdatedAt = f.now
 	writeJSON(w, 200, i.json())
+}
+
+func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	var b struct{ Labels []string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	for _, l := range b.Labels {
+		if !slices.Contains(i.Labels, l) {
+			i.Labels = append(i.Labels, l)
+		}
+	}
+	i.UpdatedAt = f.now
+	writeJSON(w, 200, []any{})
 }
 
 func (f *fakeGH) putLabels(w http.ResponseWriter, r *http.Request) {
@@ -398,6 +413,17 @@ func TestScopedLabelReplacementFieldsAndUnset(t *testing.T) {
 	}
 }
 
+func TestUnscopedLabelSetUsesAdditivePost(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "", "stage:in-dev")
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "done:opus"}))
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "done:sonnet"}))
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{Tracker: "gh", ID: strconv.Itoa(i.Number)})
+	if err != nil || !got.HasLabel("stage:in-dev") || !got.HasLabel("done:opus") || !got.HasLabel("done:sonnet") {
+		t.Fatalf("labels = %v, err=%v", got.Labels, err)
+	}
+}
+
 func TestCommentUpsertUpdatesInPlaceAndPutAlwaysAppends(t *testing.T) {
 	f, tr := newFake(t)
 	i := f.add("T", "")
@@ -530,5 +556,40 @@ func TestErrorsAndPlugin(t *testing.T) {
 	r := core.NewRegistry()
 	if err := r.Register(Plugin()); err != nil || !r.HasTracker("github-issues") {
 		t.Fatalf("register: %v", err)
+	}
+}
+
+func TestCreateTaskOpensIssueWithStageAndFieldLabels(t *testing.T) {
+	f, tr := newFake(t)
+	ctx := context.Background()
+	var _ core.TaskCreator = tr
+	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
+		t.Fatal("expected error for empty title")
+	}
+	if len(f.issues) != 0 {
+		t.Fatalf("empty title must not create an issue: %v", f.issues)
+	}
+	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{
+		Title: "Root", Body: "do it", Stage: "todo", Labels: []string{"bug"},
+		Fields: map[string]string{"Subsystem": "Harbor", "Area": "core"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref != (core.TaskRef{Tracker: "gh", ID: "1"}) {
+		t.Fatalf("ref = %+v", ref)
+	}
+	if got, want := f.issues[1].Labels, []string{"bug", "stage:todo", "Area:core", "Subsystem:Harbor"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("labels = %v, want %v", got, want)
+	}
+	got, err := tr.ReadTask(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Root" || got.Body != "do it" || got.Stage != "todo" || got.Closed || got.Fields["Subsystem"] != "Harbor" || got.Fields["Area"] != "core" {
+		t.Fatalf("facts: %+v", got)
+	}
+	if refs, _ := tr.ListActive(ctx, map[string]string{"Subsystem": "Harbor"}); len(refs) != 1 || refs[0].ID != "1" {
+		t.Fatalf("active = %v", refs)
 	}
 }

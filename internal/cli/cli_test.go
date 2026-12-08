@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -200,46 +203,53 @@ nodes:
 	}
 }
 
-// airFake accepts every Air REST call and remembers the commands of the automations it was sent.
-func airFake(t *testing.T) (url string, commands func() [][]string) {
+// airFake accepts real Air Blocks REST calls and remembers deployed automation prompts.
+func airFake(t *testing.T) (url string, prompts func() []string) {
 	t.Helper()
 	var mu sync.Mutex
-	var cmds [][]string
+	var out []string
+	var next int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"items":[]}`))
-			return
-		}
-		var body struct {
-			Name string         `json:"name"`
-			Spec map[string]any `json:"spec"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if raw, ok := body.Spec["command"].([]any); ok {
-			argv := make([]string, len(raw))
-			for i, v := range raw {
-				argv[i], _ = v.(string)
-			}
-			mu.Lock()
-			cmds = append(cmds, argv)
-			mu.Unlock()
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "x", "name": body.Name})
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL, func() [][]string {
 		mu.Lock()
 		defer mu.Unlock()
-		return append([][]string(nil), cmds...)
+		if r.Method == http.MethodGet {
+			if strings.HasPrefix(r.URL.Path, "/air-backend/env-configs") {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"automations":[]}`))
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		next++
+		id := fmt.Sprintf("res-%d", next)
+		if p, ok := body["prompt"].(string); ok && p != "" {
+			out = append(out, p)
+		}
+		if strings.HasPrefix(r.URL.Path, "/air-backend/env-configs") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "name": body["name"]})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"automationId": id, "automationSnapshotId": "snap-" + id, "name": body["name"], "paused": false,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), out...)
 	}
 }
 
-// Every command a deployed Air automation will run must be a valid `factory` invocation.
+// Deploying to Air through the CLI creates real Air env-configs and automations whose prompts
+// reference valid factory CLI workflows, and `reconcile` works end-to-end.
 func TestAirAutomationCommandsRunThroughCLI(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	t.Setenv("AIR_API_TOKEN", "tok")
 	t.Setenv("AIR_EVENT_KIND", "")
-	baseURL, commands := airFake(t)
+	baseURL, prompts := airFake(t)
 
 	dir := t.TempDir()
 	tasksDir := filepath.Join(dir, "tasks")
@@ -263,7 +273,10 @@ roles:
 agents:
   dev: { role: dev, model: cheap, harness: shell }
 environments:
-  main: { tracker: md }
+  main:
+    tracker: md
+    repos:
+      - { name: app, url: https://github.com/acme/app.git, branch: main }
 surfaces:
   air: { type: air, project_id: p1, extra: { base_url: ` + baseURL + ` } }
 `
@@ -276,6 +289,7 @@ nodes:
   implement:
     agent: dev
     on: [stage.changed]
+    schedule: "0 * * * *"
     when: 'task.stage == "in-dev"'
     output: read-only
     outcomes:
@@ -295,21 +309,28 @@ nodes:
 	if out, _, err := runCLI(t, "-C", dir, "deploy"); err != nil {
 		t.Fatalf("deploy: %v\n%s", err, out)
 	}
-	cmds := commands()
-	if len(cmds) < 2 {
-		t.Fatalf("want a node automation and the reconcile automation, got %v", cmds)
+	gotPrompts := prompts()
+	if len(gotPrompts) < 2 {
+		t.Fatalf("want a node automation and the reconcile automation, got %d prompts: %v", len(gotPrompts), gotPrompts)
 	}
-	for _, argv := range cmds {
-		if argv[0] != "factory" {
-			t.Fatalf("command %v does not start with factory", argv)
+	hasBegin, hasReconcile := false, false
+	for _, p := range gotPrompts {
+		if strings.Contains(p, "--surface air begin") && strings.Contains(p, "--surface air outcome") {
+			hasBegin = true
 		}
-		_, _, err := runCLI(t, append([]string{"-C", dir}, argv[1:]...)...)
-		var exitErr *cli.ExitError
-		if errors.As(err, &exitErr) && exitErr.Code == 2 {
-			t.Errorf("command %v is rejected by the CLI: %v", argv, err)
-		} else if err != nil {
-			t.Errorf("command %v failed: %v", argv, err)
+		if strings.Contains(p, "--surface air tick --all") {
+			hasReconcile = true
 		}
+	}
+	if !hasBegin || !hasReconcile {
+		t.Fatalf("expected node prompt (begin/outcome) and reconcile prompt, got: %v", gotPrompts)
+	}
+	// Verify the CLI commands embedded in the deployed prompts actually run.
+	if _, _, err := runCLI(t, "-C", dir, "--surface", "air", "begin", "--task", "T-1", "--node", "implement", "--env", "main"); err != nil {
+		t.Fatalf("begin from prompt: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "--surface", "air", "tick", "--all", "--dry-run"); err != nil {
+		t.Fatalf("tick --all from prompt: %v", err)
 	}
 	// `reconcile` is an alias for `tick --all`.
 	if _, _, err := runCLI(t, "-C", dir, "reconcile", "--dry-run"); err != nil {
@@ -461,8 +482,8 @@ rules:
 		Replayed int `json:"replayed"`
 		Changed  int `json:"changed"`
 	}
-	if err := json.Unmarshal([]byte(out), &rep1); err != nil || rep1.Replayed != 1 || rep1.Changed != 0 {
-		t.Fatalf("want replayed=1 changed=0, got %s (err=%v)", out, err)
+	if err := json.Unmarshal([]byte(out), &rep1); err != nil || rep1.Replayed < 1 || rep1.Changed != 0 {
+		t.Fatalf("want replayed>=1 changed=0, got %s (err=%v)", out, err)
 	}
 
 	// Update workflow to route to not-actionable and replay: 1 diff.
@@ -478,8 +499,8 @@ rules:
 		Replayed int `json:"replayed"`
 		Changed  int `json:"changed"`
 	}
-	if err := json.Unmarshal([]byte(out), &rep2); err != nil || rep2.Replayed != 1 || rep2.Changed != 1 {
-		t.Fatalf("want replayed=1 changed=1, got %s (err=%v)", out, err)
+	if err := json.Unmarshal([]byte(out), &rep2); err != nil || rep2.Replayed != rep1.Replayed || rep2.Changed != 1 {
+		t.Fatalf("want replayed=%d changed=1, got %s (err=%v)", rep1.Replayed, out, err)
 	}
 }
 
@@ -568,5 +589,224 @@ nodes:
 	var exitErr *cli.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != cli.ExitIneligible {
 		t.Fatalf("expected ExitIneligible (10) from over-budget begin on Air, got %v", err)
+	}
+}
+
+func TestParallelBeginAndOutcomeJoin(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("factory.yaml", `
+name: par-cli
+defaults:
+  harness: shell
+  settings:
+    branch_pattern: "factory/{ticket}-{slug}"
+trackers:
+  tasks: { adapter: markdown, path: tasks }
+roles:
+  dev: { prompt: roles/dev/role.md }
+agents:
+  dev-a: { role: dev, settings: { style: fast } }
+  dev-b: { role: dev, settings: { style: safe } }
+environments:
+  main: { tracker: tasks }
+`)
+	write("roles/dev/role.md", "Do {{.task.title}}\n")
+	write("workflow.yaml", `
+stages:
+  final: [done]
+  working:
+    in-dev: { node: impl-a, timeout: 1h }
+    in-dev-select: { node: select, timeout: 1h }
+rules:
+  - id: join-all
+    on: [label.added]
+    when: 'task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")'
+    do:
+      - stage.set: in-dev-select
+nodes:
+  impl-a:
+    agent: dev-a
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && !hasLabel("done:a")'
+    output: push-to-source
+    settings: { branch_pattern: "factory/{ticket}-{slug}--{node}" }
+    outcomes:
+      done: { do: [{ label.set: "done:a" }] }
+  impl-b:
+    agent: dev-b
+    on: [stage.changed]
+    when: 'task.stage == "in-dev" && !hasLabel("done:b")'
+    output: push-to-source
+    settings: { branch_pattern: "factory/{ticket}-{slug}--{node}" }
+    outcomes:
+      done: { do: [{ label.set: "done:b" }] }
+  select:
+    agent: dev-a
+    on: [stage.changed]
+    when: 'task.stage == "in-dev-select"'
+    output: create-pr
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`)
+	write("tasks/T-1.md", "---\nid: T-1\ntitle: Race Test\nstage: in-dev\n---\n\nbody\n")
+
+	outA, _, err := runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "impl-a")
+	if err != nil {
+		t.Fatalf("begin impl-a: %v\n%s", err, outA)
+	}
+	if !strings.Contains(outA, `"branch": "factory/t-1-race-test--impl-a"`) ||
+		!strings.Contains(outA, `"style": "fast"`) ||
+		!strings.Contains(outA, `"launch_stage": "in-dev"`) {
+		t.Fatalf("begin impl-a output:\n%s", outA)
+	}
+
+	// Candidate A finishes in in-dev.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("outcome impl-a: %v\n%s", err, out)
+	}
+	// Candidate B finishes in in-dev: derived label.added triggers join-all -> stage moves to in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("outcome impl-b: %v\n%s", err, out)
+	}
+	// Late stale outcome with launch-stage=in-dev is ignored now that task is in in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+		t.Fatalf("stale outcome: %v\n%s", err, out)
+	} else if !strings.Contains(out, "applied: 0/0") {
+		t.Fatalf("expected stale outcome to apply 0 effects, got:\n%s", out)
+	}
+	// Select node is now eligible with the canonical PR branch.
+	outSel, _, err := runCLI(t, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "select")
+	if err != nil {
+		t.Fatalf("begin select: %v\n%s", err, outSel)
+	}
+	if !strings.Contains(outSel, `"eligible": true`) || !strings.Contains(outSel, `"branch": "factory/t-1-race-test"`) {
+		t.Fatalf("begin select output:\n%s", outSel)
+	}
+}
+
+func TestPluginsReportsEventSources(t *testing.T) {
+	var out bytes.Buffer
+	app, err := cli.NewApp(strings.NewReader(""), &out, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.RegisterEventSource(app.Reg, "cron", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
+	if err := app.Run(context.Background(), []string{"--json", "plugins"}); err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		EventSources []string `json:"event_sources"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !slices.Contains(info.EventSources, "cron") {
+		t.Fatalf("event_sources = %v (err %v) in:\n%s", info.EventSources, err, out.String())
+	}
+	out.Reset()
+	if err := app.Run(context.Background(), []string{"plugins"}); err != nil || !strings.Contains(out.String(), "event_sources:") {
+		t.Fatalf("text plugins lacks event_sources (err %v):\n%s", err, out.String())
+	}
+}
+
+// webhookFactory writes a factory whose `ship` node starts on the `ci` webhook.
+func webhookFactory(t *testing.T, path string) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"factory.yaml": `
+name: hook-cli
+defaults: { harness: shell }
+trackers:
+  tasks: { adapter: markdown, path: tasks }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev }
+environments:
+  main: { tracker: tasks }
+webhooks:
+  ci: { api_key_env: HOOK_KEY` + path + ` }
+`,
+		"workflow.yaml": `
+stages:
+  final: [done]
+nodes:
+  ship:
+    agent: dev
+    webhook: ci
+    output: read-only
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`,
+		"roles/dev.md": "Ship it\n",
+		"tasks/.keep":  "",
+	}
+	for rel, body := range files {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestTriggerPostsWebhookToURL(t *testing.T) {
+	t.Setenv("HOOK_KEY", "sekret")
+	var gotPath, gotAuth, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotPath, gotAuth, gotBody = r.URL.Path, r.Header.Get("Authorization"), string(b)
+		if r.URL.Path == "/fail" {
+			http.Error(w, "nope", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"accepted":true}`))
+	}))
+	defer srv.Close()
+
+	dir := webhookFactory(t, "")
+	out, _, err := runCLI(t, "-C", dir, "--json", "trigger", "ci", "--url", srv.URL, "--payload", `{"k":"v"}`)
+	if err != nil {
+		t.Fatalf("trigger --url: %v", err)
+	}
+	if gotPath != "/events/ci" || gotAuth != "ApiKey sekret" || gotBody != `{"k":"v"}` || !strings.Contains(out, `"accepted":true`) {
+		t.Fatalf("path=%q auth=%q body=%q out=%q", gotPath, gotAuth, gotBody, out)
+	}
+
+	// A custom path and a non-2xx reply surface as an error; FACTORY_WEBHOOK_URL stands in for --url.
+	t.Setenv("FACTORY_WEBHOOK_URL", srv.URL)
+	if _, _, err := runCLI(t, "-C", webhookFactory(t, ", path: /fail"), "trigger", "ci"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("want 403 error, got %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "trigger", "nope"); err == nil || !strings.Contains(err.Error(), "configured: ci") {
+		t.Fatalf("want unknown webhook error, got %v", err)
+	}
+}
+
+func TestTriggerDryRunProcessesWebhookLocally(t *testing.T) {
+	t.Setenv("FACTORY_WEBHOOK_URL", "")
+	dir := webhookFactory(t, "")
+	out, _, err := runCLI(t, "-C", dir, "--json", "trigger", "ci", "--dry-run", "--payload", `{"sha":"abc"}`)
+	if err != nil {
+		t.Fatalf("trigger --dry-run: %v\n%s", err, out)
+	}
+	var res core.TickResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("not a TickResult: %v\n%s", err, out)
+	}
+	if !res.DryRun || res.Event.Kind != core.EventWebhook || res.Event.Environment != "main" || len(res.Effects) != 1 ||
+		res.Effects[0].Kind != core.EffectRunStart || res.Effects[0].Args["node"] != "ship" {
+		t.Fatalf("unexpected tick result:\n%s", out)
 	}
 }

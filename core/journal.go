@@ -102,7 +102,7 @@ type JournalConfig struct {
 // Journal is the durable record of runs, accepted events and pending effects.
 type Journal interface {
 	OutboxStore
-	// ClaimRun inserts rec unless its task already has an active run; reports whether it claimed.
+	// ClaimRun inserts rec unless its (task, node) already has an active run; reports whether it claimed.
 	ClaimRun(ctx context.Context, rec RunRecord) (bool, error)
 	UpdateRunState(ctx context.Context, id RunID, st RunState, externalID string) error
 	FinishRun(ctx context.Context, id RunID, st RunState, outcome, note string) error

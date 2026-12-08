@@ -67,6 +67,9 @@ func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason
 func TaskUsageOf(wf *CompiledWorkflow, runs []RunRecord, tracker, taskID, env string) TaskUsage {
 	var out TaskUsage
 	for _, r := range runs {
+		if r.State == RunStateCancelled {
+			continue
+		}
 		if r.Tracker != tracker || r.TaskID != taskID {
 			continue
 		}

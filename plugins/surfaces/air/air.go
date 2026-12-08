@@ -1,30 +1,15 @@
-// Package air is the surface that deploys the factory to Air Cloud: one Air environment per
-// factory environment (repos, domains, pinned factory binary + tool setup script, MCP connectors)
-// and automations that fire the factory (one per node trigger plus one scheduled reconcile).
-//
-// The Air REST contract this client speaks (all JSON, bearer token from AIR_API_TOKEN):
-//
-//	GET    /projects/{project}/{kind}        -> {"items":[{"id","name","enabled","spec":{...}}]}
-//	POST   /projects/{project}/{kind}        {"name","spec","enabled"} -> resource
-//	PUT    /projects/{project}/{kind}/{id}   {"name","spec"}            -> resource
-//	PATCH  /projects/{project}/automations/{id} {"enabled": bool}
-//	DELETE /projects/{project}/{kind}/{id}
-//
-// with kind = environments | automations. Only resources named "<factory>/..." are managed.
+// Package air is the surface that deploys the factory to JetBrains Air: one env-config per factory
+// environment (air-backend /env-configs) and one automation per node and environment, carrying all
+// the node's triggers, plus a scheduled reconcile automation (air-automations-backend). Run Now goes
+// through air-automations-gateway. Only resources named "<factory>/..." are managed.
 package air
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"reflect"
-	"sort"
 	"strings"
 	"time"
 
@@ -34,17 +19,9 @@ import (
 // Type is the surface type name in factory.yaml.
 const Type = "air"
 
-const (
-	defaultBaseURL  = "https://air.jetbrains.com/api/v1" // shortcut: unverified default, override with extra.base_url or AIR_API_URL
-	defaultTokenEnv = "AIR_API_TOKEN"
-	defaultCron     = "*/15 * * * *"
-	kindEnv         = "environments"
-	kindAutomation  = "automations"
-)
-
 type plugin struct{}
 
-// Plugin registers the "air" surface.
+// Plugin registers the "air" surface and the built-in trigger mappers.
 func Plugin() core.Plugin { return plugin{} }
 
 func (plugin) Name() string { return "surface-air" }
@@ -56,10 +33,11 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterRunStats(Type, func(name string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
 		return NewRunStats(name, cfg)
 	})
+	registerBuiltinMappers(r)
 	return nil
 }
 
-// Surface implements core.Surface on Air Cloud.
+// Surface implements core.Surface on JetBrains Air.
 type Surface struct {
 	name   string
 	cfg    core.SurfaceConfig
@@ -70,8 +48,8 @@ type Surface struct {
 
 var _ core.Surface = (*Surface)(nil)
 
-// New builds an Air surface. extra.base_url overrides the API URL (tests point it at httptest),
-// extra.token_env the name of the variable that holds the API token.
+// New builds an Air surface. extra.base_url (or AIR_API_URL) overrides https://api.jetbrains.cloud;
+// extra.token_env and extra.<backend|automations|gateway>_token_env name the token variables.
 func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, error) {
 	if reg == nil {
 		return nil, errors.New("air surface needs a registry")
@@ -81,8 +59,10 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 
 func (s *Surface) Name() string { return s.name }
 
-// SupportedEffects lists every standard effect kind: in Air the engine runs inside the session
-// and run.start is served by the automations.
+func (s *Surface) extra(k string) string { v, _ := s.cfg.Extra[k].(string); return v }
+
+// SupportedEffects lists every standard effect kind: in Air the engine runs inside the session,
+// run.start is served by the automations and run.cancel stops the Air run.
 func (s *Surface) SupportedEffects() []string {
 	return []string{
 		core.EffectStageSet, core.EffectLabelSet, core.EffectLabelUnset, core.EffectFieldSet,
@@ -92,319 +72,6 @@ func (s *Surface) SupportedEffects() []string {
 		core.EffectRunStart, core.EffectRunCancel, core.EffectNotify, core.EffectLogPut,
 	}
 }
-
-// ---- REST client ----
-
-type resource struct {
-	ID      string         `json:"id,omitempty"`
-	Name    string         `json:"name"`
-	Enabled bool           `json:"enabled"`
-	Spec    map[string]any `json:"spec"`
-}
-
-type remote struct {
-	base, project, token string
-	hc                   *http.Client
-}
-
-func (s *Surface) remote() (*remote, error) {
-	extra := func(k string) string { v, _ := s.cfg.Extra[k].(string); return v }
-	if s.cfg.ProjectID == "" {
-		return nil, fmt.Errorf("surface %q: project_id is required", s.name)
-	}
-	tokenEnv := firstNonEmpty(extra("token_env"), defaultTokenEnv)
-	token := s.getenv(tokenEnv)
-	if token == "" {
-		return nil, fmt.Errorf("surface %q: %s is not set", s.name, tokenEnv)
-	}
-	base := firstNonEmpty(extra("base_url"), s.getenv("AIR_API_URL"), defaultBaseURL)
-	return &remote{base: strings.TrimRight(base, "/"), project: s.cfg.ProjectID, token: token, hc: s.client}, nil
-}
-
-func firstNonEmpty(ss ...string) string {
-	for _, s := range ss {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func (r *remote) do(ctx context.Context, method, kind, id string, in, out any) error {
-	u := r.base + "/projects/" + url.PathEscape(r.project) + "/" + kind
-	if id != "" {
-		u += "/" + url.PathEscape(id)
-	}
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
-	req.Header.Set("Accept", "application/json")
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("air %s %s: %w", method, u, err)
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("air %s %s: %s: %s", method, u, resp.Status, strings.TrimSpace(string(data)))
-	}
-	if out != nil && len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("air %s %s: decode response: %w", method, u, err)
-		}
-	}
-	return nil
-}
-
-func (r *remote) list(ctx context.Context, kind string) ([]resource, error) {
-	var out struct {
-		Items []resource `json:"items"`
-	}
-	if err := r.do(ctx, http.MethodGet, kind, "", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-// ---- desired state ----
-
-type desired struct {
-	envs  map[string]resource // by remote name
-	autos map[string]resource
-}
-
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// nodeEnvs returns the environments a node applies to, sorted.
-func nodeEnvs(def core.Definition, node core.NodeSpec) []string {
-	envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
-	sort.Strings(envs)
-	return envs
-}
-
-func isHuman(def core.Definition, node core.NodeSpec) bool {
-	a, ok := def.Factory.Agents[node.Agent]
-	return ok && a.Harness == "human"
-}
-
-func dedupe(lists ...[]string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, l := range lists {
-		for _, s := range l {
-			if !seen[s] {
-				seen[s] = true
-				out = append(out, s)
-			}
-		}
-	}
-	return out
-}
-
-// envRoles lists the roles of the agents whose nodes run in envName, plus its standalone roles.
-func envRoles(def core.Definition, envName string) []string {
-	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
-	for _, n := range sortedKeys(def.Workflow.Nodes) {
-		node := def.Workflow.Nodes[n]
-		for _, e := range nodeEnvs(def, node) {
-			if e == envName {
-				roles = append(roles, def.Factory.Agents[node.Agent].Role)
-			}
-		}
-	}
-	var out []string
-	for _, r := range dedupe(roles) {
-		if _, ok := def.Factory.Roles[r]; ok {
-			out = append(out, r)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// setupScript installs the pinned factory binary and the environment's tools (defaults, environment and role tools).
-func setupScript(def core.Definition, envName string) (string, error) {
-	env := def.Factory.Environments[envName]
-	var b strings.Builder
-	b.WriteString("set -euo pipefail\n")
-	if bin, ok := def.Factory.Targets[Type]["binary"].(map[string]any); ok {
-		u, _ := bin["url"].(string)
-		sum, _ := bin["sha256"].(string)
-		if u == "" || sum == "" {
-			return "", errors.New("targets.air.binary needs url and sha256")
-		}
-		fmt.Fprintf(&b, "curl -fsSL %s -o /usr/local/bin/factory\necho %s | sha256sum -c -\nchmod +x /usr/local/bin/factory\n",
-			quote(u), quote(sum+"  /usr/local/bin/factory"))
-	}
-	tools := dedupe(def.Factory.Defaults.Tools, env.Tools)
-	for _, r := range envRoles(def, envName) {
-		tools = dedupe(tools, def.Factory.Roles[r].Tools)
-	}
-	for _, name := range tools {
-		spec, ok := def.Factory.Tools[name]
-		if !ok {
-			return "", fmt.Errorf("environment %q: unknown tool %q", envName, name)
-		}
-		for _, p := range spec.UV {
-			fmt.Fprintf(&b, "uv tool install %s\n", quote(p))
-		}
-		for _, p := range spec.NPM {
-			fmt.Fprintf(&b, "npm install -g %s\n", quote(p))
-		}
-		for _, t := range spec.Bin {
-			sum := firstNonEmpty(t.SHA256["linux/amd64"], t.SHA256["linux/arm64"])
-			dst := "/usr/local/bin/" + t.Name
-			fmt.Fprintf(&b, "curl -fsSL %s -o /tmp/%s.dl\necho %s | sha256sum -c -\n", quote(t.URL), t.Name, quote(sum+"  /tmp/"+t.Name+".dl"))
-			if t.Member != "" {
-				fmt.Fprintf(&b, "tar -xzOf /tmp/%s.dl %s > %s\n", t.Name, quote(t.Member), dst)
-			} else {
-				fmt.Fprintf(&b, "cp /tmp/%s.dl %s\n", t.Name, dst)
-			}
-			fmt.Fprintf(&b, "chmod +x %s\nrm /tmp/%s.dl\n", dst, t.Name)
-		}
-		if spec.Script != "" {
-			p := spec.Script
-			if !strings.HasPrefix(p, "/") {
-				p = def.Dir + "/" + p
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return "", fmt.Errorf("tool %q script: %w", name, err)
-			}
-			b.Write(bytes.TrimRight(data, "\n"))
-			b.WriteByte('\n')
-		}
-	}
-	if env.Setup != "" {
-		b.WriteString(strings.TrimRight(env.Setup, "\n") + "\n")
-	}
-	return b.String(), nil
-}
-
-// NodeArgv is the factory command line an Air automation runs for one node in one environment.
-// It is a real `factory` invocation: global flags first, then the tick command.
-func NodeArgv(surface, envName, nodeName string) []string {
-	return []string{"factory", "--surface", surface, "tick", "--env", envName, "--node", nodeName}
-}
-
-// ReconcileArgv is the factory command line of the scheduled reconcile automation.
-func ReconcileArgv(surface string) []string {
-	return []string{"factory", "--surface", surface, "tick", "--all"}
-}
-
-func (s *Surface) desired(def core.Definition) (desired, error) {
-	fc := def.Factory
-	prefix := fc.Name + "/"
-	d := desired{envs: map[string]resource{}, autos: map[string]resource{}}
-	for _, envName := range sortedKeys(fc.Environments) {
-		env := fc.Environments[envName]
-		repos := make([]map[string]any, 0, len(env.Repos))
-		for _, r := range env.Repos {
-			repos = append(repos, map[string]any{"name": r.Name, "url": r.URL, "branch": r.Branch, "write": r.Write})
-		}
-		script, err := setupScript(def, envName)
-		if err != nil {
-			return d, err
-		}
-		var connectors []map[string]any
-		mcps := def.Factory.Defaults.MCPs
-		for _, r := range envRoles(def, envName) {
-			mcps = dedupe(mcps, fc.Roles[r].MCPs)
-		}
-		sort.Strings(mcps)
-		for _, m := range dedupe(mcps) {
-			if spec, ok := fc.MCPs[m]; ok && spec.Air != nil {
-				connectors = append(connectors, map[string]any{"name": m, "connector": spec.Air.Connector, "read_only": spec.ReadOnly})
-			}
-		}
-		allow := append([]string(nil), env.Network.Allow...)
-		sort.Strings(allow)
-		d.envs[prefix+envName] = resource{Name: prefix + envName, Spec: map[string]any{
-			"repos": repos, "domains": allow, "network_mode": env.Network.Mode,
-			"setup_script": script, "mcp_connectors": connectors, "tracker": env.Tracker, "vm": env.VM,
-		}}
-	}
-	cron := defaultCron
-	if v, ok := fc.Targets[Type]["reconcile_cron"].(string); ok && v != "" {
-		cron = v
-	}
-	for _, nodeName := range sortedKeys(def.Workflow.Nodes) {
-		node := def.Workflow.Nodes[nodeName]
-		if isHuman(def, node) {
-			continue
-		}
-		agent := fc.Agents[node.Agent]
-		type trig struct {
-			label string
-			spec  map[string]any
-		}
-		var trigs []trig
-		for _, ev := range node.On {
-			trigs = append(trigs, trig{ev, map[string]any{"type": "event", "event": ev, "filter": node.When}})
-		}
-		if node.Schedule != "" {
-			trigs = append(trigs, trig{"schedule", map[string]any{"type": "schedule", "cron": node.Schedule, "filter": node.When}})
-		}
-		for _, envName := range nodeEnvs(def, node) {
-			for _, t := range trigs {
-				name := fmt.Sprintf("%s%s/%s@%s", prefix, nodeName, t.label, envName)
-				d.autos[name] = resource{Name: name, Spec: map[string]any{
-					"environment": prefix + envName, "trigger": t.spec, "node": nodeName, "output": node.Output,
-					"agent": map[string]any{"name": node.Agent, "role": agent.Role, "harness": firstNonEmpty(agent.Harness, fc.Defaults.Harness),
-						"model": fc.ResolveModel(agent.Model), "reasoning": agent.Reasoning},
-					"command": NodeArgv(s.name, envName, nodeName),
-				}}
-			}
-		}
-	}
-	if envs := sortedKeys(fc.Environments); len(envs) > 0 {
-		name := prefix + "reconcile"
-		d.autos[name] = resource{Name: name, Spec: map[string]any{
-			"environment": prefix + envs[0], "trigger": map[string]any{"type": "schedule", "cron": cron},
-			"command": ReconcileArgv(s.name),
-		}}
-	}
-	// Round-trip through JSON so specs compare equal to what the server returns.
-	for _, m := range []map[string]resource{d.envs, d.autos} {
-		for k, r := range m {
-			b, err := json.Marshal(r.Spec)
-			if err != nil {
-				return d, err
-			}
-			var spec map[string]any
-			if err := json.Unmarshal(b, &spec); err != nil {
-				return d, err
-			}
-			r.Spec = spec
-			m[k] = r
-		}
-	}
-	return d, nil
-}
-
-// ---- plan / apply ----
 
 func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) {
 	cw, err := core.Compile(def)
@@ -417,70 +84,51 @@ func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) 
 	return cw, nil
 }
 
-type current struct{ envs, autos map[string]resource }
+// current is what Air holds for this factory, by name.
+type current struct{ envs, autos, bots map[string]object }
 
-func (r *remote) current(ctx context.Context, prefix string) (current, error) {
-	c := current{envs: map[string]resource{}, autos: map[string]resource{}}
-	for kind, m := range map[string]map[string]resource{kindEnv: c.envs, kindAutomation: c.autos} {
-		items, err := r.list(ctx, kind)
-		if err != nil {
-			return c, err
-		}
+func (s *Surface) current(ctx context.Context, c *client, def core.Definition, withBots bool) (current, error) {
+	prefix := def.Factory.Name + "/"
+	cur := current{envs: map[string]object{}, autos: map[string]object{}, bots: map[string]object{}}
+	keep := func(items []object, into map[string]object) {
 		for _, it := range items {
-			if strings.HasPrefix(it.Name, prefix) {
-				m[it.Name] = it
+			if n := str(it, "name"); strings.HasPrefix(n, prefix) {
+				into[n] = it
 			}
 		}
 	}
-	return c, nil
+	envs, err := c.listEnvConfigs(ctx, s.cfg.ProjectID)
+	if err != nil {
+		return cur, err
+	}
+	keep(envs, cur.envs)
+	autos, err := c.listAutomations(ctx, s.cfg.ProjectID)
+	if err != nil {
+		return cur, err
+	}
+	keep(autos, cur.autos)
+	if withBots {
+		bots, err := c.listBots(ctx, s.cfg.ProjectID)
+		if err != nil {
+			return cur, err
+		}
+		keep(bots, cur.bots)
+	}
+	return cur, nil
 }
 
-func diff(kind string, want, have map[string]resource) []core.PlanItem {
-	var items []core.PlanItem
-	names := map[string]bool{}
-	for n := range want {
-		names[n] = true
+func ids(m map[string]object, id func(object) string) map[string]string {
+	out := map[string]string{}
+	for n, o := range m {
+		out[n] = id(o)
 	}
-	for n := range have {
-		names[n] = true
-	}
-	for _, n := range sortedKeys(names) {
-		w, wok := want[n]
-		h, hok := have[n]
-		switch {
-		case wok && !hok:
-			items = append(items, core.PlanItem{Action: "create", Kind: kind, Name: n})
-		case !wok && hok:
-			items = append(items, core.PlanItem{Action: "delete", Kind: kind, Name: n})
-		case !reflect.DeepEqual(w.Spec, h.Spec):
-			items = append(items, core.PlanItem{Action: "update", Kind: kind, Name: n, Detail: changedKeys(w.Spec, h.Spec)})
-		default:
-			items = append(items, core.PlanItem{Action: "noop", Kind: kind, Name: n})
-		}
-	}
-	return items
-}
-
-func changedKeys(a, b map[string]any) string {
-	keys := map[string]bool{}
-	for k := range a {
-		keys[k] = true
-	}
-	for k := range b {
-		keys[k] = true
-	}
-	var out []string
-	for _, k := range sortedKeys(keys) {
-		if !reflect.DeepEqual(a[k], b[k]) {
-			out = append(out, k)
-		}
-	}
-	return "changed: " + strings.Join(out, ", ")
+	return out
 }
 
 func stageNames(cw *core.CompiledWorkflow) []string { return sortedKeys(cw.Stages) }
 
-// Plan diffs the desired environments and automations against Air.
+// Plan diffs the desired env-configs, automations and bots against Air. Ids Air has not issued
+// yet (a new env-config or upstream automation) show up as an update of their dependants.
 func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, error) {
 	cw, err := s.validate(def)
 	if err != nil {
@@ -490,17 +138,29 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err != nil {
 		return core.Plan{}, err
 	}
-	rem, err := s.remote()
+	c := s.newClient()
+	cur, err := s.current(ctx, c, def, want.bots != nil)
 	if err != nil {
 		return core.Plan{}, err
 	}
-	have, err := rem.current(ctx, def.Factory.Name+"/")
-	if err != nil {
-		return core.Plan{}, err
+	envIDs := ids(cur.envs, func(o object) string { return str(o, "id") })
+	autoIDs := ids(cur.autos, automationID)
+	for n := range want.autos {
+		if autoIDs[n] == "" {
+			autoIDs[n] = "(pending)"
+		}
+	}
+	autos := map[string]object{}
+	for n, a := range want.autos {
+		autos[n], _ = a.body(envIDs, autoIDs, "")
 	}
 	plan := core.Plan{Surface: s.name}
-	plan.Items = append(plan.Items, diff("environment", want.envs, have.envs)...)
-	plan.Items = append(plan.Items, diff("automation", want.autos, have.autos)...)
+	plan.Items = append(plan.Items, diffItems("environment", want.envs, cur.envs)...)
+	plan.Items = append(plan.Items, diffItems("automation", autos, cur.autos)...)
+	if want.bots != nil {
+		plan.Items = append(plan.Items, diffItems("bot", want.bots, cur.bots)...)
+	}
+	plan.Items = append(plan.Items, want.notes...)
 	for _, t := range sortedKeys(def.Factory.Trackers) {
 		plan.Items = append(plan.Items, core.PlanItem{Action: "update", Kind: "tracker-stages", Name: t, Detail: strings.Join(stageNames(cw), ",")})
 	}
@@ -511,7 +171,6 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 // the state, so the surface itself stores nothing.
 const defaultJournal = "none"
 
-// openJournal opens the journal plugin the surface is configured with.
 func (s *Surface) openJournal() (core.Journal, error) {
 	kind := s.cfg.Journal
 	if kind == "" {
@@ -520,9 +179,26 @@ func (s *Surface) openJournal() (core.Journal, error) {
 	return s.reg.NewJournal(kind, core.JournalConfig{Extra: s.cfg.Extra})
 }
 
-// Apply creates and updates environments, then automations (paused on create), deletes what is no
-// longer declared, and ensures the tracker stages. An empty plan is recomputed.
-func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan) error {
+// slackNotification is the snapshot notification from notifications.channels.slack, if any.
+func slackNotification(def core.Definition) object {
+	n := def.Factory.Notifications
+	if n == nil {
+		return nil
+	}
+	ch := n.Channels["slack"]
+	if id := stringOf(ch["channel_id"]); id != "" {
+		return object{"type": "SLACK", "config": object{"channelId": id}}
+	}
+	if id := stringOf(ch["user_id"]); id != "" {
+		return object{"type": "SLACK", "config": object{"userId": id}}
+	}
+	return nil
+}
+
+// Apply converges Air to the definition (the plan is informational: Apply re-reads Air):
+// env-configs first, then automations in upstream-first passes so each After chain resolves the real
+// upstream automationId, then deletions, bots and the tracker stages. New automations stay paused.
+func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) error {
 	cw, err := s.validate(def)
 	if err != nil {
 		return err
@@ -534,72 +210,96 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err := j.Close(); err != nil {
 		return err
 	}
-	if len(plan.Items) == 0 {
-		if plan, err = s.Plan(ctx, def); err != nil {
-			return err
-		}
-	}
 	want, err := s.desired(def)
 	if err != nil {
 		return err
 	}
-	rem, err := s.remote()
+	c := s.newClient()
+	cur, err := s.current(ctx, c, def, want.bots != nil)
 	if err != nil {
 		return err
 	}
-	have, err := rem.current(ctx, def.Factory.Name+"/")
-	if err != nil {
-		return err
-	}
-	upsert := func(kind string, items []core.PlanItem, w, h map[string]resource) error {
-		for _, it := range items {
-			if it.Action != "create" && it.Action != "update" {
-				continue
-			}
-			res, ok := w[it.Name]
-			if !ok {
-				return fmt.Errorf("plan item %s %q is not declared in the definition", it.Kind, it.Name)
-			}
-			if cur, exists := h[it.Name]; exists {
-				if err := rem.do(ctx, http.MethodPut, kind, cur.ID, map[string]any{"name": res.Name, "spec": res.Spec}, nil); err != nil {
+
+	envIDs := map[string]string{}
+	for _, n := range sortedKeys(want.envs) {
+		w := want.envs[n]
+		if h, ok := cur.envs[n]; ok {
+			envIDs[n] = str(h, "id")
+			if !subset(comparable(w), h) {
+				if err := c.updateEnvConfig(ctx, envIDs[n], w); err != nil {
 					return err
 				}
-			} else if err := rem.do(ctx, http.MethodPost, kind, "", map[string]any{"name": res.Name, "spec": res.Spec, "enabled": false}, nil); err != nil {
+			}
+			continue
+		}
+		out, err := c.createEnvConfig(ctx, w)
+		if err != nil {
+			return err
+		}
+		if envIDs[n] = str(out, "id"); envIDs[n] == "" {
+			return fmt.Errorf("air: env-config %q created without an id", n)
+		}
+	}
+
+	autoIDs := ids(cur.autos, automationID)
+	state := core.CloneMap(cur.autos) // last known Air copy, by name
+	notify := slackNotification(def)
+	// Pass 1 saves every automation whose upstreams are known; pass 2 (cycles only) adds the rest.
+	for pass := 0; pass < 2; pass++ {
+		for _, n := range want.order {
+			body, count := want.autos[n].body(envIDs, autoIDs, autoIDs[n])
+			if count == 0 {
+				continue
+			}
+			if h, ok := state[n]; ok && subset(comparable(body), h) {
+				continue
+			}
+			out, err := c.saveAutomation(ctx, body)
+			if err != nil {
+				return err
+			}
+			id := automationID(out)
+			if id == "" {
+				return fmt.Errorf("air: automation %q saved without an automationId", n)
+			}
+			if autoIDs[n] == "" && out["paused"] != true {
+				if err := c.setPaused(ctx, id, true); err != nil { // deploy never starts work: Start does
+					return err
+				}
+			}
+			autoIDs[n], state[n] = id, comparable(body)
+			if notify != nil {
+				snap := snapshotID(out)
+				if snap == "" {
+					return fmt.Errorf("air: automation %q: no snapshot id to attach the Slack notification to", n)
+				}
+				if err := c.putNotification(ctx, snap, notify); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	for _, n := range sortedKeys(cur.autos) {
+		if _, ok := want.autos[n]; !ok {
+			if err := c.deleteAutomation(ctx, automationID(cur.autos[n])); err != nil {
 				return err
 			}
 		}
-		return nil
 	}
-	byKind := func(kind string) []core.PlanItem {
-		var out []core.PlanItem
-		for _, it := range plan.Items {
-			if it.Kind == kind {
-				out = append(out, it)
-			}
-		}
-		return out
-	}
-	if err := upsert(kindEnv, byKind("environment"), want.envs, have.envs); err != nil {
-		return err
-	}
-	if err := upsert(kindAutomation, byKind("automation"), want.autos, have.autos); err != nil {
-		return err
-	}
-	for _, p := range []struct {
-		kind, planKind string
-		have           map[string]resource
-	}{{kindAutomation, "automation", have.autos}, {kindEnv, "environment", have.envs}} {
-		for _, it := range byKind(p.planKind) {
-			if it.Action != "delete" {
-				continue
-			}
-			if cur, ok := p.have[it.Name]; ok {
-				if err := rem.do(ctx, http.MethodDelete, p.kind, cur.ID, nil, nil); err != nil {
-					return err
-				}
+	for _, n := range sortedKeys(cur.envs) {
+		if _, ok := want.envs[n]; !ok {
+			if err := c.deleteEnvConfig(ctx, str(cur.envs[n], "id")); err != nil {
+				return err
 			}
 		}
 	}
+	if want.bots != nil {
+		if err := s.applyBots(ctx, c, want.bots, cur.bots); err != nil {
+			return err
+		}
+	}
+
 	eng, err := core.NewEngine(cw, s.reg)
 	if err != nil {
 		return err
@@ -612,88 +312,110 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	return nil
 }
 
-func (s *Surface) managed(ctx context.Context, def core.Definition) (*remote, current, error) {
-	rem, err := s.remote()
-	if err != nil {
-		return nil, current{}, err
-	}
-	cur, err := rem.current(ctx, def.Factory.Name+"/")
-	return rem, cur, err
-}
-
-func (s *Surface) setEnabled(ctx context.Context, def core.Definition, on bool) error {
-	rem, cur, err := s.managed(ctx, def)
-	if err != nil {
-		return err
-	}
-	if len(cur.autos) == 0 && on {
-		return fmt.Errorf("factory %q has no automations in Air: run deploy first", def.Factory.Name)
-	}
-	for _, n := range sortedKeys(cur.autos) {
-		a := cur.autos[n]
-		if a.Enabled == on {
-			continue
+func (s *Surface) applyBots(ctx context.Context, c *client, want, have map[string]object) error {
+	for _, it := range diffItems("bot", want, have) {
+		var err error
+		switch it.Action {
+		case "create":
+			err = c.createBot(ctx, want[it.Name])
+		case "update":
+			err = c.updateBot(ctx, botID(have[it.Name]), want[it.Name])
+		case "delete":
+			err = c.deleteBot(ctx, botID(have[it.Name]))
 		}
-		if err := rem.do(ctx, http.MethodPatch, kindAutomation, a.ID, map[string]any{"enabled": on}, nil); err != nil {
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Start enables every automation of the factory.
-func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.StartOpts) error {
-	return s.setEnabled(ctx, def, true)
+func botsConfigured(def core.Definition) bool {
+	_, ok := def.Factory.Targets[Type]["bots"].(map[string]any)
+	return ok
 }
 
-// Stop pauses every automation of the factory. Air has no process to kill, so now makes no difference.
-func (s *Surface) Stop(ctx context.Context, def core.Definition, now bool) error {
-	return s.setEnabled(ctx, def, false)
-}
-
-// Remove deletes the factory's automations, then its environments. Air keeps no state of ours, so purge changes nothing.
-func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) error {
-	rem, cur, err := s.managed(ctx, def)
+func (s *Surface) setPaused(ctx context.Context, def core.Definition, paused bool) error {
+	c := s.newClient()
+	cur, err := s.current(ctx, c, def, false)
 	if err != nil {
 		return err
 	}
-	for _, p := range []struct {
-		kind string
-		m    map[string]resource
-	}{{kindAutomation, cur.autos}, {kindEnv, cur.envs}} {
-		for _, n := range sortedKeys(p.m) {
-			if err := rem.do(ctx, http.MethodDelete, p.kind, p.m[n].ID, nil, nil); err != nil {
-				return err
-			}
+	if len(cur.autos) == 0 && !paused {
+		return fmt.Errorf("factory %q has no automations in Air: run deploy first", def.Factory.Name)
+	}
+	for _, n := range sortedKeys(cur.autos) {
+		a := cur.autos[n]
+		if a["paused"] == paused {
+			continue
+		}
+		if err := c.setPaused(ctx, automationID(a), paused); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// Status summarizes what is deployed and enabled.
+// Start resumes every automation of the factory.
+func (s *Surface) Start(ctx context.Context, def core.Definition, _ core.StartOpts) error {
+	return s.setPaused(ctx, def, false)
+}
+
+// Stop pauses every automation of the factory. Air has no process to kill, so now makes no difference.
+func (s *Surface) Stop(ctx context.Context, def core.Definition, _ bool) error {
+	return s.setPaused(ctx, def, true)
+}
+
+// Remove deletes the factory's automations, then its env-configs and bots. Air keeps no state of
+// ours, so purge changes nothing.
+func (s *Surface) Remove(ctx context.Context, def core.Definition, _ bool) error {
+	c := s.newClient()
+	cur, err := s.current(ctx, c, def, botsConfigured(def))
+	if err != nil {
+		return err
+	}
+	for _, n := range sortedKeys(cur.autos) {
+		if err := c.deleteAutomation(ctx, automationID(cur.autos[n])); err != nil {
+			return err
+		}
+	}
+	for _, n := range sortedKeys(cur.envs) {
+		if err := c.deleteEnvConfig(ctx, str(cur.envs[n], "id")); err != nil {
+			return err
+		}
+	}
+	for _, n := range sortedKeys(cur.bots) {
+		if err := c.deleteBot(ctx, botID(cur.bots[n])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Status summarizes what is deployed and running (not paused).
 func (s *Surface) Status(ctx context.Context, def core.Definition) (core.SurfaceStatus, error) {
 	st := core.SurfaceStatus{Surface: s.name}
-	_, cur, err := s.managed(ctx, def)
+	cur, err := s.current(ctx, s.newClient(), def, false)
 	if err != nil {
 		return st, err
 	}
-	enabled := 0
+	running := 0
 	for _, a := range cur.autos {
-		if a.Enabled {
-			enabled++
+		if a["paused"] == false {
+			running++
 		}
 	}
 	st.Deployed = len(cur.autos)+len(cur.envs) > 0
-	st.Running = enabled > 0
-	st.Detail = fmt.Sprintf("%d/%d automations enabled, %d environments", enabled, len(cur.autos), len(cur.envs))
+	st.Running = running > 0
+	st.Detail = fmt.Sprintf("%d/%d automations running, %d environments", running, len(cur.autos), len(cur.envs))
 	return st, nil
 }
 
-// RunTask executes one in-session tick for a task: the Air automation (or its agent session) calls
-// it with the event in AIR_EVENT_KIND (default: try stage.changed, then schedule.tick).
-// DryRun decides without applying. Step is Air's gate mode: decide only, so the session can ask
-// "should the agent run?" before doing any work. run.start is acknowledged but not launched, because
-// the Air session itself is the agent run.
+// RunTask executes one tick for a task. In an Air session (AIR_SESSION=1 or AIR_EVENT_KIND set), or
+// with DryRun/Step, run.start is acknowledged only, because the session itself is the agent run.
+// With AIR_GATEWAY_INVOKE=1 or extra.gateway_invoke outside a session, run.start fires the node's
+// automation through the gateway (Run Now). run.cancel always stops the Air run.
+// DryRun decides without applying; Step is Air's gate mode (decide only).
 func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts core.RunOpts) (*core.TickResult, error) {
 	cw, err := s.validate(def)
 	if err != nil {
@@ -709,10 +431,26 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	}
 	defer obs.Close(context.Background())
 	eng.Observer = obs
-	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err
+	}
+	dry := opts.DryRun || opts.Step
+	inSession := s.getenv("AIR_SESSION") == "1" || s.getenv("AIR_EVENT_KIND") != "" || dry
+	gateway := s.getenv("AIR_GATEWAY_INVOKE") == "1" || s.cfg.Extra["gateway_invoke"] == true
+	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
+	if !inSession && gateway {
+		eng.RunStarter = s.runNow(def, envName)
+	}
+	eng.RunCanceller = func(ctx context.Context, eff core.Effect, facts core.Facts) error {
+		runID := stringOf(eff.Args["run_id"])
+		if runID == "" && facts.Run != nil {
+			runID = facts.Run.ActiveRunID
+		}
+		if runID == "" {
+			return nil // nothing is running
+		}
+		return s.newClient().stopRun(ctx, runID)
 	}
 	ref.Tracker = tracker
 	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
@@ -720,7 +458,6 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	dry := opts.DryRun || opts.Step
 	var kinds []string // none: the default probe order
 	if k := s.getenv("AIR_EVENT_KIND"); k != "" {
 		kinds = []string{k}
@@ -728,12 +465,45 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	var res *core.TickResult
 	nonce := fmt.Sprint(time.Now().UnixNano())
 	for _, ev := range core.ProbeEvents(envName, ref, facts.Task.Stage, nonce, kinds...) {
-		if res, err = eng.Tick(ctx, ev, nil, dry); err != nil {
-			return res, err
+		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry})
+		if pr != nil {
+			res = pr.Tick
 		}
-		if len(res.Effects) > 0 {
+		if perr != nil {
+			return res, perr
+		}
+		if res != nil && len(res.Effects) > 0 {
 			break
 		}
 	}
 	return res, nil
+}
+
+// runNow starts the node's automation through the gateway for a run.start effect.
+func (s *Surface) runNow(def core.Definition, envName string) core.RunStarter {
+	return func(ctx context.Context, eff core.Effect, facts core.Facts) error {
+		node := stringOf(eff.Args["node"])
+		name := fmt.Sprintf("%s/%s@%s", def.Factory.Name, node, envName)
+		c := s.newClient()
+		autos, err := c.listAutomations(ctx, s.cfg.ProjectID)
+		if err != nil {
+			return err
+		}
+		for _, a := range autos {
+			if str(a, "name") != name {
+				continue
+			}
+			primary, _, err := splitRepos(envName, def.Factory.Environments[envName])
+			if err != nil {
+				return err
+			}
+			_, err = c.runNow(ctx, automationID(a), object{
+				"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), "read-only"),
+				"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
+				"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
+			})
+			return err
+		}
+		return fmt.Errorf("air: no automation %q to run: deploy first", name)
+	}
 }

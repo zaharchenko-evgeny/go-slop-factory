@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -16,6 +18,9 @@ type OutboxStore interface {
 // RunStarter is called by Engine when applying a run.start effect.
 type RunStarter func(ctx context.Context, eff Effect, facts Facts) error
 
+// RunCanceller is called by Engine when applying a run.cancel effect.
+type RunCanceller func(ctx context.Context, eff Effect, facts Facts) error
+
 // TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
 type TickResult struct {
 	Event   Event       `json:"event"`
@@ -26,18 +31,33 @@ type TickResult struct {
 	DryRun  bool        `json:"dry_run"`
 }
 
+// ProcessOpts configures Engine.ProcessEvent.
+type ProcessOpts struct {
+	DryRun            bool
+	StopOnStageChange bool // drain pure follow-up rules, then stop before firing derived stage.changed
+}
+
+// ProcessResult summarizes one ProcessEvent drain across the initial tick and derived domain events.
+type ProcessResult struct {
+	Tick         *TickResult `json:"tick"`
+	Starts       []Effect    `json:"starts,omitempty"`
+	StageChanged bool        `json:"stage_changed,omitempty"`
+	NewStage     string      `json:"new_stage,omitempty"`
+}
+
 // Engine executes the core read -> decide -> apply loop using registered plugins.
 type Engine struct {
 	Workflow   *CompiledWorkflow
 	Trackers   map[string]Tracker
 	VCS        map[string]VCS
 	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
-	Observer   Observer
-	Outbox     OutboxStore
-	RunStats   RunStatsProvider
-	RunStarter RunStarter
-	CheckHalt  func(ctx context.Context) (HaltState, error)
-	Now        func() time.Time
+	Observer     Observer
+	Outbox       OutboxStore
+	RunStats     RunStatsProvider
+	RunStarter   RunStarter
+	RunCanceller RunCanceller
+	CheckHalt    func(ctx context.Context) (HaltState, error)
+	Now          func() time.Time
 }
 
 // NewEngine constructs an Engine from a CompiledWorkflow and Registry.
@@ -172,7 +192,7 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	if hasEnv && facts.Task.ID != "" {
 		if wr, ok := envSpec.WriteRepo(); ok {
 			if _, vcs, ok := e.ResolveVCS(envName); ok {
-				branch := e.BranchFor(facts.Task)
+				branch := e.PRBranch(envName, facts.Task)
 				pr, err := vcs.ReadPR(ctx, wr, branch)
 				if err != nil {
 					return Facts{}, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
@@ -399,6 +419,12 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 		}
 		return e.RunStarter(ctx, eff, facts)
 
+	case EffectRunCancel:
+		if e.RunCanceller == nil {
+			return fmt.Errorf("no RunCanceller configured for run.cancel")
+		}
+		return e.RunCanceller(ctx, eff, facts)
+
 	case EffectLogPut, EffectNotify:
 		// Optional handlers: no-op if no sink/notifier configured.
 		return nil
@@ -434,6 +460,154 @@ func checkPreconditions(eff Effect, facts Facts) error {
 		}
 	}
 	return nil
+}
+
+const maxEventChain = 20
+
+// ProcessEvent runs ev and drains follow-up domain events derived from applied effects.
+// It merges all ticks into one TickResult and collects run.start effects for the settled stage.
+func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
+	var tickStarts []Effect
+	eng := *e
+	origStarter := e.RunStarter
+	eng.RunStarter = func(ctx context.Context, eff Effect, facts Facts) error {
+		tickStarts = append(tickStarts, eff)
+		if origStarter != nil {
+			return origStarter(ctx, eff, facts)
+		}
+		return nil
+	}
+
+	out := &ProcessResult{}
+	mergeTick := func(r *TickResult) {
+		if r == nil {
+			return
+		}
+		if out.Tick == nil {
+			cp := *r
+			cp.Traces = append([]RuleTrace(nil), r.Traces...)
+			cp.Effects = append([]Effect(nil), r.Effects...)
+			out.Tick = &cp
+			return
+		}
+		out.Tick.Facts = r.Facts
+		out.Tick.Traces = append(out.Tick.Traces, r.Traces...)
+		out.Tick.Effects = append(out.Tick.Effects, r.Effects...)
+		out.Tick.Applied += r.Applied
+	}
+
+	res, err := eng.Tick(ctx, ev, runFacts, opts.DryRun)
+	mergeTick(res)
+	if err != nil {
+		return out, err
+	}
+	if opts.DryRun {
+		return out, nil
+	}
+
+	task := res.Event.Task
+	if res.Facts.Task.ID != "" {
+		task = TaskRef{Tracker: res.Facts.Task.Tracker, ID: res.Facts.Task.ID}
+	}
+
+	var queue []Event
+	seenSig := map[string]bool{}
+
+	recordApplied := func(envName string, r *TickResult, starts []Effect) {
+		if r.Applied == 0 {
+			return
+		}
+		applied := r.Effects[:r.Applied]
+		stageMoved := false
+		for _, ef := range applied {
+			if ef.Kind == EffectStageSet {
+				if newStage, ok := ef.Args["value"].(string); ok && newStage != r.Facts.Task.Stage {
+					stageMoved = true
+					out.StageChanged = true
+					out.NewStage = newStage
+				}
+			}
+		}
+		if stageMoved {
+			// Discard starts emitted in the stage the task just left; derived stage.changed decides the new stage.
+			out.Starts = nil
+		} else if len(starts) > 0 {
+			out.Starts = append(out.Starts, starts...)
+		}
+		sig := effectSignature(applied)
+		if seenSig[sig] {
+			return
+		}
+		seenSig[sig] = true
+		for _, dev := range DerivedEvents(envName, task, applied, eng.Now()) {
+			if opts.StopOnStageChange && stageMoved && dev.Kind == EventStageChanged {
+				continue
+			}
+			queue = append(queue, dev)
+		}
+	}
+
+	recordApplied(ev.Environment, res, tickStarts)
+
+	steps := 1
+	for len(queue) > 0 {
+		if steps >= maxEventChain {
+			return out, fmt.Errorf("event chain for %s exceeded %d steps", task, maxEventChain)
+		}
+		next := queue[0]
+		queue = queue[1:]
+		tickStarts = nil
+		r, err := eng.Tick(ctx, next, nil, false)
+		if r != nil && (len(r.Effects) > 0 || err != nil) {
+			mergeTick(r)
+		}
+		if err != nil {
+			return out, err
+		}
+		if r.Applied == 0 {
+			continue
+		}
+		steps++
+		if r.Facts.Task.ID != "" {
+			task = TaskRef{Tracker: r.Facts.Task.Tracker, ID: r.Facts.Task.ID}
+		}
+		recordApplied(next.Environment, r, tickStarts)
+	}
+	return out, nil
+}
+
+func effectSignature(effs []Effect) string {
+	keys := make([]string, len(effs))
+	for i, ef := range effs {
+		keys[i] = ef.Key
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "\n")
+}
+
+// ApplyOutcome validates an agent or human outcome for a node and drains its verified transition
+// and derived follow-up rules through ProcessEvent.
+func (e *Engine) ApplyOutcome(ctx context.Context, envName string, ref TaskRef, rep OutcomeReport, dryRun bool) (*TickResult, error) {
+	if err := ValidateOutcome(e.Workflow, rep.Node, rep.Outcome); err != nil {
+		return nil, err
+	}
+	data := map[string]any{"node": rep.Node, "outcome": rep.Outcome}
+	if rep.LaunchStage != "" {
+		data["launch_stage"] = rep.LaunchStage
+	}
+	ev := Event{
+		Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome),
+		Kind:        EventRunFinished,
+		Environment: envName,
+		Task:        ref,
+		Data:        data,
+		At:          e.Now(),
+	}
+	pr, err := e.ProcessEvent(ctx, ev, rep.ToRunFacts(), ProcessOpts{DryRun: dryRun})
+	if pr == nil {
+		return nil, err
+	}
+	return pr.Tick, err
 }
 
 // ReconcileAll sweeps every active task across all configured environments.

@@ -30,6 +30,8 @@ const maxIterations = 20
 
 const failedOutcome = "failed"
 
+var errTaskLeased = errors.New("task is leased locally")
+
 // driver holds everything one RunTask call or one daemon needs to move tasks along.
 type driver struct {
 	s        *Surface
@@ -44,8 +46,10 @@ type driver struct {
 	exName   string
 	wm       *workspace.Manager
 	embedded map[string][]byte
+	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
 	engMu   sync.Mutex      // serializes engine access: trackers and VCS adapters are not assumed concurrent
+	toolsMu sync.Mutex      // serializes cold host tool installation
 	mu      sync.Mutex      // guards started
 	started map[string]bool // run.start effect keys already executed by this driver
 }
@@ -100,7 +104,8 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 		return nil, err
 	}
 	return &driver{s: s, def: def, cw: cw, eng: eng, obs: obs, sd: sd, j: j, rsCloser: rsCloser, ex: ex, exName: exName,
-		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
+		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
+		sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), started: map[string]bool{}}, nil
 }
 
 // close releases the journal, run stats provider, and flushes the observers.
@@ -129,6 +134,12 @@ func (d *driver) markStarted(key string) bool {
 	}
 	d.started[key] = true
 	return true
+}
+
+func (d *driver) unmarkStarted(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.started, key)
 }
 
 func newRunID() string {
@@ -166,22 +177,56 @@ func (d *driver) recoverStale(ctx context.Context) {
 	}
 }
 
-// tick runs one engine tick with a private copy of the engine so concurrent drives each capture
-// their own run.start requests. It returns the result and the run.start effects to execute.
-func (d *driver) tick(ctx context.Context, ev core.Event) (*core.TickResult, []core.Effect, error) {
-	var starts []core.Effect
+// processEvent drains ev and its derived domain events through Engine.ProcessEvent under engMu.
+// run.cancel effects cancel the matching runs of rs (the caller's in-flight runs, may be nil).
+func (d *driver) processEvent(ctx context.Context, ev core.Event, runFacts *core.RunFacts, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	e := *d.eng
 	e.Outbox = d.j
-	e.RunStarter = func(_ context.Context, eff core.Effect, _ core.Facts) error {
-		if d.markStarted(eff.Key) {
-			starts = append(starts, eff)
-		}
-		return nil
+	e.RunCanceller = func(ctx context.Context, eff core.Effect, facts core.Facts) error {
+		return d.cancelRuns(ctx, rs, eff, facts)
 	}
 	d.engMu.Lock()
 	defer d.engMu.Unlock()
-	res, err := e.Tick(ctx, ev, nil, false)
-	return res, starts, err
+	return e.ProcessEvent(ctx, ev, runFacts, opts)
+}
+
+// cancelRuns applies run.cancel: args run_id, else node (or the shorthand value), else every run of
+// the task. Runs of rs are cancelled through their context (execRun records them cancelled); active
+// journal runs outside rs are stopped on the executor and marked cancelled here.
+func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, facts core.Facts) error {
+	runID := str(eff.Args["run_id"])
+	node := firstNonEmpty(str(eff.Args["node"]), str(eff.Args["value"]))
+	if runID == "" && facts.Task.ID == "" {
+		return nil // no run and no task to scope the cancel to
+	}
+	active, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		return err
+	}
+	bg := context.WithoutCancel(ctx)
+	for _, r := range active {
+		if runID != "" && string(r.RunID) != runID ||
+			runID == "" && (r.Tracker != facts.Task.Tracker || r.TaskID != facts.Task.ID) ||
+			node != "" && r.Node != node {
+			continue
+		}
+		ours := rs != nil && rs.Cancel(r.Node)
+		_ = d.ex.Stop(bg, r.RunID)
+		if !ours {
+			if err := d.j.FinishRun(bg, r.RunID, core.RunStateCancelled, "", "cancelled by run.cancel"); err != nil {
+				return err
+			}
+		}
+	}
+	if runID == "" && rs != nil {
+		rs.Cancel(node) // runs still queued on the semaphore have no journal record yet
+	}
+	return nil
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func (d *driver) readFacts(ctx context.Context, envName string, ref core.TaskRef) (core.Facts, error) {
@@ -199,15 +244,101 @@ func effectSig(effs []core.Effect) string {
 	return strings.Join(keys, "\n")
 }
 
-// drive moves a task along: decide, apply, run the agent a run.start asks for, feed the result back as
-// run.finished, and repeat until the task waits, is final, or nothing matches. With step it stops after
-// the first productive iteration.
+// drive moves a task along using Engine.ProcessEvent and runSet: decide, apply, launch all matching
+// run.start effects concurrently, feed each completion back as run.finished (draining derived domain
+// events immediately), and repeat until quiescent. With step it stops after the first productive wave.
 func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Event) (*core.TickResult, error) {
-	var last *core.TickResult
-	prev := ""
-	for i := 0; i < maxIterations; i++ {
+	rs := newRunSet(ctx, d.execRun)
+	defer rs.Close()
+
+	var (
+		last          *core.TickResult
+		pending       []runCompletion
+		prevProbeSig  string
+		probeCount    int
+		noAgentProbes int
+		waveLaunched  bool
+	)
+
+	handleProcess := func(pr *core.ProcessResult) {
+		if pr == nil {
+			return
+		}
+		if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
+			last = pr.Tick
+		}
+		if pr.StageChanged {
+			pending = append(pending, rs.Supersede(pr.NewStage)...)
+			prevProbeSig = ""
+		}
+		if len(pr.Starts) > 0 && !(step && waveLaunched) {
+			for _, eff := range pr.Starts {
+				if !d.markStarted(eff.Key) {
+					continue
+				}
+				if !rs.Launch(envName, ref, eff, pr.Tick.Facts) {
+					d.unmarkStarted(eff.Key)
+					continue
+				}
+				waveLaunched = true
+			}
+		}
+	}
+
+	for {
 		if err := ctx.Err(); err != nil {
 			return last, err
+		}
+
+		// 1. Drain completed runs (from Next or preserved across Supersede).
+		for len(pending) > 0 {
+			done := pending[0]
+			pending = pending[1:]
+			if done.err != nil {
+				if errors.Is(done.err, errTaskLeased) {
+					return last, nil
+				}
+				return last, done.err
+			}
+			noAgentProbes = 0
+			rf := d.runFacts(done.runID, done.rep)
+			ev := core.Event{
+				Key:         core.EffectKey(core.EventRunFinished, string(done.runID)),
+				Kind:        core.EventRunFinished,
+				Environment: envName,
+				Task:        ref,
+				Data:        map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
+			}
+			pr, err := d.processEvent(ctx, ev, rf, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
+			if err != nil {
+				return last, err
+			}
+			if pr.Tick != nil && pr.Tick.Applied > 0 {
+				prevProbeSig = ""
+			}
+			handleProcess(pr)
+		}
+
+		// 2. If agents are running, wait for the next completion.
+		if rs.Active() > 0 {
+			done, ok := rs.Next(ctx)
+			if !ok {
+				if err := ctx.Err(); err != nil {
+					return last, err
+				}
+				continue
+			}
+			pending = append(pending, done)
+			continue
+		}
+
+		// 3. Quiescent: stop on --step after wave 1, else probe for schedule/poll rules.
+		if step && waveLaunched {
+			return last, nil
+		}
+		noAgentProbes++
+		if noAgentProbes > maxIterations {
+			return last, fmt.Errorf("task %s still produced effects after %d iterations", ref, maxIterations)
 		}
 		facts, err := d.readFacts(ctx, envName, ref)
 		if err != nil {
@@ -217,47 +348,75 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-		events := core.ProbeEvents(envName, ref, facts.Task.Stage, fmt.Sprint(i))
-		if first != nil && i == 0 {
+		events := core.ProbeEvents(envName, ref, facts.Task.Stage, fmt.Sprint(probeCount))
+		if first != nil && probeCount == 0 {
 			ev := *first
 			ev.Environment, ev.Task = envName, ref
 			events = append([]core.Event{ev}, events...)
 		}
-		var res *core.TickResult
-		var starts []core.Effect
+		probeCount++
+
+		var pr *core.ProcessResult
 		for _, ev := range events {
-			if res, starts, err = d.tick(ctx, ev); err != nil {
+			if pr, err = d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs); err != nil {
 				return last, err
 			}
-			if len(res.Effects) > 0 {
+			if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
 				break
 			}
 		}
-		if len(res.Effects) == 0 {
-			if last == nil {
-				last = res
+		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
+			if last == nil && pr != nil {
+				last = pr.Tick
 			}
 			return last, nil
 		}
-		last = res
-		sig := effectSig(res.Effects)
-		if sig == prev {
+		sig := effectSig(pr.Tick.Effects)
+		if sig == prevProbeSig {
+			last = pr.Tick
 			return last, nil // the same effects again: nothing is progressing
 		}
-		prev = sig
-		for len(starts) > 0 { // run.finished rules may start further nodes
-			eff := starts[0]
-			fin, more, err := d.runNode(ctx, envName, ref, eff, facts)
-			if err != nil {
-				return last, err
-			}
-			last, starts = fin, append(starts[1:], more...)
-		}
-		if step {
+		prevProbeSig = sig
+		handleProcess(pr)
+		if step && rs.Active() == 0 {
 			return last, nil
 		}
 	}
-	return last, fmt.Errorf("task %s still produced effects after %d iterations", ref, maxIterations)
+}
+
+// driveTaskless runs ev without a task (a schedule tick or webhook): decide, launch the run.start
+// effects, and feed each completion back as a taskless run.finished until no run is left.
+func (d *driver) driveTaskless(ctx context.Context, envName string, ev core.Event) error {
+	rs := newRunSet(ctx, d.execRun)
+	defer rs.Close()
+	ev.Environment = envName
+	pr, err := d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs)
+	for {
+		if err != nil {
+			return err
+		}
+		if pr != nil && pr.Tick != nil {
+			for _, eff := range pr.Starts {
+				if d.markStarted(eff.Key) && !rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts) {
+					d.unmarkStarted(eff.Key)
+				}
+			}
+		}
+		done, ok := rs.Next(ctx)
+		if !ok {
+			return ctx.Err()
+		}
+		if done.err != nil {
+			return done.err
+		}
+		fin := core.Event{
+			Key: core.EffectKey(core.EventRunFinished, string(done.runID)), Kind: core.EventRunFinished, Environment: envName,
+			Data: map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
+		}
+		rf := done.rep.ToRunFacts()
+		rf.ActiveRunID = string(done.runID)
+		pr, err = d.processEvent(ctx, fin, rf, core.ProcessOpts{}, rs)
+	}
 }
 
 func firstNonEmpty(ss ...string) string {
@@ -269,9 +428,23 @@ func firstNonEmpty(ss ...string) string {
 	return ""
 }
 
-// runNode executes the agent node a run.start effect names and feeds its outcome back as run.finished.
-func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.TickResult, []core.Effect, error) {
+// execRun is the production runFunc adapter for runSet: acquires a semaphore slot, claims the run
+// in the journal, executes the agent, finishes teardown before returning, and records the outcome.
+func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.OutcomeReport, error) {
 	nodeName, _ := eff.Args["node"].(string)
+	select {
+	case d.sem <- struct{}{}:
+		defer func() { <-d.sem }()
+	case <-runCtx.Done():
+		d.unmarkStarted(eff.Key)
+		return "", nil, runCtx.Err()
+	}
+	// Re-check local human leases after acquiring a slot so a lease taken while queued is respected.
+	if d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
+		d.unmarkStarted(eff.Key)
+		return "", nil, errTaskLeased
+	}
+
 	runID := core.RunID(newRunID())
 	id := d.identify(nodeName)
 	meta := core.RunMeta{
@@ -279,14 +452,16 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, StartedAt: time.Now(),
 	}
-	sess, err := core.BeginRun(ctx, d.j, d.eng.Observer, meta)
+	sess, err := core.BeginRun(runCtx, d.j, d.eng.Observer, meta)
 	if err != nil {
+		d.unmarkStarted(eff.Key)
 		if errors.Is(err, core.ErrRunAlreadyActive) {
-			return nil, nil, fmt.Errorf("task %s already has an active run", ref)
+			return "", nil, fmt.Errorf("task %s node %s already has an active run", ref, nodeName)
 		}
-		return nil, nil, err
+		return "", nil, err
 	}
-	bg := context.WithoutCancel(ctx)
+
+	bg := context.WithoutCancel(runCtx)
 	defer func() { _ = d.ex.Teardown(bg, runID) }()
 
 	out, runErr := d.execute(sess.Ctx, envName, ref, nodeName, runID, id, facts, sess.Env)
@@ -296,12 +471,13 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 		exitCode = out.ExitCode
 		usage = out.Usage
 	}
-	if ctx.Err() != nil {
+	if runCtx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
 		_ = sess.Finish(bg, core.RunResult{
-			State: core.RunStateCancelled, ExitCode: exitCode, Usage: usage, Note: "factory shut down", Err: ctx.Err(), At: time.Now(),
+			State: core.RunStateCancelled, ExitCode: exitCode, Usage: usage, Note: "run cancelled", Err: runCtx.Err(), At: time.Now(),
 		})
-		return nil, nil, ctx.Err()
+		d.unmarkStarted(eff.Key)
+		return runID, nil, runCtx.Err()
 	}
 	final := core.RunStateSucceeded
 	var rep *core.OutcomeReport
@@ -319,26 +495,9 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	if err := sess.Finish(bg, core.RunResult{
 		State: final, Outcome: rep.Outcome, ExitCode: exitCode, Usage: usage, Note: note, Err: runErr, At: time.Now(),
 	}); err != nil {
-		return nil, nil, err
+		return runID, nil, err
 	}
-	rf := d.runFacts(runID, rep)
-	ev := core.Event{
-		Key: core.EffectKey(core.EventRunFinished, string(runID)), Kind: core.EventRunFinished, Environment: envName, Task: ref,
-		Data: map[string]any{"node": nodeName, "outcome": rep.Outcome, "run_id": string(runID)},
-	}
-	var starts []core.Effect
-	e := *d.eng
-	e.Outbox = d.j
-	e.RunStarter = func(_ context.Context, eff core.Effect, _ core.Facts) error {
-		if d.markStarted(eff.Key) {
-			starts = append(starts, eff)
-		}
-		return nil
-	}
-	d.engMu.Lock()
-	defer d.engMu.Unlock()
-	res, err := e.Tick(ctx, ev, rf, false)
-	return res, starts, err
+	return runID, rep, nil
 }
 
 func (d *driver) runFacts(runID core.RunID, rep *core.OutcomeReport) *core.RunFacts {
@@ -394,8 +553,12 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	writeRepo, hasWrite := envSpec.WriteRepo()
 	branch := ""
 	if hasWrite {
-		branch = d.eng.BranchFor(facts.Task)
+		branch = d.eng.RunBranch(envName, nodeName, facts.Task)
+		if node.Output == "push-to-new-branch" && node.ResultsBranchPrefix != "" {
+			branch = resultsBranch(node.ResultsBranchPrefix, facts.Task, runID)
+		}
 	}
+	nodeSettings := core.NodeSettings(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 	for _, p := range []string{outDir, skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
@@ -404,15 +567,17 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	}
 	var toolDirs []string
 	if caps.Isolation == "host" {
+		d.toolsMu.Lock()
 		bin, err := runtime.EnsureHostTools(ctx, d.def, envName, roleName, d.sd.ToolsDir())
+		d.toolsMu.Unlock()
 		if err != nil {
 			return nil, fmt.Errorf("install tools: %w", err)
 		}
 		toolDirs = []string{bin}
 	}
 	ws, err := d.ex.Prepare(ctx, core.WorkspaceSpec{
-		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, StateDir: d.sd.Root(),
-		WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Detach: node.Output == "read-only",
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtime.ToolsHash(d.def, envName, roleName),
 	})
 	if err != nil {
@@ -430,6 +595,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 			"url": facts.Task.URL, "labels": facts.Task.Labels},
 		"pr": facts.PR, "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
 		"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
+		"settings": nodeSettings,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("render prompt: %w", err)
@@ -451,7 +617,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		RunID: runID, Node: nodeName, Model: id.Model, Reasoning: agentSpec.Reasoning,
 		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		MCPs: mcps, Env: env,
-		Settings: core.MergeSettings(fc.Defaults.Settings, role.Settings, agentSpec.Settings, node.Settings),
+		Settings: nodeSettings,
 	})
 	if err != nil {
 		return nil, err
@@ -492,12 +658,22 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
 		return &out, err
 	}
-	if publish := node.Output == "create-pr" || node.Output == "push-to-source"; publish && hasWrite {
+	if publish := node.Output == "create-pr" || node.Output == "push-to-source" || node.Output == "push-to-new-branch"; publish && hasWrite {
 		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
 			return &out, err
 		}
 	}
 	return &out, nil
+}
+
+// resultsBranch names the fresh branch a push-to-new-branch node pushes to: <prefix>/<task slug>,
+// or <prefix>/<run id> for a taskless run.
+func resultsBranch(prefix string, task core.TaskFacts, runID core.RunID) string {
+	prefix = strings.TrimRight(prefix, "/")
+	if task.ID == "" {
+		return prefix + "/" + string(runID)
+	}
+	return prefix + "/" + core.Slugify(task.ID+"-"+task.Title, 48)
 }
 
 func tail(s string, n int) string {
@@ -556,6 +732,8 @@ func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec
 	if !openPR {
 		return nil
 	}
+	d.engMu.Lock()
+	defer d.engMu.Unlock()
 	pr, err := vcs.ReadPR(ctx, repo, branch)
 	if err != nil {
 		return err

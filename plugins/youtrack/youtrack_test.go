@@ -584,3 +584,36 @@ func TestConfigErrorsUnsupportedEffectAndPlugin(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 }
+
+func TestCreateTaskSetsFieldsStageTagAndMirroredState(t *testing.T) {
+	f, tr := newFake(t, nil)
+	ctx := context.Background()
+	var _ core.TaskCreator = tr
+	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
+		t.Fatal("expected error for empty title")
+	}
+	if len(f.issues) != 0 {
+		t.Fatalf("empty title must not create an issue: %v", f.issues)
+	}
+	fields := map[string]string{"Subsystem": "Harbor"}
+	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{Title: "Root", Body: "do it", Stage: "in-progress", Labels: []string{"bug"}, Fields: fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["State"]; ok {
+		t.Fatal("CreateTask must not mutate spec.Fields")
+	}
+	if ref != (core.TaskRef{Tracker: "yt", ID: "PRJ-1"}) {
+		t.Fatalf("ref = %+v", ref)
+	}
+	if got := f.tagNames(f.issues["PRJ-1"]); !reflect.DeepEqual(got, []string{"bug", "stage:in-progress"}) {
+		t.Fatalf("tags = %v", got)
+	}
+	got := read(t, tr, ref.ID)
+	if got.Title != "Root" || got.Body != "do it" || got.Stage != "in-progress" || got.State != "In Progress" || got.Closed || got.Fields["Subsystem"] != "Harbor" {
+		t.Fatalf("facts %+v", got)
+	}
+	if refs, err := tr.ListActive(ctx, nil); err != nil || len(refs) != 1 || refs[0] != ref {
+		t.Fatalf("active = %v err %v", refs, err)
+	}
+}

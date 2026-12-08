@@ -331,6 +331,7 @@ type NotificationsConfig struct {
 type WebhookConfig struct {
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	APIKeyEnv   string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	Path        string `yaml:"path,omitempty" json:"path,omitempty"`
 }
 
 // WorkflowConfig represents workflow.yaml.
@@ -409,16 +410,22 @@ type RawRule struct {
 
 // NodeSpec is a high-level agent node in workflow.yaml that compiles into flat core rules.
 type NodeSpec struct {
-	Agent        string                 `yaml:"agent" json:"agent"`
-	Environment  string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Environments []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
-	On           []string               `yaml:"on,omitempty" json:"on,omitempty"`
-	Schedule     string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	When         string                 `yaml:"when,omitempty" json:"when,omitempty"`
-	Output       string                 `yaml:"output,omitempty" json:"output,omitempty"` // "read-only", "create-pr", "push-to-source", "as-instructed"
-	MinIsolation string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
-	Settings     map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
-	Outcomes     map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	Agent               string                 `yaml:"agent" json:"agent"`
+	Environment         string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Environments        []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
+	On                  []string               `yaml:"on,omitempty" json:"on,omitempty"`
+	Schedule            string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Timezone            string                 `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	Webhook             string                 `yaml:"webhook,omitempty" json:"webhook,omitempty"`
+	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
+	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
+	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
+	Output              string                 `yaml:"output,omitempty" json:"output,omitempty"` // "read-only", "create-pr", "push-to-source", "push-to-new-branch", "as-instructed"
+	OutputDescription   string                 `yaml:"output_description,omitempty" json:"output_description,omitempty"`
+	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
+	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
+	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 }
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.

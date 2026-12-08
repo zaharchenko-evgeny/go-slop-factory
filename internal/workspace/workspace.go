@@ -47,13 +47,35 @@ func (m *Manager) RunRoot(factory string, runID core.RunID) string {
 	return filepath.Join(m.FactoryRoot(factory), string(runID))
 }
 
+func canonicalPath(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	// Walk ancestors until an existing prefix resolves symlinks, then re-join the tail.
+	var tail []string
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{r}, tail...)...)
+		}
+	}
+}
+
 func (m *Manager) mirrorLock(path string) *sync.Mutex {
+	key := canonicalPath(path)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.locks[path]
+	l, ok := m.locks[key]
 	if !ok {
 		l = &sync.Mutex{}
-		m.locks[path] = l
+		m.locks[key] = l
 	}
 	return l
 }
@@ -181,28 +203,39 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 		if merr != nil {
 			return ws, merr
 		}
+		// Serialize worktree creation against the same bare mirror to avoid git config/packed-refs lock races.
+		l := m.mirrorLock(mirror)
+		l.Lock()
 		base, merr := defaultBranch(ctx, mirror, r)
 		if merr != nil {
+			l.Unlock()
 			return ws, merr
 		}
 		baseRef := "refs/remotes/origin/" + base
 		if !hasRef(ctx, mirror, baseRef) {
+			l.Unlock()
 			return ws, fmt.Errorf("repo %s: branch %q not found on origin", r.Name, base)
 		}
 		dir := filepath.Join(root, r.Name)
 		if r.Write {
 			start := baseRef
-			if remote := "refs/remotes/origin/" + spec.Branch; hasRef(ctx, mirror, remote) {
+			if remote := "refs/remotes/origin/" + spec.Branch; spec.Branch != "" && hasRef(ctx, mirror, remote) {
 				start = remote
 			}
-			// -B resets a stale local branch left by an earlier run to the chosen start point.
-			if _, err = git(ctx, mirror, "worktree", "add", "-B", spec.Branch, dir, start); err != nil {
-				return ws, err
+			if spec.Detach {
+				_, err = git(ctx, mirror, "worktree", "add", "--detach", dir, start)
+			} else {
+				// -B resets a stale local branch left by an earlier run to the chosen start point.
+				_, err = git(ctx, mirror, "worktree", "add", "-B", spec.Branch, dir, start)
 			}
 		} else {
-			if _, err = git(ctx, mirror, "worktree", "add", "--detach", dir, baseRef); err != nil {
-				return ws, err
-			}
+			_, err = git(ctx, mirror, "worktree", "add", "--detach", dir, baseRef)
+		}
+		l.Unlock()
+		if err != nil {
+			return ws, err
+		}
+		if !r.Write {
 			head, herr := git(ctx, dir, "rev-parse", "HEAD")
 			if herr != nil {
 				err = herr
@@ -314,8 +347,11 @@ func (m *Manager) Teardown(ctx context.Context, ws core.Workspace) error {
 		if err != nil {
 			continue // not a worktree; RemoveAll below handles it
 		}
+		l := m.mirrorLock(common)
+		l.Lock()
 		_, _ = git(ctx, common, "worktree", "remove", "--force", dir)
 		_, _ = git(ctx, common, "worktree", "prune")
+		l.Unlock()
 	}
 	if err := os.RemoveAll(ws.RootDir); err != nil {
 		return err

@@ -214,6 +214,7 @@ stages:
 		t.Fatalf("Compile: %v", err)
 	}
 	reg := core.NewRegistry()
+	reg.RegisterTracker("sqlite", func(string, core.TrackerConfig) (core.Tracker, error) { return &obsStubTracker{}, nil })
 	errs := core.ValidateAgainstRegistry(cw, reg, "")
 	if len(errs) != 3 {
 		t.Fatalf("want 3 unknown-adapter errors (otel, jsonl, harbor), got %v", errs)

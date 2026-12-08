@@ -37,21 +37,25 @@ func TestEventDedup(t *testing.T) {
 	}
 }
 
-func TestSingleActiveRunPerTask(t *testing.T) {
+func TestActiveRunUniquenessPerTaskAndNode(t *testing.T) {
 	j := openJ(t, jpath(t))
 	defer j.Close()
 	ctx := context.Background()
-	a := core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "implement"}
-	b := core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "review"}
-	other := core.RunRecord{RunID: "r3", Tracker: "t", TaskID: "2"}
+	a := core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "implement-a"}
+	aDup := core.RunRecord{RunID: "r1b", Tracker: "t", TaskID: "1", Node: "implement-a"}
+	b := core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "implement-b"}
+	other := core.RunRecord{RunID: "r3", Tracker: "t", TaskID: "2", Node: "implement-a"}
 	if ok, err := j.ClaimRun(ctx, a); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if ok, err := j.ClaimRun(ctx, b); ok || err != nil {
-		t.Fatal("second active run for same task must be refused", ok, err)
+	if ok, err := j.ClaimRun(ctx, aDup); ok || err != nil {
+		t.Fatal("second active run for same task and node must be refused", ok, err)
 	}
 	if ok, _ := j.ClaimRun(ctx, a); ok {
 		t.Fatal("same run id twice")
+	}
+	if ok, err := j.ClaimRun(ctx, b); !ok || err != nil {
+		t.Fatal("different node on same task must be allowed concurrently", ok, err)
 	}
 	if ok, _ := j.ClaimRun(ctx, other); !ok {
 		t.Fatal("different task is independent")
@@ -59,8 +63,8 @@ func TestSingleActiveRunPerTask(t *testing.T) {
 	if err := j.UpdateRunState(ctx, "r1", core.RunStateRunning, "ext-9"); err != nil {
 		t.Fatal(err)
 	}
-	if act, _ := j.ListActiveRuns(ctx); len(act) != 2 {
-		t.Fatalf("active=%d", len(act))
+	if act, _ := j.ListActiveRuns(ctx); len(act) != 3 {
+		t.Fatalf("active=%d, want 3", len(act))
 	}
 	if err := j.FinishRun(ctx, "r1", core.RunStateSucceeded, "done", "ok"); err != nil {
 		t.Fatal(err)
@@ -69,8 +73,8 @@ func TestSingleActiveRunPerTask(t *testing.T) {
 	if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.Outcome != "done" || got.FinishedAt.IsZero() {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if ok, _ := j.ClaimRun(ctx, b); !ok {
-		t.Fatal("claim must work after the previous run finished")
+	if ok, _ := j.ClaimRun(ctx, aDup); !ok {
+		t.Fatal("claim for same node must work after the previous run finished")
 	}
 	if runs, _ := j.ListRuns(ctx, 2); len(runs) != 2 {
 		t.Fatal("limit")
@@ -80,6 +84,26 @@ func TestSingleActiveRunPerTask(t *testing.T) {
 	}
 	if err := j.FinishRun(ctx, "nope", core.RunStateFailed, "", ""); err != core.ErrNotFound {
 		t.Fatal(err)
+	}
+}
+
+func TestLegacySingleTaskIndexIsMigrated(t *testing.T) {
+	p := jpath(t)
+	j := openJ(t, p)
+	if _, err := j.db.Exec(`DROP INDEX runs_one_active_per_task_node;
+		CREATE UNIQUE INDEX runs_one_active_per_task ON runs (tracker, task_id) WHERE state IN ('pending', 'running')`); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	j = openJ(t, p)
+	defer j.Close()
+	ctx := context.Background()
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "a"}); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "b"}); !ok || err != nil {
+		t.Fatalf("migrated journal must allow parallel nodes on same task: ok=%v err=%v", ok, err)
 	}
 }
 

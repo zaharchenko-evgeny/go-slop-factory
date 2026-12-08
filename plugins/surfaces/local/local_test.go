@@ -2,11 +2,13 @@ package local_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +80,53 @@ func writeYAML(t *testing.T, path string, v any) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func newRegistry() (*core.Registry, error) {
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			return nil, err
+		}
+	}
+	return reg, nil
+}
+
+// helperDaemonEnv makes the test binary act as the factory CLI that a background Start spawns:
+// "run" serves `-C <dir> --surface <name> start --foreground`, "fail" exits at once.
+const helperDaemonEnv = "LOCAL_SURFACE_HELPER_DAEMON"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(helperDaemonEnv); mode != "" {
+		os.Exit(helperDaemon(mode, os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func helperDaemon(mode string, args []string) int {
+	if len(args) != 6 || args[0] != "-C" || args[2] != "--surface" || args[4] != "start" || args[5] != "--foreground" {
+		fmt.Fprintf(os.Stderr, "unexpected daemon args %q\n", args)
+		return 2
+	}
+	if mode == "fail" {
+		fmt.Fprintln(os.Stderr, "boom: helper daemon refused to start")
+		return 3
+	}
+	reg, err := newRegistry()
+	if err == nil {
+		var def core.Definition
+		if def, err = core.LoadDefinition(args[1]); err == nil {
+			var surf core.Surface
+			if surf, err = reg.NewSurface(args[3], def.Factory.Surfaces[args[3]]); err == nil {
+				err = surf.Start(context.Background(), def, core.StartOpts{Foreground: true})
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 type fixture struct {
@@ -154,11 +203,9 @@ func newFixture(t *testing.T, dev string) *fixture {
 		},
 	})
 
-	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
-		if err := reg.Register(p); err != nil {
-			t.Fatal(err)
-		}
+	reg, err := newRegistry()
+	if err != nil {
+		t.Fatal(err)
 	}
 	def, err := core.LoadDefinition(defDir)
 	if err != nil {
@@ -387,7 +434,7 @@ func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 	if err != nil || !st.Running || st.PID != os.Getpid() {
 		t.Fatalf("status while running = %+v, %v", st, err)
 	}
-	if err := surf.Start(ctx, f.def, core.StartOpts{}); err == nil || !strings.Contains(err.Error(), "locked") {
+	if err := surf.Start(ctx, f.def, core.StartOpts{Foreground: true}); err == nil || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("second Start must fail on the lock, got %v", err)
 	}
 	if err := surf.Stop(ctx, f.def, false); err != nil {
@@ -435,7 +482,7 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
 	cctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{}) }()
+	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{Foreground: true}) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		st, _ := f.surf.Status(ctx, f.def)
@@ -857,5 +904,460 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	}
 	if got := f.task().Stage; got != "blocked" {
 		t.Fatalf("expected task moved to blocked after spend cap, got stage %q", got)
+	}
+}
+
+func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "done") // keep the daemon idle
+	t.Setenv(helperDaemonEnv, "run")
+	ctx := context.Background()
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	t.Cleanup(func() {
+		if pid, ok := sd.ReadLockPID(); ok && pid != os.Getpid() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.surf.Status(ctx, f.def)
+	if err != nil || !st.Running || st.PID == os.Getpid() || st.PID == 0 {
+		t.Fatalf("status after background start = %+v, %v", st, err)
+	}
+	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+		t.Fatalf("second background start must be a no-op: %v", err)
+	}
+	if st2, _ := f.surf.Status(ctx, f.def); st2.PID != st.PID {
+		t.Fatalf("second start replaced daemon %d with %d", st.PID, st2.PID)
+	}
+	if _, err := os.Stat(filepath.Join(sd.LogsDir(), "daemon.log")); err != nil {
+		t.Fatalf("daemon log: %v", err)
+	}
+
+	if err := f.surf.Stop(ctx, f.def, false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if st, _ := f.surf.Status(ctx, f.def); !st.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not stop after SIGTERM")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestBackgroundStartReportsEarlyExit(t *testing.T) {
+	f := newFixture(t, devScript)
+	t.Setenv(helperDaemonEnv, "fail")
+	err := f.surf.Start(context.Background(), f.def, core.StartOpts{})
+	if err == nil || !strings.Contains(err.Error(), "boom: helper daemon refused") || !strings.Contains(err.Error(), "daemon.log") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParallelImplementWaitForAllAndSelect(t *testing.T) {
+	f := newFixture(t, devScript)
+	syncDir := t.TempDir()
+
+	// Both candidates prove true parallel execution via a file rendezvous, then push distinct branches.
+	candScript := func(self, peer, file, content string) string {
+		return fmt.Sprintf(`set -e
+touch %q/%s.started
+i=0
+while [ ! -f %q/%s.started ]; do
+  i=$((i+1))
+  [ "$i" -lt 100 ] || { echo "peer %s never started concurrently" >&2; exit 1; }
+  sleep 0.05
+done
+echo %q > %s
+git add %s
+git commit -q -m 'cand %s'
+printf '{"outcome":"done","summary":"candidate %s"}' > "$FACTORY_OUT/outcome.json"`,
+			syncDir, self, syncDir, peer, peer, content, file, file, self, self)
+	}
+	selectScript := `set -e
+git fetch origin factory/t-1-add-main--impl-a factory/t-1-add-main--impl-b
+git checkout origin/factory/t-1-add-main--impl-a -- a.txt
+git checkout origin/factory/t-1-add-main--impl-b -- b.txt
+git add a.txt b.txt
+git commit -q -m 'graft a and b'
+printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/outcome.json"`
+
+	f.def.Factory.Agents["dev-a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("a", "b", "a.txt", "from-a")}}
+	f.def.Factory.Agents["dev-b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("b", "a", "b.txt", "from-b")}}
+	f.def.Factory.Agents["selector"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": selectScript}}
+
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final: []string{"done"},
+			Working: map[string]core.WorkingStageSpec{
+				"in-dev":        {Node: "impl-a", Timeout: "1h"},
+				"in-dev-select": {Node: "select-impl", Timeout: "1h"},
+			},
+		},
+		Rules: []core.RawRule{{
+			ID:   "join-all",
+			On:   []string{core.EventLabelAdded},
+			When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
+			Do:   effects{{"stage.set": "in-dev-select"}},
+		}},
+		Nodes: map[string]core.NodeSpec{
+			"impl-a": {
+				Agent: "dev-a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`,
+				Output: "push-to-source", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}},
+			},
+			"impl-b": {
+				Agent: "dev-b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`,
+				Output: "push-to-source", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}},
+			},
+			"select-impl": {
+				Agent: "selector", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`,
+				Output: "create-pr",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{
+					{"label.unset": "done:a"},
+					{"label.unset": "done:b"},
+					{"stage.set": "done"},
+				}}},
+			},
+		},
+	}
+
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	task := f.task()
+	if task.Stage != "done" || task.HasLabel("done:a") || task.HasLabel("done:b") {
+		t.Fatalf("task = stage %q labels %v", task.Stage, task.Labels)
+	}
+	pr := f.pr()
+	if pr == nil || pr.Number != 1 {
+		t.Fatalf("expected PR #1 on canonical branch, got %+v", pr)
+	}
+	if got := f.appGit("show", "factory/t-1-add-main:a.txt"); got != "from-a" {
+		t.Fatalf("a.txt = %q", got)
+	}
+	if got := f.appGit("show", "factory/t-1-add-main:b.txt"); got != "from-b" {
+		t.Fatalf("b.txt = %q", got)
+	}
+	runs := f.runs()
+	if len(runs) != 3 {
+		t.Fatalf("expected 3 runs, got %+v", runs)
+	}
+	for _, r := range runs {
+		if r.State != core.RunStateSucceeded {
+			t.Fatalf("run %s state = %s (%s)", r.Node, r.State, r.Note)
+		}
+	}
+	if left := f.worktreeLeftovers(); len(left) != 0 {
+		t.Fatalf("worktrees not torn down: %v", left)
+	}
+}
+
+func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.def.Factory.Agents["fast"] = core.AgentSpec{
+		Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+	}
+	f.def.Factory.Agents["slow"] = core.AgentSpec{
+		Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+	}
+	f.def.Factory.Agents["selector"] = core.AgentSpec{
+		Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+	}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final: []string{"done"},
+			Working: map[string]core.WorkingStageSpec{
+				"in-dev":        {Node: "fast", Timeout: "1h"},
+				"in-dev-select": {Node: "select", Timeout: "1h"},
+			},
+		},
+		Rules: []core.RawRule{{
+			ID:   "first-wins",
+			On:   []string{core.EventLabelAdded},
+			When: `task.stage == "in-dev" && (hasLabel("done:fast") || hasLabel("done:slow"))`,
+			Do:   effects{{"stage.set": "in-dev-select"}},
+		}},
+		Nodes: map[string]core.NodeSpec{
+			"fast": {
+				Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:fast"}}}},
+			},
+			"slow": {
+				Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}}}},
+			},
+			"select": {
+				Agent: "selector", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}},
+			},
+		},
+	}
+
+	start := time.Now()
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("race took %s; slow sibling was not cancelled", elapsed)
+	}
+	if task := f.task(); task.Stage != "done" {
+		t.Fatalf("stage = %q, want done", task.Stage)
+	}
+	byNode := map[string]core.RunRecord{}
+	for _, r := range f.runs() {
+		byNode[r.Node] = r
+	}
+	if byNode["fast"].State != core.RunStateSucceeded || byNode["select"].State != core.RunStateSucceeded {
+		t.Fatalf("runs = %+v", byNode)
+	}
+	if slow, ok := byNode["slow"]; ok && slow.State != core.RunStateCancelled {
+		t.Fatalf("slow sibling must be cancelled if claimed, got %+v", slow)
+	}
+	if left := f.worktreeLeftovers(); len(left) != 0 {
+		t.Fatalf("worktrees not torn down: %v", left)
+	}
+}
+
+func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
+	f := newFixture(t, devScript)
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.MaxParallel = 1
+	f.def.Factory.Surfaces["local"] = cfg
+	var err error
+	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
+		t.Fatal(err)
+	}
+	f.def.Factory.Agents["a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.def.Factory.Agents["b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "a", Timeout: "1h"}},
+		},
+		Rules: []core.RawRule{{
+			ID:   "join",
+			On:   []string{core.EventLabelAdded},
+			When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
+			Do:   effects{{"stage.set": "done"}},
+		}},
+		Nodes: map[string]core.NodeSpec{
+			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}}},
+			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}}},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if task := f.task(); task.Stage != "done" {
+		t.Fatalf("stage = %q, want done", task.Stage)
+	}
+	if len(f.runs()) != 2 {
+		t.Fatalf("runs = %+v", f.runs())
+	}
+}
+
+func TestQueuedRunHonorsHumanLeaseAcquiredWhileWaiting(t *testing.T) {
+	f := newFixture(t, devScript)
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.MaxParallel = 1
+	f.def.Factory.Surfaces["local"] = cfg
+	var err error
+	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := state.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whichever candidate acquires the sole semaphore slot first writes a human lease for T-1.
+	// The second candidate is already queued on the semaphore and must stop once it gets the slot.
+	leaseFile := filepath.Join(sd.LeasesDir(), "tasks--t-1.json")
+	script := fmt.Sprintf(`set -e
+mkdir -p %q
+printf '{"lease_id":"l1","factory":"testfactory","tracker":"tasks","task_id":"T-1"}\n' > %q
+printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leaseFile)
+
+	f.def.Factory.Agents["a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}}
+	f.def.Factory.Agents["b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "a", Timeout: "1h"}},
+		},
+		Nodes: map[string]core.NodeSpec{
+			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}}},
+			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}}},
+		},
+	}
+
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if runs := f.runs(); len(runs) != 1 {
+		t.Fatalf("expected second queued node to yield to human lease (1 run total), got %d: %+v", len(runs), runs)
+	}
+}
+
+// fakeSource is an EventSource that emits one event as soon as it runs.
+type fakeSource struct {
+	ran chan struct{}
+	ev  core.Event
+}
+
+func (s *fakeSource) Name() string { return "fake" }
+
+func (s *fakeSource) Run(ctx context.Context, emit func(core.Event)) error {
+	close(s.ran)
+	emit(s.ev)
+	<-ctx.Done()
+	return nil
+}
+
+func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "waiting")
+	f.def.Factory.Agents["hook"] = core.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Waiting: map[string]core.WaitingStageSpec{"waiting": {Wait: "false"}},
+		},
+		Nodes: map[string]core.NodeSpec{
+			// Only the webhook wakes this node: the daemon's own poll and reconcile never start it.
+			"hook": {Agent: "hook", On: []string{core.EventWebhook}, When: `task.stage == "waiting"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
+		},
+	}
+	src := &fakeSource{ran: make(chan struct{}), ev: core.Event{Key: "hook-1", Kind: core.EventWebhook, Task: f.ref()}}
+	core.RegisterEventSource(f.reg, "fake", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
+		return src, nil
+	})
+	core.RegisterEventSource(f.reg, "absent", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	deadline := time.Now().Add(15 * time.Second)
+	for f.task().Stage != "done" {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("event did not drive the task: stage %q, runs %+v", f.task().Stage, f.runs())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-src.ran:
+	default:
+		t.Fatal("event source never ran")
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].Node != "hook" || runs[0].State != core.RunStateSucceeded {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestRunCancelEffectCancelsActiveRun(t *testing.T) {
+	f := newFixture(t, devScript)
+	syncDir := t.TempDir()
+	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(
+		`touch %q/slow.started; sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
+	// fast finishes only once slow is running, so run.cancel always hits a live run.
+	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(`i=0
+while [ ! -f %q/slow.started ]; do i=$((i+1)); [ "$i" -lt 200 ] || exit 1; sleep 0.05; done
+printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}},
+		},
+		Rules: []core.RawRule{{
+			ID: "stop-slow", On: []string{core.EventLabelAdded}, When: `hasLabel("done:fast") && !hasLabel("slow-cancelled")`,
+			Do: effects{{"run.cancel": map[string]any{"node": "slow"}}, {"label.set": "slow-cancelled"}},
+		}},
+		Nodes: map[string]core.NodeSpec{
+			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:fast"}}}}},
+			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}}}}},
+		},
+	}
+
+	start := time.Now()
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("run.cancel did not stop the slow run (took %s)", elapsed)
+	}
+	byNode := map[string]core.RunRecord{}
+	for _, r := range f.runs() {
+		byNode[r.Node] = r
+	}
+	if byNode["fast"].State != core.RunStateSucceeded || byNode["slow"].State != core.RunStateCancelled {
+		t.Fatalf("runs = %+v", byNode)
+	}
+	if task := f.task(); task.Stage != "in-dev" || task.HasLabel("done:slow") {
+		t.Fatalf("task = stage %q labels %v", task.Stage, task.Labels)
+	}
+	if left := f.worktreeLeftovers(); len(left) != 0 {
+		t.Fatalf("worktrees not torn down: %v", left)
+	}
+}
+
+func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{
+			Final:   []string{"done"},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "dev", Timeout: "1h"}},
+		},
+		Nodes: map[string]core.NodeSpec{
+			"dev": {Agent: "dev", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+				Output: "push-to-new-branch", ResultsBranchPrefix: "results/",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
+		},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if task := f.task(); task.Stage != "done" {
+		t.Fatalf("stage = %q, runs %+v", task.Stage, f.runs())
+	}
+	if got := f.appGit("show", "results/t-1-add-main:main.go"); got != "package main" {
+		t.Fatalf("main.go on results branch = %q", got)
+	}
+	if got := f.appGit("branch", "--list", "factory/*"); got != "" {
+		t.Fatalf("the default run branch was pushed:\n%s", got)
+	}
+	v, err := f.reg.NewVCS("git", f.def.Factory.VCS["git"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := v.ReadPR(context.Background(), f.def.Factory.Environments["main"].Repos[0], "results/t-1-add-main"); err != nil || pr != nil {
+		t.Fatalf("push-to-new-branch must not open a PR: %+v, %v", pr, err)
 	}
 }

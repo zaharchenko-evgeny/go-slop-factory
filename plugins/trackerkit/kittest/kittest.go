@@ -276,4 +276,41 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			t.Fatalf("comments = %d", n)
 		}
 	})
+
+	t.Run("create task picks unused id and stores stage, labels, fields", func(t *testing.T) {
+		h := newOne(t)
+		c, ok := h.Tracker.(core.TaskCreator)
+		if !ok {
+			t.Fatal("tracker does not implement core.TaskCreator")
+		}
+		if _, err := c.CreateTask(ctx, core.NewTaskSpec{Body: "no title"}); err == nil {
+			t.Fatal("expected error for empty title")
+		}
+		fields := map[string]string{"Subsystem": "Harbor"}
+		ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "New", Body: "body", Stage: "in-progress", Labels: []string{"bug"}, Fields: fields})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["Subsystem"] = "mutated"
+		if ref.ID != "T-2" || ref.Tracker != "t" {
+			t.Fatalf("ref = %+v, want t/T-2", ref)
+		}
+		f := read(t, h, ref.ID)
+		if f.Title != "New" || f.Body != "body" || f.Stage != "in-progress" || f.State != "In Progress" || f.Closed ||
+			f.StageSince.IsZero() || len(f.History) != 1 || f.StageAttempts != 1 ||
+			!reflect.DeepEqual(f.Labels, []string{"bug"}) || f.Fields["Subsystem"] != "Harbor" {
+			t.Fatalf("facts: %+v", f)
+		}
+		refs, _ := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
+		if len(refs) != 2 || refs[1].ID != "T-2" {
+			t.Fatalf("active = %v", refs)
+		}
+		ref, err = c.CreateTask(ctx, core.NewTaskSpec{Title: "No stage"})
+		if err != nil || ref.ID != "T-3" {
+			t.Fatalf("ref = %+v err %v", ref, err)
+		}
+		if f = read(t, h, ref.ID); f.Stage != "" || len(f.History) != 0 || f.Fields == nil {
+			t.Fatalf("facts: %+v", f)
+		}
+	})
 }

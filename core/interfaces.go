@@ -18,6 +18,20 @@ type Tracker interface {
 	Poll(ctx context.Context, scope map[string]string, since time.Time) ([]Event, error)
 }
 
+// NewTaskSpec describes a standalone root task to create in a tracker.
+type NewTaskSpec struct {
+	Title  string            `json:"title"`
+	Body   string            `json:"body,omitempty"`
+	Stage  string            `json:"stage,omitempty"`
+	Labels []string          `json:"labels,omitempty"`
+	Fields map[string]string `json:"fields,omitempty"`
+}
+
+// TaskCreator is implemented by trackers that can create standalone root tasks.
+type TaskCreator interface {
+	CreateTask(ctx context.Context, spec NewTaskSpec) (TaskRef, error)
+}
+
 // VCS reads pull request / branch state and applies git/PR mutations.
 type VCS interface {
 	Name() string
@@ -102,6 +116,7 @@ type WorkspaceSpec struct {
 	RunID       RunID
 	Environment EnvironmentSpec
 	Branch      string
+	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
 	StateDir    string
 	WorkDirRoot string
 	SkillsDir   string
@@ -194,6 +209,33 @@ type EffectHandler interface {
 	Name() string
 	Kinds() []string
 	Apply(ctx context.Context, eff Effect) error
+}
+
+// EventSourceSlot is the Registry slot name for pluggable event sources (cron, webhooks, VCS pollers).
+const EventSourceSlot = "event.source"
+
+// EventSource produces wake events for a running surface loop.
+type EventSource interface {
+	Name() string
+	Run(ctx context.Context, emit func(Event)) error
+}
+
+// EventSourceFactory constructs an EventSource for a factory definition and optional surface config.
+type EventSourceFactory func(def Definition, cfg map[string]any) (EventSource, error)
+
+// RegisterEventSource registers an EventSourceFactory into the event.source slot on r.
+func RegisterEventSource(r *Registry, name string, fn EventSourceFactory) {
+	ProvideSlot(r, EventSourceSlot, name, fn)
+}
+
+// LookupEventSource retrieves a registered EventSourceFactory by name.
+func LookupEventSource(r *Registry, name string) (EventSourceFactory, bool) {
+	return LookupSlot[EventSourceFactory](r, EventSourceSlot, name)
+}
+
+// ListEventSources returns the sorted names of all registered event sources on r.
+func ListEventSources(r *Registry) []string {
+	return ListSlot(r, EventSourceSlot)
 }
 
 // Plugin registers one or more providers into a core Registry.
