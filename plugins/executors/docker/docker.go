@@ -45,7 +45,7 @@ func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
 // Executor implements core.Executor with Docker containers.
 type Executor struct {
 	name   string
-	cfg    core.ExecutorConfig
+	cfg    Config
 	run    Runner
 	book   common.Book
 	getenv func(string) string
@@ -58,13 +58,26 @@ type Executor struct {
 
 var _ core.Executor = (*Executor)(nil)
 
-// New builds a Docker executor that shells out to docker.
+// Config is the docker executor's executors.<name> block.
+type Config struct {
+	common.Config `yaml:",inline"`
+	Image         string `yaml:"image,omitempty"`
+	Dockerfile    string `yaml:"dockerfile,omitempty"`
+	CPUs          int    `yaml:"cpus,omitempty"`
+	Memory        string `yaml:"memory,omitempty"`
+}
+
+// New builds a Docker executor that shells out to docker from its executors.<name> block.
 func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
-	return NewWithRunner(name, cfg, DefaultRunner)
+	var c Config
+	if err := cfg.Decode(&c); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	return NewWithRunner(name, c, DefaultRunner)
 }
 
 // NewWithRunner builds a Docker executor with a custom command runner.
-func NewWithRunner(name string, cfg core.ExecutorConfig, run Runner) (*Executor, error) {
+func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 	if cfg.Image == "" && cfg.Dockerfile == "" {
 		return nil, fmt.Errorf("executor %q: docker needs image or dockerfile", name)
 	}
@@ -108,7 +121,7 @@ func (e *Executor) image(ctx context.Context) (string, error) {
 
 // Prepare builds the host worktrees. An allowlist cannot be enforced by plain docker, so it is refused.
 func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
-	if p := common.NetworkMode(spec, e.cfg); p.Mode == "allowlist" {
+	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
 		return core.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
 	}
 	return e.book.Prepare(ctx, spec)
@@ -123,7 +136,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, 
 		"--label", "factory.name=" + e.name,
 		"--label", "factory.run=" + string(ws.RunID),
 	}
-	if common.NetworkMode(entry.Spec, e.cfg).Mode == "none" {
+	if common.NetworkMode(entry.Spec, e.cfg.Config).Mode == "none" {
 		args = append(args, "--network=none")
 	}
 	if e.cfg.CPUs > 0 {
@@ -147,7 +160,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, 
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
-	for _, kv := range common.FormatEnv(common.ExplicitEnv(core.ExecutorConfig{Env: e.cfg.Env}, cmd, e.getenv)) {
+	for _, kv := range common.FormatEnv(common.ExplicitEnv(common.Config{Env: e.cfg.Env}, cmd, e.getenv)) {
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)

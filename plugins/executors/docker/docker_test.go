@@ -12,7 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 )
 
 type fakeRunner struct {
@@ -87,7 +90,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 	}
 }
 
-func newExec(t *testing.T, cfg core.ExecutorConfig, fr *fakeRunner) *Executor {
+func newExec(t *testing.T, cfg Config, fr *fakeRunner) *Executor {
 	t.Helper()
 	e, err := NewWithRunner("fx", cfg, fr.run)
 	if err != nil {
@@ -103,7 +106,7 @@ func TestNewRequiresImageOrDockerfile(t *testing.T) {
 }
 
 func TestCaps(t *testing.T) {
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, &fakeRunner{})
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
 	want := core.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
 	if e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
@@ -116,8 +119,8 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 	rw, ro := bareRepo(t, src, "rw"), bareRepo(t, src, "ro")
 	fr := &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid123"}, nil }}
 	t.Setenv("HOST_TOKEN", "tok")
-	e := newExec(t, core.ExecutorConfig{Image: "factory/agent:1", CPUs: 2, Memory: "4g", Env: []string{"EXTRA=1"},
-		Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}, fr)
+	e := newExec(t, Config{Image: "factory/agent:1", CPUs: 2, Memory: "4g",
+		Config: common.Config{Env: []string{"EXTRA=1"}, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}}, fr)
 	sp := spec(t, "run-1", core.NetworkPolicy{Mode: "none"},
 		core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true},
 		core.RepoSpec{Name: "docs", URL: ro, Branch: "main"})
@@ -169,7 +172,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 func TestStartOmitsOptionalFlags(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	ws, err := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +198,7 @@ func TestStartOmitsOptionalFlags(t *testing.T) {
 func TestExecutorNetworkPolicyApplies(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img", Network: core.NetworkPolicy{Mode: "none"}}, fr)
+	e := newExec(t, Config{Image: "img", Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, fr)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
@@ -215,7 +218,7 @@ func contains(args []string, s string) bool {
 }
 
 func TestAllowlistIsRefused(t *testing.T) {
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, &fakeRunner{})
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
 	_, err := e.Prepare(context.Background(), spec(t, "r", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}))
 	if err == nil || !strings.Contains(err.Error(), "allowlist") {
 		t.Fatalf("err = %v", err)
@@ -225,7 +228,7 @@ func TestAllowlistIsRefused(t *testing.T) {
 func TestStartRequiresPrepareAndPropagatesRunnerErrors(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{fn: func([]string) (Result, error) { return Result{}, errors.New("daemon down") }}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	if _, err := e.Start(ctx, core.Workspace{RunID: "x"}, core.AgentCmd{}); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
@@ -239,7 +242,7 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
 	df := filepath.Join(t.TempDir(), "Dockerfile")
-	e := newExec(t, core.ExecutorConfig{Dockerfile: df}, fr)
+	e := newExec(t, Config{Dockerfile: df}, fr)
 	ws, _ := e.Prepare(ctx, spec(t, "r1", core.NetworkPolicy{}))
 	for i := 0; i < 2; i++ {
 		if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
@@ -266,7 +269,7 @@ func TestStatusMapsContainerStates(t *testing.T) {
 		}
 		return Result{}, nil
 	}}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	cases := []struct {
 		state string
 		want  core.RunState
@@ -301,7 +304,7 @@ func TestStatusMapsContainerStates(t *testing.T) {
 func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	sp := spec(t, "r", core.NetworkPolicy{})
 	ws, _ := e.Prepare(ctx, sp)
 	if err := os.WriteFile(filepath.Join(ws.OutDir, "outcome.json"), []byte(`{"node":"dev","outcome":"done"}`), 0o644); err != nil {
@@ -345,7 +348,7 @@ func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
 func TestCollectErrorPaths(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 
 	fr.fn = func(args []string) (Result, error) { return Result{Stdout: "not-a-number"}, nil }
@@ -374,7 +377,7 @@ func TestCollectErrorPaths(t *testing.T) {
 func TestCollectTimeoutStopsContainer(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img", TimeoutSec: 1}, fr)
+	e := newExec(t, Config{Image: "img", Config: common.Config{TimeoutSec: 1}}, fr)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	// wait blocks like `docker wait` until the 1s timeout context fires.
 	slow := func(ctx context.Context, args ...string) (Result, error) {
@@ -400,7 +403,7 @@ func TestCollectTimeoutStopsContainer(t *testing.T) {
 func TestStopTeardownAndList(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
-	e := newExec(t, core.ExecutorConfig{Image: "img"}, fr)
+	e := newExec(t, Config{Image: "img"}, fr)
 	sp := spec(t, "r", core.NetworkPolicy{})
 	ws, _ := e.Prepare(ctx, sp)
 
@@ -459,5 +462,32 @@ func TestStopTeardownAndList(t *testing.T) {
 	fr.fn = func([]string) (Result, error) { return Result{}, errors.New("permission denied") }
 	if err := e.Teardown(ctx, "r"); err == nil {
 		t.Fatal("teardown must surface docker errors")
+	}
+}
+
+func TestNewDecodesEveryConfigKey(t *testing.T) {
+	var ec core.ExecutorConfig
+	if err := yaml.Unmarshal([]byte(`
+type: docker
+image: factory/agent:1
+dockerfile: Dockerfile.agent
+cpus: 2
+memory: 4g
+timeout: 600
+secrets: {API_KEY: HOST_TOKEN}
+env: [EXTRA=1, PASSED]
+network: {mode: allowlist, allow: [github.com]}
+`), &ec); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New("fx", ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{Image: "factory/agent:1", Dockerfile: "Dockerfile.agent", CPUs: 2, Memory: "4g",
+		Config: common.Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
+			Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}}
+	if !reflect.DeepEqual(e.cfg, want) {
+		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }

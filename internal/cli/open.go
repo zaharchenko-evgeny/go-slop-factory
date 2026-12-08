@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -37,6 +38,13 @@ func (f *openedFactory) Reader() *ui.Reader {
 	})
 }
 
+// surfaceKeys are the surfaces.<name> keys the CLI reads to reach the worktrees and journal a
+// surface keeps in the state directory.
+type surfaceKeys struct {
+	WorktreeRoot string         `yaml:"worktree_root,omitempty"`
+	Extra        map[string]any `yaml:"extra,omitempty"`
+}
+
 func resolveSurfaceConfig(def core.Definition, override string) (string, core.SurfaceConfig) {
 	name := override
 	if name == "" {
@@ -71,6 +79,10 @@ func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
 		return nil, err
 	}
 	surfName, surfCfg := resolveSurfaceConfig(def, surfaceOverride)
+	var keys surfaceKeys
+	if err := surfCfg.Decode(&keys); err != nil {
+		return nil, fmt.Errorf("surface %q: %w", surfName, err)
+	}
 	f := &openedFactory{
 		Def:         def,
 		Workflow:    cw,
@@ -80,15 +92,15 @@ func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
 	}
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		f.StateDir = sd
-		f.Workspaces = workspace.New(sd, surfCfg.WorktreeRoot)
-		if j, err := a.openExistingJournal(surfCfg, sd); err == nil {
+		f.Workspaces = workspace.New(sd, keys.WorktreeRoot)
+		if j, err := a.openExistingJournal(surfCfg, keys.Extra, sd); err == nil {
 			f.Journal = j
 		}
 	}
 	return f, nil
 }
 
-func (a *App) openExistingJournal(surfCfg core.SurfaceConfig, sd *state.StateDir) (core.Journal, error) {
+func (a *App) openExistingJournal(surfCfg core.SurfaceConfig, extra map[string]any, sd *state.StateDir) (core.Journal, error) {
 	kind := surfCfg.Journal
 	if kind == "" {
 		if surfCfg.Type == "air" {
@@ -103,5 +115,5 @@ func (a *App) openExistingJournal(surfCfg core.SurfaceConfig, sd *state.StateDir
 	if _, err := os.Stat(sd.JournalPath()); err != nil {
 		return nil, err
 	}
-	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: surfCfg.Extra})
+	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: extra})
 }

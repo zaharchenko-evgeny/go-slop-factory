@@ -19,6 +19,15 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
 )
 
+// Config holds the executors.<name> keys every built-in executor reads. Each executor's own
+// config struct embeds it inline.
+type Config struct {
+	TimeoutSec int                `yaml:"timeout,omitempty"`
+	Secrets    map[string]string  `yaml:"secrets,omitempty"`
+	Env        []string           `yaml:"env,omitempty"`
+	Network    core.NetworkPolicy `yaml:"network,omitempty"`
+}
+
 // Entry is one prepared run: the spec it was prepared from and the resulting workspace.
 type Entry struct {
 	Spec core.WorkspaceSpec
@@ -181,7 +190,7 @@ func (l *LimitedBuffer) String() string {
 // ExplicitEnv is the environment an executor adds on purpose: cfg.Env pass-through entries
 // ("NAME" copies the host value, "NAME=value" sets it), cfg.Secrets (NAME -> host variable),
 // then the agent command's own env, which wins.
-func ExplicitEnv(cfg core.ExecutorConfig, cmd core.AgentCmd, getenv func(string) string) map[string]string {
+func ExplicitEnv(cfg Config, cmd core.AgentCmd, getenv func(string) string) map[string]string {
 	out := map[string]string{}
 	for _, e := range cfg.Env {
 		if k, v, ok := strings.Cut(e, "="); ok {
@@ -244,7 +253,7 @@ func FormatEnv(m map[string]string) []string {
 }
 
 // NetworkMode resolves the effective policy: the environment's wins, else the executor's.
-func NetworkMode(spec core.WorkspaceSpec, cfg core.ExecutorConfig) core.NetworkPolicy {
+func NetworkMode(spec core.WorkspaceSpec, cfg Config) core.NetworkPolicy {
 	if spec.Environment.Network.Mode != "" {
 		return spec.Environment.Network
 	}

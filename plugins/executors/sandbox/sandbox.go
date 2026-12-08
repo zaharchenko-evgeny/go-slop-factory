@@ -67,7 +67,7 @@ type execRun struct {
 // Executor implements core.Executor with Docker Sandboxes.
 type Executor struct {
 	name   string
-	cfg    core.ExecutorConfig
+	cfg    Config
 	sbx    Runner
 	book   common.Book
 	getenv func(string) string
@@ -78,13 +78,25 @@ type Executor struct {
 
 var _ core.Executor = (*Executor)(nil)
 
-// New builds a sandbox executor that shells out to sbx.
+// Config is the docker-sandbox executor's executors.<name> block.
+type Config struct {
+	common.Config `yaml:",inline"`
+	CPUs          int    `yaml:"cpus,omitempty"`
+	Memory        string `yaml:"memory,omitempty"`
+	AuthFiles     string `yaml:"auth_files,omitempty"`
+}
+
+// New builds a sandbox executor that shells out to sbx from its executors.<name> block.
 func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
-	return NewWithRunner(name, cfg, DefaultRunner)
+	var c Config
+	if err := cfg.Decode(&c); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	return NewWithRunner(name, c, DefaultRunner)
 }
 
 // NewWithRunner builds a sandbox executor with a custom sbx runner.
-func NewWithRunner(name string, cfg core.ExecutorConfig, sbx Runner) (*Executor, error) {
+func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 	return &Executor{name: name, cfg: cfg, sbx: sbx, getenv: os.Getenv, runs: map[core.RunID]*execRun{}}, nil
 }
 
@@ -124,7 +136,7 @@ func (e *Executor) createArgs(entry common.Entry, ws core.Workspace) []string {
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "-e", "FACTORY_NAME="+e.name, "-e", "FACTORY_RUN="+string(ws.RunID))
-	if m := common.NetworkMode(entry.Spec, e.cfg).Mode; m == "none" || m == "allowlist" {
+	if m := common.NetworkMode(entry.Spec, e.cfg.Config).Mode; m == "none" || m == "allowlist" {
 		args = append(args, "--deny-network", "**") // allowlist hosts are re-allowed after create
 	}
 	args = append(args, agent)
@@ -159,7 +171,7 @@ func sortPrimary(m []common.RepoMount, primary string) {
 // execArgs builds `sbx exec` for the agent command.
 func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd) []string {
 	args := []string{"exec", "-w", ws.WorkDir}
-	for _, kv := range common.FormatEnv(common.ExplicitEnv(e.cfg, cmd, e.getenv)) {
+	for _, kv := range common.FormatEnv(common.ExplicitEnv(e.cfg.Config, cmd, e.getenv)) {
 		args = append(args, "-e", kv)
 	}
 	args = append(args, e.sandboxName(ws.RunID))
@@ -186,7 +198,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if _, err := e.sbx(ctx, e.createArgs(entry, ws)...); err != nil {
 		return core.RunHandle{}, err
 	}
-	if p := common.NetworkMode(entry.Spec, e.cfg); p.Mode == "allowlist" && len(p.Allow) > 0 {
+	if p := common.NetworkMode(entry.Spec, e.cfg.Config); p.Mode == "allowlist" && len(p.Allow) > 0 {
 		if _, err := e.sbx(ctx, "policy", "allow", "network", "--sandbox", name, strings.Join(p.Allow, ",")); err != nil {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
 			return core.RunHandle{}, err

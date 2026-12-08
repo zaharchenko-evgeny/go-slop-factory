@@ -28,7 +28,7 @@ const (
 // Executor implements core.Executor on the host.
 type Executor struct {
 	name   string
-	cfg    core.ExecutorConfig
+	cfg    Config
 	book   common.Book
 	getenv func(string) string
 	env    func() []string
@@ -53,9 +53,20 @@ type proc struct {
 	waitErr  error
 }
 
-// New builds a host executor.
+// Config is the worktree executor's executors.<name> block. network is accepted and not enforced.
+type Config = common.Config
+
+// New builds a host executor from its executors.<name> block.
 func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
-	return &Executor{name: name, cfg: cfg, getenv: os.Getenv, env: os.Environ, procs: map[core.RunID]*proc{}}, nil
+	var c Config
+	if err := cfg.Decode(&c); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	return newExecutor(name, c), nil
+}
+
+func newExecutor(name string, cfg Config) *Executor {
+	return &Executor{name: name, cfg: cfg, getenv: os.Getenv, env: os.Environ, procs: map[core.RunID]*proc{}}
 }
 
 func (e *Executor) Name() string { return e.name }

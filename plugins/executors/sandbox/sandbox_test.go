@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 )
 
 type fakeSBX struct {
@@ -87,7 +90,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 	}
 }
 
-func newExec(t *testing.T, cfg core.ExecutorConfig, f *fakeSBX) *Executor {
+func newExec(t *testing.T, cfg Config, f *fakeSBX) *Executor {
 	t.Helper()
 	e, err := NewWithRunner("fx", cfg, f.run)
 	if err != nil {
@@ -97,7 +100,7 @@ func newExec(t *testing.T, cfg core.ExecutorConfig, f *fakeSBX) *Executor {
 }
 
 func TestCaps(t *testing.T) {
-	e := newExec(t, core.ExecutorConfig{}, &fakeSBX{})
+	e := newExec(t, Config{}, &fakeSBX{})
 	if want := (core.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}); e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
@@ -109,8 +112,8 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	rw, ro := bareRepo(t, src, "rw"), bareRepo(t, src, "ro")
 	f := &fakeSBX{}
 	t.Setenv("HOST_TOKEN", "tok")
-	e := newExec(t, core.ExecutorConfig{CPUs: 4, Memory: "8g", AuthFiles: "/home/u/.claude.json, /home/u/.codex/auth.json",
-		Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}, f)
+	e := newExec(t, Config{CPUs: 4, Memory: "8g", AuthFiles: "/home/u/.claude.json, /home/u/.codex/auth.json",
+		Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}}, f)
 	sp := spec(t, "run-1", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com", "*.golang.org"}},
 		core.RepoSpec{Name: "docs", URL: ro, Branch: "main"},
 		core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
@@ -153,7 +156,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 func TestOpenNetworkAddsNoPolicy(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
@@ -168,7 +171,7 @@ func TestOpenNetworkAddsNoPolicy(t *testing.T) {
 func TestNetworkNoneDeniesEverything(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
-	e := newExec(t, core.ExecutorConfig{Network: core.NetworkPolicy{Mode: "none"}}, f)
+	e := newExec(t, Config{Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
@@ -187,7 +190,7 @@ func TestCreateAndPolicyFailures(t *testing.T) {
 		}
 		return Result{}, nil
 	}}
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	if _, err := e.Start(ctx, core.Workspace{RunID: "x"}, core.AgentCmd{}); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
@@ -217,7 +220,7 @@ func TestCreateAndPolicyFailures(t *testing.T) {
 func TestCollectResults(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	sp := spec(t, "r", core.NetworkPolicy{})
 	ws, _ := e.Prepare(ctx, sp)
 	if err := os.MkdirAll(ws.OutDir, 0o755); err != nil {
@@ -287,7 +290,7 @@ func TestStopCancelsRunningExec(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -320,7 +323,7 @@ func TestTimeoutStopsSandbox(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	e := newExec(t, core.ExecutorConfig{TimeoutSec: 1}, f)
+	e := newExec(t, Config{Config: common.Config{TimeoutSec: 1}}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -342,7 +345,7 @@ func TestCollectHonoursContext(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(context.Background(), spec(t, "r", core.NetworkPolicy{}))
 	_, _ = e.Start(context.Background(), ws, core.AgentCmd{Binary: "x"})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -358,7 +361,7 @@ func TestCollectHonoursContext(t *testing.T) {
 func TestTeardownAndList(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
-	e := newExec(t, core.ExecutorConfig{}, f)
+	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
 	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -398,5 +401,32 @@ func TestTeardownAndList(t *testing.T) {
 	}
 	if _, err := e.List(ctx); err == nil {
 		t.Fatal("list must surface sbx errors")
+	}
+}
+
+func TestNewDecodesEveryConfigKey(t *testing.T) {
+	var ec core.ExecutorConfig
+	if err := yaml.Unmarshal([]byte(`
+type: docker-sandbox
+cpus: 4
+memory: 8g
+auth_files: /home/u/.claude.json
+sbx_version: "0.9"
+timeout: 600
+secrets: {API_KEY: HOST_TOKEN}
+env: [EXTRA=1, PASSED]
+network: {mode: allowlist, allow: [github.com]}
+`), &ec); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New("fx", ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{CPUs: 4, Memory: "8g", AuthFiles: "/home/u/.claude.json",
+		Config: common.Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
+			Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}}
+	if !reflect.DeepEqual(e.cfg, want) {
+		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }

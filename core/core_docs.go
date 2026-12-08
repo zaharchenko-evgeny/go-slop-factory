@@ -82,10 +82,11 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
   ci: {mode, workflow, checks}, tools, network: {mode, allow}, vm, setup, settings}.
   At most one repo has write: true.
-- surfaces: map name -> {type, executor, harness, max_parallel, poll_interval, worktree_root,
-  project_id, journal, extra}. type picks the surface plugin.
-- executors: map name -> {type, image, dockerfile, sbx_version, cpus, memory, timeout, secrets,
-  env, auth_files, network}. type picks the executor plugin.
+- surfaces: map name -> {type, journal, <surface config>}. type picks the surface plugin; journal
+  picks the journal plugin (the surface's default when empty). The surface plugin reads the other
+  keys: factory plugins surface <type>.
+- executors: map name -> {type, <executor config>}. type picks the executor plugin, which reads
+  the other keys: factory plugins executor <type>.
 - notifications: {default_channel, channels: map name -> channel config}.
 - logs: list of log sinks, either a name ("jsonl") or {name: jsonl, <config keys>}.
 - effects: map handler name -> {adapter, <config keys>} for custom effect handlers.

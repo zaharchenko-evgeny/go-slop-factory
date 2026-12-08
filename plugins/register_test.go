@@ -273,19 +273,20 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 	}
 	for name, cfg := range fc.Surfaces {
 		exercised[core.DocKindSurface+"/"+cfg.Type] = true
-		if cfg.Executor != "" {
-			if _, ok := fc.Executors[cfg.Executor]; !ok {
-				fail("surface "+name, fmt.Errorf("unknown executor %q", cfg.Executor))
-			}
-		}
 		s, err := r.NewSurface(name, cfg)
 		if err != nil {
 			fail("surface "+name, err)
 		}
 		closeLater(t, s)
+		if es, ok := s.(core.ExecutorSurface); ok && es.ExecutorName() != "" {
+			if _, ok := fc.Executors[es.ExecutorName()]; !ok {
+				fail("surface "+name, fmt.Errorf("unknown executor %q", es.ExecutorName()))
+			}
+		}
 		if cfg.Journal != "" {
 			exercised[core.DocKindJournal+"/"+cfg.Journal] = true
-			j, err := r.NewJournal(cfg.Journal, core.JournalConfig{Path: filepath.Join(t.TempDir(), "journal.db"), Extra: cfg.Extra})
+			extra, _ := cfg.Config["extra"].(map[string]any)
+			j, err := r.NewJournal(cfg.Journal, core.JournalConfig{Path: filepath.Join(t.TempDir(), "journal.db"), Extra: extra})
 			if err != nil {
 				fail("journal "+cfg.Journal, err)
 			}
@@ -382,7 +383,8 @@ func constructEventSources(t *testing.T, r *core.Registry, label string, def cor
 	t.Helper()
 	extras := []map[string]any{nil}
 	for _, s := range def.Factory.Surfaces {
-		extras = append(extras, s.Extra)
+		extra, _ := s.Config["extra"].(map[string]any)
+		extras = append(extras, extra)
 	}
 	for _, name := range core.ListEventSources(r) {
 		fn, _ := core.LookupEventSource(r, name)

@@ -719,18 +719,8 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 						}
 					}
 				}
-			}
-			if sc.Executor != "" {
-				if ec, ok := fc.Executors[sc.Executor]; ok {
-					if ex, err := reg.NewExecutor(sc.Executor, ec); err == nil {
-						capRank := IsolationRank(ex.Caps().Isolation)
-						for nodeName, node := range cw.Definition.Workflow.Nodes {
-							if node.MinIsolation != "" && IsolationRank(node.MinIsolation) > capRank {
-								errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
-									nodeName, node.MinIsolation, sc.Executor, ex.Caps().Isolation))
-							}
-						}
-					}
+				if es, ok := surf.(ExecutorSurface); ok {
+					errs = append(errs, checkIsolation(cw, reg, es.ExecutorName())...)
 				}
 			}
 		}
@@ -738,6 +728,27 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 
 	for _, hook := range reg.validateHooks() {
 		errs = append(errs, hook(cw, reg, surfaceName)...)
+	}
+	return errs
+}
+
+// checkIsolation reports nodes whose min_isolation is above the caps of executor exName.
+func checkIsolation(cw *CompiledWorkflow, reg *Registry, exName string) []error {
+	ec, ok := cw.Definition.Factory.Executors[exName]
+	if exName == "" || !ok {
+		return nil
+	}
+	ex, err := reg.NewExecutor(exName, ec)
+	if err != nil {
+		return nil
+	}
+	var errs []error
+	capRank := IsolationRank(ex.Caps().Isolation)
+	for nodeName, node := range cw.Definition.Workflow.Nodes {
+		if node.MinIsolation != "" && IsolationRank(node.MinIsolation) > capRank {
+			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
+				nodeName, node.MinIsolation, exName, ex.Caps().Isolation))
+		}
 	}
 	return errs
 }

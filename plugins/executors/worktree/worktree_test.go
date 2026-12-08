@@ -5,9 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -57,17 +60,13 @@ func shell(script string, env map[string]string) core.AgentCmd {
 	return core.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Env: env}
 }
 
-func mustNew(t *testing.T, cfg core.ExecutorConfig) *Executor {
+func mustNew(t *testing.T, cfg Config) *Executor {
 	t.Helper()
-	e, err := New("fx", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return newExecutor("fx", cfg)
 }
 
 func TestCapsAndName(t *testing.T) {
-	e := mustNew(t, core.ExecutorConfig{Type: Type})
+	e := mustNew(t, Config{})
 	if e.Name() != "fx" {
 		t.Fatalf("name = %q", e.Name())
 	}
@@ -78,7 +77,7 @@ func TestCapsAndName(t *testing.T) {
 
 func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	spec := newSpec(t, "r1")
 	ws, err := e.Prepare(ctx, spec)
 	if err != nil {
@@ -126,7 +125,7 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 
 func TestFailureExitCodeAndMissingOutcome(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	ws, err := e.Prepare(ctx, newSpec(t, "r2"))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +144,7 @@ func TestFailureExitCodeAndMissingOutcome(t *testing.T) {
 
 func TestMalformedOutcomeIsAnError(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	ws, _ := e.Prepare(ctx, newSpec(t, "r3"))
 	if _, err := e.Start(ctx, ws, shell(`echo '{' > "$FACTORY_OUT/outcome.json"`, map[string]string{"FACTORY_OUT": ws.OutDir})); err != nil {
 		t.Fatal(err)
@@ -160,7 +159,7 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 	t.Setenv("LEAKED_TOKEN", "hunter2")
 	t.Setenv("PASSED_VAR", "yes")
 	t.Setenv("HOST_SECRET_SRC", "s3cret")
-	e := mustNew(t, core.ExecutorConfig{Env: []string{"PASSED_VAR", "LITERAL=1"}, Secrets: map[string]string{"API_KEY": "HOST_SECRET_SRC"}})
+	e := mustNew(t, Config{Env: []string{"PASSED_VAR", "LITERAL=1"}, Secrets: map[string]string{"API_KEY": "HOST_SECRET_SRC"}})
 	spec := newSpec(t, "r4")
 	toolDir := t.TempDir()
 	spec.ToolBinDirs = []string{toolDir}
@@ -191,7 +190,7 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 
 func TestPromptFileIsStdin(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	ws, _ := e.Prepare(ctx, newSpec(t, "r5"))
 	pf := filepath.Join(t.TempDir(), "prompt.md")
 	if err := os.WriteFile(pf, []byte("hello prompt"), 0o644); err != nil {
@@ -209,7 +208,7 @@ func TestPromptFileIsStdin(t *testing.T) {
 
 func TestStartErrors(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	if _, err := e.Start(ctx, core.Workspace{RunID: "nope"}, shell("true", nil)); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
@@ -228,7 +227,7 @@ func TestStartErrors(t *testing.T) {
 
 func TestStopKillsProcessGroup(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	ws, _ := e.Prepare(ctx, newSpec(t, "r7"))
 	if _, err := e.Start(ctx, ws, shell("sleep 30 & sleep 30; wait", nil)); err != nil {
 		t.Fatal(err)
@@ -257,7 +256,7 @@ func TestStopKillsProcessGroup(t *testing.T) {
 
 func TestTimeoutFailsTheRun(t *testing.T) {
 	ctx := context.Background()
-	e := mustNew(t, core.ExecutorConfig{TimeoutSec: 1})
+	e := mustNew(t, Config{TimeoutSec: 1})
 	ws, _ := e.Prepare(ctx, newSpec(t, "r8"))
 	if _, err := e.Start(ctx, ws, shell("sleep 30", nil)); err != nil {
 		t.Fatal(err)
@@ -272,7 +271,7 @@ func TestTimeoutFailsTheRun(t *testing.T) {
 }
 
 func TestCollectHonoursContext(t *testing.T) {
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	ws, _ := e.Prepare(context.Background(), newSpec(t, "r9"))
 	if _, err := e.Start(context.Background(), ws, shell("sleep 30", nil)); err != nil {
 		t.Fatal(err)
@@ -289,7 +288,7 @@ func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 	ctx := context.Background()
 	src := t.TempDir()
 	rw, ro := bareRepo(t, src, "rw"), bareRepo(t, src, "ro")
-	e := mustNew(t, core.ExecutorConfig{})
+	e := mustNew(t, Config{})
 	spec := newSpec(t, "r10",
 		core.RepoSpec{Name: "rw-repo", URL: rw, Branch: "main", Write: true},
 		core.RepoSpec{Name: "ro-repo", URL: ro, Branch: "main"})
@@ -325,5 +324,27 @@ func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 	}
 	if err := e.Teardown(ctx, "r10"); err != nil {
 		t.Fatalf("teardown is not idempotent: %v", err)
+	}
+}
+
+func TestNewDecodesEveryConfigKey(t *testing.T) {
+	var ec core.ExecutorConfig
+	if err := yaml.Unmarshal([]byte(`
+type: worktree
+timeout: 600
+secrets: {API_KEY: HOST_TOKEN}
+env: [EXTRA=1, PASSED]
+network: {mode: allowlist, allow: [github.com]}
+`), &ec); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New("fx", ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
+		Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}
+	if !reflect.DeepEqual(e.cfg, want) {
+		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }

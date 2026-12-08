@@ -78,6 +78,14 @@ type Surface interface {
 	RunTask(ctx context.Context, def Definition, ref TaskRef, opts RunOpts) (*TickResult, error)
 }
 
+// ExecutorSurface is a Surface that runs agents through an entry of factory.yaml executors.
+// ValidateAgainstRegistry checks every node's min_isolation against that executor's caps.
+type ExecutorSurface interface {
+	Surface
+	// ExecutorName is the key in executors, or "" for the surface's built-in default.
+	ExecutorName() string
+}
+
 // Caps declares what isolation and policy guarantees an Executor enforces.
 type Caps struct {
 	Isolation     string `json:"isolation"` // "host", "container", "microvm"

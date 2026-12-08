@@ -23,11 +23,13 @@ type ProviderConfig struct {
 }
 
 // Decode unmarshals pc.Config into dst via YAML so plugin config structs use standard yaml tags.
-func (pc ProviderConfig) Decode(dst any) error {
-	if len(pc.Config) == 0 {
+func (pc ProviderConfig) Decode(dst any) error { return decodeInline(pc.Config, dst) }
+
+func decodeInline(m map[string]any, dst any) error {
+	if len(m) == 0 {
 		return nil
 	}
-	raw, err := yaml.Marshal(pc.Config)
+	raw, err := yaml.Marshal(m)
 	if err != nil {
 		return err
 	}
@@ -219,33 +221,26 @@ func (e EnvironmentSpec) WriteRepo() (RepoSpec, bool) {
 	return RepoSpec{}, false
 }
 
-// SurfaceConfig configures a named surface instance (e.g., local, local-sbx, air).
+// SurfaceConfig configures a named surface instance. Type picks the surface plugin, which decodes
+// every other key of the block (Config) into its own struct.
 type SurfaceConfig struct {
-	Type         string         `yaml:"type" json:"type"` // "local", "air"
-	Executor     string         `yaml:"executor,omitempty" json:"executor,omitempty"`
-	Harness      string         `yaml:"harness,omitempty" json:"harness,omitempty"`
-	MaxParallel  int            `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
-	PollInterval string         `yaml:"poll_interval,omitempty" json:"poll_interval,omitempty"`
-	WorktreeRoot string         `yaml:"worktree_root,omitempty" json:"worktree_root,omitempty"`
-	ProjectID    string         `yaml:"project_id,omitempty" json:"project_id,omitempty"`
-	Journal      string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
-	Extra        map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
+	Type    string         `yaml:"type" json:"type"`
+	Journal string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
-// ExecutorConfig configures a named executor (worktree, docker, docker-sandbox).
+// Decode unmarshals sc.Config into dst via YAML.
+func (sc SurfaceConfig) Decode(dst any) error { return decodeInline(sc.Config, dst) }
+
+// ExecutorConfig configures a named executor. Type picks the executor plugin, which decodes every
+// other key of the block (Config) into its own struct.
 type ExecutorConfig struct {
-	Type       string            `yaml:"type" json:"type"` // "worktree", "docker", "docker-sandbox"
-	Image      string            `yaml:"image,omitempty" json:"image,omitempty"`
-	Dockerfile string            `yaml:"dockerfile,omitempty" json:"dockerfile,omitempty"`
-	SBXVersion string            `yaml:"sbx_version,omitempty" json:"sbx_version,omitempty"`
-	CPUs       int               `yaml:"cpus,omitempty" json:"cpus,omitempty"`
-	Memory     string            `yaml:"memory,omitempty" json:"memory,omitempty"`
-	TimeoutSec int               `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Secrets    map[string]string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
-	Env        []string          `yaml:"env,omitempty" json:"env,omitempty"`
-	AuthFiles  string            `yaml:"auth_files,omitempty" json:"auth_files,omitempty"`
-	Network    NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
+	Type   string         `yaml:"type" json:"type"`
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals ec.Config into dst via YAML.
+func (ec ExecutorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
 
 // EffectPluginConfig configures a custom or external EffectHandler plugin in factory.yaml.
 type EffectPluginConfig struct {
