@@ -24,7 +24,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
 
 // ExitIneligible is returned by `factory begin` when the gate rejects the node on fresh facts.
@@ -83,7 +82,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printUsage()
 		return nil
 	case "plugins":
-		return a.cmdPlugins(*jsonOut)
+		return a.cmdPlugins(subArgs, *jsonOut)
 	case "init":
 		return a.cmdInit(*dir, subArgs)
 	case "skills":
@@ -166,31 +165,8 @@ Setup & observability commands:
   doctor                          Validate definition, CEL rules, plugins, skills, prompts, env
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
-  plugins                         List all registered plugins and extension slots`)
-}
-
-func (a *App) cmdPlugins(jsonOut bool) error {
-	info := map[string]any{
-		"plugins":               a.Reg.ListPlugins(),
-		"trackers":              a.Reg.ListTrackers(),
-		"vcs":                   a.Reg.ListVCS(),
-		"surfaces":              a.Reg.ListSurfaces(),
-		"journals":              a.Reg.ListJournals(),
-		"executors":             a.Reg.ListExecutors(),
-		"agents":                a.Reg.ListAgents(),
-		"effect_handlers":       a.Reg.ListEffectHandlers(),
-		"notification_channels": notifications.ListChannels(a.Reg),
-		"event_sources":         core.ListEventSources(a.Reg),
-	}
-	if jsonOut {
-		return writeJSON(a.Stdout, info)
-	}
-	keys := []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels", "event_sources"}
-	for _, k := range keys {
-		list, _ := info[k].([]string)
-		fmt.Fprintf(a.Stdout, "%-22s %s\n", k+":", strings.Join(list, ", "))
-	}
-	return nil
+  plugins [<kind> [name] | core [topic]]
+                                  List plugins; show a provider's config guide or a core config guide`)
 }
 
 func (a *App) cmdInit(dir string, args []string) error {

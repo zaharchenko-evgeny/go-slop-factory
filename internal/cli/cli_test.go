@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 )
@@ -569,5 +571,183 @@ func TestTriggerDryRunProcessesWebhookLocally(t *testing.T) {
 	if !res.DryRun || res.Event.Kind != core.EventWebhook || res.Event.Environment != "main" || len(res.Effects) != 1 ||
 		res.Effects[0].Kind != core.EffectRunStart || res.Effects[0].Args["node"] != "ship" {
 		t.Fatalf("unexpected tick result:\n%s", out)
+	}
+}
+
+// docApp returns an app whose registry also holds a ProviderDoc for the markdown tracker.
+func docApp(t *testing.T) (*cli.App, *bytes.Buffer) {
+	t.Helper()
+	var out bytes.Buffer
+	app, err := cli.NewApp(strings.NewReader(""), &out, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.RegisterProviderDoc(app.Reg, core.ProviderDoc{
+		Kind: core.DocKindTracker, Name: "markdown", Summary: "Markdown files as tasks",
+		ConfigPath: "trackers.<name>", Caps: map[string]any{"local": true}, Doc: "# markdown\n\nSet path.",
+	})
+	return app, &out
+}
+
+func runApp(t *testing.T, app *cli.App, out *bytes.Buffer, args ...string) string {
+	t.Helper()
+	out.Reset()
+	if err := app.Run(context.Background(), args); err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out.String())
+	}
+	return out.String()
+}
+
+func TestPluginsIndex(t *testing.T) {
+	app, out := docApp(t)
+	text := runApp(t, app, out, "plugins")
+	for _, want := range []string{"trackers:\n", "  markdown       Markdown files as tasks\n", "surfaces:", "event_sources:", "factory plugins <kind> [name]", "factory plugins core <factory|workflow|effects|events>"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("index lacks %q:\n%s", want, text)
+		}
+	}
+
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins")), &info); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"plugins", "trackers", "vcs", "surfaces", "journals", "executors", "agents", "effect_handlers", "notification_channels", "event_sources", "docs", "core_topics"} {
+		if _, ok := info[k]; !ok {
+			t.Errorf("--json plugins lacks %q", k)
+		}
+	}
+	var docs []map[string]any
+	var topics []string
+	_ = json.Unmarshal(info["docs"], &docs)
+	_ = json.Unmarshal(info["core_topics"], &topics)
+	if len(docs) != 1 || docs[0]["name"] != "markdown" || docs[0]["config_path"] != "trackers.<name>" || docs[0]["doc"] != nil {
+		t.Errorf("docs = %v", docs)
+	}
+	if !slices.Equal(topics, []string{"factory", "workflow", "effects", "events"}) {
+		t.Errorf("core_topics = %v", topics)
+	}
+}
+
+func TestPluginsKindAndName(t *testing.T) {
+	app, out := docApp(t)
+
+	text := runApp(t, app, out, "plugins", "surfaces")
+	if !strings.Contains(text, "local (surface)") || !strings.Contains(text, "effects: stage.set") || !strings.Contains(text, "trigger_mappers:") {
+		t.Errorf("plugins surfaces:\n%s", text)
+	}
+	var surfaces []core.ProviderDoc
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "surface")), &surfaces); err != nil {
+		t.Fatal(err)
+	}
+	if len(surfaces) < 2 || surfaces[0].Name != "air" || surfaces[0].Caps["effects"] == nil || surfaces[0].Caps["trigger_mappers"] == nil {
+		t.Errorf("surfaces json = %+v", surfaces)
+	}
+
+	text = runApp(t, app, out, "plugins", "executor")
+	if !strings.Contains(text, "worktree (executor)") || !strings.Contains(text, "isolation: host") || !strings.Contains(text, "isolation: microvm") {
+		t.Errorf("plugins executor:\n%s", text)
+	}
+	var execs []core.ProviderDoc
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "plugins", "executors", "--json")), &execs); err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(execs, func(d core.ProviderDoc) bool { return d.Name == "worktree" }); i < 0 || execs[i].Caps["isolation"] != "host" {
+		t.Errorf("executors json = %+v", execs)
+	}
+
+	text = runApp(t, app, out, "plugins", "trackers", "markdown")
+	for _, want := range []string{"markdown  Markdown files as tasks", "config: trackers.<name>", "local: true", "# markdown"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("tracker markdown lacks %q:\n%s", want, text)
+		}
+	}
+	var doc core.ProviderDoc
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "tracker", "markdown")), &doc); err != nil || doc.Doc == "" || doc.Kind != core.DocKindTracker {
+		t.Errorf("tracker markdown json = %+v (%v)", doc, err)
+	}
+
+	// Registered without a doc: a clean fallback, not an error.
+	text = runApp(t, app, out, "plugins", "executor", "worktree")
+	if !strings.Contains(text, "worktree (executor)") || !strings.Contains(text, "no config guide registered") {
+		t.Errorf("executor worktree fallback:\n%s", text)
+	}
+}
+
+func TestPluginsCoreTopics(t *testing.T) {
+	app, out := docApp(t)
+	text := runApp(t, app, out, "plugins", "core")
+	for _, topic := range []string{"factory", "workflow", "effects", "events"} {
+		if !strings.Contains(text, topic+" ") {
+			t.Errorf("core topics lack %q:\n%s", topic, text)
+		}
+	}
+	var list struct {
+		Topics []map[string]string `json:"topics"`
+	}
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "core")), &list); err != nil || len(list.Topics) != 4 {
+		t.Errorf("core topics json = %+v (%v)", list, err)
+	}
+
+	strict := func(src string, v any) error {
+		dec := yaml.NewDecoder(strings.NewReader(src))
+		dec.KnownFields(true)
+		return dec.Decode(v)
+	}
+	factory := runApp(t, app, out, "plugins", "core", "factory")
+	for _, key := range []string{"name", "surface", "owner", "trackers", "vcs", "models", "defaults", "skills", "mcps", "tools", "roles", "agents", "environments", "surfaces", "executors", "notifications", "logs", "effects", "webhooks"} {
+		if !strings.Contains(factory, "- "+key+":") {
+			t.Errorf("factory guide lacks %q", key)
+		}
+	}
+	blocks := core.ExtractFencedYAML(factory, "factory")
+	var fc core.FactoryConfig
+	if len(blocks) != 1 || strict(blocks[0], &fc) != nil || fc.Name == "" {
+		t.Errorf("factory example does not decode: %q", blocks)
+	}
+
+	workflow := runApp(t, app, out, "plugins", "core", "workflow")
+	for _, want := range []string{"final:", "waiting:", "working:", "limits:", "outcomes:", "read-only | create-pr", "- task:", "- pr:", "- event:", "- run:"} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("workflow guide lacks %q", want)
+		}
+	}
+	blocks = core.ExtractFencedYAML(workflow, "workflow")
+	var wc core.WorkflowConfig
+	if len(blocks) != 1 || strict(blocks[0], &wc) != nil || len(wc.Nodes) == 0 {
+		t.Errorf("workflow example does not decode: %q", blocks)
+	}
+
+	effects := runApp(t, app, out, "plugins", "core", "effects")
+	for _, kind := range []string{core.EffectStageSet, core.EffectLabelSet, core.EffectReviewPut, core.EffectRunStart, core.EffectLogPut} {
+		if !strings.Contains(effects, "| "+kind+" |") {
+			t.Errorf("effects guide lacks %q", kind)
+		}
+	}
+
+	core.RegisterEventSource(app.Reg, "probe", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
+	events := runApp(t, app, out, "plugins", "core", "events")
+	for _, want := range []string{core.EventStageChanged, core.EventManual, "probe", "Air trigger mappers: github"} {
+		if !strings.Contains(events, want) {
+			t.Errorf("events guide lacks %q:\n%s", want, events)
+		}
+	}
+	var topic map[string]string
+	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "core", "events")), &topic); err != nil || topic["topic"] != "events" || topic["summary"] == "" || !strings.Contains(topic["doc"], "probe") {
+		t.Errorf("events json = %v (%v)", topic, err)
+	}
+}
+
+func TestPluginsBadArgsExit2(t *testing.T) {
+	for _, args := range [][]string{
+		{"plugins", "widgets"},
+		{"plugins", "tracker", "nope"},
+		{"plugins", "core", "nope"},
+		{"plugins", "tracker", "markdown", "extra"},
+	} {
+		_, _, err := runCLI(t, args...)
+		var ee *cli.ExitError
+		if !errors.As(err, &ee) || ee.Code != 2 {
+			t.Errorf("%v: err = %v, want exit 2", args, err)
+		}
 	}
 }
