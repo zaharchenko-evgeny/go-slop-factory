@@ -32,7 +32,7 @@ func TestPluginRegistersAllHarnesses(t *testing.T) {
 	if err := r.Register(Plugin()); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	want := []string{"claude", "codex", "junie", "pi", "shell"}
+	want := []string{"claude", "codex", "command", "junie", "pi", "shell"}
 	if got := r.ListAgents(); !slices.Equal(got, want) {
 		t.Fatalf("agents = %v, want %v", got, want)
 	}

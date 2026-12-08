@@ -1,0 +1,70 @@
+# command harness
+
+Runs any CLI or script as the agent. The binary and its arguments come from `settings`, so a new agent needs only YAML. The process is started directly, not through a shell.
+
+## Config options (`agents.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `harness` | string | no | surface `harness`, then `defaults.harness` | Set `command`. |
+| `model` | string | no | `defaults.model` | Available as `{model}`. |
+| `reasoning` | string | no | | Available as `{reasoning}`. |
+| `settings` | map | no | | Merged into node settings: `defaults.settings`, environment, role, agent, workflow, node. Later layers win. |
+
+## Settings
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `binary` | string | yes | | Executable to run. |
+| `args` | list | no | empty | Arguments. Each item is a string or a list of strings (an optional group). |
+| `stdin` | bool | no | `false` | Feed the rendered prompt file to the process on stdin. |
+| `mcp_format` | string | no | none | Write the MCP config file in this format (`claude`, `codex`, `pi` or `junie`). Without it no file is written and `{mcp_config}` is empty. |
+
+## Placeholders
+
+`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`.
+
+- An unknown lowercase placeholder such as `{modle}` fails the run. Text like `{"a":1}` is not a placeholder.
+- A plain string argument keeps an empty expansion as an empty argument.
+- A list is an optional group. If any placeholder in the group expands to an empty value, the whole group is dropped. `["--model", "{model}"]` adds nothing when no model is set.
+
+## Prompt delivery
+
+- `stdin: true` sends the prompt on stdin.
+- `{prompt_file}` passes the path, and `{prompt}` passes the text, as arguments.
+- The modes can be combined.
+
+## Environment
+
+Same as the other harnesses: `FACTORY_OUT`, `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`, plus `defaults.env` and `roles.<name>.env`.
+
+## Caveats
+
+- A missing `binary` fails the run.
+- `mcp_format` with MCP servers needs a config directory; an unsupported format fails the run.
+- The process must write `outcome.json` to `$FACTORY_OUT`, or the run fails for a missing outcome.
+
+## Example
+
+```yaml factory
+name: demo
+roles:
+  coder:
+    prompt: roles/coder.md
+agents:
+  mycli:
+    role: coder
+    harness: command
+    model: small
+    settings:
+      binary: mycli
+      args:
+        - run
+        - ["--model", "{model}"]
+        - ["--effort", "{reasoning}"]
+        - ["--mcp-config", "{mcp_config}"]
+        - --out={out_dir}
+      stdin: true
+      mcp_format: claude
+```
