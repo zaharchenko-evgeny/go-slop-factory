@@ -547,3 +547,130 @@ func TestDerivedEventsEmitsOneEventPerDistinctLabel(t *testing.T) {
 		t.Fatalf("labels = %v, %v", evs[0].Data["label"], evs[1].Data["label"])
 	}
 }
+
+func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
+	baseDef := func() core.Definition {
+		return core.Definition{
+			Factory: core.FactoryConfig{
+				Name:     "trig",
+				Webhooks: map[string]core.WebhookConfig{"ci": {APIKeyEnv: "CI_HOOK_KEY"}},
+				Agents:   map[string]core.AgentSpec{"bot": {Harness: "shell"}},
+				Environments: map[string]core.EnvironmentSpec{
+					"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
+				},
+			},
+			Workflow: core.WorkflowConfig{
+				Stages: core.StagesConfig{Final: []string{"done"}},
+				Nodes: map[string]core.NodeSpec{
+					"step-a": {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/nightly"},
+					"step-b": {Agent: "bot", After: []string{"step-a"}, Schedule: "0 9 * * *", Timezone: "Europe/Berlin", Output: "read-only"},
+				},
+			},
+		}
+	}
+
+	cw, err := core.Compile(baseDef())
+	if err != nil {
+		t.Fatalf("valid webhook/after/timezone/push-to-new-branch should compile: %v", err)
+	}
+
+	// Webhook event matching "ci" triggers step-a; non-matching webhook does not.
+	facts := core.Facts{Env: core.EnvFacts{Name: "main"}}
+	effs, _ := core.Decide(cw, facts, core.Event{Key: "w1", Kind: core.EventWebhook, Environment: "main", Data: map[string]any{"webhook": "ci"}})
+	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "step-a" {
+		t.Fatalf("webhook ci: got %+v, want run.start step-a", effs)
+	}
+	effs, _ = core.Decide(cw, facts, core.Event{Key: "w2", Kind: core.EventWebhook, Environment: "main", Data: map[string]any{"webhook": "other"}})
+	if len(effs) != 0 {
+		t.Fatalf("webhook other: got %+v, want none", effs)
+	}
+
+	// run.finished for step-a triggers step-b via After.
+	effs, _ = core.Decide(cw, facts, core.Event{Key: "f1", Kind: core.EventRunFinished, Environment: "main", Data: map[string]any{"node": "step-a", "outcome": "done"}})
+	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "step-b" {
+		t.Fatalf("after step-a: got %+v, want run.start step-b", effs)
+	}
+
+	// Reject unknown webhook, unknown after node, invalid timezone, and invalid output mode.
+	badWebhook := baseDef()
+	badWebhook.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "missing"}
+	if _, err := core.Compile(badWebhook); err == nil {
+		t.Fatal("expected error for unknown webhook")
+	}
+	badAfter := baseDef()
+	badAfter.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", After: []string{"ghost"}}
+	if _, err := core.Compile(badAfter); err == nil {
+		t.Fatal("expected error for unknown after node")
+	}
+	badTZ := baseDef()
+	badTZ.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", Schedule: "0 9 * * *", Timezone: "Mars/Olympus"}
+	if _, err := core.Compile(badTZ); err == nil {
+		t.Fatal("expected error for invalid timezone")
+	}
+	badOut := baseDef()
+	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "ci", Output: "force-push"}
+	if _, err := core.Compile(badOut); err == nil {
+		t.Fatal("expected error for invalid output mode")
+	}
+}
+
+func TestRunCancellerDispatch(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{Name: "cancel-test"},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Rules: []core.RawRule{{
+				ID: "cancel-on-close", On: []string{core.EventTicketClosed},
+				Do: []map[string]any{{"run.cancel": map[string]any{"run_id": "$run.active_run_id"}}},
+			}},
+		},
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := core.NewEngine(cw, core.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without RunCanceller, ApplyEffects returns an error.
+	if _, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel}}); err == nil {
+		t.Fatal("expected error when RunCanceller is nil")
+	}
+	var got []core.Effect
+	eng.RunCanceller = func(_ context.Context, eff core.Effect, _ core.Facts) error {
+		got = append(got, eff)
+		return nil
+	}
+	n, err := eng.ApplyEffects(context.Background(), "main", core.Facts{}, []core.Effect{{Key: "c1", Kind: core.EffectRunCancel, Args: map[string]any{"run_id": "r-1"}}})
+	if err != nil || n != 1 || len(got) != 1 || got[0].Args["run_id"] != "r-1" {
+		t.Fatalf("cancel dispatch: n=%d err=%v got=%+v", n, err, got)
+	}
+}
+
+type stubEventSource struct{ name string }
+
+func (s stubEventSource) Name() string                                    { return s.name }
+func (s stubEventSource) Run(context.Context, func(core.Event)) error     { return nil }
+
+func TestEventSourceSlot(t *testing.T) {
+	reg := core.NewRegistry()
+	core.RegisterEventSource(reg, "cron", func(core.Definition, map[string]any) (core.EventSource, error) {
+		return stubEventSource{name: "cron"}, nil
+	})
+	core.RegisterEventSource(reg, "webhook", func(core.Definition, map[string]any) (core.EventSource, error) {
+		return stubEventSource{name: "webhook"}, nil
+	})
+	got := core.ListEventSources(reg)
+	if len(got) != 2 || got[0] != "cron" || got[1] != "webhook" {
+		t.Fatalf("ListEventSources = %v, want [cron webhook]", got)
+	}
+	fn, ok := core.LookupEventSource(reg, "cron")
+	if !ok {
+		t.Fatal("LookupEventSource(cron) returned false")
+	}
+	src, err := fn(core.Definition{}, nil)
+	if err != nil || src.Name() != "cron" {
+		t.Fatalf("got %v, %v", src, err)
+	}
+}

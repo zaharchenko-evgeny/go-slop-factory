@@ -210,6 +210,33 @@ type EffectHandler interface {
 	Apply(ctx context.Context, eff Effect) error
 }
 
+// EventSourceSlot is the Registry slot name for pluggable event sources (cron, webhooks, VCS pollers).
+const EventSourceSlot = "event.source"
+
+// EventSource produces wake events for a running surface loop.
+type EventSource interface {
+	Name() string
+	Run(ctx context.Context, emit func(Event)) error
+}
+
+// EventSourceFactory constructs an EventSource for a factory definition and optional surface config.
+type EventSourceFactory func(def Definition, cfg map[string]any) (EventSource, error)
+
+// RegisterEventSource registers an EventSourceFactory into the event.source slot on r.
+func RegisterEventSource(r *Registry, name string, fn EventSourceFactory) {
+	ProvideSlot(r, EventSourceSlot, name, fn)
+}
+
+// LookupEventSource retrieves a registered EventSourceFactory by name.
+func LookupEventSource(r *Registry, name string) (EventSourceFactory, bool) {
+	return LookupSlot[EventSourceFactory](r, EventSourceSlot, name)
+}
+
+// ListEventSources returns the sorted names of all registered event sources on r.
+func ListEventSources(r *Registry) []string {
+	return ListSlot(r, EventSourceSlot)
+}
+
 // Plugin registers one or more providers into a core Registry.
 type Plugin interface {
 	Name() string

@@ -17,6 +17,9 @@ type OutboxStore interface {
 // RunStarter is called by Engine when applying a run.start effect.
 type RunStarter func(ctx context.Context, eff Effect, facts Facts) error
 
+// RunCanceller is called by Engine when applying a run.cancel effect.
+type RunCanceller func(ctx context.Context, eff Effect, facts Facts) error
+
 // TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
 type TickResult struct {
 	Event    Event       `json:"event"`
@@ -47,9 +50,10 @@ type Engine struct {
 	Trackers   map[string]Tracker
 	VCS        map[string]VCS
 	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
-	Outbox     OutboxStore
-	RunStarter RunStarter
-	Now        func() time.Time
+	Outbox       OutboxStore
+	RunStarter   RunStarter
+	RunCanceller RunCanceller
+	Now          func() time.Time
 }
 
 // NewEngine constructs an Engine from a CompiledWorkflow and Registry.
@@ -272,6 +276,12 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 			return fmt.Errorf("no RunStarter configured for run.start")
 		}
 		return e.RunStarter(ctx, eff, facts)
+
+	case EffectRunCancel:
+		if e.RunCanceller == nil {
+			return fmt.Errorf("no RunCanceller configured for run.cancel")
+		}
+		return e.RunCanceller(ctx, eff, facts)
 
 	case EffectLogPut, EffectNotify:
 		// Optional handlers: no-op if no sink/notifier configured.

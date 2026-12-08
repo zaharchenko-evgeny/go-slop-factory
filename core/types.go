@@ -10,6 +10,7 @@ import (
 const (
 	EventStageChanged = "stage.changed"
 	EventLabelAdded   = "label.added"
+	EventPROpened     = "pr.opened"
 	EventPRPush       = "pr.pushed"
 	EventPRReviewed   = "pr.reviewed"
 	EventPRMerged     = "pr.merged"
@@ -17,6 +18,7 @@ const (
 	EventRunFinished  = "run.finished"
 	EventRunLost      = "run.lost"
 	EventScheduleTick = "schedule.tick"
+	EventWebhook      = "webhook"
 	EventTicketClosed = "ticket.closed"
 	EventHumanComment = "comment.by_person"
 	EventManual       = "manual"

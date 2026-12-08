@@ -336,6 +336,29 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
 		envSet := toSet(envs)
 
+		if node.Output != "" {
+			switch node.Output {
+			case "read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed":
+			default:
+				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
+			}
+		}
+		if node.Timezone != "" {
+			if _, err := time.LoadLocation(node.Timezone); err != nil {
+				return nil, fmt.Errorf("node %q: invalid timezone %q: %w", nodeName, node.Timezone, err)
+			}
+		}
+		if node.Webhook != "" {
+			if _, ok := def.Factory.Webhooks[node.Webhook]; !ok {
+				return nil, fmt.Errorf("node %q: unknown webhook %q", nodeName, node.Webhook)
+			}
+		}
+		for _, prev := range node.After {
+			if _, ok := def.Workflow.Nodes[prev]; !ok {
+				return nil, fmt.Errorf("node %q: after references unknown node %q", nodeName, prev)
+			}
+		}
+
 		// create-pr nodes must publish to the environment's PR branch so ReadFacts observes the PR.
 		if node.Output == "create-pr" {
 			checkEnvs := envs
@@ -351,35 +374,81 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 			}
 		}
 
-		// Entry rule (skip human/manual-only nodes without triggers).
+		startDo := []CompiledEffect{{
+			Kind: EffectRunStart,
+			Args: map[string]any{
+				"node":          nodeName,
+				"agent":         node.Agent,
+				"output":        node.Output,
+				"min_isolation": node.MinIsolation,
+			},
+		}}
+
+		// Entry rules (skip human/manual-only nodes without triggers).
 		onEvents := append([]string(nil), node.On...)
 		if node.Schedule != "" {
 			onEvents = append(onEvents, EventScheduleTick)
 		}
 		agentSpec, hasAgent := def.Factory.Agents[node.Agent]
 		isHuman := hasAgent && agentSpec.Harness == "human"
-		if len(onEvents) > 0 && !isHuman {
-			prg, err := compileCEL(celEnv, node.When)
-			if err != nil {
-				return nil, fmt.Errorf("node %q when: %w", nodeName, err)
+		if !isHuman {
+			if len(onEvents) > 0 {
+				prg, err := compileCEL(celEnv, node.When)
+				if err != nil {
+					return nil, fmt.Errorf("node %q when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start", nodeName),
+					Environments: envSet,
+					On:           toSet(onEvents),
+					WhenSource:   node.When,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
 			}
-			cw.EffectKinds[EffectRunStart] = true
-			cw.Rules = append(cw.Rules, CompiledRule{
-				ID:           fmt.Sprintf("node:%s:start", nodeName),
-				Environments: envSet,
-				On:           toSet(onEvents),
-				WhenSource:   node.When,
-				WhenProg:     prg,
-				Do: []CompiledEffect{{
-					Kind: EffectRunStart,
-					Args: map[string]any{
-						"node":          nodeName,
-						"agent":         node.Agent,
-						"output":        node.Output,
-						"min_isolation": node.MinIsolation,
-					},
-				}},
-			})
+			if node.Webhook != "" {
+				cond := fmt.Sprintf("event.webhook == %q", node.Webhook)
+				if strings.TrimSpace(node.When) != "" {
+					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
+				}
+				prg, err := compileCEL(celEnv, cond)
+				if err != nil {
+					return nil, fmt.Errorf("node %q webhook when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start:webhook", nodeName),
+					Environments: envSet,
+					On:           map[string]bool{EventWebhook: true},
+					WhenSource:   cond,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
+			}
+			if len(node.After) > 0 {
+				quoted := make([]string, len(node.After))
+				for i, prev := range node.After {
+					quoted[i] = fmt.Sprintf("%q", prev)
+				}
+				cond := fmt.Sprintf("event.node in [%s]", strings.Join(quoted, ", "))
+				if strings.TrimSpace(node.When) != "" {
+					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
+				}
+				prg, err := compileCEL(celEnv, cond)
+				if err != nil {
+					return nil, fmt.Errorf("node %q after when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start:after", nodeName),
+					Environments: envSet,
+					On:           map[string]bool{EventRunFinished: true},
+					WhenSource:   cond,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
+			}
 		}
 
 		// Outcome rules (deterministic sorted order).

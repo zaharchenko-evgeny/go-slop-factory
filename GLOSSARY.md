@@ -25,7 +25,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `PR`, `Run`, `Env`, and `Extras`. CEL sees facts as `task`, `pr`, `run`, `env`, `extras`, and `labels`. Facts are always re-read, never taken from the event.
 
-**Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.merged`, `run.finished`, or `schedule.tick`. An event says that something may have changed. It does not carry the state.
+**Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.opened`, `pr.merged`, `run.finished`, `webhook`, or `schedule.tick`. An event says that something may have changed. It does not carry the state.
+
+**Event Source.** A pluggable wake producer, `core.EventSource`, registered into the `event.source` slot (`cron`, `webhook`, `github-vcs`). The `local` surface runs every registered event source alongside tracker polling; the `air` surface translates node triggers (`on`, `schedule` + `timezone`, `webhook`, `after`, `filters`) into Air Automations triggers.
 
 **Effect.** One idempotent mutation decided by `Decide`: `core.Effect` with a `Key`, a `Kind` (for example `stage.set`, `review.put`, `merge`), a `Target`, and `Args`. Effects are applied by the engine and each has a stable key.
 
