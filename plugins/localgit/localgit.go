@@ -241,21 +241,8 @@ func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, 
 }
 
 func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if repo.URL != "" {
-		v.urls[repo.Name] = repo.URL
-	}
-	f, err := v.load(repo.Name)
-	if err != nil {
-		return nil, err
-	}
-	pr := f.find(branch)
-	if pr == nil {
-		return nil, nil
-	}
-	dir, err := v.gitDir(repo.Name)
-	if err != nil {
+	pr, dir, err := v.lookup(repo, branch)
+	if pr == nil || err != nil {
 		return nil, err
 	}
 	facts := &vcs.PRFacts{
@@ -309,6 +296,29 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*v
 		}
 	}
 	return facts, nil
+}
+
+// lookup reads the PR record of branch under mu. The git reads that follow need no lock: Apply
+// replaces the PR file atomically and git serializes ref updates itself.
+func (v *VCS) lookup(repo core.RepoSpec, branch string) (*prRecord, string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if repo.URL != "" {
+		v.urls[repo.Name] = repo.URL
+	}
+	f, err := v.load(repo.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	pr := f.find(branch)
+	if pr == nil {
+		return nil, "", nil
+	}
+	dir, err := v.gitDir(repo.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	return pr, dir, nil
 }
 
 func isBehind(ctx context.Context, dir, head, baseTip string) (bool, error) {

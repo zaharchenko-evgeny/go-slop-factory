@@ -6,6 +6,8 @@ import (
 )
 
 // Tracker reads and mutates work-item state in an external or local store.
+// Implementations must be safe for concurrent use: a surface drives several tasks at once
+// through one instance. Calls for one task come from one driver at a time.
 type Tracker interface {
 	Name() string
 	ReadTask(ctx context.Context, ref TaskRef) (TaskFacts, error)
@@ -202,6 +204,7 @@ type Agent interface {
 }
 
 // EffectHandler applies one or more effect kinds (e.g. log.put, notify, custom plugins).
+// Implementations must be safe for concurrent use by several goroutines.
 type EffectHandler interface {
 	Name() string
 	Kinds() []string
@@ -209,6 +212,7 @@ type EffectHandler interface {
 }
 
 // TargetEffectHandler handles any effect directed at a specific target kind (e.g. "pr").
+// Implementations must be safe for concurrent use by several goroutines.
 type TargetEffectHandler interface {
 	Name() string
 	TargetKind() string
@@ -216,6 +220,7 @@ type TargetEffectHandler interface {
 }
 
 // FactProvider enriches Facts with a plugin-owned namespace during Engine.ReadFacts.
+// Implementations must be safe for concurrent use by several goroutines.
 type FactProvider interface {
 	Name() string
 	Namespace() string

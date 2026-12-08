@@ -48,6 +48,8 @@ type ProcessResult struct {
 }
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.
+// After NewEngine and any Register call, an Engine only reads its fields: concurrent ProcessEvent,
+// Tick, ReadFacts and ResolveEnvironment calls are safe, and per-call dependencies go in ProcessOpts.
 type Engine struct {
 	Workflow       *CompiledWorkflow
 	Trackers       map[string]Tracker

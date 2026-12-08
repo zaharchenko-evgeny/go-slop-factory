@@ -36,6 +36,7 @@ type Message struct {
 }
 
 // Channel delivers one notification message over a specific transport (Slack, email, etc.).
+// Implementations must be safe for concurrent use by several goroutines.
 type Channel interface {
 	Name() string
 	Send(ctx context.Context, msg Message) error
@@ -172,13 +173,24 @@ func (h *Handler) Name() string    { return h.name }
 func (h *Handler) Kinds() []string { return []string{EffectNotify} }
 
 // Apply redacts secrets, deduplicates by eff.Key, and dispatches to the target channel(s).
-func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
-	h.mu.Lock()
-	if eff.Key != "" && h.sent[eff.Key] {
+func (h *Handler) Apply(ctx context.Context, eff core.Effect) (err error) {
+	if eff.Key != "" {
+		// Reserve the key before sending so a concurrent Apply of the same key does not send twice.
+		h.mu.Lock()
+		if h.sent[eff.Key] {
+			h.mu.Unlock()
+			return nil
+		}
+		h.sent[eff.Key] = true
 		h.mu.Unlock()
-		return nil
+		defer func() {
+			if err != nil {
+				h.mu.Lock()
+				delete(h.sent, eff.Key)
+				h.mu.Unlock()
+			}
+		}()
 	}
-	h.mu.Unlock()
 
 	target := argString(eff.Args, "channel")
 	if target == "" {
@@ -218,12 +230,6 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 		if err := ch.Send(ctx, m); err != nil {
 			return fmt.Errorf("notifications: send via %q: %w", ch.Name(), err)
 		}
-	}
-
-	if eff.Key != "" {
-		h.mu.Lock()
-		h.sent[eff.Key] = true
-		h.mu.Unlock()
 	}
 	return nil
 }

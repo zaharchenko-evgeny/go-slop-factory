@@ -118,6 +118,7 @@ func (p *PRFacts) ToFactMap() map[string]any {
 }
 
 // VCS reads pull request / branch state and applies git/PR mutations.
+// Implementations must be safe for concurrent use by several goroutines.
 type VCS interface {
 	Name() string
 	ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*PRFacts, error)
