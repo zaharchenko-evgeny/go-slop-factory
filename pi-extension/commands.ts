@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { openFactoryBoard, type BoardAction } from "./board.ts";
 import type { FactoryClient } from "./client.ts";
-import { handbackTask, openTaskLocally, renderLocalTaskWidget, type LocalTaskMode, type LocalTaskStore } from "./local-work.ts";
+import { handbackTask, openTaskLocally, resolvePaneBackend, type LocalTaskMode, type LocalTaskStore, type LocalWorkDeps } from "./local-work.ts";
 import type { CreatedTask, DeployPlan, DoctorReport, FactoryStatus, Overview, TaskSubmission, TickResult, TriggerResult } from "./types.ts";
 
 export const SETTINGS_ENTRY = "factory:settings";
@@ -19,6 +19,24 @@ export interface FactoryRuntime {
   client(dir: string): FactoryClient;
   /** Fetches the multi-factory overview and updates the status bar and widget. */
   refresh(ctx: ExtensionContext): Promise<Overview | undefined>;
+  /** Updates the local task widget, the status bar and the working message. */
+  renderLocal(ctx: ExtensionContext): void;
+}
+
+/** Local-work dependencies; `executeTool` and `tools` exist only on Pi's tool context, not on command contexts. */
+export function localWorkDeps(rt: FactoryRuntime, ctx: ExtensionContext): LocalWorkDeps {
+  const deps: LocalWorkDeps = { pi: rt.pi, store: rt.store };
+  const toolCtx = ctx as ExtensionContext & { executeTool?: unknown; tools?: unknown };
+  const executeTool = toolCtx.executeTool;
+  if (typeof executeTool === "function") {
+    deps.executeTool = (name, args) => executeTool.call(ctx, name, args);
+  }
+  if (Array.isArray(toolCtx.tools)) {
+    deps.availableTools = toolCtx.tools
+      .map((t: unknown) => (typeof t === "string" ? t : (t as { name?: unknown } | null)?.name))
+      .filter((name): name is string => typeof name === "string");
+  }
+  return deps;
 }
 
 export const FACTORY_SUBCOMMANDS: Record<string, string> = {
@@ -146,11 +164,13 @@ async function submitInteractive(ctx: ExtensionContext, client: FactoryClient): 
   return `submitted ${result.created.length} task(s):\n${formatCreated(result.created)}`;
 }
 
-async function chooseLocalMode(ctx: ExtensionContext, requested: boolean): Promise<LocalTaskMode> {
+async function chooseLocalMode(rt: FactoryRuntime, ctx: ExtensionContext, requested: boolean): Promise<LocalTaskMode> {
   if (requested) return "pane";
-  if (!process.env.TMUX || !ctx.hasUI) return "session";
-  const choice = await ctx.ui.select("Work on the task", ["In this session", "In a new tmux pane"]);
-  return choice === "In a new tmux pane" ? "pane" : "session";
+  const backend = resolvePaneBackend(localWorkDeps(rt, ctx));
+  if (!backend || !ctx.hasUI) return "session";
+  const paneLabel = backend === "subagent_interactive" ? "In a new subagent pane" : "In a new tmux pane";
+  const choice = await ctx.ui.select("Work on the task", ["In this session", paneLabel]);
+  return choice === paneLabel ? "pane" : "session";
 }
 
 async function runBoardAction(rt: FactoryRuntime, ctx: ExtensionContext, action: BoardAction): Promise<string | undefined> {
@@ -165,16 +185,26 @@ async function runBoardAction(rt: FactoryRuntime, ctx: ExtensionContext, action:
     case "submit":
       return submitInteractive(ctx, client);
     case "open": {
-      const mode = await chooseLocalMode(ctx, false);
-      const task = await openTaskLocally({ pi: rt.pi, store: rt.store }, client, action.task.id, {
+      const mode = await chooseLocalMode(rt, ctx, false);
+      const task = await openTaskLocally(localWorkDeps(rt, ctx), client, action.task.id, {
         env: action.task.environment,
         tracker: action.task.tracker,
         mode,
       });
-      renderLocalTaskWidget(ctx, rt.store);
+      rt.pi.events?.emit("factory:task-opened", task);
+      rt.renderLocal(ctx);
       return `opened ${task.tracker}/${task.taskId} in ${task.workDir} (${task.branch})`;
     }
   }
+}
+
+export async function openBoard(rt: FactoryRuntime, ctx: ExtensionContext): Promise<void> {
+  await openFactoryBoard(ctx, {
+    initial: await rt.refresh(ctx),
+    load: async () => (await rt.refresh(ctx)) ?? (await rt.client(ctx.cwd).overview()),
+    onAction: (action) => runBoardAction(rt, ctx, action),
+    showTask: (factory, task) => rt.client(factory.dir).showTask(task.id, { env: task.environment, tracker: task.tracker }),
+  });
 }
 
 async function configure(rt: FactoryRuntime, ctx: ExtensionContext, client: FactoryClient): Promise<void> {
@@ -231,12 +261,7 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
   const target = { env: str(args.flags.env), tracker: str(args.flags.tracker) };
   switch (sub) {
     case "board":
-      await openFactoryBoard(ctx, {
-        initial: await rt.refresh(ctx),
-        load: async () => (await rt.refresh(ctx)) ?? (await client.overview()),
-        onAction: (action) => runBoardAction(rt, ctx, action),
-      });
-      return;
+      return openBoard(rt, ctx);
     case "setup":
       return setup(rt, ctx, client, args);
     case "config":
@@ -277,9 +302,10 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
     case "open": {
       const ref = args.positional[0] ?? (await ctx.ui.input("Task reference to open locally", ""));
       if (!ref) return;
-      const mode = await chooseLocalMode(ctx, args.flags.pane === true);
-      const task = await openTaskLocally({ pi: rt.pi, store: rt.store }, client, ref, { ...target, mode });
-      renderLocalTaskWidget(ctx, rt.store);
+      const mode = await chooseLocalMode(rt, ctx, args.flags.pane === true);
+      const task = await openTaskLocally(localWorkDeps(rt, ctx), client, ref, { ...target, mode });
+      rt.pi.events?.emit("factory:task-opened", task);
+      rt.renderLocal(ctx);
       ctx.ui.notify(`opened ${task.tracker}/${task.taskId} in ${task.workDir} on ${task.branch} (${mode})`, "info");
       return;
     }
@@ -287,12 +313,13 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
       const outcomes = rt.store.current?.outcomes ?? [];
       const outcome = str(args.flags.outcome) ?? (outcomes.length ? await ctx.ui.select("Outcome", outcomes) : undefined);
       if (outcomes.length && !outcome) return;
-      const { task, result } = await handbackTask({ pi: rt.pi, store: rt.store }, client, {
+      const { task, result } = await handbackTask(localWorkDeps(rt, ctx), client, {
         outcome,
         note: str(args.flags.note),
         push: args.flags.push === true,
       });
-      renderLocalTaskWidget(ctx, rt.store);
+      rt.pi.events?.emit("factory:task-handed-back", { task, result });
+      rt.renderLocal(ctx);
       const pushed = result.pushed ? ` · pushed ${result.head_sha ?? ""}`.trimEnd() : "";
       ctx.ui.notify(`handed back ${task.tracker}/${task.taskId}${outcome ? ` with ${outcome}` : ""}${pushed}`, "info");
       await rt.refresh(ctx);

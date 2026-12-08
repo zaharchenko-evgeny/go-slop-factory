@@ -1,7 +1,28 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, formatTick, formatTrigger, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
-import { handbackTask, openTaskLocally, renderLocalTaskWidget } from "./local-work.ts";
+import {
+  formatCreated,
+  formatDeployPlan,
+  formatDoctor,
+  formatStatus,
+  formatTick,
+  formatTrigger,
+  localWorkDeps,
+  SETTINGS_ENTRY,
+  type FactoryRuntime,
+} from "./commands.ts";
+import { handbackTask, openTaskLocally } from "./local-work.ts";
+import {
+  renderFactoryCall,
+  renderFactoryResult,
+  type ToolRenderContext,
+  type ToolRenderOptions,
+  type ToolResultLike,
+  type ToolTheme,
+} from "./render.ts";
+import { extractTickUsage } from "./usage.ts";
+
+const FACTORY_NAMESPACE = { name: "factory", description: "go-slop-factory control, overview, and local task tools" };
 
 const dirParam = Type.Optional(Type.String({ description: "Factory definition directory (default: the current directory)" }));
 const envParam = Type.Optional(Type.String({ description: "Factory environment name" }));
@@ -12,11 +33,26 @@ function result(text: string, details: unknown) {
   return { content: [{ type: "text" as const, text }], details };
 }
 
+function progress(text: string) {
+  return { content: [{ type: "text" as const, text }], details: undefined };
+}
+
+/** The name, namespace and renderers every factory tool shares. */
+function factoryTool(name: string) {
+  return {
+    name,
+    namespace: FACTORY_NAMESPACE,
+    renderCall: (args: unknown, theme: ToolTheme) => renderFactoryCall(name, args as Record<string, unknown>, theme),
+    renderResult: (res: ToolResultLike, opts: ToolRenderOptions, theme: ToolTheme, ctx?: ToolRenderContext) =>
+      renderFactoryResult(name, res, opts, theme, ctx),
+  };
+}
+
 export function registerFactoryTools(rt: FactoryRuntime): void {
   const clientFor = (ctx: ExtensionContext, dir?: string) => rt.client(dir ?? ctx.cwd);
 
   rt.pi.registerTool({
-    name: "factory_configure",
+    ...factoryTool("factory_configure"),
     label: "Factory configure",
     description:
       "Inspect or set up a go-slop-factory definition: run doctor, list plugins, create a factory (init), switch the session surface (local/air), or manage the multi-factory overview registry.",
@@ -79,7 +115,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   });
 
   rt.pi.registerTool({
-    name: "factory_deploy",
+    ...factoryTool("factory_deploy"),
     label: "Factory deploy",
     description:
       "Show (planOnly, the default) or apply the deploy plan of a go-slop-factory: surface setup and tracker stages. Applying asks the user to confirm when a UI is available.",
@@ -89,20 +125,22 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       planOnly: Type.Optional(Type.Boolean({ description: "Only show the plan (default true)", default: true })),
       dir: dirParam,
     }),
-    async execute(_id, params, signal, _onUpdate, ctx) {
+    async execute(_id, params, signal, onUpdate, ctx) {
       const client = clientFor(ctx, params.dir);
+      onUpdate?.(progress("planning deploy…"));
       const plan = await client.deploy({ plan: true }, { signal });
       if (params.planOnly !== false || plan.items.length === 0) return result(formatDeployPlan(plan), { applied: false, plan });
       if (ctx.hasUI && !(await ctx.ui.confirm("Apply deploy plan?", formatDeployPlan(plan)))) {
         return result("user declined the deploy", { applied: false, plan });
       }
+      onUpdate?.(progress("applying deploy…"));
       const applied = await client.deploy({ plan: false }, { signal });
       return result(`deployed\n${formatDeployPlan(applied)}`, { applied: true, plan: applied });
     },
   });
 
   rt.pi.registerTool({
-    name: "factory_submit_task",
+    ...factoryTool("factory_submit_task"),
     label: "Factory submit task",
     description:
       "Put work into a go-slop-factory: attach an existing tracker ticket (ref), create one task (title/body), or create several (tasks[]). Local trackers (sqlite, markdown) store tasks in the factory's local database.",
@@ -139,7 +177,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   });
 
   rt.pi.registerTool({
-    name: "factory_overview",
+    ...factoryTool("factory_overview"),
     label: "Factory overview",
     description:
       "Progress of go-slop-factory factories: with no dir, every registered factory with its stage counts; with dir, that factory's task list (optionally filtered by env/stage).",
@@ -156,7 +194,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   });
 
   rt.pi.registerTool({
-    name: "factory_lifecycle",
+    ...factoryTool("factory_lifecycle"),
     label: "Factory lifecycle",
     description:
       "Start, stop, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations); run drives one task (ref) to a waiting or final stage; trigger fires a configured webhook (POST to url, otherwise processed locally).",
@@ -181,22 +219,26 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       ),
       dir: dirParam,
     }),
-    async execute(_id, params, signal, _onUpdate, ctx) {
+    async execute(_id, params, signal, onUpdate, ctx) {
       const client = clientFor(ctx, params.dir);
       if (params.action === "run") {
         if (!params.ref) throw new Error("run needs ref");
+        onUpdate?.(progress(`running ${params.ref}${params.dryRun ? " (dry-run)" : ""}…`));
         const tick = await client.runTask(params.ref, { step: params.step, dryRun: params.dryRun, env: params.env, tracker: params.tracker }, { signal });
         if (!params.dryRun) void rt.refresh(ctx);
-        return result(formatTick(tick), tick);
+        const usage = extractTickUsage(tick);
+        return { ...result(formatTick(tick), tick), ...(usage ? { usage } : {}) };
       }
       if (params.action === "trigger") {
         if (!params.webhook) throw new Error("trigger needs webhook");
+        onUpdate?.(progress(`firing webhook ${params.webhook}…`));
         const fired = await client.triggerWebhook(
           params.webhook,
           { payload: params.payload, url: params.url, env: params.env, dryRun: params.dryRun },
           { signal },
         );
-        return result(formatTrigger(fired), fired);
+        const usage = fired.mode === "local" ? extractTickUsage(fired.tick) : undefined;
+        return { ...result(formatTrigger(fired), fired), ...(usage ? { usage } : {}) };
       }
       if (params.action === "status") {
         const status = await client.status({ signal });
@@ -221,6 +263,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
           return result("user declined the undeploy", { action: params.action, done: false });
         }
       }
+      onUpdate?.(progress(`${params.action}…`));
       const output =
         params.action === "start" ? await client.start() : params.action === "stop" ? await client.stop({ now: params.now }) : await client.undeploy({ purge: params.purge });
       void rt.refresh(ctx);
@@ -229,7 +272,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   });
 
   rt.pi.registerTool({
-    name: "factory_open_task",
+    ...factoryTool("factory_open_task"),
     label: "Factory open task",
     description:
       "Lease a go-slop-factory task for local work: prepares its checkout and branch. mode session (default) works on it in this session; mode pane starts pi in a new tmux pane.",
@@ -242,18 +285,19 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       dir: dirParam,
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const task = await openTaskLocally({ pi: rt.pi, store: rt.store }, clientFor(ctx, params.dir), params.ref, {
+      const task = await openTaskLocally(localWorkDeps(rt, ctx), clientFor(ctx, params.dir), params.ref, {
         env: params.env,
         tracker: params.tracker,
         mode: params.mode ?? "session",
       });
-      renderLocalTaskWidget(ctx, rt.store);
+      rt.pi.events?.emit("factory:task-opened", task);
+      rt.renderLocal(ctx);
       return result(`opened ${task.tracker}/${task.taskId} in ${task.workDir} on ${task.branch}; outcomes: ${task.outcomes.join(", ") || "none"}`, task);
     },
   });
 
   rt.pi.registerTool({
-    name: "factory_handback_task",
+    ...factoryTool("factory_handback_task"),
     label: "Factory handback task",
     description: "Hand the locally open go-slop-factory task back: releases the lease, optionally reports an outcome and pushes the branch.",
     promptSnippet: "Hand a locally worked go-slop-factory task back to the factory",
@@ -264,8 +308,9 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       push: Type.Optional(Type.Boolean({ description: "Push the branch before handing back" })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const { task, result: handback } = await handbackTask({ pi: rt.pi, store: rt.store }, clientFor(ctx), params);
-      renderLocalTaskWidget(ctx, rt.store);
+      const { task, result: handback } = await handbackTask(localWorkDeps(rt, ctx), clientFor(ctx), params);
+      rt.pi.events?.emit("factory:task-handed-back", { task, result: handback });
+      rt.renderLocal(ctx);
       void rt.refresh(ctx);
       return result(`handed back ${task.tracker}/${task.taskId}${params.outcome ? ` with ${params.outcome}` : ""}`, handback);
     },

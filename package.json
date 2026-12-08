@@ -6,7 +6,7 @@
   "keywords": ["pi-package"],
   "license": "Apache-2.0",
   "scripts": {
-    "test": "node --test pi-extension/extension.test.ts pi-extension/e2e.test.ts"
+    "test": "node --test pi-extension/usage.test.ts pi-extension/board.test.ts pi-extension/local-work.test.ts pi-extension/extension.test.ts pi-extension/e2e.test.ts"
   },
   "pi": {
     "extensions": ["./pi-extension/index.ts"],
