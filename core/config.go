@@ -192,33 +192,29 @@ type RepoSpec struct {
 	Write  bool   `yaml:"write,omitempty" json:"write,omitempty"`
 }
 
-// CISpec describes how CI status is read for an environment.
-type CISpec struct {
-	Mode     string   `yaml:"mode,omitempty" json:"mode,omitempty"` // "workflow", "checks", "none"
-	Workflow string   `yaml:"workflow,omitempty" json:"workflow,omitempty"`
-	Checks   []string `yaml:"checks,omitempty" json:"checks,omitempty"`
-}
-
 // NetworkPolicy declares egress allowlist rules enforced by container/sandbox executors.
 type NetworkPolicy struct {
 	Mode  string   `yaml:"mode,omitempty" json:"mode,omitempty"` // "allowlist", "none", "open"
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 
-// EnvironmentSpec defines a multi-repository workspace, its tracker scope, CI, tools, and network policy.
+// EnvironmentSpec defines a multi-repository workspace, its tracker scope, tools, and network policy.
+// Every other key of the block (Config) belongs to the plugin that reads it, which decodes it with Decode.
 type EnvironmentSpec struct {
 	Tracker  string            `yaml:"tracker,omitempty" json:"tracker,omitempty"`
 	VCS      string            `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 	Scope    map[string]string `yaml:"scope,omitempty" json:"scope,omitempty"`
 	Repos    []RepoSpec        `yaml:"repos,omitempty" json:"repos,omitempty"`
 	Roles    []string          `yaml:"roles,omitempty" json:"roles,omitempty"` // standalone roles (e.g. mate)
-	CI       CISpec            `yaml:"ci,omitempty" json:"ci,omitempty"`
 	Tools    []string          `yaml:"tools,omitempty" json:"tools,omitempty"`
 	Network  NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
-	VM       string            `yaml:"vm,omitempty" json:"vm,omitempty"`
 	Setup    string            `yaml:"setup,omitempty" json:"setup,omitempty"`
 	Settings map[string]any    `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Config   map[string]any    `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals e.Config into dst via YAML.
+func (e EnvironmentSpec) Decode(dst any) error { return decodeInline(e.Config, dst) }
 
 // WriteRepo returns the single writable repository of an environment, if any.
 func (e EnvironmentSpec) WriteRepo() (RepoSpec, bool) {

@@ -255,8 +255,14 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 		}
 		body["additionalRepositories"] = add
 	}
-	if env.VM != "" {
-		body["instanceTypeKey"] = env.VM
+	var ext struct {
+		VM string `yaml:"vm"`
+	}
+	if err := env.Decode(&ext); err != nil {
+		return nil, fmt.Errorf("environment %q: %w", envName, err)
+	}
+	if ext.VM != "" {
+		body["instanceTypeKey"] = ext.VM
 	}
 	if env.Network.Mode != "" {
 		na, ok := networkAccess[env.Network.Mode]

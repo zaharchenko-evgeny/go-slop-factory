@@ -6,7 +6,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Definition.** The loaded pair of `factory.yaml` and `workflow.yaml` in one directory. `core.Definition`, made by `core.LoadDefinition(dir)`.
 
-**Environment.** A named set of repository checkouts where agents run. `EnvironmentSpec` lists `repos`; at most one repo may have `write: true`. It also names a `tracker`, a `vcs`, a `scope`, a `ci` mode, and a `network` policy.
+**Environment.** A named set of repository checkouts where agents run. `EnvironmentSpec` lists `repos`; at most one repo may have `write: true`. It also names a `tracker`, a `vcs`, a `scope`, and a `network` policy. Other keys belong to the plugin that reads them and are decoded with `EnvironmentSpec.Decode`: `ci` (`plugins/vcs`, exposed as `pr.ci_mode`) and `vm` (the `air` surface).
 
 **Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `core.Workspace` is made by an `Executor` from a `WorkspaceSpec`.
 

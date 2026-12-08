@@ -81,7 +81,8 @@ type PRFacts struct {
 	Head                      string   `json:"head"`
 	Base                      string   `json:"base"`
 	Author                    string   `json:"author"`
-	CI                        string   `json:"ci"` // "green", "red", "pending", "none"
+	CI                        string   `json:"ci"`                // "green", "red", "pending", "none"
+	CIMode                    string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
 	Reviews                   []Review `json:"reviews"`
 	ApprovedAtHead            bool     `json:"approved_at_head"`
 	ChangesRequestedAtHead    bool     `json:"changes_requested_at_head"`
@@ -106,6 +107,7 @@ func (p *PRFacts) ToFactMap() map[string]any {
 		"base":                         p.Base,
 		"author":                       p.Author,
 		"ci":                           p.CI,
+		"ci_mode":                      p.CIMode,
 		"approved_at_head":             p.ApprovedAtHead,
 		"changes_requested_at_head":    p.ChangesRequestedAtHead,
 		"product_changed":              p.ProductChanged,
@@ -318,6 +320,9 @@ func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []erro
 		}
 	}
 	for envName, env := range fc.Environments {
+		if _, err := CIMode(env); err != nil {
+			errs = append(errs, fmt.Errorf("environment %q: invalid ci: %w", envName, err))
+		}
 		if env.VCS != "" {
 			if _, ok := fc.VCS[env.VCS]; !ok {
 				errs = append(errs, fmt.Errorf("environment %q: unknown vcs %q", envName, env.VCS))
@@ -437,7 +442,13 @@ func (rt *Runtime) Read(ctx context.Context, envName string, env core.Environmen
 	if pr == nil {
 		return nil, nil
 	}
-	return pr, nil
+	mode, err := CIMode(env)
+	if err != nil {
+		return nil, fmt.Errorf("environment %q: invalid ci: %w", envName, err)
+	}
+	out := *pr
+	out.CIMode = mode
+	return &out, nil
 }
 
 // Apply implements core.TargetEffectHandler for eff.Target.Kind == "pr".

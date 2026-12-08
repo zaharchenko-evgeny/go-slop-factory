@@ -19,6 +19,8 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 
 `executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read.
 
+`environments.<name>.vm` sets the instance type (`instanceTypeKey`) of the environment's env-config.
+
 An MCP reaches Air automations through its `air` binding: `mcps.<name>.air.connector` is the slug of an Air connector. MCPs without it are not passed to Air. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
 
 ## Environment

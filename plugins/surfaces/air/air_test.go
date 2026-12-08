@@ -460,7 +460,7 @@ func newEnv(t *testing.T) *env {
 				"human":    {Harness: "human"},
 			},
 			Environments: map[string]core.EnvironmentSpec{
-				"main": {Tracker: "tasks", VM: "large",
+				"main": {Tracker: "tasks", Config: map[string]any{"vm": "large"},
 					Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 					Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
 			},

@@ -227,16 +227,6 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	envSpec, hasEnv := e.Workflow.Definition.Factory.Environments[envName]
 	if hasEnv {
 		facts.Env.Name = envName
-		facts.Env.CIMode = envSpec.CI.Mode
-		if facts.Env.CIMode == "" {
-			if len(envSpec.CI.Checks) > 0 {
-				facts.Env.CIMode = "checks"
-			} else if envSpec.CI.Workflow != "" {
-				facts.Env.CIMode = "workflow"
-			} else {
-				facts.Env.CIMode = "none"
-			}
-		}
 		if wr, ok := envSpec.WriteRepo(); ok {
 			facts.Env.WriteRepo = wr.Name
 		}

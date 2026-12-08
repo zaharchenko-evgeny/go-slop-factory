@@ -283,6 +283,17 @@ func loadFactory(t *testing.T, factoryYAML string) core.Definition {
 	return def
 }
 
+func TestEnvironmentPluginKeysStayOpaque(t *testing.T) {
+	def := loadFactory(t, "name: f\nenvironments:\n  a: { vm: large, ci: { workflow: ci.yml }, network: { mode: none } }\n")
+	env := def.Factory.Environments["a"]
+	var ext struct {
+		VM string `yaml:"vm"`
+	}
+	if err := env.Decode(&ext); err != nil || ext.VM != "large" || env.Network.Mode != "none" || env.Config["ci"] == nil {
+		t.Fatalf("env = %+v, vm = %q, %v", env, ext.VM, err)
+	}
+}
+
 func TestLoadDefinitionAddsNoTracker(t *testing.T) {
 	def := loadFactory(t, "name: f\nenvironments:\n  a: {}\n")
 	if len(def.Factory.Trackers) != 0 || def.Factory.Environments["a"].Tracker != "" {

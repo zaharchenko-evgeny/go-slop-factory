@@ -81,8 +81,9 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - roles: map name -> {description, prompt, skills, mcps, tools, env, settings}.
 - agents: map name -> {role, model, harness, reasoning, settings}; harness "human" never auto-starts.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
-  ci: {mode, workflow, checks}, tools, network: {mode, allow}, vm, setup, settings}.
-  At most one repo has write: true.
+  tools, network: {mode, allow}, setup, settings, <plugin keys>}. At most one repo has write: true.
+  Plugins read the other keys: ci: {mode, workflow, checks} sets pr.ci_mode (checks, workflow or
+  none); a surface may read more (factory plugins surface <type>).
 - surfaces: map name -> {type, journal, <surface config>}. type picks the surface plugin; journal
   picks the journal plugin (the surface's default when empty). The surface plugin reads the other
   keys: factory plugins surface <type>.
@@ -217,7 +218,7 @@ rules:
 var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
 	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs."},
-	{"env", "name, write_repo, ci_mode, plus surface data."},
+	{"env", "name, write_repo, plus surface data."},
 	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},
 	{"stage_age_minutes", "minutes since the task entered its stage."},

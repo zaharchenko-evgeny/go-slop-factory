@@ -189,7 +189,6 @@ type RunFacts struct {
 type EnvFacts struct {
 	Name      string         `json:"name"`
 	WriteRepo string         `json:"write_repo,omitempty"`
-	CIMode    string         `json:"ci_mode,omitempty"` // "checks", "workflow", "none"
 	Data      map[string]any `json:"data,omitempty"`
 }
 
