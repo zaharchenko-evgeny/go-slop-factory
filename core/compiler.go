@@ -75,7 +75,8 @@ type CompiledWorkflow struct {
 // RunKeyFunc contributes an optional domain-specific token (e.g. PR head SHA) to run.start idempotency keys.
 type RunKeyFunc func(facts Facts) string
 
-// LoadDefinition reads factory.yaml and workflow.yaml from dir.
+// LoadDefinition reads factory.yaml and workflow.yaml from dir and resolves relative tracker paths
+// against dir. It adds no tracker: the host supplies the default for a definition without one.
 func LoadDefinition(dir string) (Definition, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -91,17 +92,6 @@ func LoadDefinition(dir string) (Definition, error) {
 	}
 	if strings.TrimSpace(fc.Name) == "" {
 		return Definition{}, fmt.Errorf("factory.yaml: name is required")
-	}
-	if len(fc.Trackers) == 0 {
-		fc.Trackers = map[string]ProviderConfig{
-			"local": {Adapter: "sqlite", Config: map[string]any{"path": filepath.Join(abs, ".factory", "tasks.sqlite")}},
-		}
-		for name, env := range fc.Environments {
-			if env.Tracker == "" {
-				env.Tracker = "local"
-				fc.Environments[name] = env
-			}
-		}
 	}
 	for name, tc := range fc.Trackers {
 		if p, ok := tc.Config["path"].(string); ok && p != "" && !filepath.IsAbs(p) {

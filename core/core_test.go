@@ -283,22 +283,10 @@ func loadFactory(t *testing.T, factoryYAML string) core.Definition {
 	return def
 }
 
-func TestLoadDefinitionFallsBackToLocalSQLiteTracker(t *testing.T) {
-	def := loadFactory(t, `
-name: f
-environments:
-  a: {}
-  b: { tracker: other }
-`)
-	local, ok := def.Factory.Trackers["local"]
-	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Config["path"] != filepath.Join(def.Dir, ".factory", "tasks.sqlite") {
-		t.Fatalf("trackers = %+v", def.Factory.Trackers)
-	}
-	if got := def.Factory.Environments["a"].Tracker; got != "local" {
-		t.Fatalf("env a tracker = %q, want local", got)
-	}
-	if got := def.Factory.Environments["b"].Tracker; got != "other" {
-		t.Fatalf("env b tracker = %q, want other kept", got)
+func TestLoadDefinitionAddsNoTracker(t *testing.T) {
+	def := loadFactory(t, "name: f\nenvironments:\n  a: {}\n")
+	if len(def.Factory.Trackers) != 0 || def.Factory.Environments["a"].Tracker != "" {
+		t.Fatalf("core added a tracker: %+v, env a = %+v", def.Factory.Trackers, def.Factory.Environments["a"])
 	}
 }
 

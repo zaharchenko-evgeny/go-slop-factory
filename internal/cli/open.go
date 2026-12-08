@@ -8,6 +8,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
 // openedFactory is the canonical loaded handle for one factory directory + effective surface,
@@ -73,7 +74,7 @@ func resolveSurfaceConfig(def core.Definition, override string) (string, core.Su
 // openFactory loads def, compiles workflow, constructs the Engine, resolves effective surface
 // config (honoring --surface), and opens the existing journal read-only if present.
 func (a *App) openFactory(dir, surfaceOverride string) (*openedFactory, error) {
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return nil, err
 	}

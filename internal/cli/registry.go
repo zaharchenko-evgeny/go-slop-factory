@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
 func (a *App) registerDefinition(def core.Definition) error {
@@ -74,7 +75,7 @@ func (a *App) cmdRegistry(args []string, jsonOut bool) error {
 		if len(args) < 2 {
 			return &ExitError{Code: 2, Err: errors.New("usage: factory registry add <dir>")}
 		}
-		def, err := core.LoadDefinition(args[1])
+		def, err := plugins.LoadDefinition(args[1])
 		if err != nil {
 			return err
 		}
@@ -121,7 +122,7 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 		records = append(records, rec)
 	}
 	if len(records) == 0 {
-		if def, err := core.LoadDefinition(dir); err == nil {
+		if def, err := plugins.LoadDefinition(dir); err == nil {
 			surf := def.Factory.Surface
 			if surf == "" {
 				surf = "local"
@@ -202,7 +203,7 @@ func (a *App) maybeRegisterDir(dir string) {
 	if _, err := os.Stat(filepath.Join(abs, "factory.yaml")); err != nil {
 		return
 	}
-	if def, err := core.LoadDefinition(abs); err == nil {
+	if def, err := plugins.LoadDefinition(abs); err == nil {
 		_ = a.registerDefinition(def)
 	}
 }

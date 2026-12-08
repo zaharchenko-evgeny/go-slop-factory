@@ -7,6 +7,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
 
@@ -29,7 +30,7 @@ type DoctorReport struct {
 func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	report := DoctorReport{OK: true, Findings: []DoctorFinding{}}
 
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{

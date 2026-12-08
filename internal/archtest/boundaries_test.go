@@ -111,8 +111,7 @@ var vendorName = regexp.MustCompile(`(?i)docker|github|youtrack|slack|claude|cod
 
 // coreVendorDebt lists the vendor names still in core code. Remove an entry when you remove the name. Do not add one.
 var coreVendorDebt = map[string]bool{
-	"compiler.go: sqlite": true, // Compile defaults a tracker named "local" to the sqlite adapter
-	"config.go: docker":   true, // ToolSpec.DockerLayer
+	"config.go: docker": true, // ToolSpec.DockerLayer
 }
 
 // TestCoreNamesNoVendor scans identifiers and string literals of core. Comments and the embedded guides are not code.

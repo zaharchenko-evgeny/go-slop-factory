@@ -239,7 +239,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -284,7 +284,7 @@ func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -313,7 +313,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	for _, d := range dirs {
-		def, err := core.LoadDefinition(d)
+		def, err := plugins.LoadDefinition(d)
 		if err != nil {
 			return err
 		}
@@ -341,7 +341,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 		dirs = []string{dir}
 	}
 	for _, d := range dirs {
-		def, err := core.LoadDefinition(d)
+		def, err := plugins.LoadDefinition(d)
 		if err != nil {
 			return err
 		}
@@ -358,7 +358,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 		return &ExitError{Code: 2, Err: errors.New("usage: factory run <task> [--step] [--dry-run] [--env E] [--tracker T]")}
 	}
 	ref := parseTaskRef(fs.Arg(0), *trackerName)
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -431,7 +431,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]")}
 	}
 	name := fs.Arg(0)
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -556,7 +556,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if *nodeName == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -645,7 +645,7 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 	if target == "" && fs.NArg() > 0 {
 		target = fs.Arg(0)
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -829,7 +829,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return errors.New("--apply requires --task ID and --node NODE")
 	}
 
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -874,7 +874,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
@@ -1047,7 +1047,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := core.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
