@@ -2,10 +2,12 @@
 package archtest
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -72,13 +74,12 @@ func isAdapter(pkg string) bool {
 	return strings.HasPrefix(pkg, "plugins/") && !isKit(pkg)
 }
 
-// adapterRoot is the top-level plugin directory that owns pkg, so sibling subpackages may import each other.
-func adapterRoot(pkg string) string {
-	parts := strings.Split(pkg, "/")
-	if len(parts) < 2 {
-		return pkg
-	}
-	return parts[0] + "/" + parts[1]
+// sameAdapter reports whether a and b are one concrete plugin: the same package, or a package and its subpackage.
+func sameAdapter(a, b string) bool { return under(a, b) || under(b, a) }
+
+// isHost reports whether pkg assembles the application: it may import the plugins bundle but no concrete plugin.
+func isHost(pkg string) bool {
+	return under(pkg, "internal") || under(pkg, "factorycmd") || under(pkg, "cmd")
 }
 
 func TestImportBoundaries(t *testing.T) {
@@ -94,13 +95,98 @@ func TestImportBoundaries(t *testing.T) {
 			case !inModule:
 			case isKit(pkg) && isAdapter(local):
 				t.Errorf("%s imports %s: a kit must not import a concrete plugin", pkg, local)
-			case isAdapter(pkg) && isAdapter(local) && adapterRoot(pkg) != adapterRoot(local):
+			case isAdapter(pkg) && isAdapter(local) && !sameAdapter(pkg, local):
 				t.Errorf("%s imports %s: a plugin must not import another concrete plugin", pkg, local)
-			case under(pkg, "internal") && isAdapter(local):
-				t.Errorf("%s imports %s: internal packages reach plugins only through core, a kit, or the plugins bundle", pkg, local)
+			case isHost(pkg) && isAdapter(local):
+				t.Errorf("%s imports %s: hosts reach plugins only through core, a kit, or the plugins bundle", pkg, local)
 			case (under(pkg, "plugins") || under(pkg, "core")) && (under(local, "internal/cli") || under(local, "internal/ui") || under(local, "cmd")):
 				t.Errorf("%s imports %s: plugins and core must not import the CLI or UI", pkg, local)
 			}
 		}
+	}
+}
+
+// vendorName matches the name of a concrete tool or platform that only a plugin may know.
+var vendorName = regexp.MustCompile(`(?i)docker|github|youtrack|slack|claude|codex|junie|sqlite|\bair\b`)
+
+// coreVendorDebt lists the vendor names still in core code. Remove an entry when you remove the name. Do not add one.
+var coreVendorDebt = map[string]bool{
+	"compiler.go: sqlite": true, // Compile defaults a tracker named "local" to the sqlite adapter
+	"config.go: docker":   true, // ToolSpec.DockerLayer
+}
+
+// TestCoreNamesNoVendor scans identifiers and string literals of core. Comments and the embedded guides are not code.
+func TestCoreNamesNoVendor(t *testing.T) {
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, "../../core", func(fi fs.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go") && fi.Name() != "core_docs.go"
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, pkg := range pkgs {
+		for path, file := range pkg.Files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				var text string
+				switch v := n.(type) {
+				case *ast.Ident:
+					text = v.Name
+				case *ast.BasicLit:
+					if v.Kind == token.STRING {
+						text = v.Value
+					}
+				}
+				for _, m := range vendorName.FindAllString(text, -1) {
+					key := filepath.Base(path) + ": " + strings.ToLower(m)
+					seen[key] = true
+					if !coreVendorDebt[key] {
+						t.Errorf("%s: core names %q in %s", fset.Position(n.Pos()), m, text)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for key := range coreVendorDebt {
+		if !seen[key] {
+			t.Errorf("coreVendorDebt entry %q is paid: delete it", key)
+		}
+	}
+}
+
+// TestNoInitFunctions keeps registration explicit: a plugin registers in its Register method.
+func TestNoInitFunctions(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
+				t.Errorf("%s: init function", fset.Position(fn.Pos()))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

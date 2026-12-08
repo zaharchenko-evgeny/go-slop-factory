@@ -11,7 +11,7 @@ go build ./... && go vet ./... && go test -race -count=1 ./...
 gofmt -l .
 ```
 
-`internal/archtest` fails when an import breaks a layering rule below. Fix the import. Do not relax the test without a decision from the owner.
+`internal/archtest` fails when an import breaks a layering rule below, when core code names a vendor, or when a package has an `init` function. Fix the code. Do not relax the test without a decision from the owner.
 
 ## Layers
 
@@ -27,8 +27,8 @@ gofmt -l .
 
 1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, and the interfaces that plugins implement.
 2. Core owns three effect kinds: `stage.set`, `run.start`, and `run.cancel`. Every other effect kind belongs to a domain kit.
-3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin.
-4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, and `SurfaceConfig` carry a type name and an opaque map. Add a config key to the struct of the plugin that reads it, not to `core/config.go`.
+3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin. Two names remain: `ToolSpec.DockerLayer` and the `sqlite` default for a tracker named `local`. `coreVendorDebt` in `internal/archtest` lists them. Remove an entry when you remove the name. Do not add one.
+4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, and `SurfaceConfig` carry a type name and an opaque map. Add a config key to the struct of the plugin that reads it, not to `core/config.go`. `EnvironmentSpec` and `ToolSpec` are still typed in core, with keys that only one plugin reads (`vm`, `network`, `ci`, `docker_layer`). Do not add a key of that kind to them.
 5. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
 
 ## How to extend
@@ -43,9 +43,9 @@ gofmt -l .
 
 ## Delivery guarantee
 
-`core.Deliveries` owns the guarantee. A surface must not build its own.
+`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface with a journal that stores data. The `air` surface keeps no journal and has no guarantee. The commands `factory outcome`, `factory emit`, and `factory tick` apply effects directly, outside `Deliveries`.
 
-1. Every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
+1. On the `local` surface, every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
 2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
 3. The journal replays events. It never replays stored effects. A replayed event is decided again from fresh facts.
 4. The effect ledger skips an effect that was already applied for the same delivery key.
@@ -67,9 +67,9 @@ gofmt -l .
 
 1. Pass `context.Context` as the first parameter of every function that does I/O.
 2. Wrap errors with `%w` and name the operation that failed.
-3. Do not register anything in `init()`. A plugin registers in its `Register` method.
-4. Do not keep package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger.
+3. Do not write an `init` function. A plugin registers in its `Register` method.
+4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/surfaces/local` maps a state directory to the cancel function of the daemon loop in this process.
 5. Keep `Decide` and `Compile` free of I/O.
-6. Test behavior through the interface that callers use. Tracker adapters must pass `plugins/trackerkit/kittest`.
+6. Test behavior through the interface that callers use. A new tracker adapter must pass `plugins/trackerkit/kittest`. The `markdown` and `sqlite` trackers pass it today. The `github`, `youtrack`, and `exec` trackers do not run it yet.
 7. When you change an API, move every caller and delete the old API in the same change. Do not leave a compatibility layer.
 8. Write a comment only for what a reader cannot get from the code.
