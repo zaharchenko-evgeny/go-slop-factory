@@ -23,9 +23,16 @@ type openedFactory struct {
 }
 
 func (f *openedFactory) Close() {
-	if f != nil && f.Journal != nil {
+	if f == nil {
+		return
+	}
+	if f.Journal != nil {
 		_ = f.Journal.Close()
 		f.Journal = nil
+	}
+	if f.Engine != nil {
+		_ = f.Engine.Close()
+		f.Engine = nil
 	}
 }
 

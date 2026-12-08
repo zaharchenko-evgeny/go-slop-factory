@@ -17,8 +17,8 @@ Set the journal name at `surfaces.<name>.journal`.
 ## Behavior
 
 - It is the default journal of the `air` surface, where Air keeps the state.
-- Run lookups return not found. Run, event and effect lists are empty.
-- Nothing stops two runs of the same task and node. Duplicate events are not filtered. Pending effects are not retried after a crash.
+- Run lookups return not found. Run and pending event lists are empty, and run counts are zero.
+- Nothing stops two runs of the same task and node. Duplicate events are not filtered. Accepted events are not replayed after a crash, and the effect ledger holds nothing.
 - Do not use it on a `local` surface unless losing that state is fine.
 
 ## Example

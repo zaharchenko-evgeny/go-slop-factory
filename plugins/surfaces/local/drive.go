@@ -40,6 +40,7 @@ type driver struct {
 	eng      *core.Engine
 	sd       *state.StateDir
 	j        core.Journal
+	dl       *core.Deliveries
 	ex       core.Executor
 	exName   string
 	wm       *workspace.Manager
@@ -59,24 +60,40 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	}
 	j, err := s.openJournal(sd)
 	if err != nil {
+		_ = eng.Close()
 		return nil, err
 	}
 	ex, exName, err := s.newExecutor(def)
 	if err != nil {
-		j.Close()
+		_ = errors.Join(eng.Close(), j.Close())
 		return nil, err
 	}
 	skills, err := embedded.SkillFiles()
 	if err != nil {
-		j.Close()
+		_ = errors.Join(eng.Close(), j.Close())
 		return nil, err
 	}
-	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, ex: ex, exName: exName,
+	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, dl: core.NewDeliveries(j), ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
 		sem: make(chan struct{}, max(1, s.cfg.MaxParallel)), started: map[string]bool{}}, nil
 }
 
-func (d *driver) close() { _ = d.j.Close() }
+func (d *driver) close() {
+	if err := errors.Join(d.eng.Close(), d.j.Close()); err != nil {
+		d.s.logf("close driver: %v", err)
+	}
+}
+
+// settle ends one attempt of a delivery this driver claimed; see core.Deliveries.Settle.
+func (d *driver) settle(ctx context.Context, key string, err error) {
+	retired, serr := d.dl.Settle(ctx, key, err)
+	if serr != nil {
+		d.s.logf("settle event %s: %v", key, serr)
+	}
+	if retired {
+		d.s.logf("event %s retired after %d failed attempts: %v", key, core.MaxDeliveryAttempts, err)
+	}
+}
 
 // markStarted records a run.start key; it reports false when the key was already executed.
 func (d *driver) markStarted(key string) bool {
@@ -101,46 +118,105 @@ func newRunID() string {
 	return "run-" + time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b[:])
 }
 
-// recoverStale runs at daemon start: every run still active in the journal lost its process
-// with the previous daemon, so it is cleaned up, marked lost and announced as run.lost.
+func runFinishedKey(id core.RunID) string { return core.EffectKey(core.EventRunFinished, string(id)) }
+
+// recoverStale runs at daemon start, before the first pass. A run still active in the journal lost
+// its process with the previous daemon and is cleaned up. When its run.finished delivery is
+// durable the agent had finished: the run is finished with that outcome and the first pass
+// replays the delivery. Otherwise it is marked lost and a run.lost delivery is accepted for the
+// first pass.
 func (d *driver) recoverStale(ctx context.Context) {
 	runs, err := d.j.ListActiveRuns(ctx)
 	if err != nil {
 		d.s.logf("list stale runs: %v", err)
 		return
 	}
+	if len(runs) == 0 {
+		return
+	}
+	pending, err := d.j.PendingEvents(ctx)
+	if err != nil {
+		d.s.logf("list pending events: %v", err)
+		return
+	}
+	finished := map[string]core.Delivery{}
+	for _, p := range pending {
+		if p.Event.Kind == core.EventRunFinished {
+			finished[p.Event.Key] = p
+		}
+	}
+	bg := context.WithoutCancel(ctx)
 	for _, r := range runs {
-		bg := context.WithoutCancel(ctx)
 		_ = d.ex.Stop(bg, r.RunID)
 		_ = d.ex.Teardown(bg, r.RunID)
 		_ = d.wm.Teardown(bg, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, r.RunID)})
-		if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", "daemon restarted while the run was active"); err != nil {
-			d.s.logf("mark %s lost: %v", r.RunID, err)
+		if fin, ok := finished[runFinishedKey(r.RunID)]; ok {
+			st, outcome, note := finishedRun(fin)
+			if err := d.j.FinishRun(bg, r.RunID, st, outcome, note); err != nil {
+				d.s.logf("finish %s: %v", r.RunID, err)
+			}
 			continue
 		}
-		ref := core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}
-		ev := core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost, Environment: r.Environment, Task: ref,
-			Data: map[string]any{"node": r.Node, "run_id": string(r.RunID)}}
-		d.engMu.Lock()
-		_, err := d.eng.Tick(bg, ev, nil, false)
-		d.engMu.Unlock()
-		if err != nil {
-			d.s.logf("run.lost for %s: %v", ref, err)
+		lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
+			Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
+			Data: map[string]any{"node": r.Node, "run_id": string(r.RunID)}, At: time.Now().UTC()}}
+		if _, err := d.dl.Accept(bg, lost); err != nil {
+			d.s.logf("accept run.lost for %s: %v", r.RunID, err)
+			continue
+		}
+		d.dl.Release(lost.Event.Key)
+		if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", "daemon restarted while the run was active"); err != nil {
+			d.s.logf("mark %s lost: %v", r.RunID, err)
 		}
 	}
 }
 
-// processEvent drains ev and its derived domain events through Engine.ProcessEvent under engMu.
-// run.cancel effects cancel the matching runs of rs (the caller's in-flight runs, may be nil).
-func (d *driver) processEvent(ctx context.Context, ev core.Event, runFacts *core.RunFacts, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
-	e := *d.eng
-	e.Outbox = d.j
-	e.RunCanceller = func(ctx context.Context, eff core.Effect, facts core.Facts) error {
-		return d.cancelRuns(ctx, rs, eff, facts)
+// finishedRun reads the journal state of a run back from its run.finished delivery.
+func finishedRun(fin core.Delivery) (core.RunState, string, string) {
+	st := core.RunState(str(fin.Event.Data["run_state"]))
+	if st == "" {
+		st = core.RunStateSucceeded
 	}
+	if fin.Run == nil {
+		return st, str(fin.Event.Data["outcome"]), ""
+	}
+	return st, fin.Run.Outcome, runNote(fin.Run.Note, fin.Run.Data)
+}
+
+func runNote(note string, data map[string]any) string {
+	if note != "" {
+		return note
+	}
+	return str(data["summary"])
+}
+
+// runControl applies run.start and run.cancel for one drive: starts are only collected into
+// ProcessResult.Starts and launched by the drive; cancels reach the runs of rs (may be nil).
+type runControl struct {
+	d  *driver
+	rs *runSet
+}
+
+func (runControl) StartRun(context.Context, core.Effect, core.Facts) error { return nil }
+
+func (c runControl) CancelRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
+	return c.d.cancelRuns(ctx, c.rs, eff, facts)
+}
+
+// processEvent drains a synthetic event (a probe) and its derived domain events under engMu.
+func (d *driver) processEvent(ctx context.Context, ev core.Event, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
+	opts.Runs = runControl{d: d, rs: rs}
 	d.engMu.Lock()
 	defer d.engMu.Unlock()
-	return e.ProcessEvent(ctx, ev, runFacts, opts)
+	return d.eng.ProcessEvent(ctx, ev, nil, opts)
+}
+
+// processDelivery drains a durable delivery through the delivery module under engMu.
+func (d *driver) processDelivery(ctx context.Context, dl core.Delivery, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
+	opts.Runs = runControl{d: d, rs: rs}
+	d.engMu.Lock()
+	defer d.engMu.Unlock()
+	return d.dl.Process(ctx, d.eng, dl, opts)
 }
 
 // cancelRuns applies run.cancel: args run_id, else node (or the shorthand value), else every run of
@@ -200,12 +276,19 @@ func effectSig(effs []core.Effect) string {
 // drive moves a task along using Engine.ProcessEvent and runSet: decide, apply, launch all matching
 // run.start effects concurrently, feed each completion back as run.finished (draining derived domain
 // events immediately), and repeat until quiescent. With step it stops after the first productive wave.
-func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Event) (*core.TickResult, error) {
-	rs := newRunSet(ctx, d.execRun)
+// first is a claimed delivery the caller settles. The run.finished deliveries the drive consumes
+// are settled when it returns, with its error.
+func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Delivery) (last *core.TickResult, err error) {
+	var consumed []string
+	defer func() {
+		for _, k := range consumed {
+			d.settle(ctx, k, err)
+		}
+	}()
+	rs := d.newRunSet(ctx)
 	defer rs.Close()
 
 	var (
-		last          *core.TickResult
 		pending       []runCompletion
 		prevProbeSig  string
 		probeCount    int
@@ -254,15 +337,8 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				return last, done.err
 			}
 			noAgentProbes = 0
-			rf := d.runFacts(ctx, ref, done.runID, done.rep)
-			ev := core.Event{
-				Key:         core.EffectKey(core.EventRunFinished, string(done.runID)),
-				Kind:        core.EventRunFinished,
-				Environment: envName,
-				Task:        ref,
-				Data:        map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
-			}
-			pr, err := d.processEvent(ctx, ev, rf, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
+			consumed = append(consumed, done.fin.Event.Key)
+			pr, err := d.processDelivery(ctx, *done.fin, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
 			if err != nil {
 				return last, err
 			}
@@ -301,23 +377,25 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-		events := core.ProbeEvents(d.cw, envName, ref, facts.Task.Stage, fmt.Sprint(probeCount))
-		if first != nil && probeCount == 0 {
-			ev := *first
-			ev.Environment, ev.Task = envName, ref
-			events = append([]core.Event{ev}, events...)
-		}
-		probeCount++
-
 		var pr *core.ProcessResult
-		for _, ev := range events {
-			if pr, err = d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs); err != nil {
+		if first != nil && probeCount == 0 {
+			dl := *first
+			dl.Event.Environment, dl.Event.Task = envName, ref
+			if pr, err = d.processDelivery(ctx, dl, core.ProcessOpts{}, rs); err != nil {
 				return last, err
 			}
-			if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
-				break
+		}
+		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
+			for _, ev := range core.ProbeEvents(d.cw, envName, ref, facts.Task.Stage, fmt.Sprint(probeCount)) {
+				if pr, err = d.processEvent(ctx, ev, core.ProcessOpts{}, rs); err != nil {
+					return last, err
+				}
+				if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
+					break
+				}
 			}
 		}
+		probeCount++
 		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
 			if last == nil && pr != nil {
 				last = pr.Tick
@@ -337,13 +415,34 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 	}
 }
 
-// driveTaskless runs ev without a task (a schedule tick or webhook): decide, launch the run.start
-// effects, and feed each completion back as a taskless run.finished until no run is left.
-func (d *driver) driveTaskless(ctx context.Context, envName string, ev core.Event) error {
+// newRunSet builds the runSet of one drive. A run.finished delivery dropped with a stage the task
+// left is complete; one dropped because the drive ends stays pending for the next pass.
+func (d *driver) newRunSet(ctx context.Context) *runSet {
 	rs := newRunSet(ctx, d.execRun)
+	rs.discard = func(done runCompletion, superseded bool) {
+		if superseded {
+			d.settle(ctx, done.fin.Event.Key, nil)
+		} else {
+			d.dl.Release(done.fin.Event.Key)
+		}
+	}
+	return rs
+}
+
+// driveTaskless runs root without a task (a schedule tick or webhook): decide, launch the run.start
+// effects, and feed each completion back as a taskless run.finished until no run is left. root is
+// a claimed delivery the caller settles; the run.finished deliveries are settled here.
+func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) (err error) {
+	var consumed []string
+	defer func() {
+		for _, k := range consumed {
+			d.settle(ctx, k, err)
+		}
+	}()
+	rs := d.newRunSet(ctx)
 	defer rs.Close()
-	ev.Environment = envName
-	pr, err := d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs)
+	root.Event.Environment = envName
+	pr, err := d.processDelivery(ctx, root, core.ProcessOpts{}, rs)
 	for {
 		if err != nil {
 			return err
@@ -362,13 +461,8 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, ev core.Even
 		if done.err != nil {
 			return done.err
 		}
-		fin := core.Event{
-			Key: core.EffectKey(core.EventRunFinished, string(done.runID)), Kind: core.EventRunFinished, Environment: envName,
-			Data: map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
-		}
-		rf := done.rep.ToRunFacts()
-		rf.ActiveRunID = string(done.runID)
-		pr, err = d.processEvent(ctx, fin, rf, core.ProcessOpts{}, rs)
+		consumed = append(consumed, done.fin.Event.Key)
+		pr, err = d.processDelivery(ctx, *done.fin, core.ProcessOpts{}, rs)
 	}
 }
 
@@ -383,7 +477,9 @@ func firstNonEmpty(ss ...string) string {
 
 // execRun is the production runFunc adapter for runSet: acquires a semaphore slot, claims the run
 // in the journal, executes the agent, finishes teardown before returning, and records the outcome.
-func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.OutcomeReport, error) {
+// The run.finished delivery is accepted before FinishRun, so a run that leaves the active state
+// always has its outcome durable; it is returned claimed.
+func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	if ref.ID == "" {
 		defer d.unmarkStarted(eff.Key) // a taskless key is per event: nothing replays it, so do not keep it
@@ -431,33 +527,37 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 		rep = &core.OutcomeReport{Outcome: failedOutcome, Note: runErr.Error()}
 	}
 	rep.Node = nodeName
-	note := rep.Note
-	if note == "" {
-		note = rep.DataString("summary")
+	fin := &core.Delivery{
+		Event: core.Event{
+			Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: time.Now().UTC(),
+			Data: map[string]any{"node": nodeName, "outcome": rep.Outcome, "run_id": string(runID),
+				"launch_stage": facts.Task.Stage, "run_state": string(final)},
+		},
+		Run: d.runFacts(bg, ref, runID, rep),
 	}
-	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, note); err != nil {
+	if _, err := d.dl.Accept(bg, *fin); err != nil {
+		_ = d.j.FinishRun(bg, runID, core.RunStateFailed, failedOutcome, "record run.finished: "+err.Error())
 		return runID, nil, err
 	}
-	return runID, rep, nil
+	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, runNote(rep.Note, rep.Data)); err != nil {
+		d.dl.Release(fin.Event.Key)
+		return runID, nil, err
+	}
+	return runID, fin, nil
 }
 
+// runFacts are the facts run.finished is decided with: the outcome and the task's run counts.
 func (d *driver) runFacts(ctx context.Context, ref core.TaskRef, runID core.RunID, rep *core.OutcomeReport) *core.RunFacts {
 	rf := rep.ToRunFacts()
 	rf.ActiveRunID = string(runID)
-	if runs, err := d.j.ListRuns(ctx, 1000); err == nil {
-		sameNode := 0
-		for _, r := range runs {
-			if r.State == core.RunStateCancelled {
-				continue
-			}
-			if r.Tracker == ref.Tracker && r.TaskID == ref.ID {
-				rf.AgentRuns++
-				if r.Node == rep.Node {
-					sameNode++
-				}
-			}
-		}
-		rf.FixRounds = max(0, sameNode-1)
+	if ref.ID == "" {
+		return rf
+	}
+	if c, err := d.j.CountRuns(ctx, ref); err == nil {
+		rf.AgentRuns = c.Total
+		rf.FixRounds = max(0, c.ByNode[rep.Node]-1)
+	} else {
+		d.s.logf("count runs of %s: %v", ref, err)
 	}
 	return rf
 }

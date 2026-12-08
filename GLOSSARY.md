@@ -53,7 +53,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Notification Channel.** A transport that delivers a `notifications.Message`, such as Slack. `notifications.Channel` is the interface. Channels register into the `notifications.channel` slot, and the `notifications` effect handler routes `notify` effects to them.
 
-**Journal.** The run record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal`. It stores run records and claims (`ClaimRun`, unique per active `(task, node)`). `sqlite` (`plugins/sqlite/`) is the journal for `local`, a SQLite file in the state directory. `none` (`plugins/journals/none/`) is the journal for `air`, which keeps no local record.
+**Journal.** The durable record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal`. It stores run records and claims (`ClaimRun`, unique per active `(task, node)`), accepted deliveries (`AcceptEvent`, `CompleteEvent`, `FailEvent`, `PendingEvents`) and the effect ledger (`EffectApplied`, `MarkEffectApplied`). `sqlite` (`plugins/sqlite/`) is the journal for `local`, a SQLite file in the state directory. `none` (`plugins/journals/none/`) is the journal for `air`, which keeps no local record.
+
+**Delivery.** One durable event, `core.Delivery`: the event and the run facts it is decided with. `core.Deliveries` accepts it, processes it with the effect ledger, and completes it or records a failed attempt. A pending delivery is replayed after a crash: it is decided again from fresh facts, and effects the ledger holds for it are skipped. After `core.MaxDeliveryAttempts` failed attempts it is retired. The `local` surface makes tracker poll events, event-source events, `run.finished` and `run.lost` deliveries. Probe events and reconcile ticks are not deliveries.
 
 **Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. Concurrent write nodes in the same stage must use `output: push-to-source` with a `{node}` `branch_pattern` so their worktrees and pushes never collide.
 
@@ -63,6 +65,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`.
 
-**Outbox.** An optional seam, `core.OutboxStore`. The engine calls `RecordPending` before applying effects and `MarkApplied` after each one, so effects survive a crash. The `sqlite` Journal implements it.
+**Outbox.** Not used. Stored effects are stale decisions, so the engine does not replay them. It replays pending deliveries instead, see Delivery. The `sqlite` journal drops the old `outbox` table and keeps old `inbox` keys as completed events.
+
+**Effect ledger.** The record of effects applied for one delivery, keyed by (event key, effect key). The engine checks it through `ProcessOpts.Ledger` before each effect. An effect it holds is skipped but still counts as applied, so follow-up events derive from it again. `run.start` is not recorded: a replay decides it again, and `ClaimRun` allows one active run per task and node.
 
 **Reconcile.** A sweep, `ReconcileAll` / `ReconcileDecide`, that re-reads every active task in every environment and decides its effects again. It catches events that were missed.

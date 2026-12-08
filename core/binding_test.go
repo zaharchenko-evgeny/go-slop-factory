@@ -112,7 +112,7 @@ func TestLogsJSONLAndAirBothReceiveLogPut(t *testing.T) {
 		t.Fatalf("mapping-form config not passed: %v", gotCfg)
 	}
 	eff := core.Effect{Key: "k", Kind: effLogPut}
-	if _, err := eng.ApplyEffects(context.Background(), "jbeval", core.Facts{}, []core.Effect{eff}); err != nil {
+	if _, err := eng.ApplyEffects(context.Background(), "jbeval", core.Facts{}, []core.Effect{eff}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, h := range handlers {

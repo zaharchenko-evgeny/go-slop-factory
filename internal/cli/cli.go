@@ -475,6 +475,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	ev := core.ParseWebhookEvent(name, body, "", time.Now().UTC())
 	preferredEnv := *envName
 	if preferredEnv == "" {
@@ -575,6 +576,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	var envResolved string
 	var ref core.TaskRef
 	if *taskArg == "" {
@@ -843,6 +845,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -883,12 +886,11 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
-	// run.start is acknowledged, not launched: the calling session (an Air automation) is the agent run.
-	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
+	defer eng.Close()
 	var results []*core.TickResult
 	switch {
 	case *all:
-		results, err = eng.ReconcileAll(ctx, *dryRun)
+		results, err = eng.ReconcileAll(ctx, *dryRun, sessionRuns{})
 	case *nodeName != "":
 		results, err = a.tickNode(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName, *dryRun)
 	case *taskArg == "":
@@ -904,7 +906,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 			Kind:        *eventKind,
 			Environment: envResolved,
 			Task:        ref,
-		}, nil, core.ProcessOpts{DryRun: *dryRun})
+		}, nil, core.ProcessOpts{DryRun: *dryRun, Runs: sessionRuns{}})
 		if err != nil {
 			return err
 		}
@@ -932,6 +934,16 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 }
 
 // tickNode probes the triggers of one node for a task (or for every active task of the environment).
+// sessionRuns acknowledges run.start without launching it: the calling session (an Air automation)
+// is the agent run. run.cancel has no run to reach and fails.
+type sessionRuns struct{}
+
+func (sessionRuns) StartRun(context.Context, core.Effect, core.Facts) error { return nil }
+
+func (sessionRuns) CancelRun(context.Context, core.Effect, core.Facts) error {
+	return errors.New("run.cancel is not supported by factory tick")
+}
+
 func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engine, nodeName, envName, taskArg, trackerName string, dryRun bool) ([]*core.TickResult, error) {
 	node, ok := def.Workflow.Nodes[nodeName]
 	if !ok {
@@ -983,7 +995,7 @@ func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engin
 			return results, err
 		}
 		for _, ev := range core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
-			res, err := eng.Tick(ctx, ev, nil, dryRun)
+			res, err := eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: dryRun, Runs: sessionRuns{}})
 			if err != nil {
 				return results, err
 			}
@@ -1047,6 +1059,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer eng.Close()
 	opts := ui.Options{Engine: eng}
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		opts.StateDir = sd

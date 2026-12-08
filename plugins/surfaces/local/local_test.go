@@ -511,6 +511,78 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 	}
 }
 
+// A daemon died after the agent finished and its run.finished was made durable, but before the
+// outcome rules ran. On restart the run is finished, not lost, and its outcome moves the task.
+func TestDurableRunFinishedIsReplayedAfterRestart(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	if err := f.surf.Apply(ctx, f.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-done", Factory: "testfactory", Environment: "main", Tracker: "tasks",
+		TaskID: "T-1", Node: "dev", State: core.RunStateRunning}); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	fin := core.Delivery{
+		Event: core.Event{Key: core.EffectKey(core.EventRunFinished, "run-done"), Kind: core.EventRunFinished, Environment: "main", Task: f.ref(),
+			Data: map[string]any{"node": "dev", "outcome": "done", "run_id": "run-done", "launch_stage": "in-dev", "run_state": "succeeded"}},
+		Run: &core.RunFacts{ActiveRunID: "run-done", Node: "dev", Outcome: "done", AgentRuns: 1},
+	}
+	if ok, err := j.AcceptEvent(ctx, fin); err != nil || !ok {
+		t.Fatalf("accept: %v %v", ok, err)
+	}
+	j.Close()
+
+	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
+	cctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{Foreground: true}) }()
+	deadline := time.Now().Add(15 * time.Second)
+	for f.task().Stage == "in-dev" {
+		if time.Now().After(deadline) {
+			t.Fatalf("outcome not applied; runs %+v", f.runs())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st := f.task().Stage; st != "in-review" {
+		t.Fatalf("stage = %q, want in-review", st)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].RunID != "run-done" || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+		t.Fatalf("runs = %+v: the finished run must not be lost or redone", runs)
+	}
+}
+
+// Probe keys restart at nonce 0 in every drive. A second drive with the same probe key must still
+// apply its effects: the effect ledger is for durable deliveries only. Step stops after the first
+// productive probe, so a probe whose effect was wrongly skipped leaves the task parked.
+func TestRepeatedProbeKeyAppliesInEveryDrive(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.def.Workflow.Stages.Waiting["parked"] = core.WaitingStageSpec{Wait: "false"}
+	f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
+		ID: "unpark", On: []string{core.EventStageChanged}, When: "task.stage == 'parked'", Do: effects{{"stage.set": "in-review"}},
+	})
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		f.writeTask("T-1", "Add main", "parked")
+		if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+			t.Fatal(err)
+		}
+		if st := f.task().Stage; st != "in-review" {
+			t.Fatalf("drive %d: stage = %q, want in-review", i+1, st)
+		}
+	}
+}
+
 func TestHygieneFailureDoesNotPush(t *testing.T) {
 	cases := map[string]string{
 		"factory-dir": `set -e
@@ -708,11 +780,18 @@ func (m *memJournal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, erro
 	}
 	return out, nil
 }
-func (m *memJournal) AcceptEvent(context.Context, core.Event) (bool, error) { return true, nil }
-func (m *memJournal) RecordPending(context.Context, []core.Effect) error    { return nil }
-func (m *memJournal) MarkApplied(context.Context, string) error             { return nil }
-func (m *memJournal) PendingEffects(context.Context) ([]core.Effect, error) { return nil, nil }
-func (m *memJournal) Close() error                                          { return nil }
+func (m *memJournal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
+	return core.RunCounts{}, nil
+}
+func (m *memJournal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
+func (m *memJournal) CompleteEvent(context.Context, string) error              { return nil }
+func (m *memJournal) FailEvent(context.Context, string, string, int) (bool, error) {
+	return false, nil
+}
+func (m *memJournal) PendingEvents(context.Context) ([]core.Delivery, error)      { return nil, nil }
+func (m *memJournal) EffectApplied(context.Context, string, string) (bool, error) { return false, nil }
+func (m *memJournal) MarkEffectApplied(context.Context, string, string) error     { return nil }
+func (m *memJournal) Close() error                                                { return nil }
 
 func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 	f := newFixture(t, devScript)

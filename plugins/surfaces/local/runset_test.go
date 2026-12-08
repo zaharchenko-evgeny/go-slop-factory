@@ -18,7 +18,7 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 	releaseKeeper := make(chan struct{})
 	keepSent := make(chan struct{})
 
-	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.OutcomeReport, error) {
+	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.Delivery, error) {
 		node := eff.Args["node"].(string)
 		if node == "old" {
 			<-ctx.Done()
@@ -28,7 +28,7 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 		}
 		<-releaseKeeper
 		close(keepSent)
-		return "r-keep", &core.OutcomeReport{Node: node, Outcome: "done"}, nil
+		return "r-keep", &core.Delivery{Run: &core.RunFacts{Node: node, Outcome: "done"}}, nil
 	})
 	defer rs.Close()
 
@@ -58,7 +58,7 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 		}
 		preserved = append(preserved, done)
 	}
-	if len(preserved) != 1 || preserved[0].node != "keep" || preserved[0].rep == nil || preserved[0].rep.Outcome != "done" {
+	if len(preserved) != 1 || preserved[0].node != "keep" || preserved[0].fin == nil || preserved[0].fin.Run.Outcome != "done" {
 		t.Fatalf("preserved = %+v, want [keep]", preserved)
 	}
 	if rs.Active() != 0 {
@@ -70,7 +70,7 @@ func TestRunSetRejectsBusyNodeAndCloseDrainsAll(t *testing.T) {
 	var tornDown atomic.Int32
 	started := make(chan struct{}, 2)
 
-	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.OutcomeReport, error) {
+	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.Delivery, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		tornDown.Add(1)

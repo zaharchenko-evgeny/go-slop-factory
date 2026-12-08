@@ -48,10 +48,17 @@ func (journal) ListRuns(context.Context, int) ([]core.RunRecord, error) {
 func (journal) ListActiveRuns(context.Context) ([]core.RunRecord, error) {
 	return []core.RunRecord{}, nil
 }
-func (journal) AcceptEvent(context.Context, core.Event) (bool, error) { return true, nil }
-func (journal) RecordPending(context.Context, []core.Effect) error    { return nil }
-func (journal) MarkApplied(context.Context, string) error             { return nil }
-func (journal) PendingEffects(context.Context) ([]core.Effect, error) {
-	return []core.Effect{}, nil
+func (journal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
+	return core.RunCounts{ByNode: map[string]int{}}, nil
 }
-func (journal) Close() error { return nil }
+func (journal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
+func (journal) CompleteEvent(context.Context, string) error              { return nil }
+func (journal) FailEvent(context.Context, string, string, int) (bool, error) {
+	return false, nil
+}
+func (journal) PendingEvents(context.Context) ([]core.Delivery, error) {
+	return []core.Delivery{}, nil
+}
+func (journal) EffectApplied(context.Context, string, string) (bool, error) { return false, nil }
+func (journal) MarkEffectApplied(context.Context, string, string) error     { return nil }
+func (journal) Close() error                                                { return nil }

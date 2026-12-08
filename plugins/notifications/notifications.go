@@ -7,7 +7,9 @@ package notifications
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 
@@ -153,6 +155,17 @@ func (h *Handler) attachChannel(reg *core.Registry, chName string, chCfg map[str
 	}
 	h.channels[chName] = ch
 	return nil
+}
+
+// Close closes every channel that implements io.Closer; Engine.Close calls it.
+func (h *Handler) Close() error {
+	var errs []error
+	for _, ch := range h.channels {
+		if c, ok := ch.(io.Closer); ok {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h *Handler) Name() string    { return h.name }

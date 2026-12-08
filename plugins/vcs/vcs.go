@@ -5,7 +5,9 @@ package vcs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"time"
 
@@ -380,6 +382,17 @@ func (rt *Runtime) TargetKind() string { return "pr" }
 
 // Adapters returns the configured VCS map.
 func (rt *Runtime) Adapters() map[string]VCS { return rt.adapters }
+
+// Close closes every adapter that implements io.Closer; Engine.Close calls it.
+func (rt *Runtime) Close() error {
+	var errs []error
+	for _, v := range rt.adapters {
+		if c, ok := v.(io.Closer); ok {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // Resolve returns the VCS of envName, else the first configured one in sorted order.
 func (rt *Runtime) Resolve(envName string) (string, VCS, bool) {

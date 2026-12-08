@@ -31,21 +31,42 @@ DROP INDEX IF EXISTS runs_one_active_per_task;
 DROP INDEX IF EXISTS runs_one_active_per_task_node;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
 	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running') AND task_id != '';
-CREATE TABLE IF NOT EXISTS inbox (
-	event_key   TEXT PRIMARY KEY,
-	kind        TEXT NOT NULL,
-	task_ref    TEXT NOT NULL DEFAULT '',
-	accepted_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS outbox (
-	effect_key   TEXT PRIMARY KEY,
+CREATE INDEX IF NOT EXISTS runs_task ON runs (tracker, task_id);
+CREATE TABLE IF NOT EXISTS events (
+	event_key    TEXT PRIMARY KEY,
 	kind         TEXT NOT NULL,
-	payload_json TEXT NOT NULL,
-	created_at   TEXT NOT NULL,
-	applied_at   TEXT
+	task_ref     TEXT NOT NULL DEFAULT '',
+	payload_json TEXT NOT NULL DEFAULT '',
+	state        TEXT NOT NULL DEFAULT 'pending',
+	attempts     INTEGER NOT NULL DEFAULT 0,
+	last_error   TEXT NOT NULL DEFAULT '',
+	accepted_at  TEXT NOT NULL,
+	settled_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS events_pending ON events (state) WHERE state = 'pending';
+CREATE TABLE IF NOT EXISTS applied_effects (
+	event_key  TEXT NOT NULL,
+	effect_key TEXT NOT NULL,
+	applied_at TEXT NOT NULL,
+	PRIMARY KEY (event_key, effect_key)
 );`
 
-// Journal is the durable SQLite journal (runs, inbox, outbox).
+// Event states in the events table.
+const (
+	eventPending = "pending"
+	eventDone    = "done"
+	eventDead    = "dead"
+)
+
+// migrateLegacy carries the keys of the old inbox table over as completed events, so they stay
+// deduplicated, and drops the inbox and outbox tables. Old outbox rows are stored decisions, not
+// events, so nothing replays them.
+const migrateLegacy = `
+INSERT OR IGNORE INTO events (event_key, kind, task_ref, state, accepted_at, settled_at)
+	SELECT event_key, kind, task_ref, 'done', accepted_at, accepted_at FROM inbox;
+DROP TABLE inbox;`
+
+// Journal is the durable SQLite journal (runs, events, applied effects).
 type Journal struct{ db *sql.DB }
 
 var _ core.Journal = (*Journal)(nil)
@@ -58,11 +79,31 @@ func openJournal(path string) (*Journal, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // serialise writers inside the process
-	if _, err := db.Exec(schema); err != nil {
+	if err := initSchema(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init journal %s: %w", path, err)
 	}
 	return &Journal{db: db}, nil
+}
+
+// initSchema runs each statement on its own, so each waits out a concurrent writer: a deferred
+// transaction that upgrades to a write fails at once with SQLITE_BUSY. Every step is idempotent,
+// so an interrupted migration completes on the next open.
+func initSchema(db *sql.DB) error {
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	var legacy int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbox'`).Scan(&legacy); err != nil {
+		return err
+	}
+	if legacy > 0 {
+		if _, err := db.Exec(migrateLegacy); err != nil {
+			return fmt.Errorf("migrate inbox: %w", err)
+		}
+	}
+	_, err := db.Exec(`DROP TABLE IF EXISTS outbox`)
+	return err
 }
 
 func (j *Journal) Close() error { return j.db.Close() }
@@ -186,14 +227,40 @@ func (j *Journal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, error) 
 	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE state IN ('pending','running') ORDER BY started_at, rowid`)
 }
 
-// AcceptEvent records the event; it returns false when the key was seen before.
-func (j *Journal) AcceptEvent(ctx context.Context, ev core.Event) (bool, error) {
-	if ev.Key == "" {
+// CountRuns counts the task's runs that were not cancelled, in total and per node.
+func (j *Journal) CountRuns(ctx context.Context, task core.TaskRef) (core.RunCounts, error) {
+	rows, err := j.db.QueryContext(ctx,
+		`SELECT node, COUNT(*) FROM runs WHERE tracker = ? AND task_id = ? AND state != ? GROUP BY node`,
+		task.Tracker, task.ID, string(core.RunStateCancelled))
+	if err != nil {
+		return core.RunCounts{}, err
+	}
+	defer rows.Close()
+	c := core.RunCounts{ByNode: map[string]int{}}
+	for rows.Next() {
+		var node string
+		var n int
+		if err := rows.Scan(&node, &n); err != nil {
+			return core.RunCounts{}, err
+		}
+		c.ByNode[node] = n
+		c.Total += n
+	}
+	return c, rows.Err()
+}
+
+// AcceptEvent stores d as pending; it returns false when the key was accepted before.
+func (j *Journal) AcceptEvent(ctx context.Context, d core.Delivery) (bool, error) {
+	if d.Event.Key == "" {
 		return false, errors.New("event key must not be empty")
 	}
+	payload, err := json.Marshal(d)
+	if err != nil {
+		return false, err
+	}
 	res, err := j.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO inbox (event_key, kind, task_ref, accepted_at) VALUES (?,?,?,?)`,
-		ev.Key, ev.Kind, ev.Task.String(), ts(time.Now()))
+		`INSERT OR IGNORE INTO events (event_key, kind, task_ref, payload_json, accepted_at) VALUES (?,?,?,?,?)`,
+		d.Event.Key, d.Event.Kind, d.Event.Task.String(), string(payload), ts(time.Now()))
 	if err != nil {
 		return false, err
 	}
@@ -201,56 +268,65 @@ func (j *Journal) AcceptEvent(ctx context.Context, ev core.Event) (bool, error) 
 	return n == 1, err
 }
 
-// RecordPending stores effects durably before they are applied; known keys are left untouched.
-func (j *Journal) RecordPending(ctx context.Context, effects []core.Effect) error {
-	tx, err := j.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	now := ts(time.Now())
-	for _, e := range effects {
-		if e.Key == "" {
-			return errors.New("effect key must not be empty")
-		}
-		payload, err := json.Marshal(e)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO outbox (effect_key, kind, payload_json, created_at) VALUES (?,?,?,?)`,
-			e.Key, e.Kind, string(payload), now); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+// CompleteEvent marks the event done.
+func (j *Journal) CompleteEvent(ctx context.Context, key string) error {
+	res, err := j.db.ExecContext(ctx, `UPDATE events SET state = ?, settled_at = ? WHERE event_key = ?`,
+		eventDone, ts(time.Now()), key)
+	return checkAffected(res, err)
 }
 
-// MarkApplied marks the effect as applied (idempotent).
-func (j *Journal) MarkApplied(ctx context.Context, effectKey string) error {
-	_, err := j.db.ExecContext(ctx,
-		`UPDATE outbox SET applied_at = ? WHERE effect_key = ? AND applied_at IS NULL`, ts(time.Now()), effectKey)
-	return err
+// FailEvent counts a failed attempt of a pending event and retires it at maxAttempts.
+func (j *Journal) FailEvent(ctx context.Context, key, reason string, maxAttempts int) (bool, error) {
+	var state string
+	err := j.db.QueryRowContext(ctx, `UPDATE events
+		SET attempts = attempts + 1, last_error = ?,
+			state = CASE WHEN attempts + 1 >= ? THEN ? ELSE state END,
+			settled_at = CASE WHEN attempts + 1 >= ? THEN ? ELSE settled_at END
+		WHERE event_key = ? AND state = ? RETURNING state`,
+		reason, maxAttempts, eventDead, maxAttempts, ts(time.Now()), key, eventPending).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, core.ErrNotFound
+	}
+	return state == eventDead, err
 }
 
-// PendingEffects returns unapplied effects in recording order.
-func (j *Journal) PendingEffects(ctx context.Context) ([]core.Effect, error) {
-	rows, err := j.db.QueryContext(ctx, `SELECT payload_json FROM outbox WHERE applied_at IS NULL ORDER BY rowid`)
+// PendingEvents returns events that are neither done nor dead, in acceptance order.
+func (j *Journal) PendingEvents(ctx context.Context) ([]core.Delivery, error) {
+	rows, err := j.db.QueryContext(ctx, `SELECT payload_json FROM events WHERE state = ? ORDER BY rowid`, eventPending)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.Effect
+	out := []core.Delivery{}
 	for rows.Next() {
 		var p string
 		if err := rows.Scan(&p); err != nil {
 			return nil, err
 		}
-		var e core.Effect
-		if err := json.Unmarshal([]byte(p), &e); err != nil {
+		var d core.Delivery
+		if err := json.Unmarshal([]byte(p), &d); err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// EffectApplied reports whether effectKey was applied for eventKey.
+func (j *Journal) EffectApplied(ctx context.Context, eventKey, effectKey string) (bool, error) {
+	var one int
+	err := j.db.QueryRowContext(ctx, `SELECT 1 FROM applied_effects WHERE event_key = ? AND effect_key = ?`,
+		eventKey, effectKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// MarkEffectApplied records effectKey as applied for eventKey (idempotent).
+func (j *Journal) MarkEffectApplied(ctx context.Context, eventKey, effectKey string) error {
+	_, err := j.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO applied_effects (event_key, effect_key, applied_at) VALUES (?,?,?)`,
+		eventKey, effectKey, ts(time.Now()))
+	return err
 }
