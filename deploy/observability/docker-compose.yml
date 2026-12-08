@@ -1,0 +1,16 @@
+# Local Grafana LGTM stack (OTel collector, Prometheus, Tempo, Loki, Grafana) for the otel observer.
+#   docker compose -f deploy/observability/docker-compose.yml up -d
+#   export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# Grafana: http://127.0.0.1:3000 (admin/admin), dashboard "go-slop-factory".
+services:
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "3000:3000" # Grafana
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/custom/go-slop-factory.json
+    volumes:
+      - ./grafana-dashboard.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/go-slop-factory.json:ro
+      - ./dashboards-provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/custom.yaml:ro
