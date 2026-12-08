@@ -52,6 +52,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	if err != nil {
 		return nil, err
 	}
+	eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
 	j, err := s.openJournal(sd)
 	if err != nil {
 		_ = eng.Close(context.Background())

@@ -35,6 +35,7 @@ type Engine struct {
 	Observer   Observer
 	Outbox     OutboxStore
 	RunStarter RunStarter
+	CheckHalt  func(ctx context.Context) (HaltState, error)
 	Now        func() time.Time
 }
 
@@ -280,6 +281,25 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 			Kind:        eff.Kind,
 			TargetKind:  eff.Target.Kind,
 			At:          effStart,
+		}
+		if e.CheckHalt != nil && eff.Kind != EffectLogPut {
+			hs, herr := e.CheckHalt(ctx)
+			if herr != nil {
+				haltErr := &HaltError{EffectKey: eff.Key, State: HaltState{Halted: true, Reason: "halt check failed: " + herr.Error()}}
+				effObs.Status = "halted"
+				effObs.Duration = e.Now().Sub(effStart)
+				effObs.Err = haltErr.Error()
+				e.observer().ObserveEffect(ctx, effObs)
+				return applied, haltErr
+			}
+			if hs.Halted {
+				haltErr := &HaltError{EffectKey: eff.Key, State: hs}
+				effObs.Status = "halted"
+				effObs.Duration = e.Now().Sub(effStart)
+				effObs.Err = haltErr.Error()
+				e.observer().ObserveEffect(ctx, effObs)
+				return applied, haltErr
+			}
 		}
 		if err := checkPreconditions(eff, facts); err != nil {
 			effObs.Status = "precondition_failed"

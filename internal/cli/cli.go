@@ -100,6 +100,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdStart(ctx, *dir, *surfaceOverride, subArgs)
 	case "stop":
 		return a.cmdStop(ctx, *dir, *surfaceOverride, subArgs)
+	case "halt":
+		return a.cmdHalt(*dir, subArgs, *jsonOut)
+	case "resume":
+		return a.cmdResume(*dir, *jsonOut)
 	case "status":
 		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
 	case "run":
@@ -138,6 +142,8 @@ Lifecycle commands:
   undeploy [--purge]              Remove surface automations/workspaces (keeps logs unless --purge)
   start [--foreground] [dirs...]  Start the factory loop or enable Air automations
   stop [--now] [dirs...]          Stop the factory loop or pause Air automations
+  halt [--reason R] [--by U]      Activate kill switch to freeze outbound mutations
+  resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
@@ -379,6 +385,62 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	return nil
 }
 
+func (a *App) cmdHalt(dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("halt", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	reason := fs.String("reason", "", "reason for activating kill switch")
+	by := fs.String("by", "", "person or automation activating kill switch")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	sd, err := state.NewStateDir(def.Factory.Name)
+	if err != nil {
+		return err
+	}
+	st := core.HaltState{Halted: true, Reason: *reason, By: *by}
+	if err := sd.WriteHalt(st); err != nil {
+		return err
+	}
+	st, err = sd.ReadHalt()
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, st)
+	}
+	fmt.Fprintf(a.Stdout, "halted %s (%s)\n", def.Factory.Name, st.Reason)
+	return nil
+}
+
+func (a *App) cmdResume(dir string, jsonOut bool) error {
+	def, err := core.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	sd, err := state.NewStateDir(def.Factory.Name)
+	if err != nil {
+		return err
+	}
+	if err := sd.ClearHalt(); err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, core.HaltState{Halted: false})
+	}
+	fmt.Fprintf(a.Stdout, "resumed %s\n", def.Factory.Name)
+	return nil
+}
+
+func wireLocalHalt(def core.Definition, eng *core.Engine) {
+	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
+		eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
+	}
+}
+
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
@@ -391,6 +453,16 @@ func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOu
 	st, err := surf.Status(ctx, def)
 	if err != nil {
 		return err
+	}
+	if sd, serr := state.NewStateDir(def.Factory.Name); serr == nil {
+		if hs, herr := sd.ReadHalt(); herr != nil {
+			st.Detail = strings.TrimSpace(st.Detail + " halted=error(" + herr.Error() + ")")
+		} else if hs.Halted {
+			st.Detail = strings.TrimSpace(st.Detail + " halted=true")
+			if hs.Reason != "" {
+				st.Detail += " reason=" + hs.Reason
+			}
+		}
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, st)
@@ -713,6 +785,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	defer eng.Close(context.Background())
+	wireLocalHalt(def, eng)
 	envResolved, ref, err := bindTask(ctx, eng, *envName, ref)
 	if err != nil {
 		return err
@@ -805,6 +878,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 		return err
 	}
 	defer eng.Close(context.Background())
+	wireLocalHalt(def, eng)
 	// run.start is acknowledged, not launched: the calling session (an Air automation) is the agent run.
 	eng.RunStarter = func(context.Context, core.Effect, core.Facts) error { return nil }
 	var results []*core.TickResult

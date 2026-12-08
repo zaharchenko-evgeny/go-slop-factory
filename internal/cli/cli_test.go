@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 )
 
@@ -328,5 +329,72 @@ func TestInitWritesTrackerPath(t *testing.T) {
 				t.Fatalf("%s/%s factory.yaml lacks %q (err %v):\n%s", tracker, tmpl, want, err, data)
 			}
 		}
+	}
+}
+
+func TestCLIHaltAndResumeBlocksTickMutations(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `
+name: halt-cli-factory
+surface: local
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+environments:
+  main:
+    tracker: md
+surfaces:
+  local:
+    type: local
+    executor: worktree
+`
+	workflowYAML := `
+stages:
+  final: [done]
+  waiting:
+    ready:
+      wait: "true"
+rules:
+  - id: finish-ready
+    on: [schedule.tick]
+    when: 'task.stage == "ready"'
+    do:
+      - stage.set: done
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	taskMD := "---\nid: \"1\"\ntitle: Test task\nstage: ready\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte(taskMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCLI(t, "-C", dir, "halt", "--reason", "deploy freeze", "--by", "ez")
+	if err != nil || !strings.Contains(out, "deploy freeze") {
+		t.Fatalf("halt out=%q err=%v", out, err)
+	}
+	_, _, err = runCLI(t, "-C", dir, "tick", "--task", "1")
+	if !errors.Is(err, core.ErrHalted) {
+		t.Fatalf("expected ErrHalted from halted tick, got %v", err)
+	}
+	// Dry-run still works while halted.
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1", "--dry-run"); err != nil {
+		t.Fatalf("dry-run should pass while halted: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "resume"); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1"); err != nil {
+		t.Fatalf("tick after resume should succeed: %v", err)
 	}
 }

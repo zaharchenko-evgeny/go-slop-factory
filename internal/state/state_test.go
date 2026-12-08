@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 func newDir(t *testing.T) *StateDir {
@@ -92,5 +94,35 @@ func TestListFactories(t *testing.T) {
 	}
 	if got, err := ListFactories(filepath.Join(base, "none")); err != nil || got != nil {
 		t.Fatal("missing base")
+	}
+}
+
+func TestHaltWriteReadClearIdempotentAndCorrupt(t *testing.T) {
+	s := newDir(t)
+	st, err := s.ReadHalt()
+	if err != nil || st.Halted {
+		t.Fatalf("initial ReadHalt=%+v err=%v", st, err)
+	}
+	if err := s.ClearHalt(); err != nil {
+		t.Fatalf("clear when absent must succeed: %v", err)
+	}
+	if err := s.WriteHalt(core.HaltState{Reason: "maintenance", By: "ops"}); err != nil {
+		t.Fatalf("WriteHalt: %v", err)
+	}
+	st, err = s.ReadHalt()
+	if err != nil || !st.Halted || st.Reason != "maintenance" || st.By != "ops" || st.At.IsZero() {
+		t.Fatalf("ReadHalt=%+v err=%v", st, err)
+	}
+	if err := s.ClearHalt(); err != nil {
+		t.Fatalf("ClearHalt: %v", err)
+	}
+	if st, err := s.ReadHalt(); err != nil || st.Halted {
+		t.Fatalf("after clear ReadHalt=%+v err=%v", st, err)
+	}
+	if err := os.WriteFile(s.HaltPath(), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadHalt(); err == nil {
+		t.Fatal("corrupt halt file must return error")
 	}
 }
