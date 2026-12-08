@@ -74,6 +74,7 @@ export interface TaskCard {
   timeout_minutes?: number;
   overdue: boolean;
   pr?: PRSummary;
+  cost_usd?: number;
 }
 
 export interface StageGroup {
@@ -87,6 +88,7 @@ export interface TasksInfo {
   total: number;
   overdue: number;
   errors: string[] | null;
+  cost_usd?: number;
 }
 
 export interface OverviewFactory {
@@ -96,6 +98,7 @@ export interface OverviewFactory {
   status: FactoryStatus;
   tasks: TasksInfo;
   error?: string;
+  cost_usd?: number;
 }
 
 export interface Overview {
@@ -115,12 +118,57 @@ export interface TaskFacts {
   closed?: boolean;
 }
 
+/** Token and cost counters the factory reports for a run; either naming of the token counts may appear. */
+export interface RunUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_tokens?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  cost_usd?: number;
+}
+
+export interface RunFacts {
+  active_run_id?: string;
+  node?: string;
+  outcome?: string;
+  note?: string;
+  fix_rounds?: number;
+  agent_runs?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  cost_usd?: number;
+  usage?: RunUsage;
+}
+
+export interface RunView {
+  id?: string;
+  node?: string;
+  agent?: string;
+  status?: string;
+  outcome?: string;
+  started_at?: string;
+  finished_at?: string;
+  cost_usd?: number;
+  usage?: RunUsage;
+}
+
+/** Same shape as Pi's `Usage`. */
+export interface PiUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+}
+
 export interface TaskDetail {
   task: TaskFacts;
-  pr?: unknown;
+  pr?: (Partial<PRSummary> & { branch?: string }) | null;
   history: unknown[] | null;
   comments: unknown[] | null;
-  runs: unknown[] | null;
+  runs: RunView[] | null;
   branch?: string;
   work_dir?: string;
 }
@@ -194,7 +242,8 @@ export interface TickEffect {
 /** `factory run --json` (null when nothing ran) and local `factory trigger --json`. */
 export interface TickResult {
   event: { key: string; kind: string; environment?: string; task?: { tracker: string; id: string }; data?: Record<string, unknown> };
-  facts: { task: TaskFacts; [key: string]: unknown };
+  facts: { task: TaskFacts; run?: RunFacts; [key: string]: unknown };
+  usage?: RunUsage;
   traces: { rule_id: string; matched: boolean; reason?: string }[] | null;
   effects: TickEffect[] | null;
   applied: number;
