@@ -2,11 +2,7 @@
 package obsjsonl
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -128,68 +124,9 @@ func (o *observer) write(rec Record) {
 	if rec.At.IsZero() {
 		rec.At = time.Now().UTC()
 	}
-	line, err := encode(rec)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if err == nil {
-		err = o.append(line)
-	}
-	if err != nil && o.err == nil {
+	if err := redact.AppendJSONLine(o.w, o.path, rec); err != nil && o.err == nil {
 		o.err = err
 	}
-}
-
-func (o *observer) append(line []byte) error {
-	if o.w != nil {
-		if _, err := o.w.Write(line); err != nil {
-			return fmt.Errorf("write telemetry record: %w", err)
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(o.path), 0o755); err != nil {
-		return fmt.Errorf("create telemetry dir: %w", err)
-	}
-	f, err := os.OpenFile(o.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("open telemetry file: %w", err)
-	}
-	_, err = f.Write(line)
-	return errors.Join(err, f.Close())
-}
-
-// encode redacts every string value, not the encoded line, so escapes in JSON stay intact.
-func encode(rec Record) ([]byte, error) {
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		return nil, fmt.Errorf("encode telemetry record: %w", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber() // keep nanosecond durations exact
-	var tree any
-	if err := dec.Decode(&tree); err != nil {
-		return nil, fmt.Errorf("decode telemetry record: %w", err)
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(redactTree(tree)); err != nil {
-		return nil, fmt.Errorf("encode telemetry record: %w", err)
-	}
-	return buf.Bytes(), nil
-}
-
-func redactTree(v any) any {
-	switch t := v.(type) {
-	case string:
-		return redact.String(t)
-	case map[string]any:
-		for k, x := range t {
-			t[k] = redactTree(x)
-		}
-	case []any:
-		for i, x := range t {
-			t[i] = redactTree(x)
-		}
-	}
-	return v
 }
