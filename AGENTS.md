@@ -44,7 +44,7 @@ gofmt -l .
 
 ## Delivery guarantee
 
-`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface with a journal that stores data. The `air` surface keeps no journal and has no guarantee. The commands `factory outcome`, `factory emit`, and `factory tick` apply effects directly, outside `Deliveries`.
+`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface. The `air` surface keeps no journal, applies an event at once, and has no guarantee, because Air runs the automations itself.
 
 1. On the `local` surface, every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
 2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
@@ -54,11 +54,13 @@ gofmt -l .
 6. `run.start` does not use the ledger. The run record stores its `run.start` key, and `Journal.ClaimRun` refuses a key that a run holds unless that run was cancelled or lost. `ClaimRun` also keeps one active run for each task and node. Do not track started runs in memory.
 7. An event is a wake hint. Read state from fact providers. Do not carry state in an event.
 8. An effect handler must tolerate a repeat of the same effect. A crash between the apply and the ledger write repeats one effect.
+9. A command that applies effects hands its event to `Surface.Submit`. The commands `factory outcome --apply`, `factory trigger` in local mode, `factory tick`, and `factory task handback --outcome` do this. Do not build an engine in a command to apply effects.
+10. The `local` surface refuses a journal whose `Durable` method reports false, such as `none`. A new journal that stores data must pass `plugins/journals/kittest`.
 
 ## Concurrency
 
 1. One task has one driver at a time. The daemon and `factory run` hold the task lock in `<state>/task-locks/` for the whole drive.
-2. The commands `factory outcome`, `factory emit`, and `factory tick` apply effects without the task lock. Do not add another path that applies effects without the lock.
+2. `Surface.Submit` applies a task event only while it holds the lock of that task, and a taskless event only while it holds the state lock. When another driver holds the lock, the event stays pending and the daemon applies it on its next pass. `Submit` starts no agent. Do not add a path that applies effects without the lock.
 3. Adapters must be safe for concurrent use by several goroutines. This rule covers `core.Tracker`, `core.EffectHandler`, `core.TargetEffectHandler`, `core.FactProvider`, `vcs.VCS`, and `notifications.Channel`.
 4. An adapter guards its own shared state. Do not add a lock around the engine.
 5. `Engine` is read-only after `NewEngine`. Pass per-call dependencies through `ProcessOpts`. Do not add mutable fields to `Engine`.
