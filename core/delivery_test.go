@@ -44,7 +44,8 @@ func (m *memJournal) ListActiveRuns(context.Context) ([]core.RunRecord, error) {
 func (m *memJournal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
 	return core.RunCounts{}, nil
 }
-func (m *memJournal) Close() error { return nil }
+func (m *memJournal) Durable() bool { return true }
+func (m *memJournal) Close() error  { return nil }
 
 func (m *memJournal) AcceptEvent(_ context.Context, d core.Delivery) (bool, error) {
 	m.mu.Lock()

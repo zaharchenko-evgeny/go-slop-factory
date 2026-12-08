@@ -17,6 +17,9 @@ func TestNoneJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if j.Durable() {
+		t.Fatal("the none journal stores nothing, so it is not durable")
+	}
 	ctx := context.Background()
 	rec := core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1"}
 	for i := 0; i < 2; i++ { // never refuses, never remembers

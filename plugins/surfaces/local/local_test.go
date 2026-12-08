@@ -796,6 +796,7 @@ func (m *memJournal) Decision(context.Context, string, string) ([]core.Effect, b
 	return nil, false, nil
 }
 func (m *memJournal) StoreDecision(context.Context, string, string, []core.Effect) error { return nil }
+func (m *memJournal) Durable() bool                                                      { return true }
 func (m *memJournal) Close() error                                                       { return nil }
 
 func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {

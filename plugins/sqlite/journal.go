@@ -175,6 +175,9 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 
 func (j *Journal) Close() error { return j.db.Close() }
 
+// Durable is true: the journal lives in a file.
+func (j *Journal) Durable() bool { return true }
+
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func parseTS(s string) time.Time {

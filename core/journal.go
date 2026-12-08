@@ -86,5 +86,7 @@ type Journal interface {
 	FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error)
 	// PendingEvents returns accepted events that are neither complete nor retired, oldest first.
 	PendingEvents(ctx context.Context) ([]Delivery, error)
+	// Durable reports whether what the journal stores outlives the process.
+	Durable() bool
 	Close() error
 }

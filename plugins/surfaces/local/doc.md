@@ -13,7 +13,7 @@ It applies every standard effect kind.
 | `max_parallel` | int | no | 1 | Agent runs at the same time. Values below 1 mean 1. |
 | `poll_interval` | duration | no | `30s` | Go duration between daemon passes, for example `1m`. Must be positive. |
 | `worktree_root` | string | no | `<state>/worktrees` | Where run worktrees are created. |
-| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. |
+| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. A journal that is not durable, such as `none`, fails. |
 | `extra` | map | no | | Passed to the journal and to every event source. The `webhook` source reads `listen_addr`. |
 
 `project_id` is not read.

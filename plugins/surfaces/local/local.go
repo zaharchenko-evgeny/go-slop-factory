@@ -124,13 +124,19 @@ func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) 
 // defaultJournal is the journal plugin used when the surface config does not name one.
 const defaultJournal = "sqlite"
 
-// openJournal opens the journal plugin the surface is configured with.
+// openJournal opens the journal plugin the surface is configured with. The delivery guarantee
+// needs a durable journal, so any other journal is refused.
 func (s *Surface) openJournal(sd *state.StateDir) (core.Journal, error) {
 	kind := s.cfg.Journal
 	if kind == "" {
 		kind = defaultJournal
 	}
-	return s.reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+	j, err := s.reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+	if err != nil || j.Durable() {
+		return j, err
+	}
+	_ = j.Close()
+	return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
 }
 
 func (s *Surface) stateDir(def core.Definition) (*state.StateDir, error) {

@@ -1,4 +1,5 @@
-// Package none is a stateless core.Journal: nothing is stored, every claim succeeds.
+// Package none is a stateless core.Journal: nothing is stored, every claim succeeds, and it is not
+// durable, so it cannot back the local surface.
 package none
 
 import (
@@ -65,4 +66,5 @@ func (journal) Decision(context.Context, string, string) ([]core.Effect, bool, e
 	return nil, false, nil
 }
 func (journal) StoreDecision(context.Context, string, string, []core.Effect) error { return nil }
+func (journal) Durable() bool                                                      { return false }
 func (journal) Close() error                                                       { return nil }
