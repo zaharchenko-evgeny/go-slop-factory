@@ -484,7 +484,7 @@ type loop struct {
 	mu       sync.Mutex
 	inflight map[string]bool
 	queued   map[string][]*core.Delivery // deliveries that arrived while their task was being driven
-	since    map[string]time.Time        // per environment: last successful poll
+	since    map[string]time.Time        // per environment: start of the last poll whose events were all accepted
 }
 
 // startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
@@ -630,17 +630,21 @@ func (l *loop) pass(ctx context.Context) {
 		if err != nil {
 			d.s.logf("poll %s/%s: %v", envName, env.Tracker, err)
 		} else {
-			l.mu.Lock()
-			l.since[envName] = began
-			l.mu.Unlock()
+			accepted := true
 			for _, ev := range events {
 				ev.Environment = envName
 				dl := core.Delivery{Event: ev}
 				if fresh, err := d.dl.Accept(ctx, dl); err != nil {
 					d.s.logf("accept event %s: %v", ev.Key, err)
+					accepted = false
 				} else if fresh {
 					l.spawn(ctx, envName, ev.Task, &dl)
 				}
+			}
+			if accepted { // else the next poll returns the events again; Accept drops the duplicates
+				l.mu.Lock()
+				l.since[envName] = began
+				l.mu.Unlock()
 			}
 		}
 		refs, err := tr.ListActive(ctx, env.Scope)
