@@ -36,6 +36,7 @@ type driver struct {
 	def      core.Definition
 	cw       *core.CompiledWorkflow
 	eng      *core.Engine
+	obs      core.Observer
 	sd       *state.StateDir
 	j        core.Journal
 	rsCloser io.Closer
@@ -55,9 +56,14 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 		return nil, err
 	}
 	eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
+	obs, err := core.OpenObserver(def, s.reg)
+	if err != nil {
+		return nil, err
+	}
+	eng.Observer = obs
 	j, err := s.openJournal(sd)
 	if err != nil {
-		_ = eng.Close(context.Background())
+		_ = obs.Close(context.Background())
 		return nil, err
 	}
 	var rsCloser io.Closer
@@ -65,7 +71,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 		rs, rerr := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
 		if rerr != nil {
 			j.Close()
-			_ = eng.Close(context.Background())
+			_ = obs.Close(context.Background())
 			return nil, rerr
 		}
 		eng.RunStats = rs
@@ -81,7 +87,7 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 			rsCloser.Close()
 		}
 		j.Close()
-		_ = eng.Close(context.Background())
+		_ = obs.Close(context.Background())
 		return nil, err
 	}
 	skills, err := embedded.SkillFiles()
@@ -90,10 +96,10 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 			rsCloser.Close()
 		}
 		j.Close()
-		_ = eng.Close(context.Background())
+		_ = obs.Close(context.Background())
 		return nil, err
 	}
-	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, rsCloser: rsCloser, ex: ex, exName: exName,
+	return &driver{s: s, def: def, cw: cw, eng: eng, obs: obs, sd: sd, j: j, rsCloser: rsCloser, ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills, started: map[string]bool{}}, nil
 }
 
@@ -103,8 +109,10 @@ func (d *driver) close() {
 		_ = d.rsCloser.Close()
 	}
 	_ = d.j.Close()
-	if err := d.eng.Close(context.Background()); err != nil {
-		d.s.logf("close observers: %v", err)
+	if d.obs != nil {
+		if err := d.obs.Close(context.Background()); err != nil {
+			d.s.logf("close observers: %v", err)
+		}
 	}
 }
 
@@ -266,56 +274,33 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	nodeName, _ := eff.Args["node"].(string)
 	runID := core.RunID(newRunID())
 	id := d.identify(nodeName)
-	stage := facts.Task.Stage
-	claimed, err := d.j.ClaimRun(ctx, core.RunRecord{
-		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
-		Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
-		Executor: d.exName, State: core.RunStatePending,
-	})
-	if err != nil {
-		return nil, nil, err
+	meta := core.RunMeta{
+		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
+		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
+		Executor: d.exName, StartedAt: time.Now(),
 	}
-	if !claimed {
-		return nil, nil, fmt.Errorf("task %s already has an active run", ref)
+	sess, err := core.BeginRun(ctx, d.j, d.eng.Observer, meta)
+	if err != nil {
+		if errors.Is(err, core.ErrRunAlreadyActive) {
+			return nil, nil, fmt.Errorf("task %s already has an active run", ref)
+		}
+		return nil, nil, err
 	}
 	bg := context.WithoutCancel(ctx)
 	defer func() { _ = d.ex.Teardown(bg, runID) }()
 
-	startedAt := time.Now()
-	startObs := core.RunStartObservation{RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
-		Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness, Executor: d.exName, At: startedAt}
-	runCtx, obsEnv, endRun := d.eng.Observer.StartRun(ctx, startObs)
-	if runCtx == nil {
-		runCtx = ctx
-	}
-	end := func(state core.RunState, outcome, note string, out *core.RunOutput, err error) {
-		if endRun == nil {
-			return
-		}
-		obs := core.RunEndObservation{RunID: runID, Factory: startObs.Factory, Environment: envName, Task: ref,
-			Stage: stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness, Executor: d.exName,
-			State: state, Outcome: outcome, Note: note, Duration: time.Since(startedAt), At: time.Now()}
-		if out != nil {
-			obs.ExitCode, obs.Usage = out.ExitCode, out.Usage
-		}
-		if err != nil {
-			obs.Err = err.Error()
-		}
-		endRun(obs)
-	}
-
-	out, runErr := d.execute(runCtx, envName, ref, nodeName, runID, id, facts, obsEnv)
-	if out != nil && !out.Usage.IsZero() {
-		if rec, ok := d.j.(core.UsageRecorder); ok {
-			if err := rec.RecordRunUsage(bg, runID, out.Usage); err != nil {
-				d.s.logf("record usage for %s: %v", runID, err)
-			}
-		}
+	out, runErr := d.execute(sess.Ctx, envName, ref, nodeName, runID, id, facts, sess.Env)
+	exitCode := 0
+	var usage core.RunUsage
+	if out != nil {
+		exitCode = out.ExitCode
+		usage = out.Usage
 	}
 	if ctx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
-		end(core.RunStateCancelled, "", "factory shut down", out, ctx.Err())
-		_ = d.j.FinishRun(bg, runID, core.RunStateCancelled, "", "factory shut down")
+		_ = sess.Finish(bg, core.RunResult{
+			State: core.RunStateCancelled, ExitCode: exitCode, Usage: usage, Note: "factory shut down", Err: ctx.Err(), At: time.Now(),
+		})
 		return nil, nil, ctx.Err()
 	}
 	final := core.RunStateSucceeded
@@ -331,8 +316,9 @@ func (d *driver) runNode(ctx context.Context, envName string, ref core.TaskRef, 
 	if note == "" {
 		note = rep.Summary
 	}
-	end(final, rep.Outcome, note, out, runErr)
-	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, note); err != nil {
+	if err := sess.Finish(bg, core.RunResult{
+		State: final, Outcome: rep.Outcome, ExitCode: exitCode, Usage: usage, Note: note, Err: runErr, At: time.Now(),
+	}); err != nil {
 		return nil, nil, err
 	}
 	rf := d.runFacts(runID, rep)

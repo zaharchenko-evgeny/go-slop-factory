@@ -163,8 +163,14 @@ func OpenStore(path string) (*Store, error) {
 
 func (s *Store) Name() string { return s.name }
 
-// ObserveTick persists one redacted DecisionRecord for each live tick with a TickResult.
-func (s *Store) ObserveTick(ctx context.Context, obs core.TickObservation) {
+// StartTick returns a completion callback that persists one redacted DecisionRecord for each live tick.
+func (s *Store) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
+	return ctx, func(obs core.TickObservation) {
+		s.recordTick(ctx, obs)
+	}
+}
+
+func (s *Store) recordTick(ctx context.Context, obs core.TickObservation) {
 	if obs.DryRun || obs.Result == nil {
 		return
 	}

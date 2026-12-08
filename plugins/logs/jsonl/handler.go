@@ -2,10 +2,7 @@
 package logjsonl
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -57,9 +54,6 @@ func (h *handler) Kinds() []string { return []string{core.EffectLogPut} }
 
 // Apply appends one redacted JSON object per effect.
 func (h *handler) Apply(_ context.Context, eff core.Effect) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
 	rec := map[string]any{
 		"at":     time.Now().UTC().Format(time.RFC3339Nano),
 		"key":    eff.Key,
@@ -67,29 +61,7 @@ func (h *handler) Apply(_ context.Context, eff core.Effect) error {
 		"target": eff.Target,
 		"args":   eff.Args,
 	}
-	if err := enc.Encode(rec); err != nil {
-		return fmt.Errorf("encode log record: %w", err)
-	}
-	line := redact.String(buf.String())
-
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.w != nil {
-		if _, err := io.WriteString(h.w, line); err != nil {
-			return fmt.Errorf("write log record: %w", err)
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(h.path), 0o755); err != nil {
-		return fmt.Errorf("create log dir: %w", err)
-	}
-	f, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("open log file: %w", err)
-	}
-	if _, err := f.WriteString(line); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write log record: %w", err)
-	}
-	return f.Close()
+	return redact.AppendJSONLine(h.w, h.path, rec)
 }

@@ -24,10 +24,12 @@ type recordingObserver struct {
 }
 
 func (o *recordingObserver) Name() string { return o.name }
-func (o *recordingObserver) ObserveTick(_ context.Context, obs core.TickObservation) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.ticks = append(o.ticks, obs)
+func (o *recordingObserver) StartTick(ctx context.Context, _ core.TickObservation) (context.Context, func(core.TickObservation)) {
+	return ctx, func(obs core.TickObservation) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.ticks = append(o.ticks, obs)
+	}
 }
 func (o *recordingObserver) ObserveEffect(_ context.Context, obs core.EffectObservation) {
 	o.mu.Lock()
@@ -118,6 +120,15 @@ func TestObserverReceivesTickEffectsAndStageTransition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
+	// NewEngine must not initialize observers automatically.
+	if len(created) != 0 {
+		t.Fatalf("NewEngine should default to NopObserver, initialized %d", len(created))
+	}
+	opened, err := core.OpenObserver(def, reg)
+	if err != nil {
+		t.Fatalf("OpenObserver: %v", err)
+	}
+	eng.Observer = opened
 	eng.Now = func() time.Time { return now }
 
 	if len(created) != 1 || created[0].name != "rec" {
@@ -147,7 +158,7 @@ func TestObserverReceivesTickEffectsAndStageTransition(t *testing.T) {
 	if len(obs.stages) != 1 || obs.stages[0].FromStage != "in-dev" || obs.stages[0].ToStage != "in-review" || obs.stages[0].StageAge != 15*time.Minute {
 		t.Fatalf("unexpected stage transition obs: %+v", obs.stages)
 	}
-	if err := eng.Close(context.Background()); err != nil {
+	if err := opened.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if !obs.closed {
@@ -232,5 +243,33 @@ func TestMultiObserverMergesEnvAndClosesAll(t *testing.T) {
 	}
 	if !a.closed || !b.closed {
 		t.Fatalf("expected both observers closed")
+	}
+}
+
+func TestBeginRunAndFinishIsIdempotent(t *testing.T) {
+	obs := &recordingObserver{name: "rec", env: map[string]string{"TRACEPARENT": "00-1-2-01"}}
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	sess, err := core.BeginRun(context.Background(), nil, obs, core.RunMeta{
+		RunID: "r-1", Factory: "f", Environment: "e", Task: core.TaskRef{Tracker: "gh", ID: "9"},
+		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude",
+		Executor: "worktree", StartedAt: t0,
+	})
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if sess.Env["TRACEPARENT"] != "00-1-2-01" {
+		t.Fatalf("sess.Env = %v", sess.Env)
+	}
+	if err := sess.Finish(context.Background(), core.RunResult{
+		State: core.RunStateSucceeded, Outcome: "done", ExitCode: 0, Note: "ok", At: t0.Add(30 * time.Second),
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	// Second Finish must be a no-op.
+	if err := sess.Finish(context.Background(), core.RunResult{State: core.RunStateFailed}); err != nil {
+		t.Fatalf("second Finish: %v", err)
+	}
+	if len(obs.runs) != 1 || obs.runs[0].Duration != 30*time.Second || obs.runs[0].Model != "sonnet" || obs.runs[0].State != core.RunStateSucceeded {
+		t.Fatalf("unexpected run end: %+v", obs.runs)
 	}
 }

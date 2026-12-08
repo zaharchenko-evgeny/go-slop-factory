@@ -67,7 +67,6 @@ type NodeStats struct {
 	SuccessRate   float64        `json:"success_rate"`
 	P50DurationMs int64          `json:"p50_duration_ms"`
 	P90DurationMs int64          `json:"p90_duration_ms"`
-	TotalCostUSD  float64        `json:"total_cost_usd"`
 	Outcomes      map[string]int `json:"outcomes"`
 }
 
@@ -113,7 +112,6 @@ type run struct {
 	outcome                     string
 	at                          time.Time
 	duration                    time.Duration // 0 when unknown
-	cost                        float64
 }
 
 func (r run) active() bool {
@@ -229,9 +227,6 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 			if e.Duration > 0 {
 				r.duration = e.Duration
 			}
-			if e.Usage.CostUSD > 0 {
-				r.cost = e.Usage.CostUSD
-			}
 			if t := firstNonZero(e.At, at); !t.IsZero() {
 				r.at = t
 			}
@@ -301,7 +296,6 @@ func FromData(runs []core.RunRecord, telemetry []obsjsonl.Record, opts Options) 
 		if r.outcome != "" {
 			ns.Outcomes[r.outcome]++
 		}
-		ns.TotalCostUSD += r.cost
 		if r.duration > 0 {
 			durations[k] = append(durations[k], float64(r.duration.Milliseconds()))
 		}

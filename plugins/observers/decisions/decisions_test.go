@@ -79,6 +79,11 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
+	obs, err := core.OpenObserver(cwV1.Definition, reg)
+	if err != nil {
+		t.Fatalf("OpenObserver: %v", err)
+	}
+	eng.Observer = obs
 	tr := &stubTracker{
 		task: core.TaskFacts{
 			ID:      "42",
@@ -101,7 +106,7 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	if _, err := eng.Tick(context.Background(), ev, nil, false); err != nil {
 		t.Fatalf("live Tick: %v", err)
 	}
-	if err := eng.Close(context.Background()); err != nil {
+	if err := obs.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
@@ -192,11 +197,16 @@ func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	obs, err := core.OpenObserver(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Observer = obs
 	eng.Trackers["t"] = &stubTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "ready"}}
 	if _, err := eng.Tick(context.Background(), core.Event{Key: "e1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	_ = eng.Close(context.Background())
+	_ = obs.Close(context.Background())
 
 	store, err := decisions.OpenStore(decisions.ResolvePath(def))
 	if err != nil {

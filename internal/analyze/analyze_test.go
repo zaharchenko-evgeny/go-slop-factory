@@ -23,11 +23,11 @@ func jrun(id, task, node string, st core.RunState, outcome string, dur time.Dura
 		State: st, Outcome: outcome, StartedAt: t0, FinishedAt: t0.Add(dur)}
 }
 
-func endRec(id, task, node string, st core.RunState, outcome string, dur time.Duration, cost float64) obsjsonl.Record {
+func endRec(id, task, node string, st core.RunState, outcome string, dur time.Duration) obsjsonl.Record {
 	at := t0.Add(dur)
 	return obsjsonl.Record{Type: obsjsonl.TypeRunEnd, At: at, RunEnd: &core.RunEndObservation{
 		RunID: core.RunID(id), Task: core.TaskRef{Tracker: "gh", ID: task}, Node: node, Model: "m1",
-		State: st, Outcome: outcome, Duration: dur, Usage: core.RunUsage{CostUSD: cost}, At: at}}
+		State: st, Outcome: outcome, Duration: dur, At: at}}
 }
 
 func findSuggestion(r Report, category, target string) *Suggestion {
@@ -72,11 +72,11 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 	tel := []obsjsonl.Record{
 		{Type: obsjsonl.TypeRunStart, At: t0, RunStart: &core.RunStartObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h", At: t0}},
 		{Type: obsjsonl.TypeRunEnd, At: t0, RunEnd: &core.RunEndObservation{RunID: "r1", Node: "implement", Agent: "claude", Harness: "h",
-			State: core.RunStateSucceeded, Outcome: "done", Duration: 2 * time.Second, Usage: core.RunUsage{CostUSD: 0.5}, At: t0.Add(2 * time.Second)}},
+			State: core.RunStateSucceeded, Outcome: "done", Duration: 2 * time.Second, At: t0.Add(2 * time.Second)}},
 		// Telemetry-only run.
-		endRec("r4", "3", "review", core.RunStateSucceeded, "approve", time.Second, 0.1),
+		endRec("r4", "3", "review", core.RunStateSucceeded, "approve", time.Second),
 		// Duplicate run_end for r4 must not count twice.
-		endRec("r4", "3", "review", core.RunStateSucceeded, "approve", time.Second, 0.1),
+		endRec("r4", "3", "review", core.RunStateSucceeded, "approve", time.Second),
 	}
 	rep := FromData(runs, tel, Options{Now: t0})
 
@@ -96,7 +96,7 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 		}
 	}
 	// r1 took Harness from run_start, so it is a separate route from r2.
-	if implH == nil || implH.Runs != 1 || implH.Succeeded != 1 || implH.TotalCostUSD != 0.5 || implH.P50DurationMs != 2000 || implH.Outcomes["done"] != 1 {
+	if implH == nil || implH.Runs != 1 || implH.Succeeded != 1 || implH.P50DurationMs != 2000 || implH.Outcomes["done"] != 1 {
 		t.Fatalf("r1 route: %+v", implH)
 	}
 	if impl == nil || impl.Runs != 1 || impl.Failed != 1 || impl.SuccessRate != 0 || impl.P90DurationMs != 4000 {
@@ -115,11 +115,11 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 func TestNodeDurationsAndOutcomes(t *testing.T) {
 	var tel []obsjsonl.Record
 	for i := 1; i <= 10; i++ {
-		tel = append(tel, endRec(fmt.Sprintf("r%d", i), fmt.Sprint(i), "implement", core.RunStateSucceeded, "done", time.Duration(i)*time.Second, 0.25))
+		tel = append(tel, endRec(fmt.Sprintf("r%d", i), fmt.Sprint(i), "implement", core.RunStateSucceeded, "done", time.Duration(i)*time.Second))
 	}
 	rep := FromData(nil, tel, Options{})
 	n := rep.Nodes[0]
-	if len(rep.Nodes) != 1 || n.Runs != 10 || n.SuccessRate != 1 || n.P50DurationMs != 5000 || n.P90DurationMs != 9000 || n.TotalCostUSD != 2.5 || n.Outcomes["done"] != 10 {
+	if len(rep.Nodes) != 1 || n.Runs != 10 || n.SuccessRate != 1 || n.P50DurationMs != 5000 || n.P90DurationMs != 9000 || n.Outcomes["done"] != 10 {
 		t.Fatalf("node stats: %+v", rep.Nodes)
 	}
 	if len(rep.Suggestions) != 0 {

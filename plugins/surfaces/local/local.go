@@ -162,7 +162,6 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err != nil {
 		return core.Plan{}, err
 	}
-	defer func() { _ = eng.Close(context.Background()) }()
 	trackers := make([]string, 0, len(eng.Trackers))
 	for n := range eng.Trackers {
 		trackers = append(trackers, n)
@@ -205,7 +204,6 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err != nil {
 		return err
 	}
-	defer func() { _ = eng.Close(context.Background()) }()
 	names := make([]string, 0, len(eng.Trackers))
 	for n := range eng.Trackers {
 		names = append(names, n)
@@ -535,7 +533,6 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = eng.Close(context.Background()) }()
 		envName, ref, err := resolveEnv(ctx, eng, ref, opts)
 		if err != nil {
 			return nil, err

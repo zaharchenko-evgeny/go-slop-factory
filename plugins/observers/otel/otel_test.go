@@ -123,15 +123,17 @@ func TestExportsTracesAndMetrics(t *testing.T) {
 	at := time.Unix(1_700_000_000, 0)
 	task := core.TaskRef{Tracker: "gh", ID: "42"}
 
-	obs.ObserveTick(ctx, core.TickObservation{Factory: "f", Task: task, EventKind: "task.updated", Stage: "dev", MatchedRules: 2, Effects: 1, Applied: 1, Duration: time.Second, At: at})
-	obs.ObserveEffect(ctx, core.EffectObservation{Factory: "f", Task: task, Key: "k1", Kind: "stage.set", Status: "precondition_failed", Err: "stale", At: at})
-	obs.ObserveEffect(ctx, core.EffectObservation{Factory: "f", Task: task, Key: "k2", Kind: "comment.put", Status: "error", Err: "token ghp_secret123 rejected", At: at})
+	tickObs := core.TickObservation{Factory: "f", Task: task, EventKind: "task.updated", Stage: "dev", MatchedRules: 2, Effects: 1, Applied: 1, Duration: time.Second, At: at}
+	tickCtx, endTick := obs.StartTick(ctx, tickObs)
+	obs.ObserveEffect(tickCtx, core.EffectObservation{Factory: "f", Task: task, Key: "k1", Kind: "stage.set", Status: "precondition_failed", Err: "stale", At: at})
+	obs.ObserveEffect(tickCtx, core.EffectObservation{Factory: "f", Task: task, Key: "k2", Kind: "comment.put", Status: "error", Err: "token ghp_secret123 rejected", At: at})
+	endTick(tickObs)
 	obs.ObserveStageTransition(ctx, core.StageTransitionObservation{Factory: "f", Task: task, FromStage: "dev", ToStage: "review", StageAge: 90 * time.Second, At: at})
 
 	runCtx, env, end := obs.StartRun(ctx, core.RunStartObservation{RunID: "r1", Factory: "f", Task: task, Stage: "dev", Node: "implement", Agent: "claude", Model: "sonnet", At: at})
 	// An effect observed under the run context joins the run trace.
 	obs.ObserveEffect(runCtx, core.EffectObservation{Factory: "f", Task: task, Key: "k3", Kind: "pr.open", Status: "applied", At: at})
-	end(core.RunEndObservation{State: core.RunStateFailed, Note: "Bearer xyz leaked", Duration: 2 * time.Minute, Usage: core.RunUsage{CostUSD: 0.5}})
+	end(core.RunEndObservation{State: core.RunStateFailed, Note: "Bearer xyz leaked", Duration: 2 * time.Minute})
 	end(core.RunEndObservation{State: core.RunStateSucceeded}) // second call ignored
 
 	obs.ObserveEval(ctx, core.EvalObservation{Factory: "f", Evaluator: "harbor", Suite: "s", Candidate: "c", PassRate: 0.75, DeltaRate: 0.1, CostUSD: 1.25, At: at})
@@ -179,6 +181,9 @@ func TestExportsTracesAndMetrics(t *testing.T) {
 	if code := get(spans["effect stage.set"], "status", "code"); code != 1.0 {
 		t.Errorf("precondition_failed status = %v, want ok", code)
 	}
+	if spans["effect stage.set"]["traceId"] != tick["traceId"] || spans["effect stage.set"]["parentSpanId"] != tick["spanId"] {
+		t.Errorf("effect under tick ctx not parented to tick span: effect=%v tick=%v", spans["effect stage.set"], tick)
+	}
 	effErr := spans["effect comment.put"]
 	if get(effErr, "status", "code") != 2.0 || get(effErr, "status", "message") != "token ghp_[REDACTED] rejected" {
 		t.Errorf("error effect status %v", effErr["status"])
@@ -208,7 +213,7 @@ func TestExportsTracesAndMetrics(t *testing.T) {
 	}
 
 	metrics := metricsByName(c)
-	for _, n := range []string{"factory.ticks.total", "factory.effects.total", "factory.stage.transitions.total", "factory.stage.age.seconds", "factory.runs.total", "factory.run.duration.seconds", "factory.run.cost.usd", "factory.eval.pass_rate", "factory.eval.delta_rate", "factory.eval.cost.usd"} {
+	for _, n := range []string{"factory.ticks.total", "factory.effects.total", "factory.stage.transitions.total", "factory.stage.age.seconds", "factory.runs.total", "factory.run.duration.seconds", "factory.eval.pass_rate", "factory.eval.delta_rate", "factory.eval.cost.usd"} {
 		if metrics[n] == nil {
 			t.Errorf("missing metric %s", n)
 		}
@@ -226,9 +231,6 @@ func TestExportsTracesAndMetrics(t *testing.T) {
 	dur := get(metrics["factory.run.duration.seconds"], "histogram", "dataPoints", 0)
 	if get(dur, "count") != "1" || get(dur, "sum") != 120.0 {
 		t.Errorf("duration point %v", dur)
-	}
-	if got := get(metrics["factory.run.cost.usd"], "sum", "dataPoints", 0, "asDouble"); got != 0.5 {
-		t.Errorf("run cost %v", got)
 	}
 	if got := get(metrics["factory.stage.age.seconds"], "histogram", "dataPoints", 0, "sum"); got != 90.0 {
 		t.Errorf("stage age %v", got)
@@ -253,7 +255,8 @@ func TestNoEndpointMintsTraceparentWithoutHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	obs.ObserveTick(ctx, core.TickObservation{EventKind: "x"})
+	_, endTick := obs.StartTick(ctx, core.TickObservation{EventKind: "x"})
+	endTick(core.TickObservation{EventKind: "x"})
 	runCtx, env, end := obs.StartRun(ctx, core.RunStartObservation{Node: "n"})
 	if !traceparentRE.MatchString(env["TRACEPARENT"]) {
 		t.Fatalf("TRACEPARENT %q", env["TRACEPARENT"])
@@ -311,7 +314,8 @@ func TestUnreachableCollectorFailsOpen(t *testing.T) {
 			ctx := context.Background()
 			startObs := time.Now()
 			for range flushBatch + 10 { // also trips the background flush
-				obs.ObserveTick(ctx, core.TickObservation{EventKind: "x", Err: "boom"})
+				_, endTick := obs.StartTick(ctx, core.TickObservation{EventKind: "x", Err: "boom"})
+				endTick(core.TickObservation{EventKind: "x", Err: "boom"})
 			}
 			_, env, end := obs.StartRun(ctx, core.RunStartObservation{Node: "n"})
 			end(core.RunEndObservation{State: core.RunStateSucceeded})

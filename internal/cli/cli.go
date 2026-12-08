@@ -523,18 +523,23 @@ func (a *App) cmdReplay(ctx context.Context, dir string, args []string, jsonOut 
 	return nil
 }
 
-// openEngine constructs an Engine with consistent surface-aware CheckHalt and RunStatsProvider wiring.
+// openEngine constructs an Engine with consistent surface-aware Observer, CheckHalt, and RunStatsProvider wiring.
 func (a *App) openEngine(def core.Definition, cw *core.CompiledWorkflow, surfaceOverride string) (*core.Engine, func(), error) {
 	eng, err := core.NewEngine(cw, a.Reg)
 	if err != nil {
 		return nil, nil, err
 	}
+	obs, err := core.OpenObserver(def, a.Reg)
+	if err != nil {
+		return nil, nil, err
+	}
+	eng.Observer = obs
 	var rsCloser io.Closer
 	cleanup := func() {
 		if rsCloser != nil {
 			_ = rsCloser.Close()
 		}
-		_ = eng.Close(context.Background())
+		_ = obs.Close(context.Background())
 	}
 
 	_, sc := resolveSurfaceConfig(def, surfaceOverride)
@@ -947,7 +952,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
-	if !*dryRun && eng.Observer != nil {
+	if !*dryRun {
 		id := core.ResolveRunIdentity(def, def.Factory.Surfaces[def.Factory.Surface].Harness, rep.Node)
 		runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
 		if runID == "" {
@@ -956,39 +961,20 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 			runID = core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID, hex.EncodeToString(b[:])))
 		}
 		now := eng.Now()
-		_, _, endRun := eng.Observer.StartRun(ctx, core.RunStartObservation{
-			RunID:       runID,
-			Factory:     def.Factory.Name,
-			Environment: envResolved,
-			Task:        ref,
-			Stage:       res.Facts.Task.Stage,
-			Node:        rep.Node,
-			Agent:       id.Agent,
-			Model:       id.Model,
-			Harness:     id.Harness,
-			Executor:    "cli",
-			At:          now,
+		sess, err := core.BeginRun(ctx, nil, eng.Observer, core.RunMeta{
+			RunID: runID, Factory: def.Factory.Name, Environment: envResolved, Task: ref,
+			Stage: res.Facts.Task.Stage, Node: rep.Node, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
+			Executor: "cli", StartedAt: now,
 		})
-		note := rep.Note
-		if note == "" {
-			note = rep.Summary
+		if err == nil {
+			note := rep.Note
+			if note == "" {
+				note = rep.Summary
+			}
+			_ = sess.Finish(ctx, core.RunResult{
+				State: core.RunStateSucceeded, Outcome: rep.Outcome, Note: note, At: now,
+			})
 		}
-		endRun(core.RunEndObservation{
-			RunID:       runID,
-			Factory:     def.Factory.Name,
-			Environment: envResolved,
-			Task:        ref,
-			Stage:       res.Facts.Task.Stage,
-			Node:        rep.Node,
-			Agent:       id.Agent,
-			Model:       id.Model,
-			Harness:     id.Harness,
-			Executor:    "cli",
-			State:       core.RunStateSucceeded,
-			Outcome:     rep.Outcome,
-			Note:        note,
-			At:          now,
-		})
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, res)
@@ -1187,7 +1173,6 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer eng.Close(context.Background())
 	opts := ui.Options{Engine: eng}
 	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
 		opts.StateDir = sd

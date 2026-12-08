@@ -124,7 +124,8 @@ type EvalObservation struct {
 // Implementations must be safe for concurrent use and must never mutate workflow state.
 type Observer interface {
 	Name() string
-	ObserveTick(ctx context.Context, obs TickObservation)
+	// StartTick opens a span for one Engine.Tick so effects applied during the tick inherit its trace context.
+	StartTick(ctx context.Context, obs TickObservation) (context.Context, func(TickObservation))
 	ObserveEffect(ctx context.Context, obs EffectObservation)
 	ObserveStageTransition(ctx context.Context, obs StageTransitionObservation)
 	// StartRun opens a span for one agent run and may return extra environment variables
@@ -163,8 +164,10 @@ func OpenObserver(def Definition, reg *Registry) (Observer, error) {
 // NopObserver discards all observations.
 type NopObserver struct{}
 
-func (NopObserver) Name() string                                                       { return "nop" }
-func (NopObserver) ObserveTick(context.Context, TickObservation)                       {}
+func (NopObserver) Name() string { return "nop" }
+func (NopObserver) StartTick(ctx context.Context, _ TickObservation) (context.Context, func(TickObservation)) {
+	return ctx, func(TickObservation) {}
+}
 func (NopObserver) ObserveEffect(context.Context, EffectObservation)                   {}
 func (NopObserver) ObserveStageTransition(context.Context, StageTransitionObservation) {}
 func (NopObserver) StartRun(ctx context.Context, _ RunStartObservation) (context.Context, map[string]string, func(RunEndObservation)) {
@@ -198,9 +201,22 @@ func NewMultiObserver(observers ...Observer) Observer {
 
 func (m *MultiObserver) Name() string { return "multi" }
 
-func (m *MultiObserver) ObserveTick(ctx context.Context, obs TickObservation) {
+func (m *MultiObserver) StartTick(ctx context.Context, obs TickObservation) (context.Context, func(TickObservation)) {
+	ends := make([]func(TickObservation), 0, len(m.observers))
+	cur := ctx
 	for _, o := range m.observers {
-		o.ObserveTick(ctx, obs)
+		nextCtx, end := o.StartTick(cur, obs)
+		if nextCtx != nil {
+			cur = nextCtx
+		}
+		if end != nil {
+			ends = append(ends, end)
+		}
+	}
+	return cur, func(endObs TickObservation) {
+		for i := len(ends) - 1; i >= 0; i-- {
+			ends[i](endObs)
+		}
 	}
 }
 
