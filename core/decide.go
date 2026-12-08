@@ -85,14 +85,14 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 	}
 
 	stage, hasStage := wf.Stages[facts.Task.Stage]
-	if !hasStage || stage.Kind == "final" {
+	if !hasStage || stage.Kind == StageFinal {
 		return nil, nil
 	}
 
 	vars := buildCELVars(wf, facts, ev, now)
 
 	// 2. Working stage: check completion evidence first, then timeout -> run.lost.
-	if stage.Kind == "working" {
+	if stage.Kind == StageWorking {
 		if stage.EvidenceProg != nil {
 			if ok, _ := evalCELFailClosed(stage.EvidenceProg, vars); ok && stage.NextOnEvidence != "" {
 				return []Effect{{
@@ -129,7 +129,7 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 	}
 
 	// 3. Waiting stage: evaluate exit condition, and if met, run Decide with wake event(s).
-	if stage.Kind == "waiting" && stage.WaitProg != nil {
+	if stage.Kind == StageWaiting && stage.WaitProg != nil {
 		if ok, _ := evalCELFailClosed(stage.WaitProg, vars); ok {
 			wakeKinds := wf.WaitWakeEvents
 			if len(wakeKinds) == 0 {
@@ -159,7 +159,7 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 // IsFinalStage reports whether stage is declared as a final stage in wf.
 func (wf *CompiledWorkflow) IsFinalStage(stage string) bool {
 	s, ok := wf.Stages[stage]
-	return ok && s.Kind == "final"
+	return ok && s.Kind == StageFinal
 }
 
 func evalCELFailClosed(prg cel.Program, vars map[string]any) (bool, string) {
@@ -232,12 +232,11 @@ func runToMap(r *RunFacts) map[string]any {
 }
 
 func envToMap(e EnvFacts) map[string]any {
-	m := make(map[string]any, len(e.Data)+4)
+	m := make(map[string]any, len(e.Data)+3)
 	maps.Copy(m, e.Data)
 	m["name"] = e.Name
 	m["write_repo"] = e.WriteRepo
 	m["ci_mode"] = e.CIMode
-	m["main_red"] = e.MainRed
 	return m
 }
 

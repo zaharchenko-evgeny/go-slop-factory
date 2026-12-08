@@ -1,6 +1,9 @@
 package executors_test
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,7 +12,24 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/docker"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/sandbox"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
 )
+
+// strictDecode decodes an executor block into the executor's own config, rejecting unknown keys.
+func strictDecode(m map[string]any, dst any) error {
+	raw, err := yaml.Marshal(m)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil && err != io.EOF {
+		return err
+	}
+	return nil
+}
 
 func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 	r := core.NewRegistry()
@@ -24,8 +44,9 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 		"docker":         {Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true},
 		"docker-sandbox": {Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true},
 	}
+	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}}
 	for typ, want := range cases {
-		e, err := r.NewExecutor("fx", core.ExecutorConfig{Type: typ, Image: "img"})
+		e, err := r.NewExecutor("fx", core.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
 		if err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
@@ -46,8 +67,10 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 			var fc core.FactoryConfig
 			if err := dec.Decode(&fc); err != nil {
 				t.Errorf("%s example: %v", typ, err)
-			} else if ex := fc.Executors[fc.Surfaces[fc.Surface].Executor]; ex.Type != typ {
+			} else if ex := fc.Executors[fmt.Sprint(fc.Surfaces[fc.Surface].Config["executor"])]; ex.Type != typ {
 				t.Errorf("%s example uses executor type %q", typ, ex.Type)
+			} else if err := strictDecode(ex.Config, configs[typ]); err != nil {
+				t.Errorf("%s example: %v", typ, err)
 			}
 		}
 	}

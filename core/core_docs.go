@@ -75,17 +75,19 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - models: map alias -> concrete model id; agents and defaults may use an alias.
 - defaults: {model, harness, env, mcps, skills, tools, settings} inherited by every role and agent.
 - skills: map name -> {source, path, sha256}; local path or pinned external source.
-- mcps: map name -> {air: {connector}, local: {command, args, env, url, headers}, read_only}.
+- mcps: map name -> {local: {command, args, env, url, headers}, read_only, <surface type>: <binding>}.
+  Agent harnesses start the local server; a surface reads the binding named after its type.
 - tools: map name -> {uv, npm, bin: [{name, version, url, member, sha256}], script, docker_layer}.
 - roles: map name -> {description, prompt, skills, mcps, tools, env, settings}.
 - agents: map name -> {role, model, harness, reasoning, settings}; harness "human" never auto-starts.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
   ci: {mode, workflow, checks}, tools, network: {mode, allow}, vm, setup, settings}.
   At most one repo has write: true.
-- surfaces: map name -> {type, executor, harness, max_parallel, poll_interval, worktree_root,
-  project_id, journal, extra}. type picks the surface plugin.
-- executors: map name -> {type, image, dockerfile, sbx_version, cpus, memory, timeout, secrets,
-  env, auth_files, network}. type picks the executor plugin.
+- surfaces: map name -> {type, journal, <surface config>}. type picks the surface plugin; journal
+  picks the journal plugin (the surface's default when empty). The surface plugin reads the other
+  keys: factory plugins surface <type>.
+- executors: map name -> {type, <executor config>}. type picks the executor plugin, which reads
+  the other keys: factory plugins executor <type>.
 - notifications: {default_channel, channels: map name -> channel config}.
 - logs: list of log sinks, either a name ("jsonl") or {name: jsonl, <config keys>}.
 - effects: map handler name -> {adapter, <config keys>} for custom effect handlers.
@@ -215,7 +217,7 @@ rules:
 var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
 	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs."},
-	{"env", "name, write_repo, ci_mode, main_red, plus surface data."},
+	{"env", "name, write_repo, ci_mode, plus surface data."},
 	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},
 	{"stage_age_minutes", "minutes since the task entered its stage."},

@@ -3,6 +3,7 @@ package local_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,7 +183,7 @@ func newFixture(t *testing.T, dev string) *fixture {
 			},
 		}},
 		Executors: map[string]core.ExecutorConfig{"host": {Type: "worktree"}},
-		Surfaces:  map[string]core.SurfaceConfig{"local": {Type: "local", Executor: "host", PollInterval: "50ms", MaxParallel: 2}},
+		Surfaces:  map[string]core.SurfaceConfig{"local": {Type: "local", Config: map[string]any{"executor": "host", "poll_interval": "50ms", "max_parallel": 2}}},
 	})
 	writeYAML(t, filepath.Join(defDir, "workflow.yaml"), core.WorkflowConfig{
 		Stages: core.StagesConfig{
@@ -1045,7 +1046,8 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 	f := newFixture(t, devScript)
 	cfg := f.def.Factory.Surfaces["local"]
-	cfg.MaxParallel = 1
+	cfg.Config = maps.Clone(cfg.Config)
+	cfg.Config["max_parallel"] = 1
 	f.def.Factory.Surfaces["local"] = cfg
 	var err error
 	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
@@ -1088,7 +1090,8 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 func TestQueuedRunHonorsHumanLeaseAcquiredWhileWaiting(t *testing.T) {
 	f := newFixture(t, devScript)
 	cfg := f.def.Factory.Surfaces["local"]
-	cfg.MaxParallel = 1
+	cfg.Config = maps.Clone(cfg.Config)
+	cfg.Config["max_parallel"] = 1
 	f.def.Factory.Surfaces["local"] = cfg
 	var err error
 	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
@@ -1330,7 +1333,8 @@ func succeeded(runs []core.RunRecord, node, taskID string) int {
 func (f *fixture) slowPoll() {
 	f.t.Helper()
 	cfg := f.def.Factory.Surfaces["local"]
-	cfg.PollInterval = "1h"
+	cfg.Config = maps.Clone(cfg.Config)
+	cfg.Config["poll_interval"] = "1h"
 	surf, err := f.reg.NewSurface("local", cfg)
 	if err != nil {
 		f.t.Fatal(err)

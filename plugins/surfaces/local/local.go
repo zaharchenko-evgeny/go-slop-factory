@@ -55,25 +55,42 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
+// Config is the local surface's surfaces.<name> block.
+type Config struct {
+	core.SurfaceConfig `yaml:"-"`
+	Executor           string         `yaml:"executor,omitempty"`
+	Harness            string         `yaml:"harness,omitempty"`
+	MaxParallel        int            `yaml:"max_parallel,omitempty"`
+	PollInterval       string         `yaml:"poll_interval,omitempty"`
+	WorktreeRoot       string         `yaml:"worktree_root,omitempty"`
+	Extra              map[string]any `yaml:"extra,omitempty"`
+}
+
 // Surface implements core.Surface on the local machine.
 type Surface struct {
 	name string
-	cfg  core.SurfaceConfig
+	cfg  Config
 	reg  *core.Registry
 	logf func(format string, args ...any)
 }
 
-var _ core.Surface = (*Surface)(nil)
+var _ core.ExecutorSurface = (*Surface)(nil)
 
 // New builds a local surface bound to the registry that supplies trackers, VCS, executors and agents.
 func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, error) {
 	if reg == nil {
 		return nil, errors.New("local surface needs a registry")
 	}
-	return &Surface{name: name, cfg: cfg, reg: reg, logf: log.Printf}, nil
+	c := Config{SurfaceConfig: cfg}
+	if err := cfg.Decode(&c); err != nil {
+		return nil, fmt.Errorf("surface %q: %w", name, err)
+	}
+	return &Surface{name: name, cfg: c, reg: reg, logf: log.Printf}, nil
 }
 
 func (s *Surface) Name() string { return s.name }
+
+func (s *Surface) ExecutorName() string { return s.cfg.Executor }
 
 // SupportedEffects lists every standard effect kind: the local surface applies them all.
 func (s *Surface) SupportedEffects() []string {
@@ -479,9 +496,8 @@ func (l *loop) startSources(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		cfg := map[string]any{} // each source gets its own copy, plus the daemon's logger
+		cfg := map[string]any{} // each source gets its own copy
 		maps.Copy(cfg, s.cfg.Extra)
-		cfg["logf"] = s.logf
 		src, err := fn(l.d.def, cfg)
 		if err != nil {
 			s.logf("event source %s: %v", name, err)
@@ -666,7 +682,7 @@ func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string
 			continue
 		}
 		for _, ref := range refs {
-			if tf, err := tr.ReadTask(ctx, ref); err == nil && d.eng.PRBranch(envName, tf) == branch {
+			if tf, err := tr.ReadTask(ctx, ref); err == nil && core.CanonicalBranch(d.eng.Workflow.Definition, envName, tf) == branch {
 				return envName, ref, true
 			}
 		}

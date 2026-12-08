@@ -284,17 +284,30 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 	return toObject(body), nil
 }
 
+// mcpBinding is the air binding of an MCP: mcps.<name>.air.
+type mcpBinding struct {
+	Connector string `yaml:"connector"`
+}
+
 // mcpConnectors lists the Air connector slugs of the default and role MCPs.
-func mcpConnectors(def core.Definition, role string) []string {
+func mcpConnectors(def core.Definition, role string) ([]string, error) {
 	out := []string{}
 	for _, m := range dedupe(def.Factory.Defaults.MCPs, def.Factory.Roles[role].MCPs) {
-		if spec, ok := def.Factory.MCPs[m]; ok && spec.Air != nil && spec.Air.Connector != "" {
-			out = append(out, spec.Air.Connector)
+		spec, ok := def.Factory.MCPs[m]
+		if !ok {
+			continue
+		}
+		var b mcpBinding
+		if _, err := spec.DecodeBinding(Type, &b); err != nil {
+			return nil, fmt.Errorf("mcps.%s.%s: %w", m, Type, err)
+		}
+		if b.Connector != "" {
+			out = append(out, b.Connector)
 		}
 	}
 	out = dedupe(out)
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func outboundWebhooks(def core.Definition) []webhook {
@@ -396,20 +409,24 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		node := def.Workflow.Nodes[nodeName]
 		agent := fc.Agents[node.Agent]
 		executor := "AGENT"
-		if agent.Harness == "human" {
+		if agent.Harness == core.HarnessHuman {
 			if !humanOn {
 				continue
 			}
 			executor = "HUMAN"
 		}
+		connectors, err := mcpConnectors(def, agent.Role)
+		if err != nil {
+			return d, err
+		}
 		for _, envName := range nodeEnvs(def, node) {
 			r := repos[envName]
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
-				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: node.Output, ResultsBranchPrefix: node.ResultsBranchPrefix},
+				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(node.Output), ResultsBranchPrefix: node.ResultsBranchPrefix},
 				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node),
 					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: executor,
-					OutputDescription: node.OutputDescription, MCPConnectors: mcpConnectors(def, agent.Role), OutboundWebhooks: hooks}}
+					OutputDescription: node.OutputDescription, MCPConnectors: connectors, OutboundWebhooks: hooks}}
 			if executor == "AGENT" {
 				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
 					AgentID: firstNonEmpty(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
@@ -456,7 +473,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		}
 		r := repos[envs[0]]
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
-			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: "read-only"},
+			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(core.OutputReadOnly)},
 			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
 				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: fc.ResolveModel(""), Name: "reconcile", AgentID: fc.Defaults.Harness},

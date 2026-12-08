@@ -47,7 +47,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Skill.** A file package the agent can read, `SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 
-**MCP.** A Model Context Protocol server, `MCPSpec`. It has an `air` binding (an Air Cloud `connector`), a `local` binding (`command` or `url`, with `${VAR}` expanded), and `read_only`.
+**MCP.** A Model Context Protocol server, `MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).
 
 **Tool Bundle.** A reusable set of installed tools, `ToolSpec`: `uv` and `npm` packages, checksum-pinned `bin` downloads, a `script`, or a `docker_layer`. Environments and roles name bundles in `tools`.
 

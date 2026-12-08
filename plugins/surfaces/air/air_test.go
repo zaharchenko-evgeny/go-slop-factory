@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -445,8 +446,8 @@ func newEnv(t *testing.T) *env {
 			Models:   map[string]string{"fast": "model-fast-1"},
 			Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}},
 			MCPs: map[string]core.MCPSpec{
-				"gh":    {Air: &core.AirMCPBinding{Connector: "github"}, ReadOnly: true},
-				"slack": {Air: &core.AirMCPBinding{Connector: "slack"}},
+				"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
+				"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
 				"local": {Local: &core.LocalMCPBinding{Command: "x"}},
 			},
 			Roles: map[string]core.RoleSpec{
@@ -467,7 +468,7 @@ func newEnv(t *testing.T) *env {
 				"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
 				"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
 			}},
-			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", ProjectID: "p1", Extra: map[string]any{"base_url": srv.URL}}},
+			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{"project_id": "p1", "extra": map[string]any{"base_url": srv.URL}}}},
 			Targets: map[string]map[string]any{"air": {
 				"reconcile_cron":    "*/5 * * * *",
 				"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
@@ -996,7 +997,8 @@ func TestPerServiceTokens(t *testing.T) {
 	t.Setenv("AIR_BACKEND_TOKEN", "")
 	t.Setenv("MY_BACKEND", "tb")
 	cfg := e.def.Factory.Surfaces["air"]
-	cfg.Extra = map[string]any{"base_url": e.srv.URL, "backend_token_env": "MY_BACKEND"}
+	cfg.Config = maps.Clone(cfg.Config)
+	cfg.Config["extra"] = map[string]any{"base_url": e.srv.URL, "backend_token_env": "MY_BACKEND"}
 	s, _ := air.New("air", cfg, e.reg)
 	if _, err := s.Plan(ctx, e.def); err != nil {
 		t.Fatal(err)
@@ -1039,7 +1041,8 @@ func TestAuthAndConfigErrors(t *testing.T) {
 func TestBaseURLFromEnv(t *testing.T) {
 	e := newEnv(t)
 	cfg := e.def.Factory.Surfaces["air"]
-	cfg.Extra = nil
+	cfg.Config = maps.Clone(cfg.Config)
+	delete(cfg.Config, "extra")
 	t.Setenv("AIR_API_URL", e.srv.URL+"/")
 	s, _ := air.New("air", cfg, e.reg)
 	if _, err := s.Plan(context.Background(), e.def); err != nil {

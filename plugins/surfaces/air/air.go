@@ -57,10 +57,17 @@ func docCaps(r *core.Registry) map[string]any {
 	return map[string]any{"effects": (&Surface{reg: r}).SupportedEffects(), "trigger_mappers": mappers}
 }
 
+// Config is the Air surface's surfaces.<name> block.
+type Config struct {
+	core.SurfaceConfig `yaml:"-"`
+	ProjectID          string         `yaml:"project_id,omitempty"`
+	Extra              map[string]any `yaml:"extra,omitempty"`
+}
+
 // Surface implements core.Surface on JetBrains Air.
 type Surface struct {
 	name   string
-	cfg    core.SurfaceConfig
+	cfg    Config
 	reg    *core.Registry
 	client *http.Client
 	getenv func(string) string
@@ -74,7 +81,11 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if reg == nil {
 		return nil, errors.New("air surface needs a registry")
 	}
-	return &Surface{name: name, cfg: cfg, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv}, nil
+	c := Config{SurfaceConfig: cfg}
+	if err := cfg.Decode(&c); err != nil {
+		return nil, fmt.Errorf("surface %q: %w", name, err)
+	}
+	return &Surface{name: name, cfg: c, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv}, nil
 }
 
 func (s *Surface) Name() string { return s.name }
@@ -523,7 +534,7 @@ func (s *Surface) runNow(ctx context.Context, def core.Definition, envName strin
 			return err
 		}
 		_, err = c.runNow(ctx, automationID(a), object{
-			"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), "read-only"),
+			"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), string(core.OutputReadOnly)),
 			"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
 			"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
 		})

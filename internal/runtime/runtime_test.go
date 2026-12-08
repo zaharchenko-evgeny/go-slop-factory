@@ -114,7 +114,7 @@ func TestMCPResolveAndWrite(t *testing.T) {
 	def.Factory.MCPs = map[string]core.MCPSpec{
 		"gh":  {Local: &core.LocalMCPBinding{URL: "https://${HOST}/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}},
 		"fs":  {Local: &core.LocalMCPBinding{Command: "npx", Args: []string{"srv", "${ROOT}"}, Env: []string{"TOKEN"}}},
-		"air": {Air: &core.AirMCPBinding{Connector: "c"}},
+		"air": {Bindings: map[string]any{"air": map[string]any{"connector": "c"}}},
 	}
 	def.Factory.Defaults.MCPs = []string{"gh", "air"}
 	def.Factory.Roles["dev"] = core.RoleSpec{MCPs: []string{"fs", "gh"}}

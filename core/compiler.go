@@ -32,10 +32,19 @@ type CompiledRule struct {
 	Do           []CompiledEffect
 }
 
+// StageKind is the section of workflow.yaml stages a stage is declared in.
+type StageKind string
+
+const (
+	StageFinal   StageKind = "final"
+	StageWaiting StageKind = "waiting"
+	StageWorking StageKind = "working"
+)
+
 // CompiledStage records validated stage metadata and compiled wait/evidence CEL programs.
 type CompiledStage struct {
 	Name           string
-	Kind           string // "final", "waiting", "working"
+	Kind           StageKind
 	OwnerNode      string
 	Timeout        time.Duration
 	WaitSource     string
@@ -201,7 +210,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if _, dup := cw.Stages[s]; dup {
 			return nil, fmt.Errorf("duplicate stage %q", s)
 		}
-		cw.Stages[s] = CompiledStage{Name: s, Kind: "final"}
+		cw.Stages[s] = CompiledStage{Name: s, Kind: StageFinal}
 	}
 	for name, spec := range def.Workflow.Stages.Waiting {
 		if _, dup := cw.Stages[name]; dup {
@@ -214,7 +223,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("waiting stage %q: %w", name, err)
 		}
-		cw.Stages[name] = CompiledStage{Name: name, Kind: "waiting", WaitSource: spec.Wait, WaitProg: prg}
+		cw.Stages[name] = CompiledStage{Name: name, Kind: StageWaiting, WaitSource: spec.Wait, WaitProg: prg}
 	}
 	for name, spec := range def.Workflow.Stages.Working {
 		if _, dup := cw.Stages[name]; dup {
@@ -233,7 +242,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 		cw.Stages[name] = CompiledStage{
 			Name:           name,
-			Kind:           "working",
+			Kind:           StageWorking,
 			OwnerNode:      spec.Node,
 			Timeout:        timeout,
 			EvidenceSource: spec.Evidence,
@@ -286,10 +295,13 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 
 		if node.Output != "" {
 			switch node.Output {
-			case "read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed":
+			case OutputReadOnly, OutputPushToSource, OutputPushToNewBranch, OutputCreatePR, OutputAsInstructed:
 			default:
 				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
 			}
+		}
+		if IsolationRank(node.MinIsolation) == 0 {
+			return nil, fmt.Errorf("node %q: invalid min_isolation %q: want host, container or microvm", nodeName, node.MinIsolation)
 		}
 		if node.Schedule != "" {
 			if _, err := ParseSchedule(node.Schedule, node.Timezone); err != nil {
@@ -312,7 +324,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 
 		// create-pr nodes must publish to the environment's canonical branch so fact providers observe it.
-		if node.Output == "create-pr" {
+		if node.Output == OutputCreatePR {
 			checkEnvs := envs
 			if len(checkEnvs) == 0 {
 				checkEnvs = []string{""}
@@ -331,14 +343,14 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 			Args: map[string]any{
 				"node":          nodeName,
 				"agent":         node.Agent,
-				"output":        node.Output,
+				"output":        string(node.Output),
 				"min_isolation": node.MinIsolation,
 			},
 		}}
 
 		// Entry rules (skip human/manual-only nodes without triggers).
 		agentSpec, hasAgent := def.Factory.Agents[node.Agent]
-		isHuman := hasAgent && agentSpec.Harness == "human"
+		isHuman := hasAgent && agentSpec.Harness == HarnessHuman
 		if !isHuman {
 			if len(node.On) > 0 {
 				prg, err := compileCEL(celEnv, node.When)
@@ -659,7 +671,7 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		}
 	}
 	for agentName, ag := range fc.Agents {
-		if ag.Harness == "human" {
+		if ag.Harness == HarnessHuman {
 			continue
 		}
 		if ag.Role != "" {
@@ -707,18 +719,8 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 						}
 					}
 				}
-			}
-			if sc.Executor != "" {
-				if ec, ok := fc.Executors[sc.Executor]; ok {
-					if ex, err := reg.NewExecutor(sc.Executor, ec); err == nil {
-						capRank := IsolationRank(ex.Caps().Isolation)
-						for nodeName, node := range cw.Definition.Workflow.Nodes {
-							if node.MinIsolation != "" && IsolationRank(node.MinIsolation) > capRank {
-								errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
-									nodeName, node.MinIsolation, sc.Executor, ex.Caps().Isolation))
-							}
-						}
-					}
+				if es, ok := surf.(ExecutorSurface); ok {
+					errs = append(errs, checkIsolation(cw, reg, es.ExecutorName())...)
 				}
 			}
 		}
@@ -726,6 +728,27 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 
 	for _, hook := range reg.validateHooks() {
 		errs = append(errs, hook(cw, reg, surfaceName)...)
+	}
+	return errs
+}
+
+// checkIsolation reports nodes whose min_isolation is above the caps of executor exName.
+func checkIsolation(cw *CompiledWorkflow, reg *Registry, exName string) []error {
+	ec, ok := cw.Definition.Factory.Executors[exName]
+	if exName == "" || !ok {
+		return nil
+	}
+	ex, err := reg.NewExecutor(exName, ec)
+	if err != nil {
+		return nil
+	}
+	var errs []error
+	capRank := IsolationRank(ex.Caps().Isolation)
+	for nodeName, node := range cw.Definition.Workflow.Nodes {
+		if node.MinIsolation != "" && IsolationRank(node.MinIsolation) > capRank {
+			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
+				nodeName, node.MinIsolation, exName, ex.Caps().Isolation))
+		}
 	}
 	return errs
 }

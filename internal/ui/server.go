@@ -311,7 +311,7 @@ func (s *Server) factoryInfo(ctx context.Context) (FactoryInfo, error) {
 	for _, name := range sortedKeys(cw.Stages) {
 		st := cw.Stages[name]
 		info.Stages = append(info.Stages, StageInfo{
-			Name: st.Name, Kind: st.Kind, Owner: st.OwnerNode,
+			Name: st.Name, Kind: string(st.Kind), Owner: st.OwnerNode,
 			TimeoutMinutes: st.Timeout.Minutes(), Wait: st.WaitSource,
 		})
 	}
@@ -332,7 +332,7 @@ func workflowInfo(def core.Definition, cw *core.CompiledWorkflow) WorkflowInfo {
 		n := def.Workflow.Nodes[name]
 		wf.Nodes = append(wf.Nodes, NodeInfo{
 			Name: name, Agent: n.Agent, Environments: nonNil(def.Workflow.EffectiveEnvironments(n, def.Factory.Environments)),
-			On: nonNil(n.On), Output: n.Output, Outcomes: nonNil(sortedKeys(n.Outcomes)),
+			On: nonNil(n.On), Output: string(n.Output), Outcomes: nonNil(sortedKeys(n.Outcomes)),
 		})
 		for _, oc := range sortedKeys(n.Outcomes) {
 			for _, to := range stageSets(n.Outcomes[oc].Do) {
@@ -348,7 +348,7 @@ func workflowInfo(def core.Definition, cw *core.CompiledWorkflow) WorkflowInfo {
 	}
 	for _, name := range sortedKeys(cw.Stages) {
 		st := cw.Stages[name]
-		if st.Kind == "working" {
+		if st.Kind == core.StageWorking {
 			wf.Edges = append(wf.Edges, Edge{From: name, To: st.OwnerNode, Kind: "owns"})
 			if st.NextOnEvidence != "" {
 				wf.Edges = append(wf.Edges, Edge{From: name, To: st.NextOnEvidence, Kind: "sets", Label: "evidence"})
@@ -406,7 +406,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 			card := card(facts, envName, cw, now)
 			g := groups[card.Stage]
 			if g == nil {
-				g = &StageGroup{Stage: card.Stage, Kind: cw.Stages[card.Stage].Kind, Tasks: []TaskCard{}}
+				g = &StageGroup{Stage: card.Stage, Kind: string(cw.Stages[card.Stage].Kind), Tasks: []TaskCard{}}
 				if g.Kind == "" {
 					g.Kind = "unknown"
 				}
@@ -420,7 +420,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 		}
 	}
 	// Every configured stage appears (kind order: waiting, working, final), then unknown stages.
-	for _, kind := range []string{"waiting", "working", "final", "unknown"} {
+	for _, kind := range []string{string(core.StageWaiting), string(core.StageWorking), string(core.StageFinal), "unknown"} {
 		for _, name := range sortedKeys(groups) {
 			if groups[name].Kind == kind {
 				out.Stages = append(out.Stages, *groups[name])
@@ -458,7 +458,7 @@ func card(f core.Facts, env string, cw *core.CompiledWorkflow, now time.Time) Ta
 		c.StageSince = &since
 		c.StageAgeMinutes = now.Sub(since).Minutes()
 	}
-	if st, ok := cw.Stages[t.Stage]; ok && st.Kind == "working" {
+	if st, ok := cw.Stages[t.Stage]; ok && st.Kind == core.StageWorking {
 		c.TimeoutMinutes = st.Timeout.Minutes()
 		c.Overdue = c.StageSince != nil && now.Sub(*c.StageSince) > st.Timeout
 	}

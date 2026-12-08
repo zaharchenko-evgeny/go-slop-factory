@@ -161,8 +161,9 @@ func TestPluginRegistersSourceAndSkipsBadSchedule(t *testing.T) {
 		"ok": {Schedule: "0 * * * *"},
 	}}}
 	var logged []string
-	logf := func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-	es, err := fn(def, map[string]any{"logf": logf})
+	defer func(prev func(string, ...any)) { logf = prev }(logf)
+	logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	es, err := fn(def, map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}

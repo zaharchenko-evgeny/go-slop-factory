@@ -23,11 +23,13 @@ type ProviderConfig struct {
 }
 
 // Decode unmarshals pc.Config into dst via YAML so plugin config structs use standard yaml tags.
-func (pc ProviderConfig) Decode(dst any) error {
-	if len(pc.Config) == 0 {
+func (pc ProviderConfig) Decode(dst any) error { return decodeInline(pc.Config, dst) }
+
+func decodeInline(m map[string]any, dst any) error {
+	if len(m) == 0 {
 		return nil
 	}
-	raw, err := yaml.Marshal(pc.Config)
+	raw, err := yaml.Marshal(m)
 	if err != nil {
 		return err
 	}
@@ -111,11 +113,6 @@ type SkillSpec struct {
 	SHA256 string `yaml:"sha256,omitempty" json:"sha256,omitempty"`
 }
 
-// AirMCPBinding maps an MCP name to an Air Cloud connector.
-type AirMCPBinding struct {
-	Connector string `yaml:"connector" json:"connector"`
-}
-
 // LocalMCPBinding configures a local stdio or HTTP MCP server.
 type LocalMCPBinding struct {
 	Command string            `yaml:"command,omitempty" json:"command,omitempty"`
@@ -125,11 +122,26 @@ type LocalMCPBinding struct {
 	Headers map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
 }
 
-// MCPSpec declares a portable MCP server across Air and local surfaces.
+// MCPSpec declares a portable MCP server. Local is the server agent harnesses start. Every other
+// key is a binding for the surface type of the same name, which decodes it with DecodeBinding.
 type MCPSpec struct {
-	Air      *AirMCPBinding   `yaml:"air,omitempty" json:"air,omitempty"`
 	Local    *LocalMCPBinding `yaml:"local,omitempty" json:"local,omitempty"`
 	ReadOnly bool             `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	Bindings map[string]any   `yaml:",inline" json:"bindings,omitempty"`
+}
+
+// DecodeBinding unmarshals the binding under key into dst via YAML. It reports false when the
+// spec has no such binding.
+func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
+	v, ok := m.Bindings[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+	raw, err := yaml.Marshal(v)
+	if err != nil {
+		return true, err
+	}
+	return true, yaml.Unmarshal(raw, dst)
 }
 
 // BinToolSpec declares a checksum-pinned downloadable binary tool.
@@ -161,11 +173,14 @@ type RoleSpec struct {
 	Settings    map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
+// HarnessHuman is the harness of agents that are people: their nodes never start automatically.
+const HarnessHuman = "human"
+
 // AgentSpec binds a Role to a model alias, harness, and reasoning budget.
 type AgentSpec struct {
 	Role      string         `yaml:"role,omitempty" json:"role,omitempty"`
 	Model     string         `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // "claude", "codex", "pi", "junie", "human"
+	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // a registered agent, or HarnessHuman
 	Reasoning string         `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
 	Settings  map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
@@ -216,33 +231,26 @@ func (e EnvironmentSpec) WriteRepo() (RepoSpec, bool) {
 	return RepoSpec{}, false
 }
 
-// SurfaceConfig configures a named surface instance (e.g., local, local-sbx, air).
+// SurfaceConfig configures a named surface instance. Type picks the surface plugin, which decodes
+// every other key of the block (Config) into its own struct.
 type SurfaceConfig struct {
-	Type         string         `yaml:"type" json:"type"` // "local", "air"
-	Executor     string         `yaml:"executor,omitempty" json:"executor,omitempty"`
-	Harness      string         `yaml:"harness,omitempty" json:"harness,omitempty"`
-	MaxParallel  int            `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
-	PollInterval string         `yaml:"poll_interval,omitempty" json:"poll_interval,omitempty"`
-	WorktreeRoot string         `yaml:"worktree_root,omitempty" json:"worktree_root,omitempty"`
-	ProjectID    string         `yaml:"project_id,omitempty" json:"project_id,omitempty"`
-	Journal      string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
-	Extra        map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
+	Type    string         `yaml:"type" json:"type"`
+	Journal string         `yaml:"journal,omitempty" json:"journal,omitempty"` // journal plugin; surface default when empty
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
-// ExecutorConfig configures a named executor (worktree, docker, docker-sandbox).
+// Decode unmarshals sc.Config into dst via YAML.
+func (sc SurfaceConfig) Decode(dst any) error { return decodeInline(sc.Config, dst) }
+
+// ExecutorConfig configures a named executor. Type picks the executor plugin, which decodes every
+// other key of the block (Config) into its own struct.
 type ExecutorConfig struct {
-	Type       string            `yaml:"type" json:"type"` // "worktree", "docker", "docker-sandbox"
-	Image      string            `yaml:"image,omitempty" json:"image,omitempty"`
-	Dockerfile string            `yaml:"dockerfile,omitempty" json:"dockerfile,omitempty"`
-	SBXVersion string            `yaml:"sbx_version,omitempty" json:"sbx_version,omitempty"`
-	CPUs       int               `yaml:"cpus,omitempty" json:"cpus,omitempty"`
-	Memory     string            `yaml:"memory,omitempty" json:"memory,omitempty"`
-	TimeoutSec int               `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Secrets    map[string]string `yaml:"secrets,omitempty" json:"secrets,omitempty"`
-	Env        []string          `yaml:"env,omitempty" json:"env,omitempty"`
-	AuthFiles  string            `yaml:"auth_files,omitempty" json:"auth_files,omitempty"`
-	Network    NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
+	Type   string         `yaml:"type" json:"type"`
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals ec.Config into dst via YAML.
+func (ec ExecutorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
 
 // EffectPluginConfig configures a custom or external EffectHandler plugin in factory.yaml.
 type EffectPluginConfig struct {
@@ -343,13 +351,24 @@ type NodeSpec struct {
 	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
 	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
 	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
-	Output              string                 `yaml:"output,omitempty" json:"output,omitempty"` // "read-only", "create-pr", "push-to-source", "push-to-new-branch", "as-instructed"
+	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
 	OutputDescription   string                 `yaml:"output_description,omitempty" json:"output_description,omitempty"`
 	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
 	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 }
+
+// OutputMode is what a node does with its changes.
+type OutputMode string
+
+const (
+	OutputReadOnly        OutputMode = "read-only"
+	OutputCreatePR        OutputMode = "create-pr"
+	OutputPushToSource    OutputMode = "push-to-source"
+	OutputPushToNewBranch OutputMode = "push-to-new-branch"
+	OutputAsInstructed    OutputMode = "as-instructed"
+)
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {

@@ -324,7 +324,7 @@ trackers:
 	}
 }
 
-func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
+func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "f",
@@ -360,8 +360,8 @@ func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
 	eng := &core.Engine{Workflow: cw}
 	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
 
-	if got := eng.PRBranch("main", task); got != "env/t-42-add-parallel-runs" {
-		t.Fatalf("PRBranch(main) = %q", got)
+	if got := core.CanonicalBranch(def, "main", task); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("CanonicalBranch(main) = %q", got)
 	}
 	if got := eng.RunBranch("main", "impl-opus", task); got != "env/t-42-add-parallel-runs--impl-opus" {
 		t.Fatalf("RunBranch(impl-opus) = %q", got)
@@ -388,6 +388,15 @@ func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
 	badDef.Factory.Defaults.Settings = map[string]any{"branch_pattern": "ez/{ticket}--{node}"}
 	if _, err := core.Compile(badDef, testRegistry()); err == nil {
 		t.Fatal("expected Compile to reject defaults branch_pattern with {node}")
+	}
+
+	// min_isolation takes only the isolation tiers, never an executor name.
+	for level, ok := range map[string]bool{"": true, "host": true, "container": true, "microvm": true, "docker": false, "sandbox": false} {
+		iso := def
+		iso.Workflow.Nodes = map[string]core.NodeSpec{"select": {Agent: "opus", MinIsolation: level}}
+		if _, err := core.Compile(iso, testRegistry()); (err == nil) != ok {
+			t.Errorf("Compile with min_isolation %q: err = %v", level, err)
+		}
 	}
 }
 

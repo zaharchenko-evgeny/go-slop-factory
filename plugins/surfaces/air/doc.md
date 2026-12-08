@@ -17,7 +17,9 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 | `extra.gateway_token_env` | string | no | `AIR_GATEWAY_TOKEN` | Variable with the air-automations-gateway token. |
 | `extra.gateway_invoke` | bool | no | false | Outside an Air session, `run.start` fires the node's automation through the gateway (Run Now). |
 
-`executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
+`executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read.
+
+An MCP reaches Air automations through its `air` binding: `mcps.<name>.air.connector` is the slug of an Air connector. MCPs without it are not passed to Air. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
 
 ## Environment
 

@@ -26,6 +26,9 @@ var docMD string
 // MaxBody caps an accepted request body.
 const MaxBody = 1 << 20
 
+// logf is the logger of servers built by the plugin; tests replace it.
+var logf = log.Printf
+
 // Plugin registers the "webhook" event source.
 func Plugin() core.Plugin { return plugin{} }
 
@@ -36,10 +39,6 @@ func (plugin) Name() string { return "trigger-webhook" }
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "webhook", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		addr, _ := cfg["listen_addr"].(string)
-		logf, ok := cfg["logf"].(func(string, ...any))
-		if !ok {
-			logf = log.Printf
-		}
 		return &Server{def: def, addr: addr, getenv: os.Getenv, logf: logf}, nil
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{

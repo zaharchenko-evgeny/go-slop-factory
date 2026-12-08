@@ -78,6 +78,14 @@ type Surface interface {
 	RunTask(ctx context.Context, def Definition, ref TaskRef, opts RunOpts) (*TickResult, error)
 }
 
+// ExecutorSurface is a Surface that runs agents through an entry of factory.yaml executors.
+// ValidateAgainstRegistry checks every node's min_isolation against that executor's caps.
+type ExecutorSurface interface {
+	Surface
+	// ExecutorName is the key in executors, or "" for the surface's built-in default.
+	ExecutorName() string
+}
+
 // Caps declares what isolation and policy guarantees an Executor enforces.
 type Caps struct {
 	Isolation     string `json:"isolation"` // "host", "container", "microvm"
@@ -85,14 +93,15 @@ type Caps struct {
 	ReadOnlyMount bool   `json:"read_only_mount"`
 }
 
-// IsolationRank compares isolation tiers for MinIsolation validation.
+// IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
+// value is 0.
 func IsolationRank(level string) int {
 	switch level {
-	case "", "none", "host":
+	case "", "host":
 		return 1
-	case "container", "docker":
+	case "container":
 		return 2
-	case "microvm", "sandbox", "docker-sandbox":
+	case "microvm":
 		return 3
 	default:
 		return 0

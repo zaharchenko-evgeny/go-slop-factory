@@ -15,6 +15,9 @@ import (
 //go:embed doc.md
 var docMD string
 
+// logf reports skipped schedules; tests replace it.
+var logf = log.Printf
+
 // Plugin registers the "cron" event source.
 func Plugin() core.Plugin { return plugin{} }
 
@@ -25,10 +28,6 @@ func (plugin) Name() string { return "trigger-cron" }
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "cron", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		src, err := NewSource(def)
-		logf, ok := cfg["logf"].(func(string, ...any))
-		if !ok {
-			logf = log.Printf
-		}
 		for _, e := range src.Skipped {
 			logf("cron: %v", e)
 		}
@@ -66,7 +65,7 @@ type Source struct {
 func NewSource(def core.Definition) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
 	for name, node := range def.Workflow.Nodes {
-		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == "human" {
+		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
 			continue
 		}
 		sched, err := ParseSchedule(node.Schedule, node.Timezone)
