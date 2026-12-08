@@ -49,7 +49,7 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	values := map[string]string{
 		"{model}": spec.Model, "{reasoning}": spec.Reasoning, "{prompt_file}": spec.PromptFile,
 		"{prompt}": spec.PromptText, "{mcp_config}": cmd.ConfigFile, "{run_id}": string(spec.RunID),
-		"{node}": spec.Node, "{out_dir}": spec.OutDir,
+		"{node}": spec.Node, "{out_dir}": spec.OutDir, "{skills_dir}": spec.SkillsDir,
 	}
 	items, _ := spec.Settings["args"].([]any)
 	for i, item := range items {

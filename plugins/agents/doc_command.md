@@ -19,11 +19,11 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 | `binary` | string | yes | | Executable to run. |
 | `args` | list | no | empty | Arguments. Each item is a string or a list of strings (an optional group). |
 | `stdin` | bool | no | `false` | Feed the rendered prompt file to the process on stdin. |
-| `mcp_format` | string | no | none | Write the MCP config file in this format (`claude`, `codex`, `pi` or `junie`). Without it no file is written and `{mcp_config}` is empty. |
+| `mcp_format` | string | no | none | Write the MCP config file in this format: `standard` (servers have no `type` field) or `typed` (each server has `"type": "http"` or `"stdio"`). Without it no file is written and `{mcp_config}` is empty. |
 
 ## Placeholders
 
-`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`.
+`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`).
 
 - An unknown lowercase placeholder such as `{modle}` fails the run. Text like `{"a":1}` is not a placeholder.
 - A plain string argument keeps an empty expansion as an empty argument.
@@ -66,5 +66,5 @@ agents:
         - ["--mcp-config", "{mcp_config}"]
         - --out={out_dir}
       stdin: true
-      mcp_format: claude
+      mcp_format: typed
 ```

@@ -71,6 +71,9 @@ type fileEffect struct{ path string }
 func (f *fileEffect) Name() string    { return "file-effect" }
 func (f *fileEffect) Kinds() []string { return []string{"custom.ping"} }
 func (f *fileEffect) Apply(_ context.Context, eff core.Effect) error {
+	if eff.Kind == "custom.hang" {
+		time.Sleep(time.Hour) // a hung plugin: only a kill ends it
+	}
 	return os.WriteFile(f.path, []byte("effect:"+eff.Kind+":"+eff.Key), 0o644)
 }
 

@@ -127,8 +127,8 @@ func TestMCPResolveAndWrite(t *testing.T) {
 		got["fs"].Args[1] != "/r" || got["fs"].Env[0] != "TOKEN=tok" {
 		t.Fatalf("unexpected %+v", got)
 	}
-	for _, h := range []string{"claude", "codex", "pi", "junie"} {
-		p, err := WriteHarnessMCPConfig(h, got, filepath.Join(t.TempDir(), h))
+	for format, wantType := range map[string]any{MCPFormatStandard: nil, MCPFormatTyped: "stdio"} {
+		p, err := WriteHarnessMCPConfig(format, got, filepath.Join(t.TempDir(), format))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,12 +139,16 @@ func TestMCPResolveAndWrite(t *testing.T) {
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			t.Fatal(err)
 		}
-		if cfg.MCPServers["fs"]["command"] != "npx" || cfg.MCPServers["gh"]["url"] != "https://h.io/mcp" {
-			t.Fatalf("%s: %s", h, b)
+		if cfg.MCPServers["fs"]["command"] != "npx" || cfg.MCPServers["gh"]["url"] != "https://h.io/mcp" ||
+			cfg.MCPServers["fs"]["type"] != wantType {
+			t.Fatalf("%s: %s", format, b)
+		}
+		if format == MCPFormatTyped && cfg.MCPServers["gh"]["type"] != "http" {
+			t.Fatalf("%s: %s", format, b)
 		}
 	}
-	if _, err := WriteHarnessMCPConfig("nope", got, t.TempDir()); err == nil {
-		t.Fatal("want unsupported harness error")
+	if _, err := WriteHarnessMCPConfig("claude", got, t.TempDir()); err == nil {
+		t.Fatal("want unsupported format error")
 	}
 	def.Factory.Roles["dev"] = core.RoleSpec{MCPs: []string{"missing"}}
 	if _, err := ResolveLocalMCPs(def, "dev", nil); err == nil {

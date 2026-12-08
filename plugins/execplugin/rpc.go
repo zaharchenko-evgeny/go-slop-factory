@@ -1,6 +1,6 @@
 // Package execplugin provides a language-agnostic stdio JSON-RPC 2.0 adapter
-// behind the existing core interfaces (Tracker, VCS, EffectHandler, and
-// notifications.Channel). Any executable in any language can plug into
+// behind the existing core interfaces (Tracker, VCS, EffectHandler,
+// notifications.Channel, and EventSource). Any executable in any language can plug into
 // go-slop-factory without recompiling the binary or requiring CGO/gRPC.
 package execplugin
 
@@ -53,12 +53,13 @@ type Config struct {
 type Client struct {
 	cfg Config
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
-	stderr *cappedBuffer
-	nextID int64
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     *bufio.Reader
+	stdoutPipe io.Closer // the pipe under stdout; a child of the process may still hold its write end after a kill
+	stderr     *cappedBuffer
+	nextID     int64
 }
 
 // NewClient constructs a lazy stdio JSON-RPC client for cfg.
@@ -101,19 +102,26 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		raw []byte
 		err error
 	}
+	stdin, stdout, stdoutPipe := c.stdin, c.stdout, c.stdoutPipe
 	done := make(chan readResult, 1)
 	go func() {
-		if _, werr := c.stdin.Write(line); werr != nil {
+		if _, werr := stdin.Write(line); werr != nil {
 			done <- readResult{err: werr}
 			return
 		}
-		raw, rerr := c.stdout.ReadBytes('\n')
+		raw, rerr := stdout.ReadBytes('\n')
 		done <- readResult{raw: raw, err: rerr}
 	}()
 
 	var res readResult
 	select {
 	case <-callCtx.Done():
+		// Unblock the I/O goroutine and let it finish before resetLocked waits on the process,
+		// because exec.Cmd.Wait must not run while a read of its stdout is in flight.
+		_ = stdin.Close()
+		_ = c.cmd.Process.Kill()
+		_ = stdoutPipe.Close()
+		<-done
 		stderrMsg := c.stderr.String()
 		c.resetLocked()
 		if stderrMsg != "" {
@@ -181,12 +189,14 @@ func (c *Client) ensureStartedLocked() error {
 	}
 	stderr := &cappedBuffer{max: 4096}
 	cmd.Stderr = stderr
+	cmd.WaitDelay = time.Second // a child of the process may hold stderr open after a kill
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("execplugin start %q: %w", c.cfg.Command, err)
 	}
 	c.cmd = cmd
 	c.stdin = stdin
 	c.stdout = bufio.NewReaderSize(stdout, 64*1024)
+	c.stdoutPipe = stdout
 	c.stderr = stderr
 	return nil
 }
@@ -204,6 +214,7 @@ func (c *Client) resetLocked() {
 		c.cmd = nil
 	}
 	c.stdout = nil
+	c.stdoutPipe = nil
 }
 
 type cappedBuffer struct {

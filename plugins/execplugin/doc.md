@@ -1,6 +1,6 @@
 # exec
 
-Runs an external program as a tracker, VCS, effect handler, or notification channel.
+Runs an external program as a tracker, VCS, effect handler, notification channel, or event source.
 The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any language works.
 
 ## Where the config goes
@@ -11,6 +11,7 @@ The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any lan
 | VCS | `vcs.<name>.extra` | `adapter: exec` |
 | Effect handler | `effects.<name>` (inline) | `adapter: exec` |
 | Notification channel | `notifications.channels.<name>` (inline) | `type: exec` |
+| Event source | `surfaces.<name>.extra.exec_event_source` | the key is present |
 
 ## Config options
 
@@ -22,6 +23,7 @@ The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any lan
 | `dir` | string | no | current dir | Working directory of the process. |
 | `timeout` | duration string | no | `30s` | Per-call timeout, for example `10s`. |
 | `kinds` | list of strings | no | `[log.put]` | Effect handler only. Effect kinds the program handles. |
+| `poll_interval` | duration string | no | `30s` | Event source only. Time between polls. |
 
 ## JSON-RPC methods
 
@@ -37,6 +39,7 @@ The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any lan
 | VCS | `vcs.apply` | `{effect}` | none |
 | Effect handler | `effect.apply` | `{effect}` | none |
 | Channel | `channel.send` | `{message: {key, channel, recipient, title, text}}` | none |
+| Event source | `event_source.poll` | `{since}` | list of Event |
 
 A JSON-RPC `error` fails the call. Go programs can use `execplugin.Serve` to implement the server loop.
 
@@ -53,6 +56,7 @@ Secrets reach the program through the inherited environment. Do not write secret
 - An exec effect handler takes precedence for its `kinds`, including built-in kinds.
 - List custom kinds in `kinds` so the compiler accepts them on the surface.
 - Tracker results with no `tracker` field get the tracker name.
+- The event source starts only when `exec_event_source` is set. The first poll asks for events since the surface loop started. `since` advances to the start of the last successful poll, so a failed poll is retried over the same window. Give events stable keys.
 
 ## Example
 
@@ -83,4 +87,11 @@ notifications:
       type: exec
       command: ./plugins/pager
       env: [PAGER_LEVEL=high]
+surfaces:
+  local:
+    type: local
+    extra:
+      exec_event_source:
+        command: ./plugins/queue-events
+        poll_interval: 1m
 ```

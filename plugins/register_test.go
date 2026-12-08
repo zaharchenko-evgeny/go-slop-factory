@@ -37,7 +37,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications", "webhook"}},
 		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack", "webhook"}},
-		{"event sources", core.ListEventSources(r), []string{"cron", "github-vcs", "webhook"}},
+		{"event sources", core.ListEventSources(r), []string{"cron", "exec", "github-vcs", "webhook"}},
 	}
 	for _, c := range checks {
 		if !reflect.DeepEqual(c.got, c.want) {
@@ -393,7 +393,7 @@ func constructEventSources(t *testing.T, r *core.Registry, label string, def cor
 			if err != nil {
 				t.Errorf("%s: event source %s: %v", label, name, err)
 			}
-			if src != nil && name == "github-vcs" {
+			if src != nil && (name == "github-vcs" || name == "exec") {
 				exercised[core.DocKindEventSource+"/"+name] = true
 			}
 		}

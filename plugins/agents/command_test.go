@@ -21,7 +21,7 @@ func TestCommandBuildsFullSettings(t *testing.T) {
 		"binary": "mycli",
 		"args": []any{
 			"run", []any{"--model", "{model}"}, []any{"--effort", "{reasoning}"},
-			"--prompt={prompt}", "--file", "{prompt_file}", `{"run":"{run_id}"}`, "{node}@{out_dir}",
+			"--prompt={prompt}", "--file", "{prompt_file}", `{"run":"{run_id}"}`, "{node}@{out_dir}", "--skills={skills_dir}",
 		},
 		"stdin": true,
 	})
@@ -30,7 +30,7 @@ func TestCommandBuildsFullSettings(t *testing.T) {
 		t.Fatalf("BuildCommand: %v", err)
 	}
 	want := []string{"run", "--model", "claude-sonnet-5-5", "--effort", "high", "--prompt=do the thing",
-		"--file", "/tmp/prompt.md", `{"run":"run-1"}`, "implement@/tmp/out"}
+		"--file", "/tmp/prompt.md", `{"run":"run-1"}`, "implement@/tmp/out", "--skills=/tmp/skills"}
 	if cmd.Binary != "mycli" || !slices.Equal(cmd.Args, want) {
 		t.Fatalf("command = %s %q, want args %q", cmd.Binary, cmd.Args, want)
 	}
@@ -79,7 +79,7 @@ func TestCommandRejectsBadSettings(t *testing.T) {
 
 func TestCommandWritesMCPConfigWhenFormatSet(t *testing.T) {
 	settings := map[string]any{
-		"binary": "mycli", "mcp_format": "claude",
+		"binary": "mycli", "mcp_format": "typed",
 		"args": []any{[]any{"--mcp-config", "{mcp_config}"}},
 	}
 	spec := commandSpec(t, settings)
@@ -94,8 +94,14 @@ func TestCommandWritesMCPConfigWhenFormatSet(t *testing.T) {
 	if !slices.Equal(cmd.Args, []string{"--mcp-config", cmd.ConfigFile}) {
 		t.Fatalf("Args = %q", cmd.Args)
 	}
-	if data, err := os.ReadFile(cmd.ConfigFile); err != nil || !strings.Contains(string(data), `"https://example.com/mcp"`) {
+	if data, err := os.ReadFile(cmd.ConfigFile); err != nil || !strings.Contains(string(data), `"https://example.com/mcp"`) ||
+		!strings.Contains(string(data), `"type": "http"`) {
 		t.Fatalf("MCP config = %s, %v", data, err)
+	}
+
+	settings["mcp_format"] = "claude" // vendor names are not formats
+	if _, err := (command{}).BuildCommand(spec); err == nil || !strings.Contains(err.Error(), "unsupported MCP config format") {
+		t.Fatalf("mcp_format claude: err = %v", err)
 	}
 
 	delete(settings, "mcp_format") // without a format no file is written and the group drops

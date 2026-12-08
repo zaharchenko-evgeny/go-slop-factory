@@ -65,19 +65,23 @@ func ResolveLocalMCPs(def core.Definition, roleName string, envLookup func(strin
 	return out, nil
 }
 
-// WriteHarnessMCPConfig writes <configDir>/mcp-config.json as {"mcpServers": {...}}.
-func WriteHarnessMCPConfig(harness string, mcps map[string]core.LocalMCPBinding, configDir string) (string, error) {
-	switch harness {
-	case "claude", "codex", "pi", "junie":
-	default:
-		return "", fmt.Errorf("unsupported harness %q for MCP config", harness)
+// MCP config file formats accepted by WriteHarnessMCPConfig.
+const (
+	MCPFormatStandard = "standard" // servers carry no "type" field
+	MCPFormatTyped    = "typed"    // servers carry "type": "http" or "stdio"
+)
+
+// WriteHarnessMCPConfig writes <configDir>/mcp-config.json as {"mcpServers": {...}} in format.
+func WriteHarnessMCPConfig(format string, mcps map[string]core.LocalMCPBinding, configDir string) (string, error) {
+	if format != MCPFormatStandard && format != MCPFormatTyped {
+		return "", fmt.Errorf("unsupported MCP config format %q (want %q or %q)", format, MCPFormatStandard, MCPFormatTyped)
 	}
 	servers := map[string]map[string]any{}
 	for name, b := range mcps {
 		s := map[string]any{}
 		if b.URL != "" {
 			s["url"] = b.URL
-			if harness == "claude" {
+			if format == MCPFormatTyped {
 				s["type"] = "http"
 			}
 			if len(b.Headers) > 0 {
@@ -85,7 +89,7 @@ func WriteHarnessMCPConfig(harness string, mcps map[string]core.LocalMCPBinding,
 			}
 		} else {
 			s["command"] = b.Command
-			if harness == "claude" {
+			if format == MCPFormatTyped {
 				s["type"] = "stdio"
 			}
 			if len(b.Args) > 0 {

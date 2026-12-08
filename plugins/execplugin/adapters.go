@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -21,7 +22,7 @@ const adapterName = "exec"
 type plugin struct{}
 
 // Plugin registers the "exec" stdio JSON-RPC adapter across Tracker, VCS,
-// EffectHandler, and notifications.Channel without changing core/.
+// EffectHandler, notifications.Channel and EventSource without changing core/.
 func Plugin() core.Plugin { return plugin{} }
 
 func (plugin) Name() string { return "exec" }
@@ -65,6 +66,22 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindNotificationChannel, Name: adapterName, ConfigPath: "factory.yaml: notifications.channels.<name>",
 		Summary: "Notification channel backed by an external stdio JSON-RPC program.",
+		Doc:     docMD,
+	})
+	core.RegisterEventSource(r, adapterName, func(_ core.Definition, cfg map[string]any) (core.EventSource, error) {
+		raw, ok := cfg["exec_event_source"]
+		if !ok {
+			return nil, nil
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("event source %q: exec_event_source must be a map, got %T", adapterName, raw)
+		}
+		return NewEventSource(m)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEventSource, Name: adapterName, ConfigPath: "factory.yaml: surfaces.<name>.extra.exec_event_source",
+		Summary: "Event source that polls an external stdio JSON-RPC program.",
 		Doc:     docMD,
 	})
 	return nil
@@ -302,4 +319,66 @@ func (ch *Channel) Close() error { return ch.client.Close() }
 
 func (ch *Channel) Send(ctx context.Context, msg notifications.Message) error {
 	return ch.client.Call(ctx, "channel.send", map[string]any{"message": msg}, nil)
+}
+
+// --- EventSource adapter ---
+
+const defaultPollInterval = 30 * time.Second
+
+// EventSource polls an external program with event_source.poll and emits the events it returns.
+type EventSource struct {
+	pollInterval time.Duration
+	client       *Client
+}
+
+// NewEventSource builds the exec event source from the exec_event_source map; poll_interval defaults to 30s.
+func NewEventSource(raw map[string]any) (*EventSource, error) {
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		return nil, fmt.Errorf("event source %q: %w", adapterName, err)
+	}
+	interval := defaultPollInterval
+	if s, ok := raw["poll_interval"].(string); ok && s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("event source %q: invalid poll_interval %q", adapterName, s)
+		}
+		interval = d
+	}
+	c, err := NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &EventSource{pollInterval: interval, client: c}, nil
+}
+
+func (s *EventSource) Name() string { return adapterName }
+
+// Run polls until ctx ends, then closes the program. The first poll asks for events since Run began,
+// and since advances only after a successful poll, so a failed poll is retried over the same window.
+func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
+	defer s.client.Close()
+	since := time.Now().UTC()
+	t := time.NewTicker(s.pollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		began := time.Now().UTC()
+		var events []core.Event
+		if err := s.client.Call(ctx, "event_source.poll", map[string]any{"since": since}, &events); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			log.Printf("event source %s: poll: %v", adapterName, err)
+			continue
+		}
+		since = began
+		for _, ev := range events {
+			emit(ev)
+		}
+	}
 }

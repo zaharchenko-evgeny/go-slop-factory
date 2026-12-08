@@ -47,14 +47,15 @@ var (
 	docShell string
 )
 
-// harness is one CLI adapter: a binary, its argument builder, and an optional MCP config flag.
+// harness is one CLI adapter: a binary, its argument builder, its MCP config format and an optional MCP config flag.
 type harness struct {
-	name    string
-	binary  string
-	args    func(spec core.AgentRunSpec) ([]string, error)
-	mcpFlag func(path string) []string // nil when the CLI has no MCP config flag
-	summary string                     // one-line ProviderDoc summary
-	doc     string                     // embedded ProviderDoc Markdown
+	name      string
+	binary    string
+	args      func(spec core.AgentRunSpec) ([]string, error)
+	mcpFormat string                     // runtime.MCPFormat*; empty when the harness writes no MCP config
+	mcpFlag   func(path string) []string // nil when the CLI has no MCP config flag
+	summary   string                     // one-line ProviderDoc summary
+	doc       string                     // embedded ProviderDoc Markdown
 }
 
 var (
@@ -67,9 +68,10 @@ var (
 			args = appendFlag(args, "--model", s.Model)
 			return appendFlag(args, "--effort", s.Reasoning), nil
 		},
-		mcpFlag: func(p string) []string { return []string{"--mcp-config", p} },
-		summary: "Claude Code CLI (claude -p) with --model, --effort and --mcp-config",
-		doc:     docClaude,
+		mcpFormat: runtime.MCPFormatTyped,
+		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
+		summary:   "Claude Code CLI (claude -p) with --model, --effort and --mcp-config",
+		doc:       docClaude,
 	}
 
 	codex = harness{
@@ -83,8 +85,9 @@ var (
 			}
 			return append(args, "-"), nil // "-" reads the prompt from stdin
 		},
-		summary: "Codex CLI (codex exec) with --model and model_reasoning_effort",
-		doc:     docCodex,
+		mcpFormat: runtime.MCPFormatStandard,
+		summary:   "Codex CLI (codex exec) with --model and model_reasoning_effort",
+		doc:       docCodex,
 	}
 
 	pi = harness{
@@ -95,9 +98,10 @@ var (
 			args = appendFlag(args, "--model", s.Model)
 			return appendFlag(args, "--thinking", s.Reasoning), nil
 		},
-		mcpFlag: func(p string) []string { return []string{"--mcp-config", p} },
-		summary: "Pi coding agent (pi -p) with --model, --thinking and --mcp-config",
-		doc:     docPi,
+		mcpFormat: runtime.MCPFormatStandard,
+		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
+		summary:   "Pi coding agent (pi -p) with --model, --thinking and --mcp-config",
+		doc:       docPi,
 	}
 
 	junie = harness{
@@ -110,8 +114,9 @@ var (
 			// Junie has no model or MCP flag here, so the model and MCP config are not applied.
 			return []string{"--task=" + s.PromptText}, nil
 		},
-		summary: "Junie CLI (junie --task); model and reasoning are not applied",
-		doc:     docJunie,
+		mcpFormat: runtime.MCPFormatStandard,
+		summary:   "Junie CLI (junie --task); model and reasoning are not applied",
+		doc:       docJunie,
 	}
 
 	shell = harness{
@@ -144,8 +149,8 @@ func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		WorkDir:    spec.WorkDir,
 		PromptFile: spec.PromptFile,
 	}
-	if len(spec.MCPs) > 0 && h.name != shell.name { // the shell test harness has no MCP support
-		path, err := writeMCPConfig(spec, h.name)
+	if len(spec.MCPs) > 0 && h.mcpFormat != "" {
+		path, err := writeMCPConfig(spec, h.mcpFormat)
 		if err != nil {
 			return core.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
 		}
@@ -177,9 +182,9 @@ func appendFlag(args []string, flag, value string) []string {
 }
 
 // writeMCPConfig writes the run's MCP servers into ConfigDir; runtime owns the file format.
-func writeMCPConfig(spec core.AgentRunSpec, harnessName string) (string, error) {
+func writeMCPConfig(spec core.AgentRunSpec, format string) (string, error) {
 	if spec.ConfigDir == "" {
 		return "", errors.New("MCP servers require ConfigDir")
 	}
-	return runtime.WriteHarnessMCPConfig(harnessName, spec.MCPs, spec.ConfigDir)
+	return runtime.WriteHarnessMCPConfig(format, spec.MCPs, spec.ConfigDir)
 }

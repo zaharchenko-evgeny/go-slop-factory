@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -127,6 +128,7 @@ func TestClaudeMCPConfig(t *testing.T) {
 	}
 	var got struct {
 		MCPServers map[string]struct {
+			Type    string            `json:"type"`
 			Command string            `json:"command"`
 			Args    []string          `json:"args"`
 			Env     map[string]string `json:"env"`
@@ -136,7 +138,7 @@ func TestClaudeMCPConfig(t *testing.T) {
 		t.Fatalf("parse MCP config: %v", err)
 	}
 	yt := got.MCPServers["youtrack"]
-	if yt.Command != "npx" || !slices.Equal(yt.Args, []string{"-y", "yt-mcp"}) || yt.Env["TOKEN"] != "abc" {
+	if yt.Type != "stdio" || yt.Command != "npx" || !slices.Equal(yt.Args, []string{"-y", "yt-mcp"}) || yt.Env["TOKEN"] != "abc" {
 		t.Fatalf("youtrack server = %+v", yt)
 	}
 }
@@ -150,6 +152,9 @@ func TestCodexWritesMCPConfigWithoutFlag(t *testing.T) {
 	}
 	if cmd.ConfigFile == "" {
 		t.Fatal("ConfigFile empty, want MCP config written")
+	}
+	if data, err := os.ReadFile(cmd.ConfigFile); err != nil || strings.Contains(string(data), `"type"`) {
+		t.Fatalf("MCP config = %s, %v; want the standard format without type", data, err)
 	}
 	if slices.Contains(cmd.Args, "--mcp-config") || cmd.Args[len(cmd.Args)-1] != "-" {
 		t.Fatalf("Args = %v, want no MCP flag and prompt stdin marker last", cmd.Args)
