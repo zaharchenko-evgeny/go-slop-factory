@@ -72,10 +72,14 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		extensions:     map[string]any{},
 		Now:            time.Now,
 	}
+	fail := func(err error) (*Engine, error) {
+		_ = e.Close() // the adapters built so far may hold processes or connections
+		return nil, err
+	}
 	for name, tc := range cw.Definition.Factory.Trackers {
 		tr, err := reg.NewTracker(name, tc)
 		if err != nil {
-			return nil, fmt.Errorf("init tracker %q: %w", name, err)
+			return fail(fmt.Errorf("init tracker %q: %w", name, err))
 		}
 		e.Trackers[name] = tr
 	}
@@ -92,7 +96,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 	}
 	for _, l := range cw.Definition.Factory.Logs {
 		if err := bind(l.Name, l.Config); err != nil {
-			return nil, err
+			return fail(err)
 		}
 	}
 	for effName, ec := range cw.Definition.Factory.Effects {
@@ -101,11 +105,11 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			adapter = effName
 		}
 		if !reg.HasEffectHandler(adapter) {
-			return nil, fmt.Errorf("effect plugin %q: unknown adapter %q", effName, adapter)
+			return fail(fmt.Errorf("effect plugin %q: unknown adapter %q", effName, adapter))
 		}
 		h, err := reg.NewEffectHandler(adapter, ec.Config)
 		if err != nil {
-			return nil, fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err)
+			return fail(fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err))
 		}
 		e.RegisterHandler(h)
 	}
@@ -115,7 +119,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		}
 		ext, err := d.Extension(cw, reg)
 		if err != nil {
-			return nil, fmt.Errorf("init extension %q: %w", d.Name, err)
+			return fail(fmt.Errorf("init extension %q: %w", d.Name, err))
 		}
 		e.RegisterExtension(d.Name, ext)
 	}
@@ -467,9 +471,11 @@ const maxEventChain = 20
 
 // ProcessEvent runs ev and drains follow-up domain events derived from applied effects.
 // It merges all ticks into one TickResult and collects run.start effects for the settled stage.
+// A tick's run.start effects reach opts.Runs only after the whole tick applied and did not move
+// the stage, so a later stage.set or a failing effect of the same tick launches no run.
 func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
-	var tickStarts []Effect
-	opts.Runs = startCollector{inner: opts.Runs, starts: &tickStarts}
+	runs := opts.Runs
+	opts.Runs = deferredStarts{inner: runs}
 	root := ev.Key
 
 	out := &ProcessResult{}
@@ -507,30 +513,41 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 	var queue []Event
 	seenSig := map[string]bool{}
 
-	recordApplied := func(envName string, r *TickResult, starts []Effect) {
+	recordApplied := func(envName string, r *TickResult) error {
 		if r.Applied == 0 {
-			return
+			return nil
 		}
 		applied := r.Effects[:r.Applied]
 		stageMoved := false
+		var starts []Effect
 		for _, ef := range applied {
-			if ef.Kind == EffectStageSet {
+			switch ef.Kind {
+			case EffectStageSet:
 				if newStage, ok := ef.Args["value"].(string); ok && newStage != r.Facts.Task.Stage {
 					stageMoved = true
 					out.StageChanged = true
 					out.NewStage = newStage
 				}
+			case EffectRunStart:
+				starts = append(starts, ef)
 			}
 		}
 		if stageMoved {
 			// Discard starts emitted in the stage the task just left; derived stage.changed decides the new stage.
 			out.Starts = nil
-		} else if len(starts) > 0 {
-			out.Starts = append(out.Starts, starts...)
+		} else {
+			for _, ef := range starts {
+				if runs != nil {
+					if err := runs.StartRun(ctx, ef, r.Facts); err != nil {
+						return fmt.Errorf("apply effect %s (%s): %w", ef.Kind, ef.Key, err)
+					}
+				}
+				out.Starts = append(out.Starts, ef)
+			}
 		}
 		sig := effectSignature(applied)
 		if seenSig[sig] {
-			return
+			return nil
 		}
 		seenSig[sig] = true
 		for _, dev := range DerivedEvents(e.Workflow, envName, task, applied, e.Now()) {
@@ -539,9 +556,12 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 			}
 			queue = append(queue, dev)
 		}
+		return nil
 	}
 
-	recordApplied(ev.Environment, res, tickStarts)
+	if err := recordApplied(ev.Environment, res); err != nil {
+		return out, err
+	}
 
 	steps := 1
 	for len(queue) > 0 {
@@ -550,7 +570,6 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		}
 		next := queue[0]
 		queue = queue[1:]
-		tickStarts = nil
 		r, err := e.tick(ctx, next, nil, opts, root)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			mergeTick(r)
@@ -565,26 +584,22 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		if r.Facts.Task.ID != "" {
 			task = TaskRef{Tracker: r.Facts.Task.Tracker, ID: r.Facts.Task.ID}
 		}
-		recordApplied(next.Environment, r, tickStarts)
+		if err := recordApplied(next.Environment, r); err != nil {
+			return out, err
+		}
 	}
 	return out, nil
 }
 
-// startCollector records every applied run.start for ProcessResult.Starts.
-type startCollector struct {
-	inner  RunControl
-	starts *[]Effect
+// deferredStarts lets applyEffects check and count run.start without launching it: ProcessEvent
+// reads the applied run.start effects back from the tick and hands them to inner itself.
+type deferredStarts struct {
+	inner RunControl
 }
 
-func (c startCollector) StartRun(ctx context.Context, eff Effect, facts Facts) error {
-	*c.starts = append(*c.starts, eff)
-	if c.inner != nil {
-		return c.inner.StartRun(ctx, eff, facts)
-	}
-	return nil
-}
+func (deferredStarts) StartRun(context.Context, Effect, Facts) error { return nil }
 
-func (c startCollector) CancelRun(ctx context.Context, eff Effect, facts Facts) error {
+func (c deferredStarts) CancelRun(ctx context.Context, eff Effect, facts Facts) error {
 	if c.inner == nil {
 		return errors.New("no run control configured for run.cancel")
 	}

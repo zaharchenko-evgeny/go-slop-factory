@@ -4,6 +4,7 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -859,12 +860,48 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer lock.Release()
-	return d.drive(ctx, envName, ref, opts.Step, nil)
+	last, err := d.drivePending(ctx, envName, ref, opts.Step)
+	if err != nil {
+		return last, err
+	}
+	res, err := d.drive(ctx, envName, ref, opts.Step, nil)
+	return cmp.Or(res, last), err
+}
+
+// drivePending drives and settles the pending deliveries of ref, such as a Submit that left run.start
+// effects to launch, before the caller probes the task. The lock of ref must be held.
+func (d *driver) drivePending(ctx context.Context, envName string, ref core.TaskRef, step bool) (*core.TickResult, error) {
+	pending, err := d.dl.Recover(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("recover pending events: %w", err)
+	}
+	var mine []core.Delivery
+	for _, dl := range pending {
+		if dl.Event.Task.Tracker == ref.Tracker && dl.Event.Task.ID == ref.ID {
+			mine = append(mine, dl)
+		} else {
+			d.dl.Release(dl.Event.Key)
+		}
+	}
+	var last *core.TickResult
+	for i, dl := range mine {
+		res, err := d.drive(ctx, envName, ref, step, &dl)
+		d.settle(ctx, dl.Event.Key, err)
+		last = cmp.Or(res, last)
+		if err != nil {
+			for _, left := range mine[i+1:] {
+				d.dl.Release(left.Event.Key)
+			}
+			return last, err
+		}
+	}
+	return last, nil
 }
 
 // Submit accepts d durably and applies it under the task lock, or for a taskless d under the state
 // lock. When another driver holds that lock, d stays pending and the daemon's next pass applies it.
-// run.start effects are not launched here: the driver that runs agents decides them again.
+// Submit launches no agent: when d decided run.start effects it stays pending, and the driver that
+// next takes it resumes the stored decision, skips the applied effects and launches the runs.
 func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
 	cw, err := s.validate(def)
 	if err != nil {
@@ -914,6 +951,10 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 	}
 	defer lock.Release()
 	pr, err := dr.processDelivery(ctx, d, core.ProcessOpts{}, nil)
+	if err == nil && len(pr.Starts) > 0 {
+		dr.dl.Release(ev.Key)
+		return core.SubmitResult{Queued: true, Tick: pr.Tick}, nil
+	}
 	dr.settle(ctx, ev.Key, err)
 	if pr == nil {
 		return core.SubmitResult{}, err

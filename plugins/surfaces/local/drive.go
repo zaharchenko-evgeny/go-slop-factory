@@ -434,22 +434,31 @@ func (d *driver) newRunSet(ctx context.Context) *runSet {
 
 // driveTaskless runs root without a task (a schedule tick or webhook): decide, launch the run.start
 // effects, and feed each completion back as a taskless run.finished until no run is left. root is
-// a claimed delivery the caller settles; the run.finished deliveries are settled here.
-func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) (err error) {
-	var consumed []string
+// a claimed delivery the caller settles. Each run.finished is settled when the drive returns with
+// its own result, and one that fails to process does not stop the other runs, as in drive.
+func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) error {
+	type result struct {
+		key string
+		err error
+	}
+	var consumed []result
 	defer func() {
-		for _, k := range consumed {
-			d.settle(ctx, k, err)
+		for _, c := range consumed {
+			if c.err == nil {
+				c.err = ctx.Err()
+			}
+			d.settle(ctx, c.key, c.err)
 		}
 	}()
 	rs := d.newRunSet(ctx)
 	defer rs.Close()
 	root.Event.Environment = envName
 	pr, err := d.processDelivery(ctx, root, core.ProcessOpts{}, rs)
+	if err != nil {
+		return err
+	}
+	var failed error
 	for {
-		if err != nil {
-			return err
-		}
 		if pr != nil && pr.Tick != nil {
 			for _, eff := range pr.Starts {
 				rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts)
@@ -457,7 +466,7 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		}
 		done, ok := rs.Next(ctx)
 		if !ok {
-			return ctx.Err()
+			return cmp.Or(ctx.Err(), failed)
 		}
 		pr = nil
 		switch {
@@ -466,8 +475,12 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		case done.err != nil:
 			return done.err
 		}
-		consumed = append(consumed, done.fin.Event.Key)
 		pr, err = d.processDelivery(ctx, *done.fin, core.ProcessOpts{}, rs)
+		consumed = append(consumed, result{done.fin.Event.Key, err})
+		if err != nil {
+			failed = cmp.Or(failed, err)
+			pr = nil
+		}
 	}
 }
 
@@ -606,9 +619,10 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if !ok {
 		return nil, fmt.Errorf("node %q: unknown harness %q", nodeName, harnessName)
 	}
+	// An agent without a role is a scripted node: it gets no prompt, skills or MCP servers.
 	roleName := agentSpec.Role
 	role, ok := fc.Roles[roleName]
-	if !ok {
+	if !ok && roleName != "" {
 		return nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, roleName)
 	}
 	caps := d.ex.Caps()
@@ -647,30 +661,35 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err != nil {
 		return nil, fmt.Errorf("prepare workspace: %w", err)
 	}
-	if _, err := runtime.MaterializeSkills(d.def, roleName, d.sd.SkillsCacheDir(), skillsDir, d.embedded); err != nil {
-		return nil, fmt.Errorf("materialize skills: %w", err)
-	}
-	repoNames := make([]string, 0, len(envSpec.Repos))
-	for _, r := range envSpec.Repos {
-		repoNames = append(repoNames, r.Name)
-	}
-	prompt, err := runtime.RenderRolePrompt(d.def, roleName, map[string]any{
-		"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": trackerkit.Body(facts.Task), "stage": facts.Task.Stage,
-			"url": facts.Task.URL, "labels": trackerkit.Labels(facts.Task)},
-		"pr": vcs.PRFromFacts(facts), "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
-		"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
-		"settings": nodeSettings,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("render prompt: %w", err)
+	var (
+		prompt string
+		mcps   map[string]core.LocalMCPBinding
+	)
+	if roleName != "" {
+		if _, err := runtime.MaterializeSkills(d.def, roleName, d.sd.SkillsCacheDir(), skillsDir, d.embedded); err != nil {
+			return nil, fmt.Errorf("materialize skills: %w", err)
+		}
+		repoNames := make([]string, 0, len(envSpec.Repos))
+		for _, r := range envSpec.Repos {
+			repoNames = append(repoNames, r.Name)
+		}
+		prompt, err = runtime.RenderRolePrompt(d.def, roleName, map[string]any{
+			"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": trackerkit.Body(facts.Task), "stage": facts.Task.Stage,
+				"url": facts.Task.URL, "labels": trackerkit.Labels(facts.Task)},
+			"pr": vcs.PRFromFacts(facts), "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
+			"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
+			"settings": nodeSettings,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("render prompt: %w", err)
+		}
+		if mcps, err = runtime.ResolveLocalMCPs(d.def, roleName, os.Getenv); err != nil {
+			return nil, fmt.Errorf("resolve mcps: %w", err)
+		}
 	}
 	promptFile := filepath.Join(configDir, "prompt.md")
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return nil, err
-	}
-	mcps, err := runtime.ResolveLocalMCPs(d.def, roleName, os.Getenv)
-	if err != nil {
-		return nil, fmt.Errorf("resolve mcps: %w", err)
 	}
 	env, err := agentEnv(fc, role)
 	if err != nil {

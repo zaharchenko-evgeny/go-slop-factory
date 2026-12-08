@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
@@ -62,9 +63,9 @@ func (j loggedJournal) CompleteEvent(ctx context.Context, key string) error {
 	return j.Journal.CompleteEvent(ctx, key)
 }
 
-func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
-	f := newFixture(t, devScript)
-	f.reg.RegisterDomain(core.Domain{Name: "test-boom", Effects: []core.EffectSpec{{Kind: "boom", DefaultTarget: "task"}}})
+// logSettles rebuilds the surface on a journal that records every settle in the returned log.
+func (f *fixture) logSettles() *settleLog {
+	f.t.Helper()
 	log := &settleLog{failed: map[string]int{}, completed: map[string]bool{}}
 	f.reg.RegisterJournal("logged", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
 		j, err := f.reg.NewJournal("sqlite", cfg)
@@ -72,10 +73,19 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	})
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = "logged"
+	f.def.Factory.Surfaces["local"] = cfg
 	surf, err := f.reg.NewSurface("local", cfg)
 	if err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
+	f.surf = surf
+	return log
+}
+
+func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.reg.RegisterDomain(core.Domain{Name: "test-boom", Effects: []core.EffectSpec{{Kind: "boom", DefaultTarget: "task"}}})
+	log := f.logSettles()
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
@@ -90,7 +100,7 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 		},
 	}
 
-	_, err = surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
+	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("the drive must return the failed completion's error, got %v", err)
 	}
@@ -114,5 +124,101 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	}
 	if log.completed[key["fast"]] || log.failed[key["fast"]] != 1 {
 		t.Fatalf("fast's delivery: completed %v, failed attempts %d", log.completed[key["fast"]], log.failed[key["fast"]])
+	}
+}
+
+// Submit launches no agent: a delivery that decided a run.start stays pending, and RunTask resumes
+// it, launches the run and completes it.
+func TestSubmitLeavesRunStartPendingForRunTask(t *testing.T) {
+	f := newFixture(t, devScript)
+	log := f.logSettles()
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Rules:  []core.RawRule{{ID: "seen", On: []string{core.EventManual}, When: `true`, Do: effects{{"label.set": "seen"}}}},
+		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",
+			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
+	}
+	ctx := context.Background()
+	res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}})
+	if err != nil || !res.Queued || res.Tick == nil {
+		t.Fatalf("Submit = %+v, %v; want queued with its tick", res, err)
+	}
+	if !trackerkit.HasLabel(f.task(), "seen") || len(f.runs()) != 0 {
+		t.Fatalf("Submit must apply the effects and launch nothing: labels %v runs %+v", trackerkit.Labels(f.task()), f.runs())
+	}
+	log.mu.Lock()
+	if log.completed["m-1"] || log.failed["m-1"] != 0 {
+		t.Fatalf("a delivery with runs to launch must stay pending: %+v", log)
+	}
+	log.mu.Unlock()
+
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := succeeded(f.runs(), "bot", "T-1"); n != 1 || f.task().Stage != "done" {
+		t.Fatalf("bot ran %d times, stage %q; want one run and done", n, f.task().Stage)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if !log.completed["m-1"] {
+		t.Fatal("RunTask must complete the pending delivery it drove")
+	}
+}
+
+func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.reg.RegisterDomain(core.Domain{Name: "test-boom", Effects: []core.EffectSpec{{Kind: "boom", DefaultTarget: "task"}}})
+	log := f.logSettles()
+	f.slowPoll()
+	f.writeTask("T-1", "Add main", "done")
+	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
+	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}},
+		Nodes: map[string]core.NodeSpec{
+			// boom has no task to apply to, so processing fast's run.finished fails.
+			"fast": {Agent: "fast", Webhook: "deploy", Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
+			"slow": {Agent: "slow", Webhook: "deploy", Output: "read-only"},
+		},
+	}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", time.Now().UTC())}}
+	key := map[string]string{}
+	runDaemon(t, f, src, "both runs did not settle", func(runs []core.RunRecord) bool {
+		for _, r := range runs {
+			key[r.Node] = core.EffectKey(core.EventRunFinished, string(r.RunID))
+		}
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		return log.completed[key["slow"]] && log.failed[key["fast"]] > 0
+	})
+	if n := succeeded(f.runs(), "slow", ""); n != 1 {
+		t.Fatalf("slow must finish after fast's completion failed: %+v", f.runs())
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if log.failed[key["slow"]] != 0 || log.completed[key["fast"]] {
+		t.Fatalf("each run.finished settles with its own result: %+v", log)
+	}
+}
+
+// An agent without a role is a scripted node: it runs with no prompt, skills or MCP servers.
+func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.def.Factory.Agents["script"] = core.AgentSpec{Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "script", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{"script": {Agent: "script", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := succeeded(f.runs(), "script", "T-1"); n != 1 || f.task().Stage != "done" {
+		t.Fatalf("script ran %d times, stage %q: %+v", n, f.task().Stage, f.runs())
 	}
 }

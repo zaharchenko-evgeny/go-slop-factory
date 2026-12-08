@@ -204,14 +204,20 @@ func TestResumedRunStartExpectsItsStage(t *testing.T) {
 	mh := &mergeHandler{fail: 1}
 	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}
 	eng.RegisterHandler(mh)
-	q := core.NewDeliveries(newMemJournal())
+	j := newMemJournal()
+	q := core.NewDeliveries(j)
 	dl := manualDelivery("ev")
 	runs := &recordingRuns{}
-	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err == nil || len(runs.started) != 1 {
-		t.Fatalf("first attempt: starts=%v err=%v", runs.started, err)
+	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err == nil || len(runs.started) != 0 {
+		t.Fatalf("first attempt: starts=%v err=%v, want no start from a failed tick", runs.started, err)
+	}
+	for _, eff := range j.only(t) {
+		if eff.Kind == core.EffectRunStart && eff.Expect["stage"] != "open" {
+			t.Fatalf("stored run.start expects %v, want stage open", eff.Expect)
+		}
 	}
 	tr.task.Stage = "elsewhere"
-	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err != nil || len(runs.started) != 1 || len(mh.heads) != 1 {
+	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs}); err != nil || len(runs.started) != 0 || len(mh.heads) != 1 {
 		t.Fatalf("replay: starts=%v merges=%d err=%v, want no start for the stage the task left", runs.started, len(mh.heads), err)
 	}
 }
