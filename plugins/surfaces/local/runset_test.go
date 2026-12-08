@@ -18,17 +18,17 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 	releaseKeeper := make(chan struct{})
 	keepSent := make(chan struct{})
 
-	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.Delivery, error) {
+	rs := newRunSet(context.Background(), func(ctx context.Context, _ core.RunID, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (*core.Delivery, error) {
 		node := eff.Args["node"].(string)
 		if node == "old" {
 			<-ctx.Done()
 			close(oldCancelled)
 			<-releaseOld
-			return "r-old", nil, ctx.Err()
+			return nil, ctx.Err()
 		}
 		<-releaseKeeper
 		close(keepSent)
-		return "r-keep", &core.Delivery{Run: &core.RunFacts{Node: node, Outcome: "done"}}, nil
+		return &core.Delivery{Run: &core.RunFacts{Node: node, Outcome: "done"}}, nil
 	})
 	defer rs.Close()
 
@@ -70,11 +70,11 @@ func TestRunSetRejectsBusyNodeAndCloseDrainsAll(t *testing.T) {
 	var tornDown atomic.Int32
 	started := make(chan struct{}, 2)
 
-	rs := newRunSet(context.Background(), func(ctx context.Context, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (core.RunID, *core.Delivery, error) {
+	rs := newRunSet(context.Background(), func(ctx context.Context, _ core.RunID, _ string, _ core.TaskRef, eff core.Effect, _ core.Facts) (*core.Delivery, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		tornDown.Add(1)
-		return core.RunID("r-" + eff.Args["node"].(string)), nil, ctx.Err()
+		return nil, ctx.Err()
 	})
 
 	if !rs.Launch("main", core.TaskRef{ID: "T-1"}, startEff("a"), core.Facts{Task: core.TaskFacts{Stage: "in-dev"}}) {

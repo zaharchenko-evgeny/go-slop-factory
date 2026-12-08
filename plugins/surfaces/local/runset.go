@@ -6,21 +6,20 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// runFunc executes one agent run and must finish teardown before returning. A finished run
-// returns its accepted run.finished delivery.
-type runFunc func(ctx context.Context, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, *core.Delivery, error)
+// runFunc executes one agent run. A finished run returns its accepted run.finished
+// delivery. Cleanup that fails is retried from the completion checkpoint.
+type runFunc func(ctx context.Context, id core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error)
 
 type runCompletion struct {
 	node      string
 	stage     string
-	runID     core.RunID
 	fin       *core.Delivery
 	cancelled bool
 	err       error
 }
 
 type activeRun struct {
-	node       string
+	id         core.RunID
 	stage      string
 	cancel     context.CancelFunc
 	superseded bool
@@ -28,8 +27,7 @@ type activeRun struct {
 
 // runSet manages the concurrent active runs of one task behind a small interface:
 // Launch, Supersede, Next, Active, Close.
-// Invariant: every launched run either returns a completion via Next/Supersede,
-// or is cancelled and torn down before Supersede/Close returns.
+// Supersede and Close wait for the cancelled run goroutines to exit.
 type runSet struct {
 	parent  context.Context
 	run     runFunc
@@ -57,15 +55,15 @@ func (rs *runSet) Launch(envName string, ref core.TaskRef, eff core.Effect, fact
 	}
 	runCtx, cancel := context.WithCancel(rs.parent)
 	stage := facts.Task.Stage
-	rs.running[nodeName] = &activeRun{node: nodeName, stage: stage, cancel: cancel}
+	id := core.RunID(newRunID())
+	rs.running[nodeName] = &activeRun{id: id, stage: stage, cancel: cancel}
 
 	go func() {
 		defer cancel()
-		runID, fin, err := rs.run(runCtx, envName, ref, eff, facts)
+		fin, err := rs.run(runCtx, id, envName, ref, eff, facts)
 		rs.doneCh <- runCompletion{
 			node:      nodeName,
 			stage:     stage,
-			runID:     runID,
 			fin:       fin,
 			cancelled: fin == nil && runCtx.Err() != nil, // a durable outcome is never a cancelled run
 			err:       err,
@@ -138,6 +136,16 @@ func (rs *runSet) Cancel(node string) bool {
 		}
 	}
 	return found
+}
+
+func (rs *runSet) cancelRun(id core.RunID) bool {
+	for _, run := range rs.running {
+		if run.id == id {
+			run.cancel()
+			return true
+		}
+	}
+	return false
 }
 
 // Active reports the number of in-flight runs.

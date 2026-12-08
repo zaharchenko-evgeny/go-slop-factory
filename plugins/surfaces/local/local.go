@@ -576,6 +576,14 @@ func (l *loop) recover(ctx context.Context) {
 		return
 	}
 	for _, dl := range pending {
+		ready, err := l.d.completionReady(ctx, dl)
+		if err != nil {
+			l.d.s.logf("check delivery %s: %v", dl.Event.Key, err)
+		}
+		if err != nil || !ready {
+			l.d.dl.Release(dl.Event.Key)
+			continue
+		}
 		l.dispatch(ctx, dl)
 	}
 }
@@ -654,6 +662,9 @@ func (l *loop) pass(ctx context.Context) {
 	d := l.d
 	if err := d.checkHalt(ctx, ""); err != nil {
 		return
+	}
+	if err := d.recoverCompletions(ctx, nil); err != nil {
+		d.s.logf("recover completions: %v", err)
 	}
 	l.recover(ctx)
 	for _, envName := range d.envNames() {
@@ -893,6 +904,9 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer lock.Release()
+	if err := d.recoverCompletions(ctx, &ref); err != nil {
+		return nil, err
+	}
 	last, err := d.drivePending(ctx, envName, ref, opts.Step)
 	if err != nil {
 		return last, err
@@ -918,6 +932,17 @@ func (d *driver) drivePending(ctx context.Context, envName string, ref core.Task
 	}
 	var last *core.TickResult
 	for i, dl := range mine {
+		ready, err := d.completionReady(ctx, dl)
+		if !ready {
+			d.dl.Release(dl.Event.Key)
+			if err != nil {
+				for _, left := range mine[i+1:] {
+					d.dl.Release(left.Event.Key)
+				}
+				return last, err
+			}
+			continue
+		}
 		res, err := d.drive(ctx, envName, ref, step, &dl)
 		d.settle(ctx, dl.Event.Key, err)
 		last = cmp.Or(res, last)
