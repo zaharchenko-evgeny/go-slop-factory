@@ -1,3 +1,5 @@
+import * as path from "node:path";
+
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FactoryClient } from "./client.ts";
 import type { HandbackResult, TaskTarget } from "./types.ts";
@@ -5,6 +7,8 @@ import type { HandbackResult, TaskTarget } from "./types.ts";
 export const LOCAL_TASK_ENTRY = "factory:local-task";
 
 export type LocalTaskMode = "session" | "pane";
+
+export type LocalTaskBackend = "session" | "subagent_interactive" | "tmux";
 
 /** A task leased with `factory task open` that the user works on outside the engine loop. */
 export interface ActiveLocalTask {
@@ -23,6 +27,8 @@ export interface ActiveLocalTask {
   outcomes: string[];
   leaseId: string;
   mode: LocalTaskMode;
+  backend?: LocalTaskBackend;
+  subagentId?: string;
   openedAt: string;
 }
 
@@ -66,7 +72,14 @@ export function formatLocalTaskPrompt(task: ActiveLocalTask): string {
 }
 
 export function localTaskWidgetLines(task: ActiveLocalTask): string[] {
-  const where = task.mode === "pane" ? "tmux pane" : "this session";
+  const where =
+    task.backend === "subagent_interactive"
+      ? task.subagentId
+        ? `subagent ${task.subagentId}`
+        : "subagent"
+      : task.backend === "tmux" || (task.mode === "pane" && !task.backend)
+        ? "tmux pane"
+        : "this session";
   return [
     `▶ local task ${task.tracker}/${task.taskId}: ${task.title} (${where})`,
     `  ${task.workDir} @ ${task.branch}${task.outcomes.length ? ` · outcomes: ${task.outcomes.join(", ")}` : ""}`,
@@ -81,6 +94,27 @@ export interface LocalWorkDeps {
   pi: Pick<ExtensionAPI, "appendEntry" | "exec">;
   store: LocalTaskStore;
   env?: NodeJS.ProcessEnv;
+  executeTool?: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ content?: { type: string; text?: string }[]; details?: unknown; isError?: boolean }>;
+  availableTools?: readonly string[];
+}
+
+export function resolvePaneBackend(
+  deps: Pick<LocalWorkDeps, "executeTool" | "availableTools" | "env">,
+): "subagent_interactive" | "tmux" | undefined {
+  if (deps.executeTool && deps.availableTools?.includes("subagent_interactive")) return "subagent_interactive";
+  if ((deps.env ?? process.env).TMUX) return "tmux";
+  return undefined;
+}
+
+function subagentId(details: unknown): string | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const d = details as { id?: unknown; jobId?: unknown };
+  if (typeof d.id === "string") return d.id;
+  if (typeof d.jobId === "string") return d.jobId;
+  return undefined;
 }
 
 /** Leases the task, records it in the session, and either injects it here or starts `pi` in a tmux pane. */
@@ -93,9 +127,9 @@ export async function openTaskLocally(
   if (deps.store.current) {
     throw new Error(`local task ${deps.store.current.tracker}/${deps.store.current.taskId} is still open; hand it back first`);
   }
-  const env = deps.env ?? process.env;
-  if (opts.mode === "pane" && !env.TMUX) {
-    throw new Error("pane mode needs tmux (TMUX is not set); use session mode or start pi inside tmux");
+  const backend: LocalTaskBackend | undefined = opts.mode === "pane" ? resolvePaneBackend(deps) : "session";
+  if (!backend) {
+    throw new Error("pane mode needs subagent_interactive or tmux (TMUX is not set); use session mode or start pi inside tmux");
   }
   const opened = await client.openTask(ref, opts);
   const task: ActiveLocalTask = {
@@ -114,10 +148,32 @@ export async function openTaskLocally(
     outcomes: opened.outcomes ?? [],
     leaseId: opened.lease_id,
     mode: opts.mode,
+    backend,
     openedAt: new Date().toISOString(),
   };
-  if (opts.mode === "pane") {
-    const prompt = `${formatLocalTaskPrompt(task)}\n\nStart by reading the task and the code in the work directory.`;
+  const prompt = `${formatLocalTaskPrompt(task)}\n\nStart by reading the task and the code in the work directory.`;
+  if (backend === "subagent_interactive") {
+    let failure: string | undefined;
+    try {
+      const result = await deps.executeTool!("subagent_interactive", {
+        task: prompt,
+        cwd: task.workDir,
+        name: `factory-${task.tracker}-${task.taskId}`,
+        background: false,
+      });
+      if (result.isError) {
+        failure = (result.content ?? []).map((c) => c.text ?? "").join("\n").trim() || "tool reported an error";
+      } else {
+        task.subagentId = subagentId(result.details);
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+    }
+    if (failure !== undefined) {
+      await client.handbackTask(task.taskId, { env: task.environment, tracker: task.tracker, note: "subagent failed to start" });
+      throw new Error(`subagent_interactive failed: ${failure}`);
+    }
+  } else if (backend === "tmux") {
     const result = await deps.pi.exec("tmux", ["split-window", "-h", "-c", task.workDir, `pi ${shellQuote(prompt)}`]);
     if (result.code !== 0) {
       await client.handbackTask(task.taskId, { env: task.environment, tracker: task.tracker, note: "pane failed to start" });
@@ -154,4 +210,29 @@ export async function handbackTask(
 export function renderLocalTaskWidget(ctx: ExtensionContext, store: LocalTaskStore): void {
   if (!ctx.hasUI) return;
   ctx.ui.setWidget("factory-local-task", store.current ? localTaskWidgetLines(store.current) : undefined);
+}
+
+function taskRoots(task: ActiveLocalTask): string[] {
+  return [...new Set([task.workDir, task.rootDir, ...task.repoDirs].filter(Boolean))];
+}
+
+export function isPathInsideTask(task: ActiveLocalTask, targetPath: string, cwd: string): boolean {
+  const resolved = path.resolve(cwd, targetPath);
+  return taskRoots(task).some((root) => {
+    const rel = path.relative(path.resolve(root), resolved);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  });
+}
+
+/** Flags a `write`/`edit` call in a session-mode local task that targets a path outside the task checkout. */
+export function checkLocalTaskToolCall(
+  task: ActiveLocalTask | undefined,
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+  cwd: string,
+): { outside: false } | { outside: true; targetPath: string; allowedRoots: string[] } {
+  if (task?.mode !== "session" || (toolName !== "write" && toolName !== "edit")) return { outside: false };
+  const targetPath = input?.path;
+  if (typeof targetPath !== "string" || targetPath === "" || isPathInsideTask(task, targetPath, cwd)) return { outside: false };
+  return { outside: true, targetPath: path.resolve(cwd, targetPath), allowedRoots: taskRoots(task) };
 }
