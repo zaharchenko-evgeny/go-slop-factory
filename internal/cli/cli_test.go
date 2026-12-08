@@ -723,9 +723,9 @@ func TestPluginsCoreTopics(t *testing.T) {
 	}
 
 	effects := runApp(t, app, out, "plugins", "core", "effects")
-	for _, kind := range []string{core.EffectStageSet, core.EffectLabelSet, core.EffectReviewPut, core.EffectRunStart, core.EffectLogPut} {
-		if !strings.Contains(effects, "| "+kind+" |") {
-			t.Errorf("effects guide lacks %q", kind)
+	for _, want := range []string{"| " + core.EffectStageSet + " | task |", "| " + core.EffectLabelSet + " | task |", "| " + core.EffectReviewPut + " | pr |", "| " + core.EffectRunStart + " | env |", "| " + core.EffectNotify + " | task |", "| " + core.EffectLogPut + " | task |"} {
+		if !strings.Contains(effects, want) {
+			t.Errorf("effects guide lacks %q", want)
 		}
 	}
 
@@ -753,6 +753,24 @@ func TestPluginsBadArgsExit2(t *testing.T) {
 		var ee *cli.ExitError
 		if !errors.As(err, &ee) || ee.Code != 2 {
 			t.Errorf("%v: err = %v, want exit 2", args, err)
+		}
+	}
+}
+
+func TestPluginsHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"plugins", "--help"},
+		{"plugins", "-h"},
+		{"plugins", "help"},
+		{"plugins", "core", "--help"},
+		{"plugins", "core", "-h"},
+	} {
+		out, _, err := runCLI(t, args...)
+		if err != nil {
+			t.Errorf("%v: unexpected error %v", args, err)
+		}
+		if !strings.Contains(out, "usage: factory plugins") {
+			t.Errorf("%v: missing usage:\n%s", args, out)
 		}
 	}
 }

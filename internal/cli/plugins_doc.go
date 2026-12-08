@@ -36,6 +36,10 @@ func (a *App) pluginCategories() []pluginCategory {
 	}
 }
 
+func isHelpArg(s string) bool {
+	return s == "-h" || s == "--help" || s == "help"
+}
+
 // cmdPlugins: no args = index; <kind> = providers of a kind; <kind> <name> = full guide; core [topic] = core config guides.
 func (a *App) cmdPlugins(args []string, jsonOut bool) error {
 	rest := args[:0:0]
@@ -50,6 +54,10 @@ func (a *App) cmdPlugins(args []string, jsonOut bool) error {
 	switch {
 	case len(args) == 0:
 		return a.pluginsIndex(jsonOut)
+	case isHelpArg(args[0]):
+		fmt.Fprintf(a.Stdout, "usage: factory plugins [--json] [<kind> [name] | core [topic]]\n\nkinds: %s\ncore topics: %s\n",
+			strings.Join(core.DocKinds, ", "), strings.Join(coreTopicNames(), ", "))
+		return nil
 	case args[0] == "core":
 		return a.pluginsCore(args[1:], jsonOut)
 	case len(args) > 2:
@@ -262,6 +270,10 @@ func (a *App) pluginsCore(args []string, jsonOut bool) error {
 	if len(args) > 1 {
 		return &ExitError{Code: 2, Err: fmt.Errorf("usage: factory plugins core [%s]", strings.Join(coreTopicNames(), "|"))}
 	}
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintf(a.Stdout, "usage: factory plugins core [--json] [%s]\n", strings.Join(coreTopicNames(), "|"))
+		return nil
+	}
 	if len(args) == 0 {
 		if jsonOut {
 			return writeJSON(a.Stdout, map[string]any{"topics": coreTopics})
@@ -415,7 +427,7 @@ List them all with: factory plugins core effects.
 - run: active_run_id, node, outcome, fix_rounds, agent_runs, size_estimate.
 - env: name, write_repo, ci_mode, main_red.
 - event: kind, key, environment and the event data (node, outcome, run_id, launch_stage, webhook, ...).
-- extras, labels, stage_age_minutes.
+- extras, labels, stage_age_minutes, helper hasLabel("name").
 settings.limits values are not CEL variables; write the number in the expression
 (for example run.fix_rounds < 3).
 
@@ -476,8 +488,8 @@ var effectDocs = []struct{ kind, target, args string }{
 	{core.EffectMerge, "pr", "expect: {head: $pr.head}"},
 	{core.EffectRunStart, "env", "node (the surface adds run_id and output)"},
 	{core.EffectRunCancel, "env", "run_id, else node (or value), else every run of the task"},
-	{core.EffectNotify, "notification channel", "channel, recipient, title, text"},
-	{core.EffectLogPut, "log sinks (logs:)", "free-form fields written by each log handler"},
+	{core.EffectNotify, "task", "channel, recipient, title, text (routed to notifications.channels)"},
+	{core.EffectLogPut, "task", "free-form fields written to each logs: sink"},
 }
 
 func effectsGuide() string {
