@@ -11,10 +11,131 @@ Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ```sh
 CGO_ENABLED=0 go build -o factory ./cmd/factory
-go test ./...
+go test -race ./...
 ```
 
 `CGO_ENABLED=0` works because the SQLite driver (`modernc.org/sqlite`) is pure Go.
+
+## How the factory is built
+
+### Architecture
+
+Core owns the decision kernel (`Compile`, `Decide`, `Engine`, `Deliveries`) and only three effect kinds:
+`stage.set`, `run.start`, and `run.cancel`. Every tracker, code host, executor, agent harness, journal,
+notification transport, event source, and hosting surface is a plugin registered in `core.Registry`.
+
+```mermaid
+flowchart TB
+    subgraph Def["Definition (YAML)"]
+        FY["factory.yaml<br/>trackers, vcs, envs, agents, surfaces"]
+        WY["workflow.yaml<br/>stages, nodes, rules, outcomes"]
+    end
+
+    subgraph Host["Host (cmd/factory · factorycmd · internal/cli · internal/ui)"]
+        CLI["CLI & Progress UI"]
+    end
+
+    subgraph Core["core (no vendor names, no I/O in Compile/Decide)"]
+        Comp["Compile + CEL"]
+        Eng["Engine<br/>ReadFacts → Decide → Apply"]
+        Del["Deliveries<br/>durable replay + effect ledger"]
+        Reg["Registry<br/>providers · slots · domains"]
+    end
+
+    subgraph Kits["Domain Kits (plugins/*)"]
+        TK["trackerkit<br/>labels, comments, state_rules"]
+        VCS["vcs<br/>pr facts, PR effects, vcs.adapter slot"]
+        Notif["notifications<br/>notify effect, notifications.channel slot"]
+        Logs["logs<br/>log.put effect"]
+    end
+
+    subgraph Plugins["Concrete Plugins"]
+        Tr["Trackers<br/>github-issues · youtrack · sqlite · markdown · exec"]
+        VcsP["VCS<br/>github · local-git · exec"]
+        Eh["Handlers & Channels<br/>slack · webhook · jsonl · air · exec"]
+        Ev["Event Sources<br/>cron · webhook · github-vcs · exec"]
+        Jrn["Journals<br/>sqlite · none"]
+    end
+
+    subgraph Exec["Surfaces & Execution"]
+        Surf["Surfaces<br/>local · air"]
+        Ex["Executors<br/>worktree · docker · docker-sandbox"]
+        Ag["Agents<br/>claude · codex · pi · junie · shell · command · human"]
+    end
+
+    FY & WY --> Comp --> Eng
+    CLI --> Surf
+    Reg --> Comp & Eng
+    Kits --> Reg
+    Plugins --> Reg
+    Exec --> Reg
+    Surf --> Del --> Eng
+    Del --> Jrn
+    Surf --> Ex --> Ag
+```
+
+### Runtime loop
+
+An event is only a wake hint — it never carries task state. On each wake, the engine re-reads fresh facts,
+decides idempotent effects purely in memory, checks preconditions, and applies each effect through the
+matching plugin.
+
+```mermaid
+sequenceDiagram
+    participant Src as Tracker Poll / EventSource
+    participant Surf as Surface (e.g. local)
+    participant Del as core.Deliveries + Journal
+    participant Eng as core.Engine
+    participant Prov as Tracker & FactProviders
+    participant Exec as Executor + Agent
+
+    Src->>Surf: Event (wake hint)
+    Surf->>Del: Accept(Delivery)
+    Surf->>Del: Process(Engine, Delivery, RunControl)
+    Del->>Eng: ProcessEvent (with EffectLedger)
+    Eng->>Prov: ReadFacts (task + domain namespaces)
+    Eng->>Eng: Decide (pure CEL, no I/O)
+    Eng->>Prov: Apply effects (check preconditions, skip applied)
+    Eng->>Surf: RunControl.StartRun / CancelRun
+    Surf->>Exec: Prepare workspace → Start agent
+    Del->>Del: Settle (complete or retry up to 5×)
+    Exec-->>Surf: outcome.json → run.finished Event
+```
+
+Key architectural rules (enforced by `internal/archtest`):
+
+- **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. Domain kits import
+  `core`, other kits, and `internal` helpers. Concrete plugins import `core` and kits, never another
+  concrete plugin. `plugins/register.go` is the only package that bundles every built-in plugin.
+- **No vendor config in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and `EnvironmentSpec`
+  carry opaque maps that each plugin decodes with `.Decode(&cfg)`.
+- **One driver per task:** `Engine` is read-only after `NewEngine`; per-call dependencies go in
+  `core.ProcessOpts`. Surfaces guard each task with a lock before applying events.
+
+### Packages
+
+| Path | Contents |
+| --- | --- |
+| `core/` | Config structs, provider interfaces, `Registry` and `Domain`, CEL `Compile`, pure `Decide`, `Engine`, `Deliveries`, `Journal` interface. |
+| `plugins/` | Bundle (`register.go`) registering every built-in plugin, plus `plugins.LoadDefinition`. |
+| `plugins/trackerkit` | Issue-tracker domain kit (tracker events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, local store base, `kittest`). |
+| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects). |
+| `plugins/notifications` | `notify` effect handler with redaction/dedup and the `notifications.channel` slot. |
+| `plugins/logs` | Run-log domain kit (`log.put` effect spec); handlers in `plugins/logs/jsonl` and `plugins/logs/air`. |
+| `plugins/redact` | Secret redaction for messages, URLs, and logs. |
+| `plugins/github`, `plugins/youtrack` | Trackers `github-issues` and `youtrack`, VCS `github`, and the `github-vcs` event source. |
+| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` (default) and `markdown`. `plugins/sqlite` also provides the durable `sqlite` journal. |
+| `plugins/journals/none` | Stateless `none` journal (default for `air`). |
+| `plugins/localgit` | Offline VCS `local-git` over local bare repositories. |
+| `plugins/slack`, `plugins/webhook` | Notification channels `slack` and `webhook`, plus the `webhook.post` effect handler. |
+| `plugins/triggers/cron`, `plugins/triggers/webhook` | Event sources `cron` (`schedule.tick`) and `webhook` (inbound HTTP webhooks). |
+| `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
+| `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
+| `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`), plus shared helpers in `plugins/executors/common`. |
+| `plugins/surfaces/local`, `plugins/surfaces/air` | Surfaces `local` (daemon, one-shot runs, SQLite journal) and `air` (JetBrains Air env-configs and automations). |
+| `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
+| `internal/cli`, `internal/ui` | CLI commands and read-only progress UI (embedded HTML, JSON API, static snapshot export). |
+| `internal/runtime`, `internal/state`, `internal/workspace`, `internal/embedded` | Prompt/MCP/outcome runtime, state dir and locks, multi-repo workspaces, embedded templates and skills. |
 
 ## Set up a factory
 
@@ -33,9 +154,10 @@ Supported values for `--agent` are `claude`, `codex`, `pi`, and `junie`. The com
 under `.<agent>/skills/`.
 
 2. Invoke the `factory-setup` skill in your agent. The skill runs `factory plugins` to inspect every
-   tracker, VCS, surface, executor, agent, journal, and trigger compiled into the binary, interviews
-   you one round at a time, writes `factory.yaml`, `workflow.yaml`, and `roles/`, checks the
-   definition with `factory doctor`, and previews `factory deploy --plan` before applying anything.
+   tracker, VCS, surface, executor, agent, journal, and trigger compiled into the binary (including any
+   custom plugins that register a `core.ProviderDoc`), interviews you one round at a time, writes
+   `factory.yaml`, `workflow.yaml`, and `roles/`, checks the definition with `factory doctor`, and
+   previews `factory deploy --plan` before applying anything.
 
 ### By hand
 
@@ -67,7 +189,7 @@ under `.<agent>/skills/`.
 
 ## Open the progress UI
 
-Start the local progress UI explicitly whenever you want to inspect tickets, stages, runs, and logs:
+Start the local progress UI whenever you want to inspect tickets, stages, runs, and logs:
 
 ```sh
 ./factory -C /path/to/factory ui
@@ -85,53 +207,16 @@ Options:
 The UI is read-only. It serves `GET` endpoints only and never mutates trackers, pull requests, or
 factory files. Setup and deploy never start the UI automatically.
 
-## Packages
-
-| Path | Contents |
-| --- | --- |
-| `core/` | Config structs (`config.go`), provider interfaces (`interfaces.go`), plugin registry and `Domain` (`registry.go`), types (`types.go`), CEL compiler (`compiler.go`), pure decision function (`decide.go`), engine (`engine.go`). No I/O of its own. |
-| `plugins/github` | Tracker `github-issues` and VCS `github`. |
-| `plugins/youtrack` | Tracker `youtrack`. |
-| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` and `markdown`. `plugins/sqlite` also provides the `sqlite` journal. |
-| `plugins/trackerkit` | Issue-tracker domain kit (tracker events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, `Comment`/`Lesson`/`ChildIssueSpec`, HTTP client, local store base). |
-| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact provider, PR effect specs and target handler). |
-| `plugins/localgit` | VCS `local-git`. |
-| `plugins/notifications` | `notify` effect handler and the `notifications.channel` slot. |
-| `plugins/slack` | Notification channel `slack`. |
-| `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and the config-only `command`. |
-| `plugins/logs` | Run-log domain kit (`log.put` effect spec). |
-| `plugins/logs/air`, `plugins/logs/jsonl` | Run-log effect handlers `air` and `jsonl`. |
-| `plugins/observers/otel`, `plugins/observers/jsonl` | Read-only telemetry observers: zero-dep OTLP/HTTP JSON (`otel`, enabled in `factory/`) and local JSONL (`jsonl`). |
-| `plugins/eval/harbor` | Optional Harbor evaluator plugin (`harbor`, disabled by default). |
-| `internal/analyze` | Deterministic run and telemetry aggregator with improvement suggestions and optional Prometheus queries. |
-| `deploy/observability` | Local `grafana/otel-lgtm` Docker Compose stack and provisioned Grafana dashboard. |
-| `plugins/redact` | Secret redaction for messages and logs. |
-| `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
-| `plugins/executors/common` | Helpers shared by executors: workspace bookkeeping, logs, environment, network policy. Not yet committed. |
-| `internal/ui` | Read-only progress UI: embedded HTML page (`static/index.html`), JSON API, multi-factory overview, and static snapshot export. |
-| `internal/state` | State directory and lock. The SQLite journal is `state.OpenJournal`. |
-| `core.Journal` | Pluggable run-record seam, selected per surface by `SurfaceConfig.Journal`: `sqlite` (`plugins/sqlite/`) for `local`, `none` (`plugins/journals/none/`) for `air`. |
-| `internal/workspace` | Multi-repo workspace preparation. |
-| `internal/runtime` | Prompt rendering, skills, MCP config, tools, outcome files. |
-| `internal/embedded` | Templates and skill docs shipped inside the binary. |
-
-Executors: only `worktree` exists. `docker` and `docker-sandbox` are named in config and are not in the tree.
-Surfaces: none. The `Registry` accepts them (`RegisterSurface`), but no provider registers one yet.
-
-Extension points: `core.Journal` is pluggable like the other providers. `SurfaceConfig.Journal` picks the
-implementation per surface: `sqlite` for `local`, `none` for `air`.
-
 ## Execution modes
 
-A factory runs in one of two modes. Both use the same definition and the same stage rules.
+A factory runs in one of two modes. Both use the same compiled rules from `workflow.yaml`.
 
-1. **Engine-driven loop.** The engine wakes on events, reads fresh facts, runs `Decide`, and applies the
-   effects. `factory start` runs this loop on the deployed surface. `factory run <task>` runs one task once.
-2. **Agent-driven CLI transitions.** An agent works one node by hand, for testing or recovery.
-   `factory begin` opens a run record for the node. The agent does the work and reports one outcome with
-   `factory outcome <name>`. The name must be one of the node's `outcomes` in `workflow.yaml`.
-
-Both modes use the same compiled rules from `workflow.yaml`.
+1. **Engine-driven loop.** The engine wakes on events, reads fresh facts, runs `Decide`, and applies
+   effects. `factory start` runs this loop on the deployed surface; `factory run <task>` drives one task
+   to a waiting or final stage.
+2. **Agent-driven CLI transitions.** An agent or operator works one node directly, for testing, recovery,
+   or hosted sessions. `factory begin --node <N>` checks eligibility and opens a run record (exits `10`
+   when ineligible); `factory outcome <name> --apply` applies the outcome's effects through the surface.
 
 ## Commands
 
@@ -139,31 +224,56 @@ Lifecycle:
 
 | Command | Action |
 | --- | --- |
-| `deploy` | Plan (`Surface.Plan`), then apply (`Surface.Apply`) the definition to a surface. `deploy --plan` prints the diff and writes nothing. |
-| `undeploy` | Remove the factory from its surface (`Surface.Remove`). |
-| `start` | Start the engine loop on a surface (`Surface.Start`). |
-| `stop` | Stop the engine loop (`Surface.Stop`). |
-| `run <task>` | Run one task once (`Surface.RunTask`). |
+| `deploy [--plan]` | Plan (`Surface.Plan`) and apply (`Surface.Apply`) surface setup and tracker stages. `--plan` prints the diff without writing. |
+| `undeploy [--purge]` | Remove surface automations and workspaces (`Surface.Remove`). Keeps logs unless `--purge`. |
+| `start [--foreground]` | Start the daemon loop (`local`) or enable automations (`air`). |
+| `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |
+| `status`, `overview` | Show deployed/running status for one factory or across all registered factories. |
+| `registry <list\|add\|remove>` | Manage the local factory registry. |
+| `task <submit\|attach\|list\|show\|open\|handback>` | Create, inspect, lease locally, and hand back tasks. |
+| `run <task> [--step] [--dry-run]` | Drive one task once (`Surface.RunTask`). |
+| `trigger <webhook> [--local]` | POST a webhook or submit it directly to the surface locally. |
 
-Support:
+Agent and automation:
 
 | Command | Action |
 | --- | --- |
-| `init` | Create a new definition from an embedded template. |
-| `doctor` | Check the definition. Run it as `factory -C factory doctor`. |
-| `tick` | Run one engine pass. |
-| `mcp` | Serve the local MCP tool server over stdio (`internal/runtime`). |
-| `skills` | Install embedded engine skills (`factory skills install --agent <claude\|codex\|pi\|junie>`). |
-| `plugins` | List registered plugins, show a provider's config guide (`plugins <kind> <name>`), or show a core config guide (`plugins core <topic>`). |
-| `ui` | Serve the read-only progress UI or export a static snapshot (`internal/ui`). |
+| `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
+| `describe [--node <N>]` | Print a node's outcomes, effects, guards, and CLI flags. |
+| `outcome <name> [--apply]` | Write `outcome.json` to `$FACTORY_OUT` or apply the transition via `Surface.Submit`. |
+| `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
+| `mcp [--out <dir>]` | Serve stdio JSON-RPC MCP tools (`factory_outcome`, `factory_status`). |
+
+Setup and observability:
+
+| Command | Action |
+| --- | --- |
+| `init <name>` | Create a new definition from an embedded template. |
+| `doctor` | Validate definition, CEL rules, plugins, skills, prompts, and required env vars. |
+| `skills install --agent <A>` | Install embedded engine skills (`claude`, `codex`, `pi`, `junie`). |
+| `plugins [<kind> [name] \| core [topic]]` | List registered plugins or show config guides. |
+| `ui` | Serve the read-only progress UI or export a static snapshot. |
 | `analyze` | Aggregate journal and telemetry data and print deterministic improvement suggestions. |
 | `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
+| `replay` | Replay recorded decisions against the current workflow and show diffs. |
 
-## Bring your own agent
+## Extend behavior and add a plugin
 
-Any CLI or script can be an agent through the `command` harness. No Go code is needed. Arguments take
-placeholders (`{model}`, `{reasoning}`, `{prompt_file}`, `{prompt}`, `{mcp_config}`, `{run_id}`, `{node}`,
-`{out_dir}`, `{skills_dir}`). A list inside `args` is optional: it is dropped whole when a placeholder in it is empty.
+Pick the lightest mechanism that fits what you need:
+
+| Need | Mechanism | Go code? |
+| --- | --- | --- |
+| Run a custom agent CLI | `command` harness in `factory.yaml` | No |
+| Add a tracker, VCS, effect handler, notification channel, or event source in any language | `exec` adapter (stdio JSON-RPC 2.0) | No |
+| Add a compiled provider or plug into an existing slot | `core.Plugin` + `factorycmd.Main` | Yes |
+| Add new effect kinds, fact namespaces, CEL functions, or reconcile logic | `core.Plugin` calling `r.RegisterDomain` | Yes |
+
+### 1. Bring your own agent CLI (no Go code)
+
+Any CLI or script can act as an agent through the `command` harness. Arguments support placeholders
+(`{model}`, `{reasoning}`, `{prompt_file}`, `{prompt}`, `{mcp_config}`, `{run_id}`, `{node}`,
+`{out_dir}`, `{skills_dir}`). A nested list in `args` is optional and dropped whole if any placeholder
+inside it is empty.
 
 ```yaml
 agents:
@@ -173,30 +283,70 @@ agents:
     settings:
       binary: mycli
       args: [run, ["--model", "{model}"], ["--mcp-config", "{mcp_config}"], "--out={out_dir}"]
-      stdin: true          # send the rendered prompt on stdin
-      mcp_format: typed    # write the MCP config file in this format (standard or typed)
+      stdin: true          # pass rendered prompt on stdin
+      mcp_format: typed    # write MCP config in this format ("standard" or "typed")
 ```
 
-The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins agents command` for the full guide.
+The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins agent command` for all options.
 
-To add compiled plugins, build your own binary. `factorycmd.Main` runs the CLI with the built-in plugins plus yours:
+### 2. Add an external plugin in any language (`exec`)
 
-```go
-package main
+The built-in `exec` plugin starts an external binary on first use and speaks newline-delimited
+JSON-RPC 2.0 over stdin and stdout. It works as a tracker (`trackers.<name>.adapter: exec`), VCS
+(`vcs.<name>.adapter: exec`), effect handler (`effects.<name>.adapter: exec`), notification channel
+(`notifications.channels.<name>.type: exec`), or event source (`surfaces.<name>.extra.exec_event_source`).
 
-import "github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
-
-func main() { factorycmd.Main(email.Plugin()) }
+```yaml
+effects:
+  audit:
+    adapter: exec
+    command: ./plugins/audit-hook
+    kinds: [log.put, audit.record]
+    timeout: 15s
 ```
 
-## Writing a plugin
+Keep stdout strictly for JSON-RPC lines; stderr (up to 4 KiB) is attached to call errors. Run
+`factory plugins effect_handler exec` for the full list of JSON-RPC methods and schemas.
 
-A plugin is a `core.Plugin`: a `Name()` and a `Register(*core.Registry)`. Providers register with the
-typed `Register*` methods or a slot; a domain kit registers one `core.Domain` with `RegisterDomain` (effect
-specs, fact namespaces, CEL options, hooks, engine extension). Every name is registered once:
-`Registry.Register` fails for a duplicate or empty name, and plugin order does not matter. This example adds an `email`
-notification channel. It registers into the `notifications.channel` slot, so the existing `notify` effect
-routes to it.
+### 3. Write a compiled Go plugin (`core.Plugin`)
+
+A compiled plugin implements `core.Plugin` (`Name() string` and `Register(*core.Registry) error`) and
+registers one or more providers, slots, or domains:
+
+| Extension point | Registration call | Interface / type |
+| --- | --- | --- |
+| Tracker | `r.RegisterTracker(adapter, fn)` | `core.Tracker` (optional `core.TaskCreator`) |
+| VCS adapter | `vcs.RegisterAdapter(r, adapter, fn)` | `vcs.VCS` |
+| Surface | `r.RegisterSurface(kind, fn)` | `core.Surface` (optional `core.ExecutorSurface`) |
+| Executor | `r.RegisterExecutor(kind, fn)` | `core.Executor` |
+| Agent harness | `r.RegisterAgent(agent)` | `core.Agent` |
+| Journal | `r.RegisterJournal(name, fn)` | `core.Journal` |
+| Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
+| Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
+| Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |
+| Air trigger mapper | `air.RegisterTriggerMapper(r, adapter, fn)` | `air.TriggerMapper` |
+| New domain | `r.RegisterDomain(core.Domain{...})` | Effects, facts, CEL options, hooks, `Extension` |
+
+Rules every plugin must follow:
+
+- **No duplicate or empty names:** `Registry.Register` returns an error on any collision across plugins or
+  domains. Pick a distinct name; never work around a conflict.
+- **No order dependence and no `init()`:** registration order must not matter; do not register from Go
+  `init` functions.
+- **Concurrency safety:** `Tracker`, `EffectHandler`, `TargetEffectHandler`, `FactProvider`, `vcs.VCS`,
+  and `notifications.Channel` are called concurrently from multiple goroutines. Guard shared state inside
+  the adapter.
+- **Idempotent effects:** a crash between applying an effect and recording it in the ledger repeats that
+  effect once on replay. Handlers must tolerate repeats.
+- **Self-describing config:** call `core.RegisterProviderDoc` in `Register` so `factory plugins` and
+  `factory-setup` show your plugin's config keys and caps.
+- **Conformance suites:** verify a new tracker against `plugins/trackerkit/kittest` and a new durable
+  journal against `plugins/journals/kittest`.
+
+#### Example A: Plug into an existing slot (`notifications.channel`)
+
+This plugin adds an `email` notification channel into `notifications.channel`, so existing `notify`
+effects route to it with redaction and deduplication handled by `plugins/notifications`:
 
 ```go
 package email
@@ -209,7 +359,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
 
-// Plugin registers an "email" notification channel into the notifications.channel slot.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -218,46 +367,307 @@ func (plugin) Name() string { return "email" }
 
 func (plugin) Register(r *core.Registry) error {
 	notifications.RegisterChannel(r, "email", newChannel)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindNotificationChannel,
+		Name:       "email",
+		ConfigPath: "factory.yaml: notifications.channels.<name>",
+		Summary:    "Sends notifications over SMTP.",
+		Doc:        "# email\n\nSet `to: owner@example.com`.\n",
+	})
 	return nil
 }
 
-type channel struct {
-	name string
-	to   string
-}
+type channel struct{ name, to string }
 
 func newChannel(name string, cfg map[string]any) (notifications.Channel, error) {
 	to, _ := cfg["to"].(string)
 	if to == "" {
-		return nil, fmt.Errorf("channel %q: cfg.to is required", name)
+		return nil, fmt.Errorf("channel %q: to is required", name)
 	}
 	return &channel{name: name, to: to}, nil
 }
 
 func (c *channel) Name() string { return c.name }
 
-// Send delivers msg to c.to. Replace the body with a real transport.
 func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
+	// Replace with a real transport.
 	return ctx.Err()
 }
 ```
 
-The host registers the plugins it uses, then the channel is selectable in `factory.yaml`:
-
-```go
-reg := core.NewRegistry()
-_ = reg.Register(notifications.Plugin()) // needed for the notify effect
-_ = reg.Register(email.Plugin())
-```
+Select it in `factory.yaml`:
 
 ```yaml
 notifications:
   default_channel: email
   channels:
-    email: { to: owner@example.com }
+    email:
+      to: owner@example.com
 ```
 
-The snippet compiles against this tree (checked with `go build`, not with `go test`).
+#### Example B: Add new effects, facts, and CEL rules (`core.Domain`)
+
+When you need new effect kinds, fact namespaces, CEL variables/functions, precondition aliases, target
+resolvers, or reconcile hooks, register one `core.Domain` instead of modifying `core`:
+
+```go
+func (plugin) Register(r *core.Registry) error {
+	r.RegisterDomain(core.Domain{
+		Name: "deploy",
+		Effects: []core.EffectSpec{{
+			Kind:          "deploy.trigger",
+			DefaultTarget: "env",
+			NaturalKey: func(eff core.Effect, facts core.Facts, _ core.Event) string {
+				return fmt.Sprintf("deploy:%s:%v", facts.Task.ID, eff.Args["service"])
+			},
+		}},
+		FactNamespaces:      []string{"deploy"},
+		PreconditionAliases: map[string]string{"release": "deploy.release"},
+		Extension: func(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
+			return core.Extension{
+				Facts:   newDeployFactProvider(cw),   // fills facts.Namespaces["deploy"]
+				Effects: newDeployEffectHandler(cw),  // applies "deploy.trigger"
+			}, nil
+		},
+	})
+	return nil
+}
+```
+
+#### Ship a binary with your plugins
+
+Do not edit `internal/cli` to add external plugins. Create your own `main` package and pass your plugins to
+`factorycmd.Main`:
+
+```go
+package main
+
+import (
+	"example.com/myorg/factoryplugins/email"
+	"github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
+)
+
+func main() {
+	factorycmd.Main(email.Plugin())
+}
+```
+
+`factorycmd.Main` loads all built-in plugins first, then registers each extra plugin you pass.
+
+### 4. Teach the `factory-setup` skill how to use your plugin
+
+You do not need to edit `factory-setup/SKILL.md` to make the setup skill configure a new plugin. The
+skill queries your compiled binary directly through `factory plugins`:
+
+1. `factory plugins` (or `--json`) lists every registered provider with its one-line `Summary` and
+   `ConfigPath`.
+2. `factory plugins <kind>` compares providers of one kind along with their live `Caps` / `CapsFunc`
+   (for example executor `isolation` and `network_policy`, or surface `effects` and `trigger_mappers`).
+3. `factory plugins <kind> <name>` prints your plugin's embedded Markdown guide (`ProviderDoc.Doc`):
+   config keys, required env vars, caveats, and YAML examples.
+4. `factory plugins core <factory|workflow|effects|events>` prints core schema plus any effect kinds,
+   fact namespaces, CEL variables, and event sources registered via `core.Domain` or
+   `core.RegisterEventSource`.
+
+To make your plugin discoverable and accurately configured by `factory-setup`, register a
+`core.ProviderDoc` inside `Plugin.Register(r)` using an embedded `doc.md`:
+
+```go
+//go:embed doc.md
+var docMD string
+
+func (plugin) Register(r *core.Registry) error {
+	notifications.RegisterChannel(r, "email", newChannel)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindNotificationChannel,
+		Name:       "email", // must match the registered provider name
+		ConfigPath: "factory.yaml: notifications.channels.<name>",
+		Summary:    "Sends notifications over SMTP.",
+		// Use Caps (static) or CapsFunc (computed from *core.Registry) when relevant:
+		Caps: map[string]any{"tls": true},
+		Doc:  docMD,
+	})
+	return nil
+}
+```
+
+Structure `doc.md` so both people and `factory-setup` can copy directly from it:
+
+- **Config options table:** key, type, required, default, description.
+- **Environment variables:** name every secret by env var (for example `SMTP_PASSWORD`), never literal values.
+- **Caveats:** limits, prerequisites, and failure behavior.
+- **Typed YAML examples:** include at least one ```` ```yaml factory ```` or ```` ```yaml workflow ```` fenced block
+  that configures the provider:
+
+````markdown
+## Example
+
+```yaml factory
+name: demo
+notifications:
+  default_channel: email
+  channels:
+    email:
+      type: email
+      to: owner@example.com
+      password_env: SMTP_PASSWORD
+```
+````
+
+Valid `Kind` values are the `core.DocKind*` constants (`tracker`, `vcs`, `surface`, `journal`,
+`executor`, `agent`, `effect_handler`, `notification_channel`, `event_source`). Keep `Name` identical
+to the registered provider name — docs without a matching provider are omitted from `factory plugins`.
+
+For built-in plugins, `plugins/register_test.go` (`TestEveryRegisteredProviderHasValidDocAndExamples`)
+automatically extracts every ```` ```yaml factory ```` and ```` ```yaml workflow ```` block via
+`core.ExtractFencedYAML`, decodes it with strict field checks (`KnownFields(true)`), constructs the
+provider, and compiles workflow examples. Use the same check in external plugin tests so the guide
+`factory-setup` reads never drifts from your config struct.
+
+## Integrate with surfaces
+
+A **surface** (`core.Surface`) is the runtime host behind `deploy`, `undeploy`, `start`, `stop`, `status`,
+`run`, and `Submit`. The same `factory.yaml` and `workflow.yaml` can target multiple surfaces; pick one
+with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
+
+### Built-in surfaces
+
+| Aspect | `local` | `air` |
+| --- | --- | --- |
+| Execution | Local daemon (`start`) or one-shot (`run`) via `core.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
+| Journal & delivery | Durable `sqlite` journal via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
+| Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Node triggers compiled to Air triggers via `air.TriggerMapperSlot` |
+| MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
+| Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
+
+All mutating CLI commands (`outcome --apply`, `task handback --outcome`, `tick`, and local `trigger`)
+submit their event through `Surface.Submit` rather than building a separate engine. On `local`, if another
+driver already holds the task lock, `Submit` stores the delivery as pending and returns
+`SubmitResult{Queued: true}` for the daemon to apply on its next pass.
+
+### Integrate a plugin with existing surfaces
+
+- **Wake the `local` daemon from a new source:** register a `core.EventSource` with
+  `core.RegisterEventSource(r, "my-source", factory)`. The `local` daemon starts every registered event
+  source alongside tracker polling and passes `surfaces.<name>.extra` as `cfg`. Emit events with stable,
+  non-empty `Event.Key` values so `Deliveries` deduplicates retries.
+- **Map triggers for a new tracker or VCS on `air`:** register a mapper into `air.TriggerMapperSlot` with
+  `air.RegisterTriggerMapper(r, "my-adapter", fn)`. When `factory deploy` compiles a node bound to
+  `my-adapter`, `air` calls your mapper to produce Air `EVENT` triggers.
+- **Expose surface-specific MCP or environment settings:** put surface-scoped keys under
+  `mcps.<name>.<surfaceType>` (read with `MCPSpec.DecodeBinding(surfaceType, &dst)`) and
+  `environments.<name>.<key>` (read with `EnvironmentSpec.Decode(&dst)`).
+
+### Build a new surface (`core.Surface`)
+
+Implement `core.Surface` to host factories on another orchestrator (for example Kubernetes, Nomad, or a
+custom CI platform):
+
+1. **Implement `core.Surface`:**
+   - `Plan(ctx, def)` and `Apply(ctx, def, plan)`: compute a diff first (`deploy --plan` must not write),
+     then apply infrastructure and call `tracker.EnsureStages`.
+   - `Remove(ctx, def, purge)`: tear down resources (`purge == false` keeps logs/history where applicable).
+   - `Start`, `Stop`, `Status`: control and report the running loop or remote automations.
+   - `RunTask(ctx, def, ref, opts)`: drive one task once (supporting `opts.Step` and `opts.DryRun`).
+   - `Submit(ctx, def, delivery)`: apply one externally submitted event under the same lock and delivery
+     rules as the surface's own loop; never start an agent directly from `Submit`.
+   - `SupportedEffects()`: return the effect kinds the surface supports (use `reg.ListEffectKinds()` if
+     your surface runs the full engine).
+2. **Implement `core.ExecutorSurface` (optional):** if your surface runs agents through a `core.Executor`,
+   also implement `ExecutorName()` and `DefaultExecutorType()` so `factory doctor` enforces every node's
+   `min_isolation` against executor `Caps`.
+3. **Wire `core.Engine`, `core.Deliveries`, and `core.RunControl`:**
+   - Compile with `core.Compile(def, reg)`, construct the engine with `core.NewEngine(cw, reg)`, and always
+     `defer eng.Close()`.
+   - Pass a `core.RunControl` (`StartRun`, `CancelRun`) in `core.ProcessOpts.Runs` so the engine delegates
+     `run.start` and `run.cancel` back to your surface.
+   - If your surface runs an event loop locally or in a controller, wrap a durable `core.Journal` (check
+     `j.Durable()`) with `core.NewDeliveries(j)` and drive every durable event through `Accept` → `Process`
+     → `Settle` (and `Recover` on startup). Do not build a custom outbox or track started runs in memory —
+     use `Journal.ClaimRun`.
+   - Never pass a ledger (`ProcessOpts.Ledger`) for synthetic probes or reconcile ticks; their keys repeat
+     across passes.
+4. **Register the surface and its docs:**
+
+```go
+package mysurface
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+const Type = "my-surface"
+
+type Config struct {
+	core.SurfaceConfig `yaml:"-"`
+	Cluster            string         `yaml:"cluster"`
+	Extra              map[string]any `yaml:"extra,omitempty"`
+}
+
+func Plugin() core.Plugin { return plugin{} }
+
+type plugin struct{}
+
+func (plugin) Name() string { return "surface-" + Type }
+
+func (plugin) Register(r *core.Registry) error {
+	r.RegisterSurface(Type, func(name string, raw core.SurfaceConfig, reg *core.Registry) (core.Surface, error) {
+		var cfg Config
+		if err := raw.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("surface %q: %w", name, err)
+		}
+		cfg.SurfaceConfig = raw
+		return &Surface{name: name, cfg: cfg, reg: reg}, nil
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindSurface,
+		Name:       Type,
+		ConfigPath: "factory.yaml: surfaces.<name>",
+		Summary:    "Runs the factory on MyPlatform.",
+		Doc:        "# my-surface\n\nSet `cluster:` in `surfaces.<name>`.\n",
+	})
+	return nil
+}
+
+type Surface struct {
+	name string
+	cfg  Config
+	reg  *core.Registry
+	// Implement core.Surface methods (Name, SupportedEffects, Plan, Apply, Remove,
+	// Start, Stop, Status, RunTask, Submit) on *Surface.
+}
+
+// driveOne shows how a durable surface wires Engine, Deliveries, and RunControl.
+func (s *Surface) driveOne(ctx context.Context, def core.Definition, j core.Journal, rc core.RunControl, d core.Delivery) error {
+	if !j.Durable() {
+		return fmt.Errorf("surface %q requires a durable journal", s.name)
+	}
+	cw, err := core.Compile(def, s.reg)
+	if err != nil {
+		return fmt.Errorf("compile workflow: %w", err)
+	}
+	eng, err := core.NewEngine(cw, s.reg)
+	if err != nil {
+		return fmt.Errorf("init engine: %w", err)
+	}
+	defer eng.Close()
+
+	q := core.NewDeliveries(j)
+	fresh, err := q.Accept(ctx, d)
+	if err != nil || !fresh {
+		return err
+	}
+	_, procErr := q.Process(ctx, eng, d, core.ProcessOpts{Runs: rc})
+	_, settleErr := q.Settle(ctx, d.Event.Key, procErr)
+	if procErr != nil {
+		return procErr
+	}
+	return settleErr
+}
+```
 
 ## Example: the factory for go-slop-factory
 
