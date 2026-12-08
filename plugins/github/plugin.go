@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const (
@@ -32,10 +33,14 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "github" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(trackerAdapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+	r.RegisterTracker(trackerAdapter, func(name string, pc core.ProviderConfig) (core.Tracker, error) {
+		cfg, err := trackerkit.ParseConfig(pc)
+		if err != nil {
+			return nil, fmt.Errorf("tracker %q config: %w", name, err)
+		}
 		return NewTracker(name, cfg)
 	})
-	r.RegisterVCS(vcsAdapter, func(name string, cfg core.VCSConfig) (core.VCS, error) {
+	vcs.RegisterAdapter(r, vcsAdapter, func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		return NewVCS(name, cfg)
 	})
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)
@@ -75,9 +80,13 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 	clients := map[string]*VCS{}
 	for _, envName := range envs {
 		env := def.Factory.Environments[envName]
-		vcfg, ok := def.Factory.VCS[env.VCS]
-		if !ok || vcfg.Adapter != vcsAdapter {
+		pc, ok := def.Factory.VCS[env.VCS]
+		if !ok || pc.Adapter != vcsAdapter {
 			continue
+		}
+		vcfg, err := vcs.ParseConfig(pc)
+		if err != nil {
+			return nil, fmt.Errorf("vcs %q config: %w", env.VCS, err)
 		}
 		v := clients[env.VCS]
 		if v == nil {

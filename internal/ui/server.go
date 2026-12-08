@@ -18,6 +18,8 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 //go:embed static/*
@@ -165,11 +167,13 @@ type RunView struct {
 
 // TaskDetail is the /api/tasks/{tracker}/{id} payload.
 type TaskDetail struct {
-	Task     core.TaskFacts         `json:"task"`
-	PR       *core.PRFacts          `json:"pr,omitempty"`
-	History  []core.StageTransition `json:"history"`
-	Comments []core.Comment         `json:"comments"`
-	Runs     []RunView              `json:"runs"`
+	Task     core.TaskFacts               `json:"task"`
+	Labels   []string                     `json:"labels"`
+	Body     string                       `json:"body,omitempty"`
+	PR       *vcs.PRFacts                 `json:"pr,omitempty"`
+	History  []trackerkit.StageTransition `json:"history"`
+	Comments []trackerkit.Comment         `json:"comments"`
+	Runs     []RunView                    `json:"runs"`
 }
 
 // FactoryEntry is one row of /api/factories.
@@ -447,7 +451,7 @@ func card(f core.Facts, env string, cw *core.CompiledWorkflow, now time.Time) Ta
 	t := f.Task
 	c := TaskCard{
 		Tracker: t.Tracker, ID: t.ID, Environment: env, Title: t.Title, Stage: t.Stage,
-		Labels: nonNil(t.Labels), Assignee: t.Assignee, URL: t.URL,
+		Labels: nonNil(trackerkit.Labels(t)), Assignee: trackerkit.Assignee(t), URL: t.URL,
 	}
 	if !t.StageSince.IsZero() {
 		since := t.StageSince
@@ -458,8 +462,8 @@ func card(f core.Facts, env string, cw *core.CompiledWorkflow, now time.Time) Ta
 		c.TimeoutMinutes = st.Timeout.Minutes()
 		c.Overdue = c.StageSince != nil && now.Sub(*c.StageSince) > st.Timeout
 	}
-	if f.PR != nil {
-		c.PR = &PRSummary{Number: f.PR.Number, CI: f.PR.CI, Head: f.PR.Head, URL: f.PR.URL}
+	if pr := vcs.PRFromFacts(f); pr != nil {
+		c.PR = &PRSummary{Number: pr.Number, CI: pr.CI, Head: pr.Head, URL: pr.URL}
 	}
 	return c
 }
@@ -477,7 +481,15 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 	if err != nil {
 		return TaskDetail{}, err
 	}
-	d := TaskDetail{Task: facts.Task, PR: facts.PR, History: nonNil(facts.Task.History), Comments: nonNil(facts.Task.Comments), Runs: []RunView{}}
+	d := TaskDetail{
+		Task:     facts.Task,
+		Labels:   nonNil(trackerkit.Labels(facts.Task)),
+		Body:     trackerkit.Body(facts.Task),
+		PR:       vcs.PRFromFacts(facts),
+		History:  nonNil(trackerkit.History(facts.Task)),
+		Comments: nonNil(trackerkit.Comments(facts.Task)),
+		Runs:     []RunView{},
+	}
 	runs, err := s.runs(ctx)
 	if err != nil {
 		return d, err

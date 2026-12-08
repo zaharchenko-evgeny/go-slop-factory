@@ -42,21 +42,6 @@ type NodeDescription struct {
 	Outcomes     []OutcomeDescription `json:"outcomes"`
 }
 
-var runVarToFlag = map[string]string{
-	"note":          "--note",
-	"summary":       "--summary",
-	"reason":        "--reason",
-	"verdict":       "--verdict",
-	"questions":     "--questions",
-	"walkthrough":   "--walkthrough",
-	"message":       "--message",
-	"failing_check": "--failing-check",
-	"size_estimate": "--size-estimate",
-	"reviewers":     "--reviewers",
-	"children":      "--children-file",
-	"lessons":       "--lesson",
-}
-
 // DescribeNode inspects a compiled workflow node and returns its valid outcomes,
 // their effects, and the exact payload inputs/CLI flags derived from its effect templates.
 func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error) {
@@ -150,10 +135,7 @@ func collectRunInputs(v any, out map[string]InputSpec) {
 	case string:
 		if strings.HasPrefix(tv, "$run.") {
 			field := strings.TrimPrefix(tv, "$run.")
-			flagName := runVarToFlag[field]
-			if flagName == "" {
-				flagName = "--" + strings.ReplaceAll(field, "_", "-")
-			}
+			flagName := "--" + strings.ReplaceAll(field, "_", "-")
 			out[field] = InputSpec{Var: tv, Field: field, Flag: flagName}
 		}
 	case map[string]any:
@@ -170,16 +152,7 @@ func collectRunInputs(v any, out map[string]InputSpec) {
 func buildExampleOutcomeCmd(outcome string, inputs []InputSpec) string {
 	parts := []string{"factory", "outcome", outcome}
 	for _, in := range inputs {
-		switch in.Field {
-		case "size_estimate":
-			parts = append(parts, in.Flag, "120")
-		case "reviewers":
-			parts = append(parts, in.Flag, "alice,bob")
-		case "children":
-			parts = append(parts, in.Flag, "children.json")
-		default:
-			parts = append(parts, in.Flag, fmt.Sprintf("<%s>", in.Field))
-		}
+		parts = append(parts, in.Flag, fmt.Sprintf("<%s>", in.Field))
 	}
 	return strings.Join(parts, " ")
 }

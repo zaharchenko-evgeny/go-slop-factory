@@ -10,15 +10,13 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/common/types"
-	"cel.dev/cel-go/common/types/ref"
 	"gopkg.in/yaml.v3"
 )
 
 // CompiledEffect is an authored effect template ready for Decide interpolation.
 type CompiledEffect struct {
 	Kind   string
-	Target string // optional override: "task", "pr", "repo", "env"
+	Target string // optional override: "task", "env", or plugin-defined like "pr"
 	Args   map[string]any
 	Expect map[string]any
 }
@@ -48,12 +46,25 @@ type CompiledStage struct {
 }
 
 // CompiledWorkflow is the immutable, validated rule IR for Decide.
+// Pure plugin descriptors from Registry are snapshotted here at Compile time so Decide stays zero-I/O.
 type CompiledWorkflow struct {
-	Definition Definition
-	Stages     map[string]CompiledStage
-	Rules      []CompiledRule
-	EffectKinds map[string]bool
+	Definition          Definition
+	Stages              map[string]CompiledStage
+	Rules               []CompiledRule
+	EffectKinds         map[string]bool
+	EffectSpecs         map[string]EffectSpec
+	TargetResolvers     map[string]TargetResolver
+	PreconditionAliases map[string]string
+	FactNamespaces      []string
+	CELVarProviders     []CELVarProvider
+	ReconcileHooks      []ReconcileHook
+	ProbeKinds          []string
+	WaitWakeEvents      []string
+	RunKeyFuncs         []RunKeyFunc
 }
+
+// RunKeyFunc contributes an optional domain-specific token (e.g. PR head SHA) to run.start idempotency keys.
+type RunKeyFunc func(facts Facts) string
 
 // LoadDefinition reads factory.yaml and workflow.yaml from dir.
 func LoadDefinition(dir string) (Definition, error) {
@@ -73,7 +84,9 @@ func LoadDefinition(dir string) (Definition, error) {
 		return Definition{}, fmt.Errorf("factory.yaml: name is required")
 	}
 	if len(fc.Trackers) == 0 {
-		fc.Trackers = map[string]TrackerConfig{"local": {Adapter: "sqlite", Path: filepath.Join(abs, ".factory", "tasks.sqlite")}}
+		fc.Trackers = map[string]ProviderConfig{
+			"local": {Adapter: "sqlite", Config: map[string]any{"path": filepath.Join(abs, ".factory", "tasks.sqlite")}},
+		}
 		for name, env := range fc.Environments {
 			if env.Tracker == "" {
 				env.Tracker = "local"
@@ -82,8 +95,11 @@ func LoadDefinition(dir string) (Definition, error) {
 		}
 	}
 	for name, tc := range fc.Trackers {
-		if (tc.Adapter == "sqlite" || tc.Adapter == "markdown") && tc.Path != "" && !filepath.IsAbs(tc.Path) {
-			tc.Path = filepath.Join(abs, tc.Path)
+		if p, ok := tc.Config["path"].(string); ok && p != "" && !filepath.IsAbs(p) {
+			if tc.Config == nil {
+				tc.Config = map[string]any{}
+			}
+			tc.Config["path"] = filepath.Join(abs, p)
 			fc.Trackers[name] = tc
 		}
 	}
@@ -98,107 +114,30 @@ func LoadDefinition(dir string) (Definition, error) {
 	return Definition{Dir: abs, Factory: fc, Workflow: wc}, nil
 }
 
-// newCELEnv constructs the shared typed CEL environment for rule predicates.
-func newCELEnv() (*cel.Env, error) {
-	return cel.NewEnv(
+// newCELEnv constructs the typed CEL environment from core vars plus plugin-registered namespaces and options.
+func newCELEnv(reg *Registry) (*cel.Env, error) {
+	opts := []cel.EnvOption{
 		cel.Variable("task", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("pr", cel.DynType),
 		cel.Variable("run", cel.DynType),
 		cel.Variable("env", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("event", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("extras", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("labels", cel.ListType(cel.StringType)),
 		cel.Variable("stage_age_minutes", cel.DoubleType),
-		cel.Function("hasLabel",
-			cel.Overload("hasLabel_list_string",
-				[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
-				cel.BoolType,
-				cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
-					target, ok := rhs.Value().(string)
-					if !ok {
-						return types.False
-					}
-					switch v := lhs.Value().(type) {
-					case []string:
-						for _, s := range v {
-							if s == target {
-								return types.True
-							}
-						}
-					case []ref.Val:
-						for _, item := range v {
-							if s, ok := item.Value().(string); ok && s == target {
-								return types.True
-							}
-						}
-					}
-					return types.False
-				}),
-			),
-		),
-		cel.Function("hasPrefix",
-			cel.Overload("hasPrefix_list_string",
-				[]*cel.Type{cel.ListType(cel.StringType), cel.StringType},
-				cel.BoolType,
-				cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
-					prefix, ok := rhs.Value().(string)
-					if !ok {
-						return types.False
-					}
-					switch v := lhs.Value().(type) {
-					case []string:
-						for _, s := range v {
-							if strings.HasPrefix(s, prefix) {
-								return types.True
-							}
-						}
-					case []ref.Val:
-						for _, item := range v {
-							if s, ok := item.Value().(string); ok && strings.HasPrefix(s, prefix) {
-								return types.True
-							}
-						}
-					}
-					return types.False
-				}),
-			),
-		),
-	)
-}
-
-// Rewrite convenience calls hasLabel("x") -> hasLabel(labels, "x") and hasPrefix("p:") -> hasPrefix(labels, "p:").
-func rewriteLabelHelpers(expr string) string {
-	for _, fn := range []string{"hasLabel(", "hasPrefix("} {
-		var out strings.Builder
-		rest := expr
-		for {
-			idx := strings.Index(rest, fn)
-			if idx < 0 {
-				out.WriteString(rest)
-				break
-			}
-			out.WriteString(rest[:idx])
-			after := rest[idx+len(fn):]
-			trimmed := strings.TrimSpace(after)
-			if strings.HasPrefix(trimmed, "labels,") {
-				out.WriteString(fn)
-			} else {
-				out.WriteString(fn)
-				out.WriteString("labels, ")
-			}
-			rest = after
-		}
-		expr = out.String()
 	}
-	return expr
+	if reg != nil {
+		for _, ns := range reg.FactNamespaces() {
+			opts = append(opts, cel.Variable(ns, cel.DynType))
+		}
+		opts = append(opts, reg.CELOptions()...)
+	}
+	return cel.NewEnv(opts...)
 }
 
 func compileCEL(celEnv *cel.Env, expr string) (cel.Program, error) {
 	if strings.TrimSpace(expr) == "" {
 		return nil, nil
 	}
-	rewritten := rewriteLabelHelpers(expr)
-	ast, iss := celEnv.Compile(rewritten)
+	ast, iss := celEnv.Compile(expr)
 	if iss != nil && iss.Err() != nil {
 		return nil, fmt.Errorf("compile CEL %q: %w", expr, iss.Err())
 	}
@@ -213,12 +152,13 @@ func compileCEL(celEnv *cel.Env, expr string) (cel.Program, error) {
 }
 
 // Compile validates a Definition and expands stages, rules, and nodes into a CompiledWorkflow.
-func Compile(def Definition) (*CompiledWorkflow, error) {
-	celEnv, err := newCELEnv()
+// When reg is non-nil, plugin CEL options, fact namespaces, EffectSpecs, and reconcile hooks are bound.
+func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
+	celEnv, err := newCELEnv(reg)
 	if err != nil {
 		return nil, fmt.Errorf("init CEL environment: %w", err)
 	}
-	// Validate environments: at most one write repo per environment, and canonical PR branch patterns cannot use {node}.
+	// Validate environments: at most one write repo per environment, and canonical branch patterns cannot use {node}.
 	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
 		return nil, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat)
 	}
@@ -244,9 +184,24 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 	}
 
 	cw := &CompiledWorkflow{
-		Definition:  def,
-		Stages:      map[string]CompiledStage{},
-		EffectKinds: map[string]bool{},
+		Definition:          def,
+		Stages:              map[string]CompiledStage{},
+		EffectKinds:         map[string]bool{},
+		EffectSpecs:         map[string]EffectSpec{},
+		TargetResolvers:     map[string]TargetResolver{},
+		PreconditionAliases: map[string]string{},
+		ProbeKinds:          []string{EventStageChanged, EventScheduleTick},
+	}
+	if reg != nil {
+		cw.EffectSpecs = reg.EffectSpecs()
+		cw.TargetResolvers = reg.TargetResolvers()
+		cw.PreconditionAliases = reg.PreconditionAliases()
+		cw.FactNamespaces = reg.FactNamespaces()
+		cw.CELVarProviders = reg.CELVarProviders()
+		cw.ReconcileHooks = reg.ReconcileHooks()
+		cw.ProbeKinds = reg.ProbeKinds()
+		cw.WaitWakeEvents = reg.WaitWakeEvents()
+		cw.RunKeyFuncs = reg.RunKeyFuncs()
 	}
 
 	// 1. Validate stages (R7: every stage is final, waiting, or working).
@@ -364,7 +319,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 			}
 		}
 
-		// create-pr nodes must publish to the environment's PR branch so ReadFacts observes the PR.
+		// create-pr nodes must publish to the environment's canonical branch so fact providers observe it.
 		if node.Output == "create-pr" {
 			checkEnvs := envs
 			if len(checkEnvs) == 0 {
@@ -489,7 +444,6 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 			}
 			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, nodeName, outcomeName)
 			if spec.If != "" {
-				// Positive branch.
 				cond := fmt.Sprintf("(%s) && (%s)", baseCond, spec.If)
 				prg, err := compileCEL(celEnv, cond)
 				if err != nil {
@@ -510,7 +464,6 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 					WhenProg:     prg,
 					Do:           effects,
 				})
-				// Else fallback branch.
 				if spec.Else != "" {
 					elseSpec, ok := node.Outcomes[spec.Else]
 					if !ok {
@@ -640,7 +593,7 @@ func compileEffects(raw []map[string]any) ([]CompiledEffect, error) {
 	return out, nil
 }
 
-// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, roles, skills, MCPs, tools, isolation, and effects.
+// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, roles, skills, MCPs, tools, isolation, effects, and plugin hooks.
 func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName string) []error {
 	var errs []error
 	fc := cw.Definition.Factory
@@ -648,11 +601,6 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 	for name, tc := range fc.Trackers {
 		if !reg.HasTracker(tc.Adapter) {
 			errs = append(errs, fmt.Errorf("tracker %q: unknown adapter %q", name, tc.Adapter))
-		}
-	}
-	for name, vc := range fc.VCS {
-		if !reg.HasVCS(vc.Adapter) {
-			errs = append(errs, fmt.Errorf("vcs %q: unknown adapter %q", name, vc.Adapter))
 		}
 	}
 	for name, ec := range fc.Executors {
@@ -688,11 +636,6 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		if env.Tracker != "" {
 			if _, ok := fc.Trackers[env.Tracker]; !ok {
 				errs = append(errs, fmt.Errorf("environment %q: unknown tracker %q", envName, env.Tracker))
-			}
-		}
-		if env.VCS != "" {
-			if _, ok := fc.VCS[env.VCS]; !ok {
-				errs = append(errs, fmt.Errorf("environment %q: unknown vcs %q", envName, env.VCS))
 			}
 		}
 		for _, t := range env.Tools {
@@ -773,7 +716,6 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 					}
 				}
 			}
-			// Check MinIsolation against selected executor if configured.
 			if sc.Executor != "" {
 				if ec, ok := fc.Executors[sc.Executor]; ok {
 					if ex, err := reg.NewExecutor(sc.Executor, ec); err == nil {
@@ -789,6 +731,10 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 			}
 		}
 	}
+
+	for _, hook := range reg.ValidateHooks() {
+		errs = append(errs, hook(cw, reg, surfaceName)...)
+	}
 	return errs
 }
 
@@ -803,17 +749,18 @@ func toSet(items []string) map[string]bool {
 	return s
 }
 
-// ReloadableWorkflow keeps the last valid CompiledWorkflow active when an edit fails validation (jcp-factory pattern).
+// ReloadableWorkflow keeps the last valid CompiledWorkflow active when an edit fails validation.
 type ReloadableWorkflow struct {
 	mu       sync.RWMutex
 	dir      string
+	reg      *Registry
 	current  *CompiledWorkflow
 	lastErr  error
 	loadedAt time.Time
 }
 
-func NewReloadableWorkflow(dir string) (*ReloadableWorkflow, error) {
-	rw := &ReloadableWorkflow{dir: dir}
+func NewReloadableWorkflow(dir string, reg *Registry) (*ReloadableWorkflow, error) {
+	rw := &ReloadableWorkflow{dir: dir, reg: reg}
 	if err := rw.Reload(); err != nil {
 		return nil, err
 	}
@@ -829,7 +776,7 @@ func (rw *ReloadableWorkflow) Reload() error {
 		rw.mu.Unlock()
 		return err
 	}
-	cw, err := Compile(def)
+	cw, err := Compile(def, rw.reg)
 	if err != nil {
 		rw.mu.Lock()
 		rw.lastErr = err

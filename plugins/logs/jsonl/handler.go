@@ -13,8 +13,12 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
+
+// EffectLogPut is the run-log effect kind handled by log sinks.
+const EffectLogPut = logs.EffectLogPut
 
 // Plugin registers the "jsonl" effect handler for log.put.
 func Plugin() core.Plugin { return plugin{} }
@@ -24,6 +28,7 @@ type plugin struct{}
 func (plugin) Name() string { return "effects-jsonl" }
 
 func (plugin) Register(r *core.Registry) error {
+	r.RegisterEffectSpec(core.EffectSpec{Kind: EffectLogPut, DefaultTarget: "task", Optional: true})
 	r.RegisterEffectHandler("jsonl", New)
 	return nil
 }
@@ -53,7 +58,7 @@ func New(name string, cfg map[string]any) (core.EffectHandler, error) {
 }
 
 func (h *handler) Name() string    { return h.name }
-func (h *handler) Kinds() []string { return []string{core.EffectLogPut} }
+func (h *handler) Kinds() []string { return []string{EffectLogPut} }
 
 // Apply appends one redacted JSON object per effect.
 func (h *handler) Apply(_ context.Context, eff core.Effect) error {

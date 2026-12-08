@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const adapter = "local-git"
@@ -32,7 +33,7 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "vcs-local-git" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterVCS(adapter, func(name string, cfg core.VCSConfig) (core.VCS, error) {
+	vcs.RegisterAdapter(r, adapter, func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		return New(name, cfg)
 	})
 	return nil
@@ -69,7 +70,7 @@ type prFile struct {
 	PRs  []*prRecord `json:"prs"`
 }
 
-// VCS implements core.VCS over local bare repositories.
+// VCS implements vcs.VCS over local bare repositories.
 type VCS struct {
 	name    string
 	baseDir string
@@ -80,7 +81,7 @@ type VCS struct {
 }
 
 // New builds the adapter; cfg.BaseDir is required.
-func New(name string, cfg core.VCSConfig) (*VCS, error) {
+func New(name string, cfg vcs.Config) (*VCS, error) {
 	if cfg.BaseDir == "" {
 		return nil, fmt.Errorf("vcs %q: local-git requires base_dir", name)
 	}
@@ -233,7 +234,7 @@ func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, 
 	return sha, err
 }
 
-func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
+func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if repo.URL != "" {
@@ -251,12 +252,12 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*c
 	if err != nil {
 		return nil, err
 	}
-	facts := &core.PRFacts{
+	facts := &vcs.PRFacts{
 		Number: pr.Number, Repo: repo.Name, Branch: pr.Branch, Base: pr.Base, Author: pr.Author, CI: "none",
 		Merged: pr.State == "merged", URL: "file://" + v.prPath(repo.Name) + "#" + strconv.Itoa(pr.Number),
 	}
 	for _, r := range pr.Reviews {
-		facts.Reviews = append(facts.Reviews, core.Review{ID: r.ID, Author: r.Author, IsBot: r.IsBot, Verdict: r.Verdict, Focus: r.Focus, Head: r.Head, Body: r.Body, CreatedAt: r.CreatedAt})
+		facts.Reviews = append(facts.Reviews, vcs.Review{ID: r.ID, Author: r.Author, IsBot: r.IsBot, Verdict: r.Verdict, Focus: r.Focus, Head: r.Head, Body: r.Body, CreatedAt: r.CreatedAt})
 	}
 	if facts.Merged {
 		facts.Head = pr.MergedHead
@@ -315,7 +316,7 @@ func isBehind(ctx context.Context, dir, head, baseTip string) (bool, error) {
 func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	repo := eff.Target.Repo
+	repo := vcs.TargetRepo(eff)
 	f, err := v.load(repo)
 	if err != nil {
 		return err
@@ -324,32 +325,32 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 	if err != nil {
 		return err
 	}
-	branch := eff.Target.Branch
+	branch := vcs.TargetBranch(eff)
 	if branch == "" {
 		return fmt.Errorf("effect %s has no target branch", eff.Kind)
 	}
 	var pr *prRecord
-	if eff.Kind != core.EffectPROpen {
+	if eff.Kind != vcs.EffectPROpen {
 		if pr = f.find(branch); pr == nil {
 			return fmt.Errorf("no pull request for %s %s", repo, branch)
 		}
-		if pr.State != "open" && eff.Kind != core.EffectPRMirrorStage {
+		if pr.State != "open" && eff.Kind != vcs.EffectPRMirrorStage {
 			return fmt.Errorf("pull request #%d of %s is %s", pr.Number, repo, pr.State)
 		}
 	}
 	changed := true
 	switch eff.Kind {
-	case core.EffectPROpen:
+	case vcs.EffectPROpen:
 		changed, err = v.open(ctx, f, dir, eff)
-	case core.EffectReviewPut:
+	case vcs.EffectReviewPut:
 		changed, err = v.review(ctx, dir, pr, eff)
-	case core.EffectPRRequestReviewers:
+	case vcs.EffectPRRequestReviewers:
 		changed = addReviewers(pr, eff)
-	case core.EffectPRMirrorStage:
+	case vcs.EffectPRMirrorStage:
 		pr.Stage = argStr(eff.Args["value"])
-	case core.EffectBranchUpdate:
+	case vcs.EffectBranchUpdate:
 		changed, err = updateBranch(ctx, dir, pr, eff)
-	case core.EffectMerge:
+	case vcs.EffectMerge:
 		err = merge(ctx, dir, pr, eff)
 	default:
 		return fmt.Errorf("vcs %s: unsupported effect %q", v.name, eff.Kind)
@@ -368,7 +369,7 @@ func argStr(x any) string {
 }
 
 func (v *VCS) open(ctx context.Context, f *prFile, dir string, eff core.Effect) (bool, error) {
-	branch := eff.Target.Branch
+	branch := vcs.TargetBranch(eff)
 	if p := f.find(branch); p != nil && p.State == "open" {
 		return false, nil
 	}

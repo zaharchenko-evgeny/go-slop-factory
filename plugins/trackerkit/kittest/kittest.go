@@ -20,13 +20,15 @@ type Harness struct {
 }
 
 // Config is the tracker config the suite expects the harness to be built with.
-func Config() core.TrackerConfig {
-	return core.TrackerConfig{
+func Config() trackerkit.Config {
+	return trackerkit.Config{
 		DoneState:    "Done",
 		StateMirror:  map[string]string{"in-progress": "In Progress", "done": "Done"},
 		ScopedPrefix: []string{"risk:", "complexity:", "tier:"},
 	}
 }
+
+func ti(f core.TaskFacts) trackerkit.TaskInfo { return trackerkit.ReadTaskData(f) }
 
 func eff(kind, id string, args map[string]any) core.Effect {
 	return core.Effect{Key: kind + id, Kind: kind, Target: core.Ref{Kind: "task", Tracker: "t", ID: id}, Args: args}
@@ -61,7 +63,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 	t.Run("read task and unknown", func(t *testing.T) {
 		h := newOne(t)
 		f := read(t, h, "T-1")
-		if f.Title != "First" || f.Body != "do it" || f.Stage != "todo" || f.Tracker != "t" || !f.BlockersClosed || !f.ChildrenClosed {
+		if f.Title != "First" || trackerkit.Body(f) != "do it" || f.Stage != "todo" || f.Tracker != "t" || !ti(f).BlockersClosed || !ti(f).ChildrenClosed {
 			t.Fatalf("facts: %+v", f)
 		}
 		if _, err := h.Tracker.ReadTask(ctx, core.TaskRef{ID: "nope"}); err == nil {
@@ -73,12 +75,12 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		h := newOne(t)
 		apply(t, h, eff(core.EffectStageSet, "T-1", map[string]any{"value": "in-progress"}))
 		f := read(t, h, "T-1")
-		if f.Stage != "in-progress" || f.State != "In Progress" || f.Closed || f.StageAttempts != 1 || len(f.History) != 1 || f.StageSince.IsZero() {
+		if f.Stage != "in-progress" || trackerkit.State(f) != "In Progress" || f.Closed || f.StageAttempts != 1 || len(trackerkit.History(f)) != 1 || f.StageSince.IsZero() {
 			t.Fatalf("after in-progress: %+v", f)
 		}
 		apply(t, h, eff(core.EffectStageSet, "T-1", map[string]any{"value": "in-progress"}))
-		if f = read(t, h, "T-1"); len(f.History) != 1 {
-			t.Fatalf("repeat stage.set must be idempotent: %+v", f.History)
+		if f = read(t, h, "T-1"); len(trackerkit.History(f)) != 1 {
+			t.Fatalf("repeat stage.set must be idempotent: %+v", trackerkit.History(f))
 		}
 		apply(t, h, eff(core.EffectStageSet, "T-1", map[string]any{"value": "todo"}))
 		apply(t, h, eff(core.EffectStageSet, "T-1", map[string]any{"value": "in-progress"}))
@@ -87,7 +89,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		}
 		apply(t, h, eff(core.EffectStageSet, "T-1", map[string]any{"value": "done"}))
 		f = read(t, h, "T-1")
-		if !f.Closed || f.State != "Done" {
+		if !f.Closed || trackerkit.State(f) != "Done" {
 			t.Fatalf("done: %+v", f)
 		}
 		refs, _ := h.Tracker.ListActive(ctx, nil)
@@ -99,24 +101,24 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 	t.Run("scoped labels replace and unset", func(t *testing.T) {
 		h := newOne(t)
 		for _, l := range []string{"risk:low", "bug", "risk:high", "tier:1"} {
-			apply(t, h, eff(core.EffectLabelSet, "T-1", map[string]any{"value": l}))
+			apply(t, h, eff(trackerkit.EffectLabelSet, "T-1", map[string]any{"value": l}))
 		}
-		if got := read(t, h, "T-1").Labels; !reflect.DeepEqual(got, []string{"bug", "risk:high", "tier:1"}) {
+		if got := trackerkit.Labels(read(t, h, "T-1")); !reflect.DeepEqual(got, []string{"bug", "risk:high", "tier:1"}) {
 			t.Fatalf("labels = %v", got)
 		}
-		apply(t, h, eff(core.EffectLabelUnset, "T-1", map[string]any{"value": "bug"}))
-		if got := read(t, h, "T-1").Labels; !reflect.DeepEqual(got, []string{"risk:high", "tier:1"}) {
+		apply(t, h, eff(trackerkit.EffectLabelUnset, "T-1", map[string]any{"value": "bug"}))
+		if got := trackerkit.Labels(read(t, h, "T-1")); !reflect.DeepEqual(got, []string{"risk:high", "tier:1"}) {
 			t.Fatalf("labels = %v", got)
 		}
 	})
 
 	t.Run("field.set direct and size bucket", func(t *testing.T) {
 		h := newOne(t)
-		apply(t, h, eff(core.EffectFieldSet, "T-1", map[string]any{"name": "Area", "value": "core"}))
+		apply(t, h, eff(trackerkit.EffectFieldSet, "T-1", map[string]any{"name": "Area", "value": "core"}))
 		sizes := map[string]any{"XS": 50, "S": 150, "M": 400}
 		cases := map[int]string{10: "XS", 50: "XS", 51: "S", 400: "M", 9000: "M"}
 		for n, want := range cases {
-			apply(t, h, eff(core.EffectFieldSet, "T-1", map[string]any{"name": "Effort", "from": n, "sizes": sizes}))
+			apply(t, h, eff(trackerkit.EffectFieldSet, "T-1", map[string]any{"name": "Effort", "from": n, "sizes": sizes}))
 			if got := read(t, h, "T-1").Fields["Effort"]; got != want {
 				t.Fatalf("size %d -> %q, want %q", n, got, want)
 			}
@@ -129,32 +131,32 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 
 	t.Run("comments put upsert and human reply detection", func(t *testing.T) {
 		h := newOne(t)
-		apply(t, h, eff(core.EffectCommentPut, "T-1", map[string]any{"body": "hello"}))
-		apply(t, h, eff(core.EffectCommentUpsert, "T-1", map[string]any{"slot": "plan", "body": "v1"}))
-		apply(t, h, eff(core.EffectCommentUpsert, "T-1", map[string]any{"slot": "plan", "body": "v2"}))
+		apply(t, h, eff(trackerkit.EffectCommentPut, "T-1", map[string]any{"body": "hello"}))
+		apply(t, h, eff(trackerkit.EffectCommentUpsert, "T-1", map[string]any{"slot": "plan", "body": "v1"}))
+		apply(t, h, eff(trackerkit.EffectCommentUpsert, "T-1", map[string]any{"slot": "plan", "body": "v2"}))
 		f := read(t, h, "T-1")
-		if len(f.Comments) != 2 || f.Comments[1].Body != "v2" || f.Comments[1].Slot != "plan" || !f.Comments[0].IsBot {
-			t.Fatalf("comments: %+v", f.Comments)
+		if len(trackerkit.Comments(f)) != 2 || trackerkit.Comments(f)[1].Body != "v2" || trackerkit.Comments(f)[1].Slot != "plan" || !trackerkit.Comments(f)[0].IsBot {
+			t.Fatalf("comments: %+v", trackerkit.Comments(f))
 		}
-		if f.LastHumanCommentAfterBot {
+		if ti(f).LastHumanCommentAfterBot {
 			t.Fatal("no human comment yet")
 		}
 		h.Edit("T-1", func(tk *trackerkit.Task) {
 			tk.Comments = append(tk.Comments, trackerkit.Comment{ID: "h1", Author: "alice", Body: "thanks", CreatedAt: time.Now().UTC()})
 		})
-		if !read(t, h, "T-1").LastHumanCommentAfterBot {
+		if !ti(read(t, h, "T-1")).LastHumanCommentAfterBot {
 			t.Fatal("expected human comment after bot")
 		}
-		apply(t, h, eff(core.EffectCommentPut, "T-1", map[string]any{"body": "reply"}))
-		if read(t, h, "T-1").LastHumanCommentAfterBot {
+		apply(t, h, eff(trackerkit.EffectCommentPut, "T-1", map[string]any{"body": "reply"}))
+		if ti(read(t, h, "T-1")).LastHumanCommentAfterBot {
 			t.Fatal("bot replied; flag must clear")
 		}
 	})
 
 	t.Run("assign", func(t *testing.T) {
 		h := newOne(t)
-		apply(t, h, eff(core.EffectAssign, "T-1", map[string]any{"value": "bob"}))
-		if got := read(t, h, "T-1").Assignee; got != "bob" {
+		apply(t, h, eff(trackerkit.EffectAssign, "T-1", map[string]any{"value": "bob"}))
+		if got := trackerkit.Assignee(read(t, h, "T-1")); got != "bob" {
 			t.Fatalf("assignee %q", got)
 		}
 	})
@@ -165,13 +167,13 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			map[string]any{"title": "Part A", "body": "a", "labels": []any{"x"}},
 			map[string]any{"title": "Part B", "fields": map[string]any{"Area": "ui"}},
 		}}
-		apply(t, h, eff(core.EffectIssueCreate, "T-1", args))
-		apply(t, h, eff(core.EffectIssueCreate, "T-1", args)) // idempotent retry
+		apply(t, h, eff(trackerkit.EffectIssueCreate, "T-1", args))
+		apply(t, h, eff(trackerkit.EffectIssueCreate, "T-1", args)) // idempotent retry
 		refs, _ := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
 		if len(refs) != 3 {
 			t.Fatalf("active = %v, want parent + 2 children inheriting scope", refs)
 		}
-		if read(t, h, "T-1").ChildrenClosed {
+		if ti(read(t, h, "T-1")).ChildrenClosed {
 			t.Fatal("children open")
 		}
 		for _, r := range refs {
@@ -179,7 +181,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				apply(t, h, eff(core.EffectStageSet, r.ID, map[string]any{"value": "done"}))
 			}
 		}
-		if !read(t, h, "T-1").ChildrenClosed {
+		if !ti(read(t, h, "T-1")).ChildrenClosed {
 			t.Fatal("children closed")
 		}
 	})
@@ -187,15 +189,15 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 	t.Run("lesson.record and blocker.park", func(t *testing.T) {
 		h := newOne(t)
 		l := map[string]any{"scope": "project", "target": "AGENTS.md", "text": "run tests first"}
-		apply(t, h, eff(core.EffectLessonRecord, "T-1", l))
-		apply(t, h, eff(core.EffectLessonRecord, "T-1", l))
+		apply(t, h, eff(trackerkit.EffectLessonRecord, "T-1", l))
+		apply(t, h, eff(trackerkit.EffectLessonRecord, "T-1", l))
 		f := read(t, h, "T-1")
-		if !f.HasLabel("factory:lesson") || len(f.Comments) != 1 {
+		if !trackerkit.HasLabel(f, "factory:lesson") || len(trackerkit.Comments(f)) != 1 {
 			t.Fatalf("lesson: %+v", f)
 		}
-		apply(t, h, eff(core.EffectBlockerPark, "T-1", map[string]any{"title": "Need creds", "reason": "no token"}))
+		apply(t, h, eff(trackerkit.EffectBlockerPark, "T-1", map[string]any{"title": "Need creds", "reason": "no token"}))
 		f = read(t, h, "T-1")
-		if !f.HasLabel("factory:blocked") || f.BlockersClosed {
+		if !trackerkit.HasLabel(f, "factory:blocked") || ti(f).BlockersClosed {
 			t.Fatalf("blocked: %+v", f)
 		}
 		refs, _ := h.Tracker.ListActive(ctx, nil)
@@ -204,7 +206,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				apply(t, h, eff(core.EffectStageSet, r.ID, map[string]any{"value": "done"}))
 			}
 		}
-		if !read(t, h, "T-1").BlockersClosed {
+		if !ti(read(t, h, "T-1")).BlockersClosed {
 			t.Fatal("blocker closed")
 		}
 	})
@@ -214,7 +216,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		if err := h.Tracker.Apply(ctx, eff("bogus", "T-1", nil)); err == nil {
 			t.Fatal("want error")
 		}
-		if err := h.Tracker.Apply(ctx, eff(core.EffectAssign, "zzz", map[string]any{"value": "x"})); err == nil {
+		if err := h.Tracker.Apply(ctx, eff(trackerkit.EffectAssign, "zzz", map[string]any{"value": "x"})); err == nil {
 			t.Fatal("want error")
 		}
 	})
@@ -238,7 +240,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				t.Fatalf("bad event %+v", e)
 			}
 		}
-		if kinds[core.EventStageChanged] != 1 || kinds[core.EventHumanComment] != 1 {
+		if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 {
 			t.Fatalf("events: %v", kinds)
 		}
 		if evs, _ := h.Tracker.Poll(ctx, nil, time.Now().UTC().Add(time.Hour)); len(evs) != 0 {
@@ -268,11 +270,11 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_ = h.Tracker.Apply(ctx, eff(core.EffectCommentPut, "T-1", map[string]any{"body": "x"}))
+				_ = h.Tracker.Apply(ctx, eff(trackerkit.EffectCommentPut, "T-1", map[string]any{"body": "x"}))
 			}()
 		}
 		wg.Wait()
-		if n := len(read(t, h, "T-1").Comments); n != 8 {
+		if n := len(trackerkit.Comments(read(t, h, "T-1"))); n != 8 {
 			t.Fatalf("comments = %d", n)
 		}
 	})
@@ -296,9 +298,9 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			t.Fatalf("ref = %+v, want t/T-2", ref)
 		}
 		f := read(t, h, ref.ID)
-		if f.Title != "New" || f.Body != "body" || f.Stage != "in-progress" || f.State != "In Progress" || f.Closed ||
-			f.StageSince.IsZero() || len(f.History) != 1 || f.StageAttempts != 1 ||
-			!reflect.DeepEqual(f.Labels, []string{"bug"}) || f.Fields["Subsystem"] != "Harbor" {
+		if f.Title != "New" || trackerkit.Body(f) != "body" || f.Stage != "in-progress" || trackerkit.State(f) != "In Progress" || f.Closed ||
+			f.StageSince.IsZero() || len(trackerkit.History(f)) != 1 || f.StageAttempts != 1 ||
+			!reflect.DeepEqual(trackerkit.Labels(f), []string{"bug"}) || f.Fields["Subsystem"] != "Harbor" {
 			t.Fatalf("facts: %+v", f)
 		}
 		refs, _ := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
@@ -309,7 +311,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		if err != nil || ref.ID != "T-3" {
 			t.Fatalf("ref = %+v err %v", ref, err)
 		}
-		if f = read(t, h, ref.ID); f.Stage != "" || len(f.History) != 0 || f.Fields == nil {
+		if f = read(t, h, ref.ID); f.Stage != "" || len(trackerkit.History(f)) != 0 || f.Fields == nil {
 			t.Fatalf("facts: %+v", f)
 		}
 	})

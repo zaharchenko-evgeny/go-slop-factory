@@ -22,12 +22,12 @@ type RunCanceller func(ctx context.Context, eff Effect, facts Facts) error
 
 // TickResult captures everything that happened in one Engine.Tick call (also powers --dry-run).
 type TickResult struct {
-	Event    Event       `json:"event"`
-	Facts    Facts       `json:"facts"`
-	Traces   []RuleTrace `json:"traces"`
-	Effects  []Effect    `json:"effects"`
-	Applied  int         `json:"applied"`
-	DryRun   bool        `json:"dry_run"`
+	Event   Event       `json:"event"`
+	Facts   Facts       `json:"facts"`
+	Traces  []RuleTrace `json:"traces"`
+	Effects []Effect    `json:"effects"`
+	Applied int         `json:"applied"`
+	DryRun  bool        `json:"dry_run"`
 }
 
 // ProcessOpts configures Engine.ProcessEvent.
@@ -46,24 +46,27 @@ type ProcessResult struct {
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.
 type Engine struct {
-	Workflow   *CompiledWorkflow
-	Trackers   map[string]Tracker
-	VCS        map[string]VCS
-	Handlers   map[string][]EffectHandler // keyed by effect kind; every handler of a kind runs
-	Outbox       OutboxStore
-	RunStarter   RunStarter
-	RunCanceller RunCanceller
-	Now          func() time.Time
+	Workflow       *CompiledWorkflow
+	Trackers       map[string]Tracker
+	Handlers       map[string][]EffectHandler       // keyed by effect kind; every handler of a kind runs
+	TargetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
+	FactProviders  []FactProvider
+	extensions     map[string]any
+	Outbox         OutboxStore
+	RunStarter     RunStarter
+	RunCanceller   RunCanceller
+	Now            func() time.Time
 }
 
 // NewEngine constructs an Engine from a CompiledWorkflow and Registry.
 func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 	e := &Engine{
-		Workflow: cw,
-		Trackers: map[string]Tracker{},
-		VCS:      map[string]VCS{},
-		Handlers: map[string][]EffectHandler{},
-		Now:      time.Now,
+		Workflow:       cw,
+		Trackers:       map[string]Tracker{},
+		Handlers:       map[string][]EffectHandler{},
+		TargetHandlers: map[string][]TargetEffectHandler{},
+		extensions:     map[string]any{},
+		Now:            time.Now,
 	}
 	for name, tc := range cw.Definition.Factory.Trackers {
 		tr, err := reg.NewTracker(name, tc)
@@ -71,13 +74,6 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 			return nil, fmt.Errorf("init tracker %q: %w", name, err)
 		}
 		e.Trackers[name] = tr
-	}
-	for name, vc := range cw.Definition.Factory.VCS {
-		v, err := reg.NewVCS(name, vc)
-		if err != nil {
-			return nil, fmt.Errorf("init vcs %q: %w", name, err)
-		}
-		e.VCS[name] = v
 	}
 	bind := func(name string, cfg map[string]any) error {
 		if !reg.HasEffectHandler(name) {
@@ -109,13 +105,48 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		}
 		e.RegisterHandler(h)
 	}
-	if nc := cw.Definition.Factory.Notifications; nc != nil {
-		cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
-		if err := bind("notifications", cfg); err != nil {
-			return nil, err
+	for _, name := range reg.engineExtensionNames() {
+		fn := reg.engineExtension(name)
+		ext, err := fn(cw, reg)
+		if err != nil {
+			return nil, fmt.Errorf("init extension %q: %w", name, err)
 		}
+		e.RegisterExtension(name, ext)
 	}
 	return e, nil
+}
+
+// RegisterExtension attaches a typed domain runtime Extension to e.
+func (e *Engine) RegisterExtension(name string, ext Extension) {
+	if ext.Value != nil {
+		if e.extensions == nil {
+			e.extensions = map[string]any{}
+		}
+		e.extensions[name] = ext.Value
+	}
+	if ext.Facts != nil {
+		e.FactProviders = append(e.FactProviders, ext.Facts)
+	}
+	if ext.Effects != nil {
+		e.RegisterHandler(ext.Effects)
+	}
+	if ext.Target != nil {
+		e.RegisterTargetHandler(ext.Target)
+	}
+}
+
+// EngineExtension retrieves a typed domain runtime attached to e under name.
+func EngineExtension[T any](e *Engine, name string) (T, bool) {
+	var zero T
+	if e == nil || e.extensions == nil {
+		return zero, false
+	}
+	raw, ok := e.extensions[name]
+	if !ok {
+		return zero, false
+	}
+	typed, ok := raw.(T)
+	return typed, ok
 }
 
 // RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
@@ -131,11 +162,23 @@ func (e *Engine) RegisterHandler(h EffectHandler) {
 	}
 }
 
-// ReadFacts gathers fresh TaskFacts, PRFacts, and EnvFacts for one (environment, task).
+// RegisterTargetHandler binds a TargetEffectHandler for its TargetKind (e.g. "pr").
+func (e *Engine) RegisterTargetHandler(h TargetEffectHandler) {
+	if h == nil || h.TargetKind() == "" {
+		return
+	}
+	if e.TargetHandlers == nil {
+		e.TargetHandlers = map[string][]TargetEffectHandler{}
+	}
+	e.TargetHandlers[h.TargetKind()] = append(e.TargetHandlers[h.TargetKind()], h)
+}
+
+// ReadFacts gathers fresh TaskFacts, EnvFacts, and all plugin FactProvider namespaces for one (environment, task).
 func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, runFacts *RunFacts) (Facts, error) {
 	facts := Facts{
-		Run:    runFacts,
-		Extras: map[string]any{},
+		Run:        runFacts,
+		Namespaces: map[string]any{},
+		Extras:     map[string]any{},
 	}
 	envSpec, hasEnv := e.Workflow.Definition.Factory.Environments[envName]
 	if hasEnv {
@@ -170,15 +213,14 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		facts.Task = tf
 	}
 
-	if hasEnv && facts.Task.ID != "" {
-		if wr, ok := envSpec.WriteRepo(); ok {
-			if _, vcs, ok := e.ResolveVCS(envName); ok {
-				branch := e.PRBranch(envName, facts.Task)
-				pr, err := vcs.ReadPR(ctx, wr, branch)
-				if err != nil {
-					return Facts{}, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
-				}
-				facts.PR = pr
+	if hasEnv {
+		for _, fp := range e.FactProviders {
+			val, err := fp.Read(ctx, envName, envSpec, ref, facts)
+			if err != nil {
+				return Facts{}, fmt.Errorf("read facts %s: %w", fp.Namespace(), err)
+			}
+			if val != nil {
+				facts.SetNamespace(fp.Namespace(), val)
 			}
 		}
 	}
@@ -220,7 +262,7 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, dryRun 
 	return res, err
 }
 
-// ApplyEffects validates Expect preconditions and applies effects in order (stage.set last).
+// ApplyEffects validates Expect preconditions and applies effects in order (commit-last effects last).
 func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect) (int, error) {
 	if e.Outbox != nil {
 		if err := e.Outbox.RecordPending(ctx, effects); err != nil {
@@ -229,7 +271,7 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 	}
 	applied := 0
 	for _, eff := range effects {
-		if err := checkPreconditions(eff, facts); err != nil {
+		if err := checkPreconditions(e.Workflow, eff, facts); err != nil {
 			return applied, err
 		}
 		if err := e.applyOne(ctx, envName, facts, eff); err != nil {
@@ -246,7 +288,19 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect) error {
-	// Custom/registered EffectHandler takes precedence for its declared kinds.
+	switch eff.Kind {
+	case EffectRunStart:
+		if e.RunStarter == nil {
+			return fmt.Errorf("no RunStarter configured for run.start")
+		}
+		return e.RunStarter(ctx, eff, facts)
+	case EffectRunCancel:
+		if e.RunCanceller == nil {
+			return fmt.Errorf("no RunCanceller configured for run.cancel")
+		}
+		return e.RunCanceller(ctx, eff, facts)
+	}
+	// Kind-specific EffectHandlers take precedence.
 	if hs := e.Handlers[eff.Kind]; len(hs) > 0 {
 		for _, h := range hs {
 			if err := h.Apply(ctx, eff); err != nil {
@@ -255,66 +309,51 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 		}
 		return nil
 	}
-	switch eff.Kind {
-	case EffectStageSet, EffectLabelSet, EffectLabelUnset, EffectFieldSet,
-		EffectCommentPut, EffectCommentUpsert, EffectAssign, EffectIssueCreate,
-		EffectLessonRecord, EffectBlockerPark:
-		if eff.Target.Kind == "pr" {
-			return e.applyVCS(ctx, envName, eff)
+	// Optional effects (e.g. log.put, notify) are no-ops when no handler is configured.
+	if e.Workflow != nil && e.Workflow.EffectSpecs[eff.Kind].Optional {
+		return nil
+	}
+	// Target-kind handlers (e.g. "pr" -> VCS runtime).
+	if ths := e.TargetHandlers[eff.Target.Kind]; len(ths) > 0 {
+		if eff.Target.Env == "" {
+			eff.Target.Env = envName
 		}
+		for _, h := range ths {
+			if err := h.Apply(ctx, eff); err != nil {
+				return fmt.Errorf("target handler %s: %w", h.Name(), err)
+			}
+		}
+		return nil
+	}
+	// Default task effects route to the task's Tracker.
+	if eff.Target.Kind == "" || eff.Target.Kind == "task" {
 		tr, ok := e.Trackers[eff.Target.Tracker]
 		if !ok {
 			return fmt.Errorf("no tracker %q for effect %s", eff.Target.Tracker, eff.Kind)
 		}
 		return tr.Apply(ctx, eff)
-
-	case EffectPROpen, EffectReviewPut, EffectPRRequestReviewers, EffectPRMirrorStage, EffectBranchUpdate, EffectMerge:
-		return e.applyVCS(ctx, envName, eff)
-
-	case EffectRunStart:
-		if e.RunStarter == nil {
-			return fmt.Errorf("no RunStarter configured for run.start")
-		}
-		return e.RunStarter(ctx, eff, facts)
-
-	case EffectRunCancel:
-		if e.RunCanceller == nil {
-			return fmt.Errorf("no RunCanceller configured for run.cancel")
-		}
-		return e.RunCanceller(ctx, eff, facts)
-
-	case EffectLogPut, EffectNotify:
-		// Optional handlers: no-op if no sink/notifier configured.
-		return nil
-
-	default:
-		return fmt.Errorf("unhandled effect kind %q", eff.Kind)
 	}
+	return fmt.Errorf("unhandled effect kind %q (target %q)", eff.Kind, eff.Target.Kind)
 }
 
-func (e *Engine) applyVCS(ctx context.Context, envName string, eff Effect) error {
-	vcsName, v, ok := e.ResolveVCS(envName)
-	if !ok {
-		return fmt.Errorf("no vcs %q for effect %s", vcsName, eff.Kind)
+func checkPreconditions(cw *CompiledWorkflow, eff Effect, facts Facts) error {
+	var aliases map[string]string
+	if cw != nil {
+		aliases = cw.PreconditionAliases
 	}
-	return v.Apply(ctx, eff)
-}
-
-func checkPreconditions(eff Effect, facts Facts) error {
 	for field, want := range eff.Expect {
-		switch field {
-		case "head":
-			got := ""
-			if facts.PR != nil {
-				got = facts.PR.Head
-			}
-			if fmt.Sprintf("%v", want) != got {
-				return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: got}
-			}
-		case "stage":
-			if fmt.Sprintf("%v", want) != facts.Task.Stage {
-				return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: facts.Task.Stage}
-			}
+		path := field
+		if mapped, ok := aliases[field]; ok {
+			path = mapped
+		} else if field == "stage" {
+			path = "task.stage"
+		}
+		got, known := lookupFactPath(cw, path, facts, Event{})
+		if !known {
+			return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: nil}
+		}
+		if fmt.Sprintf("%v", want) != fmt.Sprintf("%v", got) {
+			return &PreconditionError{EffectKey: eff.Key, Field: field, Want: want, Got: got}
 		}
 	}
 	return nil
@@ -397,7 +436,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 			return
 		}
 		seenSig[sig] = true
-		for _, dev := range DerivedEvents(envName, task, applied, eng.Now()) {
+		for _, dev := range DerivedEvents(e.Workflow, envName, task, applied, eng.Now()) {
 			if opts.StopOnStageChange && stageMoved && dev.Kind == EventStageChanged {
 				continue
 			}

@@ -22,6 +22,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const (
@@ -84,7 +86,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -165,8 +167,8 @@ func newFixture(t *testing.T, dev string) *fixture {
 	writeYAML(t, filepath.Join(defDir, "factory.yaml"), core.FactoryConfig{
 		Name:     "testfactory",
 		Defaults: core.DefaultsConfig{Harness: "shell", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}"}},
-		Trackers: map[string]core.TrackerConfig{"tasks": {Adapter: "markdown", Path: f.tasksDir}},
-		VCS:      map[string]core.VCSConfig{"git": {Adapter: "local-git", BaseDir: f.vcsDir}},
+		Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}},
+		VCS:      map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}},
 		Roles:    map[string]core.RoleSpec{"dev": {Prompt: "roles/dev/role.md"}, "reviewer": {Prompt: "roles/reviewer/role.md"}},
 		Agents: map[string]core.AgentSpec{
 			"dev":      {Role: "dev", Harness: "shell", Settings: map[string]any{"command": dev}},
@@ -245,9 +247,9 @@ func (f *fixture) task() core.TaskFacts {
 	return tf
 }
 
-func (f *fixture) pr() *core.PRFacts {
+func (f *fixture) pr() *vcs.PRFacts {
 	f.t.Helper()
-	v, err := f.reg.NewVCS("git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -307,7 +309,7 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 		t.Fatalf("task = stage %q closed %v", task.Stage, task.Closed)
 	}
 	var stages []string
-	for _, h := range task.History {
+	for _, h := range trackerkit.History(task) {
 		stages = append(stages, h.Stage)
 	}
 	if strings.Join(stages, ",") != "in-review,done" {
@@ -572,7 +574,7 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()
 
-	if got := f.surf.SupportedEffects(); len(got) != 20 {
+	if got := f.surf.SupportedEffects(); len(got) != len(f.reg.ListEffectKinds()) || len(got) < 18 {
 		t.Fatalf("effects = %v", got)
 	}
 	if st, err := f.surf.Status(ctx, f.def); err != nil || st.Deployed {
@@ -834,7 +836,7 @@ printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/out
 		},
 		Rules: []core.RawRule{{
 			ID:   "join-all",
-			On:   []string{core.EventLabelAdded},
+			On:   []string{trackerkit.EventLabelAdded},
 			When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
 			Do:   effects{{"stage.set": "in-dev-select"}},
 		}},
@@ -865,8 +867,8 @@ printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/out
 		t.Fatal(err)
 	}
 	task := f.task()
-	if task.Stage != "done" || task.HasLabel("done:a") || task.HasLabel("done:b") {
-		t.Fatalf("task = stage %q labels %v", task.Stage, task.Labels)
+	if task.Stage != "done" || trackerkit.HasLabel(task, "done:a") || trackerkit.HasLabel(task, "done:b") {
+		t.Fatalf("task = stage %q labels %v", task.Stage, trackerkit.Labels(task))
 	}
 	pr := f.pr()
 	if pr == nil || pr.Number != 1 {
@@ -916,7 +918,7 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 		},
 		Rules: []core.RawRule{{
 			ID:   "first-wins",
-			On:   []string{core.EventLabelAdded},
+			On:   []string{trackerkit.EventLabelAdded},
 			When: `task.stage == "in-dev" && (hasLabel("done:fast") || hasLabel("done:slow"))`,
 			Do:   effects{{"stage.set": "in-dev-select"}},
 		}},
@@ -979,7 +981,7 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 		},
 		Rules: []core.RawRule{{
 			ID:   "join",
-			On:   []string{core.EventLabelAdded},
+			On:   []string{trackerkit.EventLabelAdded},
 			When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
 			Do:   effects{{"stage.set": "done"}},
 		}},
@@ -1138,7 +1140,7 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
 			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}},
 		},
 		Rules: []core.RawRule{{
-			ID: "stop-slow", On: []string{core.EventLabelAdded}, When: `hasLabel("done:fast") && !hasLabel("slow-cancelled")`,
+			ID: "stop-slow", On: []string{trackerkit.EventLabelAdded}, When: `hasLabel("done:fast") && !hasLabel("slow-cancelled")`,
 			Do: effects{{"run.cancel": map[string]any{"node": "slow"}}, {"label.set": "slow-cancelled"}},
 		}},
 		Nodes: map[string]core.NodeSpec{
@@ -1163,8 +1165,8 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
 	if byNode["fast"].State != core.RunStateSucceeded || byNode["slow"].State != core.RunStateCancelled {
 		t.Fatalf("runs = %+v", byNode)
 	}
-	if task := f.task(); task.Stage != "in-dev" || task.HasLabel("done:slow") {
-		t.Fatalf("task = stage %q labels %v", task.Stage, task.Labels)
+	if task := f.task(); task.Stage != "in-dev" || trackerkit.HasLabel(task, "done:slow") {
+		t.Fatalf("task = stage %q labels %v", task.Stage, trackerkit.Labels(task))
 	}
 	if left := f.worktreeLeftovers(); len(left) != 0 {
 		t.Fatalf("worktrees not torn down: %v", left)
@@ -1196,7 +1198,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 	if got := f.appGit("branch", "--list", "factory/*"); got != "" {
 		t.Fatalf("the default run branch was pushed:\n%s", got)
 	}
-	v, err := f.reg.NewVCS("git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1326,13 +1328,13 @@ func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"waiting": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{
 			// Probes carry no branch, so only the bound push event can start this node.
-			"onpush": {Agent: "bot", On: []string{core.EventPRPush}, Output: "read-only",
+			"onpush": {Agent: "bot", On: []string{vcs.EventPRPush}, Output: "read-only",
 				When:     `task.stage == "waiting" && event.branch == "factory/t-1-add-main"`,
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
 	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{
-		{Key: "push-1", Kind: core.EventPRPush, Data: map[string]any{"branch": "factory/t-1-add-main"}},
+		{Key: "push-1", Kind: vcs.EventPRPush, Data: map[string]any{"branch": "factory/t-1-add-main"}},
 	}}
 	runs := runDaemon(t, f, src, "push did not drive the task", func([]core.RunRecord) bool { return f.task().Stage == "done" })
 	if len(runs) != 1 || runs[0].Node != "onpush" || runs[0].TaskID != "T-1" {

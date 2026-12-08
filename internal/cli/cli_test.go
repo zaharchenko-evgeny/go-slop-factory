@@ -715,3 +715,32 @@ func TestTriggerAirSurfaceNeedsURLOrLocal(t *testing.T) {
 		t.Fatalf("--local on air: err=%v out=%s", err, out)
 	}
 }
+
+func TestOutcomeFlagsLandFlatInData(t *testing.T) {
+	outDir := t.TempDir()
+	children := filepath.Join(t.TempDir(), "children.json")
+	if err := os.WriteFile(children, []byte(`[{"title":"child","body":"b"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "outcome", "done", "--node", "n", "--out", outDir, "--summary", "s", "--size-estimate", "7",
+		"--reviewers", "a, b", "--children-file", children, "--lesson", "project:x:text"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, "outcome.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["summary"] != "s" || m["size_estimate"] != float64(7) || len(m["reviewers"].([]any)) != 2 ||
+		len(m["children"].([]any)) != 1 || len(m["lessons"].([]any)) != 1 {
+		t.Fatalf("payload = %s", raw)
+	}
+	for _, unset := range []string{"reason", "verdict", "questions", "walkthrough", "message", "failing_check", "data"} {
+		if _, has := m[unset]; has {
+			t.Fatalf("%q must be omitted when empty: %s", unset, raw)
+		}
+	}
+}

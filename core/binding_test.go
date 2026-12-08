@@ -11,15 +11,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-type stubVCS struct{ name string }
-
-func (v stubVCS) Name() string { return v.name }
-func (stubVCS) ReadPR(context.Context, core.RepoSpec, string) (*core.PRFacts, error) {
-	return nil, nil
-}
-func (stubVCS) PushBranch(context.Context, string, string) (string, error) { return "", nil }
-func (stubVCS) Apply(context.Context, core.Effect) error                   { return nil }
-
 func scopedEngine(t *testing.T, task core.TaskFacts) *core.Engine {
 	t.Helper()
 	def := sampleDefinition(t)
@@ -27,14 +18,13 @@ func scopedEngine(t *testing.T, task core.TaskFacts) *core.Engine {
 		"a-intake":     {Tracker: "lme"}, // unscoped fallback that sorts first
 		"harbor-infra": {Tracker: "lme", Scope: map[string]string{"Subsystem": "Harbor"}},
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &core.Engine{
 		Workflow: cw,
 		Trackers: map[string]core.Tracker{"lme": &stubTracker{name: "lme", task: task}},
-		VCS:      map[string]core.VCS{"zz": stubVCS{"zz"}, "aa": stubVCS{"aa"}, "mm": stubVCS{"mm"}},
 		Now:      time.Now,
 	}
 }
@@ -69,21 +59,6 @@ func TestResolveEnvironmentPrefersScopedMatch(t *testing.T) {
 	}
 }
 
-func TestResolveVCSIsDeterministic(t *testing.T) {
-	eng := scopedEngine(t, core.TaskFacts{})
-	for i := 0; i < 50; i++ {
-		if name, _, ok := eng.ResolveVCS("a-intake"); !ok || name != "aa" {
-			t.Fatalf("ResolveVCS = %q, %v; want the first sorted vcs", name, ok)
-		}
-	}
-	spec := eng.Workflow.Definition.Factory.Environments["harbor-infra"]
-	spec.VCS = "mm"
-	eng.Workflow.Definition.Factory.Environments["harbor-infra"] = spec
-	if name, _, ok := eng.ResolveVCS("harbor-infra"); !ok || name != "mm" {
-		t.Fatalf("ResolveVCS = %q, %v; want the environment's vcs", name, ok)
-	}
-}
-
 func TestBranchForUsesDefaultsPattern(t *testing.T) {
 	eng := scopedEngine(t, core.TaskFacts{})
 	if got := eng.BranchFor(core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
@@ -98,7 +73,7 @@ type countingHandler struct {
 }
 
 func (h *countingHandler) Name() string    { return h.name }
-func (h *countingHandler) Kinds() []string { return []string{core.EffectLogPut} }
+func (h *countingHandler) Kinds() []string { return []string{effLogPut} }
 func (h *countingHandler) Apply(context.Context, core.Effect) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -111,11 +86,10 @@ func TestLogsJSONLAndAirBothReceiveLogPut(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("logs: [jsonl, {name: air, path: /tmp/x.log}]"), &def.Factory); err != nil {
 		t.Fatal(err)
 	}
-	reg := core.NewRegistry()
-	reg.RegisterTracker("fake-tracker", func(name string, _ core.TrackerConfig) (core.Tracker, error) {
+	reg := testRegistry()
+	reg.RegisterTracker("fake-tracker", func(name string, _ core.ProviderConfig) (core.Tracker, error) {
 		return &stubTracker{name: name}, nil
 	})
-	reg.RegisterVCS("fake-vcs", func(name string, _ core.VCSConfig) (core.VCS, error) { return stubVCS{name}, nil })
 	handlers := map[string]*countingHandler{"jsonl": {name: "jsonl"}, "air": {name: "air"}}
 	var gotCfg map[string]any
 	for name, h := range handlers {
@@ -126,7 +100,7 @@ func TestLogsJSONLAndAirBothReceiveLogPut(t *testing.T) {
 			return h, nil
 		})
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +111,7 @@ func TestLogsJSONLAndAirBothReceiveLogPut(t *testing.T) {
 	if gotCfg["path"] != "/tmp/x.log" {
 		t.Fatalf("mapping-form config not passed: %v", gotCfg)
 	}
-	eff := core.Effect{Key: "k", Kind: core.EffectLogPut}
+	eff := core.Effect{Key: "k", Kind: effLogPut}
 	if _, err := eng.ApplyEffects(context.Background(), "jbeval", core.Facts{}, []core.Effect{eff}); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +136,13 @@ func TestLogSpecYAMLForms(t *testing.T) {
 }
 
 func TestOutcomeReportToRunFacts(t *testing.T) {
-	rf := core.OutcomeReport{Node: "n", Outcome: "done", FailingCheck: "lint", SizeEstimate: 3, Reviewers: []string{"a"}}.ToRunFacts()
-	if rf.Node != "n" || rf.Outcome != "done" || rf.FailingCheck != "lint" || rf.SizeEstimate != 3 || len(rf.Reviewers) != 1 {
+	rep := core.OutcomeReport{Node: "n", Outcome: "done", Note: "x", Data: map[string]any{"failing_check": "lint", "size_estimate": 3}}
+	rf := rep.ToRunFacts()
+	if rf.Node != "n" || rf.Outcome != "done" || rf.Note != "x" || rf.Data["failing_check"] != "lint" || rf.Data["size_estimate"] != 3 {
 		t.Fatalf("RunFacts = %+v", rf)
+	}
+	rf.Data["failing_check"] = "mutated"
+	if rep.DataString("failing_check") != "lint" {
+		t.Fatal("ToRunFacts must copy Data")
 	}
 }

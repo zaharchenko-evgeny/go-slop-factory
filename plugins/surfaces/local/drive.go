@@ -21,6 +21,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // maxIterations caps one drive: a task that keeps producing new effects is a workflow bug.
@@ -299,7 +301,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-		events := core.ProbeEvents(envName, ref, facts.Task.Stage, fmt.Sprint(probeCount))
+		events := core.ProbeEvents(d.cw, envName, ref, facts.Task.Stage, fmt.Sprint(probeCount))
 		if first != nil && probeCount == 0 {
 			ev := *first
 			ev.Environment, ev.Task = envName, ref
@@ -431,7 +433,7 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 	rep.Node = nodeName
 	note := rep.Note
 	if note == "" {
-		note = rep.Summary
+		note = rep.DataString("summary")
 	}
 	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, note); err != nil {
 		return runID, nil, err
@@ -540,9 +542,9 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		repoNames = append(repoNames, r.Name)
 	}
 	prompt, err := runtime.RenderRolePrompt(d.def, roleName, map[string]any{
-		"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": facts.Task.Body, "stage": facts.Task.Stage,
-			"url": facts.Task.URL, "labels": facts.Task.Labels},
-		"pr": facts.PR, "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
+		"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": trackerkit.Body(facts.Task), "stage": facts.Task.Stage,
+			"url": facts.Task.URL, "labels": trackerkit.Labels(facts.Task)},
+		"pr": vcs.PRFromFacts(facts), "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
 		"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
 		"settings": nodeSettings,
 	})
@@ -652,11 +654,11 @@ func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec
 	if ahead == "0" {
 		return nil // nothing to publish
 	}
-	vcsName, vcs, ok := d.eng.ResolveVCS(envName)
+	vcsName, adapter, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return fmt.Errorf("no vcs %q configured to push %s", vcsName, branch)
 	}
-	if _, err := vcs.PushBranch(ctx, ws.WorkDir, branch); err != nil {
+	if _, err := adapter.PushBranch(ctx, ws.WorkDir, branch); err != nil {
 		return fmt.Errorf("push %s: %w", branch, err)
 	}
 	if !openPR {
@@ -664,14 +666,14 @@ func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec
 	}
 	d.engMu.Lock()
 	defer d.engMu.Unlock()
-	pr, err := vcs.ReadPR(ctx, repo, branch)
+	pr, err := adapter.ReadPR(ctx, repo, branch)
 	if err != nil {
 		return err
 	}
 	if pr != nil && !pr.Merged {
 		return nil
 	}
-	body := rep.Summary
+	body := rep.DataString("summary")
 	if facts.Task.URL != "" {
 		body += "\n\nTask: " + facts.Task.URL
 	}
@@ -679,8 +681,8 @@ func (d *driver) publish(ctx context.Context, envName string, repo core.RepoSpec
 	if repo.Branch != "" {
 		args["base"] = repo.Branch
 	}
-	return vcs.Apply(ctx, core.Effect{
-		Key: core.EffectKey(core.EffectPROpen, repo.Name, branch), Kind: core.EffectPROpen,
-		Target: core.Ref{Kind: "pr", Repo: repo.Name, Branch: branch}, Args: args,
+	return adapter.Apply(ctx, core.Effect{
+		Key: core.EffectKey(vcs.EffectPROpen, repo.Name, branch), Kind: vcs.EffectPROpen,
+		Target: vcs.PRTarget(envName, repo.Name, branch), Args: args,
 	})
 }

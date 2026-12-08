@@ -17,6 +17,9 @@ import (
 // ChannelSlot is the Registry slot name for pluggable notification channels.
 const ChannelSlot = "notifications.channel"
 
+// EffectNotify is the effect kind handled by this plugin.
+const EffectNotify = "notify"
+
 // Message is the redacted payload delivered by a Channel.
 type Message struct {
 	Key       string `json:"key,omitempty"`
@@ -45,7 +48,7 @@ func ListChannels(r *core.Registry) []string {
 	return core.ListSlot(r, ChannelSlot)
 }
 
-// Plugin registers the "notifications" effect handler for core.EffectNotify.
+// Plugin registers the "notifications" effect handler, EffectSpec, and Engine extension for notify.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -53,8 +56,25 @@ type plugin struct{}
 func (plugin) Name() string { return "notifications" }
 
 func (plugin) Register(r *core.Registry) error {
+	r.RegisterEffectSpec(core.EffectSpec{
+		Kind:          EffectNotify,
+		DefaultTarget: "task",
+		Optional:      true,
+	})
 	r.RegisterEffectHandler("notifications", func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return New(name, cfg, r)
+	})
+	r.RegisterEngineExtension("notifications", func(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
+		nc := cw.Definition.Factory.Notifications
+		if nc == nil {
+			return core.Extension{}, nil
+		}
+		cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
+		h, err := New("notifications", cfg, reg)
+		if err != nil {
+			return core.Extension{}, err
+		}
+		return core.Extension{Effects: h, Value: h}, nil
 	})
 	return nil
 }
@@ -126,7 +146,7 @@ func (h *Handler) attachChannel(reg *core.Registry, chName string, chCfg map[str
 }
 
 func (h *Handler) Name() string    { return h.name }
-func (h *Handler) Kinds() []string { return []string{core.EffectNotify} }
+func (h *Handler) Kinds() []string { return []string{EffectNotify} }
 
 // Apply redacts secrets, deduplicates by eff.Key, and dispatches to the target channel(s).
 func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {

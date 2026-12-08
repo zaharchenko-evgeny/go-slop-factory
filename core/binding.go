@@ -110,18 +110,6 @@ func firstOr(preferred string, list []string) string {
 	return list[0]
 }
 
-// ResolveVCS returns the VCS of an environment, else the first configured one in sorted order.
-func (e *Engine) ResolveVCS(envName string) (string, VCS, bool) {
-	name := e.Workflow.Definition.Factory.Environments[envName].VCS
-	if name == "" {
-		if names := sortedKeysOf(e.VCS); len(names) > 0 {
-			name = names[0]
-		}
-	}
-	v, ok := e.VCS[name]
-	return name, v, ok
-}
-
 // EnvSettings merges environment-level settings: defaults -> environment -> workflow.settings.extra.
 func EnvSettings(def Definition, envName string) map[string]any {
 	fc := def.Factory
@@ -150,10 +138,15 @@ func NodeSettings(def Definition, envName, nodeName string) map[string]any {
 	)
 }
 
-// PRBranch resolves the canonical pull-request branch for a task in envName.
-func (e *Engine) PRBranch(envName string, task TaskFacts) string {
-	pattern, _ := EnvSettings(e.Workflow.Definition, envName)["branch_pattern"].(string)
+// CanonicalBranch resolves the canonical branch for a task in envName from merged environment settings.
+func CanonicalBranch(def Definition, envName string, task TaskFacts) string {
+	pattern, _ := EnvSettings(def, envName)["branch_pattern"].(string)
 	return FormatBranch(pattern, task.ID, task.Title)
+}
+
+// PRBranch resolves the canonical branch for a task in envName.
+func (e *Engine) PRBranch(envName string, task TaskFacts) string {
+	return CanonicalBranch(e.Workflow.Definition, envName, task)
 }
 
 // RunBranch resolves the run branch for one node, honoring push-to-new-branch results_branch_prefix
@@ -180,21 +173,20 @@ func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID
 	return FormatNodeBranch(pattern, task.ID, task.Title, nodeName)
 }
 
-// BranchFor is the run branch of a task, from defaults.settings.branch_pattern.
+// BranchFor is the canonical branch of a task, from defaults.settings.branch_pattern.
 func (e *Engine) BranchFor(task TaskFacts) string {
 	return e.PRBranch("", task)
 }
 
-// DefaultProbeKinds are the events a surface tries, in order, to find what a task needs next.
-var DefaultProbeKinds = []string{
-	EventStageChanged, EventLabelAdded, EventPRPush, EventPRReviewed, EventCIUpdated, EventScheduleTick,
-}
-
-// ProbeEvents builds one event per kind (DefaultProbeKinds when none is given) for a task.
-// nonce keeps the event keys of repeated probes apart.
-func ProbeEvents(envName string, ref TaskRef, stage, nonce string, kinds ...string) []Event {
+// ProbeEvents builds one event per kind for a task. When kinds is empty, uses cw's registered
+// probe kinds (or stage.changed + schedule.tick if cw is nil). nonce separates repeated probes.
+func ProbeEvents(cw *CompiledWorkflow, envName string, ref TaskRef, stage, nonce string, kinds ...string) []Event {
 	if len(kinds) == 0 {
-		kinds = DefaultProbeKinds
+		if cw != nil && len(cw.ProbeKinds) > 0 {
+			kinds = cw.ProbeKinds
+		} else {
+			kinds = []string{EventStageChanged, EventScheduleTick}
+		}
 	}
 	out := make([]Event, 0, len(kinds))
 	for _, k := range kinds {

@@ -26,6 +26,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // ExitIneligible is returned by `factory begin` when the gate rejects the node on fresh facts.
@@ -175,7 +177,7 @@ func (a *App) cmdPlugins(jsonOut bool) error {
 	info := map[string]any{
 		"plugins":               a.Reg.ListPlugins(),
 		"trackers":              a.Reg.ListTrackers(),
-		"vcs":                   a.Reg.ListVCS(),
+		"vcs":                   vcs.ListAdapters(a.Reg),
 		"surfaces":              a.Reg.ListSurfaces(),
 		"journals":              a.Reg.ListJournals(),
 		"executors":             a.Reg.ListExecutors(),
@@ -260,7 +262,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -484,7 +486,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload, name, jsonOut)
 	}
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -576,7 +578,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -636,7 +638,7 @@ func (a *App) cmdBegin(ctx context.Context, dir string, args []string) error {
 		"settings":     core.NodeSettings(def, envResolved, *nodeName),
 		"outcomes":     desc.Outcomes,
 		"task":         facts.Task,
-		"pr":           facts.PR,
+		"pr":           vcs.PRFromFacts(facts),
 		"env":          facts.Env,
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
@@ -664,7 +666,7 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -747,6 +749,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	sizeEstimate := fs.Int("size-estimate", 0, "estimated changed lines")
 	reviewers := fs.String("reviewers", "", "comma-separated reviewer logins")
 	childrenFile := fs.String("children-file", "", "path to JSON file of child issues ([]ChildIssueSpec)")
+	fs.StringVar(childrenFile, "children", "", "alias for --children-file")
 	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
 	applyNow := fs.Bool("apply", false, "apply verified transition directly via Engine.Tick (agent-driven CLI mode)")
 	dryRun := fs.Bool("dry-run", false, "preview --apply effects without writing")
@@ -756,6 +759,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	launchStage := fs.String("launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
 	var lessonsFlag stringSliceFlag
 	fs.Var(&lessonsFlag, "lesson", "repeatable lesson as scope:target:text")
+	fs.Var(&lessonsFlag, "lessons", "alias for --lesson")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -767,42 +771,59 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	rep := core.OutcomeReport{
-		Node:         *nodeName,
-		Outcome:      fs.Arg(0),
-		LaunchStage:  *launchStage,
-		Note:         noteText,
-		Summary:      *summary,
-		Reason:       *reason,
-		Verdict:      *verdict,
-		Questions:    *questions,
-		Walkthrough:  *walkthrough,
-		Message:      *message,
-		FailingCheck: *failingCheck,
-		SizeEstimate: *sizeEstimate,
+		Node:        *nodeName,
+		Outcome:     fs.Arg(0),
+		LaunchStage: *launchStage,
+		Note:        noteText,
 	}
-	if *reviewers != "" {
-		for _, r := range strings.Split(*reviewers, ",") {
-			if r = strings.TrimSpace(r); r != "" {
-				rep.Reviewers = append(rep.Reviewers, r)
-			}
+	data := map[string]any{}
+	for k, v := range map[string]string{
+		"summary": *summary, "reason": *reason, "verdict": *verdict, "questions": *questions,
+		"walkthrough": *walkthrough, "message": *message, "failing_check": *failingCheck,
+	} {
+		if v != "" {
+			data[k] = v
 		}
+	}
+	if *sizeEstimate != 0 {
+		data["size_estimate"] = *sizeEstimate
+	}
+	var reviewerList []string
+	for _, r := range strings.Split(*reviewers, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			reviewerList = append(reviewerList, r)
+		}
+	}
+	if len(reviewerList) > 0 {
+		data["reviewers"] = reviewerList
 	}
 	if *childrenFile != "" {
 		raw, err := os.ReadFile(*childrenFile)
 		if err != nil {
 			return fmt.Errorf("read --children-file: %w", err)
 		}
-		if err := json.Unmarshal(raw, &rep.Children); err != nil {
+		var children []trackerkit.ChildIssueSpec
+		if err := json.Unmarshal(raw, &children); err != nil {
 			return fmt.Errorf("parse --children-file: %w", err)
 		}
+		if len(children) > 0 {
+			data["children"] = children
+		}
 	}
+	var lessons []trackerkit.Lesson
 	for _, raw := range lessonsFlag {
 		parts := strings.SplitN(raw, ":", 3)
 		if len(parts) == 3 {
-			rep.Lessons = append(rep.Lessons, core.Lesson{Scope: parts[0], Target: parts[1], Text: parts[2]})
+			lessons = append(lessons, trackerkit.Lesson{Scope: parts[0], Target: parts[1], Text: parts[2]})
 		} else {
-			rep.Lessons = append(rep.Lessons, core.Lesson{Scope: "project", Text: raw})
+			lessons = append(lessons, trackerkit.Lesson{Scope: "project", Text: raw})
 		}
+	}
+	if len(lessons) > 0 {
+		data["lessons"] = lessons
+	}
+	if len(data) > 0 {
+		rep.Data = data
 	}
 
 	shouldApply := *applyNow || (*outDir == "" && *taskArg != "")
@@ -829,7 +850,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -873,7 +894,7 @@ func (a *App) cmdTick(ctx context.Context, dir string, args []string, jsonOut bo
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}
@@ -980,7 +1001,7 @@ func (a *App) tickNode(ctx context.Context, def core.Definition, eng *core.Engin
 		if err != nil {
 			return results, err
 		}
-		for _, ev := range core.ProbeEvents(t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
+		for _, ev := range core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...) {
 			res, err := eng.Tick(ctx, ev, nil, dryRun)
 			if err != nil {
 				return results, err
@@ -1037,7 +1058,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
 	}

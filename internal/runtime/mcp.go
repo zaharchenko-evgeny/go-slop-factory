@@ -139,16 +139,17 @@ var mcpTools = []map[string]any{
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"node":    map[string]any{"type": "string"},
-				"outcome": map[string]any{"type": "string"},
-				"note":    map[string]any{"type": "string"},
-				"summary": map[string]any{"type": "string"},
-				"reason":  map[string]any{"type": "string"},
-				"verdict": map[string]any{"type": "string"},
+				"node":      map[string]any{"type": "string"},
+				"outcome":   map[string]any{"type": "string"},
+				"note":      map[string]any{"type": "string"},
+				"summary":   map[string]any{"type": "string"},
+				"reason":    map[string]any{"type": "string"},
+				"verdict":   map[string]any{"type": "string"},
 				"questions": map[string]any{"type": "string"},
 				"message":   map[string]any{"type": "string"},
 			},
-			"required": []string{"outcome"},
+			"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
+			"required":             []string{"outcome"},
 		},
 	},
 	{

@@ -52,7 +52,7 @@ func TestNotificationsPluginRoutesRedactsAndDeduplicates(t *testing.T) {
 
 	eff := core.Effect{
 		Key:  "notify:task:1:blocked",
-		Kind: core.EffectNotify,
+		Kind: notifications.EffectNotify,
 		Args: map[string]any{
 			"recipient": "owner@example.com",
 			"title":     "Blocked with token ghp_1234567890abcdef1234567890abcdef1234",
@@ -84,7 +84,7 @@ func TestNotificationsPluginRoutesRedactsAndDeduplicates(t *testing.T) {
 	// Explicit channel override routes to email instead of default slack.
 	emailEff := core.Effect{
 		Key:  "notify:task:1:email",
-		Kind: core.EffectNotify,
+		Kind: notifications.EffectNotify,
 		Args: map[string]any{
 			"channel":   "email",
 			"recipient": "owner@example.com",

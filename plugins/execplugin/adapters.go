@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const adapterName = "exec"
@@ -20,10 +23,18 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "exec" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(adapterName, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
-		return NewTracker(name, cfg.Extra)
+	r.RegisterTracker(adapterName, func(name string, cfg core.ProviderConfig) (core.Tracker, error) {
+		tcfg, err := trackerkit.ParseConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		extra := tcfg.Extra
+		if len(extra) == 0 {
+			extra = cfg.Config
+		}
+		return NewTracker(name, extra)
 	})
-	r.RegisterVCS(adapterName, func(name string, cfg core.VCSConfig) (core.VCS, error) {
+	vcs.RegisterAdapter(r, adapterName, func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		return NewVCS(name, cfg.Extra)
 	})
 	r.RegisterEffectHandler(adapterName, func(name string, cfg map[string]any) (core.EffectHandler, error) {
@@ -100,11 +111,48 @@ func NewTracker(name string, raw map[string]any) (*Tracker, error) {
 func (t *Tracker) Name() string { return t.name }
 func (t *Tracker) Close() error { return t.client.Close() }
 
+type wireTaskFacts struct {
+	core.TaskFacts
+	Body                     string                       `json:"body,omitempty"`
+	State                    string                       `json:"state,omitempty"`
+	Labels                   []string                     `json:"labels,omitempty"`
+	Assignee                 string                       `json:"assignee,omitempty"`
+	BlockersClosed           *bool                        `json:"blockers_closed,omitempty"`
+	ChildrenClosed           *bool                        `json:"children_closed,omitempty"`
+	Comments                 []trackerkit.Comment         `json:"comments,omitempty"`
+	LastHumanCommentAfterBot *bool                        `json:"last_human_comment_after_bot,omitempty"`
+	History                  []trackerkit.StageTransition `json:"history,omitempty"`
+}
+
 func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, error) {
-	var out core.TaskFacts
-	err := t.client.Call(ctx, "tracker.read_task", map[string]any{"ref": ref}, &out)
+	var raw wireTaskFacts
+	err := t.client.Call(ctx, "tracker.read_task", map[string]any{"ref": ref}, &raw)
+	out := raw.TaskFacts
 	if out.Tracker == "" {
 		out.Tracker = t.name
+	}
+	// Preserve backward compatibility with external tracker binaries returning flat legacy fields.
+	if len(out.Data) == 0 && (raw.Body != "" || raw.State != "" || len(raw.Labels) > 0 || raw.Assignee != "" ||
+		raw.BlockersClosed != nil || raw.ChildrenClosed != nil || len(raw.Comments) > 0 ||
+		raw.LastHumanCommentAfterBot != nil || len(raw.History) > 0) {
+		info := trackerkit.TaskInfo{
+			Body:     raw.Body,
+			State:    raw.State,
+			Labels:   raw.Labels,
+			Assignee: raw.Assignee,
+			Comments: raw.Comments,
+			History:  raw.History,
+		}
+		if raw.BlockersClosed != nil {
+			info.BlockersClosed = *raw.BlockersClosed
+		}
+		if raw.ChildrenClosed != nil {
+			info.ChildrenClosed = *raw.ChildrenClosed
+		}
+		if raw.LastHumanCommentAfterBot != nil {
+			info.LastHumanCommentAfterBot = *raw.LastHumanCommentAfterBot
+		}
+		trackerkit.SetTaskData(&out, info)
 	}
 	return out, err
 }
@@ -156,8 +204,8 @@ func NewVCS(name string, raw map[string]any) (*VCS, error) {
 func (v *VCS) Name() string { return v.name }
 func (v *VCS) Close() error { return v.client.Close() }
 
-func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
-	var out *core.PRFacts
+func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
+	var out *vcs.PRFacts
 	err := v.client.Call(ctx, "vcs.read_pr", map[string]any{"repo": repo, "branch": branch}, &out)
 	return out, err
 }
@@ -189,7 +237,7 @@ func NewEffectHandler(name string, raw map[string]any) (*EffectHandler, error) {
 	}
 	kinds := stringSlice(raw["kinds"])
 	if len(kinds) == 0 {
-		kinds = []string{core.EffectLogPut}
+		kinds = []string{logs.EffectLogPut}
 	}
 	c, err := NewClient(cfg)
 	if err != nil {

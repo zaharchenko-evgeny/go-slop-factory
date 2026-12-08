@@ -42,7 +42,7 @@ func TestSlackChannelPluginThroughNotifications(t *testing.T) {
 
 	err = h.Apply(context.Background(), core.Effect{
 		Key:  "notify:LME-1:blocked",
-		Kind: core.EffectNotify,
+		Kind: notifications.EffectNotify,
 		Args: map[string]any{
 			"recipient": "evgenii@jetbrains.com",
 			"title":     "LME-1 needs review",

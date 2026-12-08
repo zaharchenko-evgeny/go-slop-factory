@@ -7,15 +7,40 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
+
+func newRegistry(t *testing.T) *core.Registry {
+	t.Helper()
+	reg := core.NewRegistry()
+	if err := plugins.RegisterAll(reg); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	return reg
+}
+
+// taskFacts builds tracker facts the way a tracker plugin would: labels live in Data.
+func taskFacts(stage string, labels ...string) core.TaskFacts {
+	tf := core.TaskFacts{Stage: stage}
+	trackerkit.SetTaskData(&tf, trackerkit.TaskInfo{Labels: labels})
+	return tf
+}
+
+func withPR(tf core.TaskFacts, pr vcs.PRFacts) core.Facts {
+	f := core.Facts{Task: tf}
+	vcs.SetPRFacts(&f, &pr)
+	return f
+}
 
 func load(t *testing.T) (core.Definition, *core.CompiledWorkflow) {
 	t.Helper()
+	reg := newRegistry(t)
 	def, err := core.LoadDefinition(".")
 	if err != nil {
 		t.Fatalf("LoadDefinition: %v", err)
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, reg)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
@@ -45,10 +70,7 @@ func TestValidateAgainstRegistry(t *testing.T) {
 	_, cw := load(t)
 	for _, surface := range []string{"local", "air"} {
 		t.Run(surface, func(t *testing.T) {
-			reg := core.NewRegistry()
-			if err := plugins.RegisterAll(reg); err != nil {
-				t.Fatalf("RegisterAll: %v", err)
-			}
+			reg := newRegistry(t)
 			for _, err := range core.ValidateAgainstRegistry(cw, reg, surface) {
 				t.Errorf("%v", err)
 			}
@@ -103,7 +125,7 @@ func asString(v any) string {
 }
 
 func TestDecideTriageStartsIntake(t *testing.T) {
-	effs := decide(t, core.EventStageChanged, "intake", core.Facts{Task: core.TaskFacts{Stage: "triage"}}, nil)
+	effs := decide(t, core.EventStageChanged, "intake", core.Facts{Task: taskFacts("triage")}, nil)
 	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "intake" {
 		t.Fatalf("want run.start intake, got %+v", effs)
 	}
@@ -111,7 +133,7 @@ func TestDecideTriageStartsIntake(t *testing.T) {
 
 func TestDecideInDevPicksDeveloperBySize(t *testing.T) {
 	for label, node := range map[string]string{"complexity:small": "implement-small", "complexity:large": "implement-large", "complexity:medium": "implement-medium"} {
-		facts := core.Facts{Task: core.TaskFacts{Stage: "in-dev", Labels: []string{label}}}
+		facts := core.Facts{Task: taskFacts("in-dev", label)}
 		effs := decide(t, core.EventStageChanged, "engine", facts, nil)
 		var got string
 		for _, e := range effs {
@@ -127,10 +149,7 @@ func TestDecideInDevPicksDeveloperBySize(t *testing.T) {
 
 func TestDecideInReviewPicksReviewerByRisk(t *testing.T) {
 	for label, node := range map[string]string{"risk:low": "review-low", "risk:high": "review-high"} {
-		facts := core.Facts{
-			Task: core.TaskFacts{Stage: "in-review", Labels: []string{label}},
-			PR:   &core.PRFacts{Head: "abc", CI: "green"},
-		}
+		facts := withPR(taskFacts("in-review", label), vcs.PRFacts{Head: "abc", CI: "green"})
 		effs := decide(t, core.EventStageChanged, "engine", facts, nil)
 		var got string
 		for _, e := range effs {
@@ -145,16 +164,13 @@ func TestDecideInReviewPicksReviewerByRisk(t *testing.T) {
 }
 
 func TestDecideReviewApproveNeedsGreenCI(t *testing.T) {
-	facts := core.Facts{
-		Task: core.TaskFacts{Stage: "in-review", Labels: []string{"risk:low"}},
-		PR:   &core.PRFacts{Head: "abc", CI: "green"},
-	}
+	facts := withPR(taskFacts("in-review", "risk:low"), vcs.PRFacts{Head: "abc", CI: "green"})
 	data := map[string]any{"node": "review-low", "outcome": "approve"}
 	effs := decide(t, core.EventRunFinished, "engine", facts, data)
 	if !kinds(effs)["stage.set=approved"] {
 		t.Fatalf("green CI: want stage approved, got %+v", effs)
 	}
-	facts.PR.CI = "red"
+	vcs.SetPRFacts(&facts, &vcs.PRFacts{Head: "abc", CI: "red"})
 	effs = decide(t, core.EventRunFinished, "engine", facts, data)
 	if !kinds(effs)["stage.set=changes-requested"] || kinds(effs)["stage.set=approved"] {
 		t.Fatalf("red CI: want changes-requested, got %+v", effs)
@@ -162,14 +178,11 @@ func TestDecideReviewApproveNeedsGreenCI(t *testing.T) {
 }
 
 func TestDecideApprovedMergeReady(t *testing.T) {
-	facts := core.Facts{
-		Task: core.TaskFacts{Stage: "approved", Labels: []string{"risk:low", "factory:merge"}},
-		PR:   &core.PRFacts{Head: "abc", CI: "green", ApprovedAtHead: true},
-	}
-	effs := decide(t, core.EventCIUpdated, "engine", facts, nil)
+	facts := withPR(taskFacts("approved", "risk:low", "factory:merge"), vcs.PRFacts{Head: "abc", CI: "green", ApprovedAtHead: true})
+	effs := decide(t, vcs.EventCIUpdated, "engine", facts, nil)
 	var merged bool
 	for _, e := range effs {
-		if e.Kind == core.EffectMerge {
+		if e.Kind == vcs.EffectMerge {
 			merged = true
 			if e.Expect["head"] != "abc" {
 				t.Errorf("merge expect head = %v", e.Expect["head"])
@@ -179,25 +192,22 @@ func TestDecideApprovedMergeReady(t *testing.T) {
 	if !merged {
 		t.Fatalf("want merge effect, got %+v", effs)
 	}
-	facts.PR.ApprovedAtHead = false
-	for _, e := range decide(t, core.EventCIUpdated, "engine", facts, nil) {
-		if e.Kind == core.EffectMerge {
+	vcs.SetPRFacts(&facts, &vcs.PRFacts{Head: "abc", CI: "green"})
+	for _, e := range decide(t, vcs.EventCIUpdated, "engine", facts, nil) {
+		if e.Kind == vcs.EffectMerge {
 			t.Fatalf("merged without approval at head")
 		}
 	}
 }
 
 func TestDecideApprovedCIFailed(t *testing.T) {
-	facts := core.Facts{
-		Task: core.TaskFacts{Stage: "approved", Labels: []string{"risk:low", "factory:merge"}},
-		PR:   &core.PRFacts{Head: "abc", CI: "red", ApprovedAtHead: true},
-	}
-	effs := decide(t, core.EventCIUpdated, "engine", facts, nil)
+	facts := withPR(taskFacts("approved", "risk:low", "factory:merge"), vcs.PRFacts{Head: "abc", CI: "red", ApprovedAtHead: true})
+	effs := decide(t, vcs.EventCIUpdated, "engine", facts, nil)
 	if !kinds(effs)["stage.set=changes-requested"] {
 		t.Fatalf("want changes-requested, got %+v", effs)
 	}
 	for _, e := range effs {
-		if e.Kind == core.EffectMerge {
+		if e.Kind == vcs.EffectMerge {
 			t.Fatalf("merged on red CI")
 		}
 	}

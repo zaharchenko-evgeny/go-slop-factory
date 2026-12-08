@@ -258,50 +258,72 @@ func MatchFilters(filters map[string]string, ev Event, facts Facts) bool {
 	return true
 }
 
+func factString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func factStrings(v any) []string {
+	switch t := v.(type) {
+	case []string:
+		return t
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, item := range t {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			} else if item != nil {
+				out = append(out, fmt.Sprint(item))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func matchOneFilter(key, want string, ev Event, facts Facts) bool {
 	raw, hasRaw := ev.Data[key]
 	rawStr := ""
 	if hasRaw && raw != nil {
 		rawStr = fmt.Sprint(raw)
 	}
+	labels := factStrings(facts.Task.Data["labels"])
 	switch key {
 	case "label", "tag":
 		if hasRaw {
 			if rawStr == want {
 				return true
 			}
-			if list, ok := raw.([]string); ok {
-				for _, s := range list {
-					if s == want {
-						return true
-					}
-				}
-			}
-			if list, ok := raw.([]any); ok {
-				for _, item := range list {
-					if fmt.Sprint(item) == want {
-						return true
-					}
+			for _, s := range factStrings(raw) {
+				if s == want {
+					return true
 				}
 			}
 		}
-		return facts.Task.HasLabel(want)
+		for _, s := range labels {
+			if s == want {
+				return true
+			}
+		}
+		return false
 	case "state":
 		if hasRaw {
 			return strings.EqualFold(rawStr, want)
 		}
-		return strings.EqualFold(facts.Task.Stage, want) || strings.EqualFold(facts.Task.State, want)
+		return strings.EqualFold(facts.Task.Stage, want) || strings.EqualFold(factString(facts.Task.Data["state"]), want)
 	case "assignee":
 		if hasRaw {
 			return strings.EqualFold(rawStr, want)
 		}
-		return strings.EqualFold(facts.Task.Assignee, want)
+		return strings.EqualFold(factString(facts.Task.Data["assignee"]), want)
 	case "reviewer", "pr_author", "requested_reviewer", "review_state":
 		if hasRaw {
 			return strings.EqualFold(rawStr, want)
 		}
-		if key == "pr_author" && facts.PR != nil {
-			return strings.EqualFold(facts.PR.Author, want)
+		if key == "pr_author" {
+			if author, ok := lookupFactPath(nil, "pr.author", facts, ev); ok {
+				return strings.EqualFold(factString(author), want)
+			}
 		}
 		return false
 	case "workflow_name", "job_name":
@@ -309,11 +331,11 @@ func matchOneFilter(key, want string, ev Event, facts Facts) bool {
 	case "is_pr_draft":
 		return hasRaw && strings.EqualFold(rawStr, want)
 	case "tagsAll":
-		return matchTagList(facts.Task.Labels, want, "all")
+		return matchTagList(labels, want, "all")
 	case "tagsAny":
-		return matchTagList(facts.Task.Labels, want, "any")
+		return matchTagList(labels, want, "any")
 	case "tagsNone":
-		return matchTagList(facts.Task.Labels, want, "none")
+		return matchTagList(labels, want, "none")
 	default:
 		return hasRaw && rawStr == want
 	}

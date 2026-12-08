@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 	"time"
 
@@ -15,7 +17,7 @@ type RuleTrace struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// Decide is the pure core decision function: zero I/O, fail-closed CEL, natural keys, stage.set ordered last.
+// Decide is the pure core decision function: zero I/O, fail-closed CEL, natural keys, commit-last ordering.
 func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace) {
 	if wf == nil {
 		return nil, nil
@@ -24,7 +26,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 	if now.IsZero() {
 		now = time.Now()
 	}
-	vars := buildCELVars(facts, ev, now)
+	vars := buildCELVars(wf, facts, ev, now)
 
 	var effects []Effect
 	var traces []RuleTrace
@@ -47,7 +49,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 			continue
 		}
 		for _, cef := range rule.Do {
-			eff := instantiateEffect(cef, facts, ev)
+			eff := instantiateEffect(wf, cef, facts, ev)
 			if seenKeys[eff.Key] {
 				continue
 			}
@@ -56,7 +58,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		}
 	}
 
-	return orderEffects(effects), traces
+	return orderEffects(wf, effects), traces
 }
 
 // ReconcileDecide derives recovery effects from current Facts without relying on prior events (R7, R8).
@@ -75,31 +77,10 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 		At:          now,
 	}
 
-	// 1. Honor tracker human state_rules (e.g. YouTrack "Won't fix" -> stop, "To be discussed" -> blocked).
-	if tc, ok := wf.Definition.Factory.Trackers[facts.Task.Tracker]; ok && facts.Task.State != "" {
-		if action, matched := tc.StateRules[facts.Task.State]; matched {
-			switch action {
-			case "stop":
-				if !wf.isFinal(facts.Task.Stage) {
-					return []Effect{{
-						Key:    EffectKey(EffectStageSet, facts.Task.Tracker, facts.Task.ID, "not-actionable"),
-						Kind:   EffectStageSet,
-						Target: Ref{Kind: "task", Tracker: facts.Task.Tracker, ID: facts.Task.ID},
-						Args:   map[string]any{"value": "not-actionable", "reason": "tracker state rule: " + facts.Task.State},
-					}}, []RuleTrace{{RuleID: "state_rule:stop", Matched: true}}
-				}
-				return nil, nil
-			case "blocked":
-				if facts.Task.Stage != "blocked" && !wf.isFinal(facts.Task.Stage) {
-					return []Effect{{
-						Key:    EffectKey(EffectStageSet, facts.Task.Tracker, facts.Task.ID, "blocked"),
-						Kind:   EffectStageSet,
-						Target: Ref{Kind: "task", Tracker: facts.Task.Tracker, ID: facts.Task.ID},
-						Args:   map[string]any{"value": "blocked", "reason": "tracker state rule: " + facts.Task.State},
-					}}, []RuleTrace{{RuleID: "state_rule:blocked", Matched: true}}
-				}
-				return nil, nil
-			}
+	// 1. Plugin-registered pre-reconcile hooks (e.g., tracker state_rules).
+	for _, hook := range wf.ReconcileHooks {
+		if effs, traces, handled := hook(wf, facts, envName, now); handled {
+			return effs, traces
 		}
 	}
 
@@ -108,7 +89,7 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 		return nil, nil
 	}
 
-	vars := buildCELVars(facts, ev, now)
+	vars := buildCELVars(wf, facts, ev, now)
 
 	// 2. Working stage: check completion evidence first, then timeout -> run.lost.
 	if stage.Kind == "working" {
@@ -117,13 +98,12 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 				return []Effect{{
 					Key:    EffectKey(EffectStageSet, facts.Task.Tracker, facts.Task.ID, stage.NextOnEvidence),
 					Kind:   EffectStageSet,
-					Target: Ref{Kind: "task", Tracker: facts.Task.Tracker, ID: facts.Task.ID},
+					Target: Ref{Kind: "task", Env: envName, Tracker: facts.Task.Tracker, ID: facts.Task.ID},
 					Args:   map[string]any{"value": stage.NextOnEvidence},
 				}}, []RuleTrace{{RuleID: "reconcile:evidence:" + stage.Name, Matched: true}}
 			}
 		}
 		if !facts.Task.StageSince.IsZero() && now.Sub(facts.Task.StageSince) >= stage.Timeout {
-			// Emit run.lost first; if no rule handles run.lost, re-fire stage.changed for the working stage.
 			lostEv := Event{
 				Key:         EffectKey("run.lost", envName, facts.Task.Tracker, facts.Task.ID, stage.Name, fmt.Sprintf("%d", facts.Task.StageAttempts)),
 				Kind:        EventRunLost,
@@ -148,29 +128,36 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 		}
 	}
 
-	// 3. Waiting stage: evaluate exit condition, and if met, run Decide with human comment / stage tick.
+	// 3. Waiting stage: evaluate exit condition, and if met, run Decide with wake event(s).
 	if stage.Kind == "waiting" && stage.WaitProg != nil {
 		if ok, _ := evalCELFailClosed(stage.WaitProg, vars); ok {
-			wakeEv := Event{
-				Key:         EffectKey("reconcile.wake", envName, facts.Task.Tracker, facts.Task.ID, stage.Name),
-				Kind:        EventHumanComment,
-				Environment: envName,
-				Task:        ev.Task,
-				Data:        map[string]any{"stage": stage.Name},
-				At:          now,
+			wakeKinds := wf.WaitWakeEvents
+			if len(wakeKinds) == 0 {
+				wakeKinds = []string{EventStageChanged}
 			}
-			effs, traces := Decide(wf, facts, wakeEv)
-			if len(effs) > 0 {
-				return effs, traces
+			for _, kind := range wakeKinds {
+				wakeEv := Event{
+					Key:         EffectKey("reconcile.wake", envName, facts.Task.Tracker, facts.Task.ID, stage.Name),
+					Kind:        kind,
+					Environment: envName,
+					Task:        ev.Task,
+					Data:        map[string]any{"stage": stage.Name},
+					At:          now,
+				}
+				effs, traces := Decide(wf, facts, wakeEv)
+				if len(effs) > 0 {
+					return effs, traces
+				}
 			}
 		}
 	}
 
-	// 4. General schedule tick rules (e.g., merge ready after CI finishes).
+	// 4. General schedule tick rules.
 	return Decide(wf, facts, ev)
 }
 
-func (wf *CompiledWorkflow) isFinal(stage string) bool {
+// IsFinalStage reports whether stage is declared as a final stage in wf.
+func (wf *CompiledWorkflow) IsFinalStage(stage string) bool {
 	s, ok := wf.Stages[stage]
 	return ok && s.Kind == "final"
 }
@@ -190,91 +177,84 @@ func evalCELFailClosed(prg cel.Program, vars map[string]any) (bool, string) {
 	return b, ""
 }
 
-func buildCELVars(facts Facts, ev Event, now time.Time) map[string]any {
-	labels := facts.Task.Labels
-	if labels == nil {
-		labels = []string{}
+func toFactValue(v any) any {
+	if v == nil {
+		return nil
 	}
-	fields := facts.Task.Fields
+	rv := reflect.ValueOf(v)
+	if (rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface || rv.Kind() == reflect.Map) && rv.IsNil() {
+		return nil
+	}
+	if fm, ok := v.(FactMap); ok {
+		return fm.ToFactMap()
+	}
+	return v
+}
+
+func taskToMap(t TaskFacts) map[string]any {
+	fields := t.Fields
 	if fields == nil {
 		fields = map[string]string{}
 	}
-	taskMap := map[string]any{
-		"id":                           facts.Task.ID,
-		"tracker":                      facts.Task.Tracker,
-		"title":                        facts.Task.Title,
-		"stage":                        facts.Task.Stage,
-		"state":                        facts.Task.State,
-		"labels":                       labels,
-		"fields":                       fields,
-		"assignee":                     facts.Task.Assignee,
-		"blockers_closed":              facts.Task.BlockersClosed,
-		"children_closed":              facts.Task.ChildrenClosed,
-		"last_human_comment_after_bot": facts.Task.LastHumanCommentAfterBot,
-		"stage_attempts":               int64(facts.Task.StageAttempts),
-		"closed":                       facts.Task.Closed,
-	}
+	m := make(map[string]any, len(t.Data)+8)
+	maps.Copy(m, t.Data)
+	m["id"] = t.ID
+	m["tracker"] = t.Tracker
+	m["title"] = t.Title
+	m["stage"] = t.Stage
+	m["fields"] = fields
+	m["stage_attempts"] = int64(t.StageAttempts)
+	m["closed"] = t.Closed
+	m["url"] = t.URL
+	return m
+}
 
-	var prVal any
-	if facts.PR != nil {
-		prVal = map[string]any{
-			"number":                       int64(facts.PR.Number),
-			"repo":                         facts.PR.Repo,
-			"branch":                       facts.PR.Branch,
-			"head":                         facts.PR.Head,
-			"base":                         facts.PR.Base,
-			"author":                       facts.PR.Author,
-			"ci":                           facts.PR.CI,
-			"approved_at_head":             facts.PR.ApprovedAtHead,
-			"changes_requested_at_head":    facts.PR.ChangesRequestedAtHead,
-			"product_changed":              facts.PR.ProductChanged,
-			"conflicting":                  facts.PR.Conflicting,
-			"behind":                       facts.PR.Behind,
-			"merged":                       facts.PR.Merged,
-			"external_review_wait_expired": facts.PR.ExternalReviewWaitExpired,
-		}
+func runToMap(r *RunFacts) map[string]any {
+	m := map[string]any{
+		"active_run_id": "",
+		"node":          "",
+		"outcome":       "",
+		"note":          "",
+		"fix_rounds":    int64(0),
+		"agent_runs":    int64(0),
 	}
-
-	var runVal any
-	if facts.Run != nil {
-		runVal = map[string]any{
-			"active_run_id": facts.Run.ActiveRunID,
-			"node":          facts.Run.Node,
-			"outcome":       facts.Run.Outcome,
-			"fix_rounds":    int64(facts.Run.FixRounds),
-			"agent_runs":    int64(facts.Run.AgentRuns),
-			"size_estimate": int64(facts.Run.SizeEstimate),
-		}
-	} else {
-		runVal = map[string]any{
-			"active_run_id": "",
-			"node":          "",
-			"outcome":       "",
-			"fix_rounds":    int64(0),
-			"agent_runs":    int64(0),
-			"size_estimate": int64(0),
-		}
+	if r == nil {
+		return m
 	}
+	maps.Copy(m, r.Data)
+	m["active_run_id"] = r.ActiveRunID
+	m["node"] = r.Node
+	m["outcome"] = r.Outcome
+	m["note"] = r.Note
+	m["fix_rounds"] = int64(r.FixRounds)
+	m["agent_runs"] = int64(r.AgentRuns)
+	return m
+}
 
-	envMap := map[string]any{
-		"name":       facts.Env.Name,
-		"write_repo": facts.Env.WriteRepo,
-		"ci_mode":    facts.Env.CIMode,
-		"main_red":   facts.Env.MainRed,
-	}
+func envToMap(e EnvFacts) map[string]any {
+	m := make(map[string]any, len(e.Data)+4)
+	maps.Copy(m, e.Data)
+	m["name"] = e.Name
+	m["write_repo"] = e.WriteRepo
+	m["ci_mode"] = e.CIMode
+	m["main_red"] = e.MainRed
+	return m
+}
 
-	eventMap := map[string]any{
-		"key":          ev.Key,
-		"kind":         ev.Kind,
-		"environment":  ev.Environment,
+func eventToMap(ev Event) map[string]any {
+	m := map[string]any{
 		"node":         "",
 		"outcome":      "",
 		"launch_stage": "",
 	}
-	for k, v := range ev.Data {
-		eventMap[k] = v
-	}
+	maps.Copy(m, ev.Data)
+	m["key"] = ev.Key
+	m["kind"] = ev.Kind
+	m["environment"] = ev.Environment
+	return m
+}
 
+func buildCELVars(wf *CompiledWorkflow, facts Facts, ev Event, now time.Time) map[string]any {
 	extras := facts.Extras
 	if extras == nil {
 		extras = map[string]any{}
@@ -285,123 +265,120 @@ func buildCELVars(facts Facts, ev Event, now time.Time) map[string]any {
 		ageMin = now.Sub(facts.Task.StageSince).Minutes()
 	}
 
-	return map[string]any{
-		"task":              taskMap,
-		"pr":                prVal,
-		"run":               runVal,
-		"env":               envMap,
-		"event":             eventMap,
+	vars := map[string]any{
+		"task":              taskToMap(facts.Task),
+		"run":               runToMap(facts.Run),
+		"env":               envToMap(facts.Env),
+		"event":             eventToMap(ev),
 		"extras":            extras,
-		"labels":            labels,
 		"stage_age_minutes": ageMin,
 	}
+	for _, ns := range wf.FactNamespaces {
+		vars[ns] = toFactValue(facts.Namespaces[ns])
+	}
+	for _, fn := range wf.CELVarProviders {
+		maps.Copy(vars, fn(facts))
+	}
+	return vars
 }
 
-func instantiateEffect(cef CompiledEffect, facts Facts, ev Event) Effect {
-	args := resolveMap(cef.Args, facts, ev)
-	expect := resolveMap(cef.Expect, facts, ev)
+func instantiateEffect(wf *CompiledWorkflow, cef CompiledEffect, facts Facts, ev Event) Effect {
+	args := resolveMap(wf, cef.Args, facts, ev)
+	expect := resolveMap(wf, cef.Expect, facts, ev)
 
-	target := resolveTarget(cef, facts, ev)
-	key := naturalKey(cef.Kind, target, args, expect, facts, ev)
-
-	return Effect{
-		Key:    key,
+	target := resolveTarget(wf, cef, facts, ev)
+	eff := Effect{
 		Kind:   cef.Kind,
 		Target: target,
 		Args:   args,
 		Expect: expect,
 	}
+	eff.Key = naturalKey(wf, eff, facts, ev)
+	return eff
 }
 
-func resolveTarget(cef CompiledEffect, facts Facts, ev Event) Ref {
+func resolveTarget(wf *CompiledWorkflow, cef CompiledEffect, facts Facts, ev Event) Ref {
+	spec, hasSpec := wf.EffectSpecs[cef.Kind]
 	tKind := cef.Target
 	if tKind == "" {
-		switch cef.Kind {
-		case EffectPROpen, EffectReviewPut, EffectPRRequestReviewers, EffectPRMirrorStage, EffectBranchUpdate, EffectMerge:
-			tKind = "pr"
-		case EffectRunStart, EffectRunCancel:
+		if hasSpec && spec.DefaultTarget != "" {
+			tKind = spec.DefaultTarget
+		} else if cef.Kind == EffectRunStart || cef.Kind == EffectRunCancel {
 			tKind = "env"
-		default:
+		} else {
 			tKind = "task"
 		}
 	}
 	ref := Ref{
 		Kind:    tKind,
+		Env:     ev.Environment,
 		Tracker: facts.Task.Tracker,
 		ID:      facts.Task.ID,
-		Repo:    facts.Env.WriteRepo,
-	}
-	if facts.PR != nil {
-		if facts.PR.Repo != "" {
-			ref.Repo = facts.PR.Repo
-		}
-		ref.Branch = facts.PR.Branch
 	}
 	if tKind == "env" && ev.Environment != "" {
 		ref.ID = ev.Environment
 	}
+	if tr := wf.TargetResolvers[ref.Kind]; tr != nil {
+		ref = tr(ref, facts, ev)
+	}
+	if hasSpec && spec.ResolveTarget != nil {
+		ref = spec.ResolveTarget(ref, facts, ev)
+	}
 	return ref
 }
 
-func naturalKey(kind string, target Ref, args, expect map[string]any, facts Facts, ev Event) string {
-	valStr := fmt.Sprintf("%v", args["value"])
-	if args["value"] == nil {
-		valStr = ""
+func naturalKey(wf *CompiledWorkflow, eff Effect, facts Facts, ev Event) string {
+	valStr := ""
+	if eff.Args["value"] != nil {
+		valStr = fmt.Sprintf("%v", eff.Args["value"])
 	}
-	switch kind {
+	switch eff.Kind {
 	case EffectStageSet:
-		return EffectKey(kind, target.Tracker, target.ID, valStr)
-	case EffectLabelSet, EffectLabelUnset:
-		return EffectKey(kind, target.Kind, target.Tracker, target.Repo, target.ID, valStr)
-	case EffectReviewPut:
-		head := fmt.Sprintf("%v", expect["head"])
-		focus := fmt.Sprintf("%v", args["focus"])
-		return EffectKey(kind, target.Repo, target.Branch, head, focus)
-	case EffectMerge, EffectBranchUpdate:
-		head := fmt.Sprintf("%v", expect["head"])
-		return EffectKey(kind, target.Repo, target.Branch, head)
-	case EffectCommentUpsert:
-		slot := fmt.Sprintf("%v", args["slot"])
-		return EffectKey(kind, target.Kind, target.Tracker, target.ID, slot)
+		return EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, valStr)
 	case EffectRunStart:
-		node := fmt.Sprintf("%v", args["node"])
+		node := fmt.Sprintf("%v", eff.Args["node"])
 		if facts.Task.ID == "" {
-			return EffectKey(kind, ev.Environment, node, ev.Key)
+			return EffectKey(eff.Kind, ev.Environment, node, ev.Key)
 		}
-		head := ""
-		if facts.PR != nil {
-			head = facts.PR.Head
+		parts := []string{eff.Kind, ev.Environment, facts.Task.Tracker, facts.Task.ID, node}
+		for _, fn := range wf.RunKeyFuncs {
+			if tok := fn(facts); tok != "" {
+				parts = append(parts, tok)
+			}
 		}
-		return EffectKey(kind, ev.Environment, facts.Task.Tracker, facts.Task.ID, node, head, fmt.Sprintf("%d", facts.Task.StageAttempts))
-	default:
-		return EffectKey(kind, target.Kind, target.Tracker, target.Repo, target.ID, valStr, ev.Key)
+		parts = append(parts, fmt.Sprintf("%d", facts.Task.StageAttempts))
+		return EffectKey(parts...)
 	}
+	if spec, ok := wf.EffectSpecs[eff.Kind]; ok && spec.NaturalKey != nil {
+		return spec.NaturalKey(eff, facts, ev)
+	}
+	return EffectKey(eff.Kind, eff.Target.Kind, eff.Target.Tracker, eff.Target.ID, valStr, ev.Key)
 }
 
-func resolveMap(in map[string]any, facts Facts, ev Event) map[string]any {
+func resolveMap(wf *CompiledWorkflow, in map[string]any, facts Facts, ev Event) map[string]any {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		out[k] = resolveValue(v, facts, ev)
+		out[k] = resolveValue(wf, v, facts, ev)
 	}
 	return out
 }
 
-func resolveValue(v any, facts Facts, ev Event) any {
+func resolveValue(wf *CompiledWorkflow, v any, facts Facts, ev Event) any {
 	switch tv := v.(type) {
 	case string:
 		if !strings.HasPrefix(tv, "$") {
 			return tv
 		}
-		return lookupVar(tv[1:], facts, ev)
+		return lookupVar(wf, tv[1:], facts, ev)
 	case map[string]any:
-		return resolveMap(tv, facts, ev)
+		return resolveMap(wf, tv, facts, ev)
 	case []any:
 		cp := make([]any, len(tv))
 		for i, item := range tv {
-			cp[i] = resolveValue(item, facts, ev)
+			cp[i] = resolveValue(wf, item, facts, ev)
 		}
 		return cp
 	default:
@@ -409,117 +386,96 @@ func resolveValue(v any, facts Facts, ev Event) any {
 	}
 }
 
-func lookupVar(path string, facts Facts, ev Event) any {
-	switch path {
-	case "task.id":
-		return facts.Task.ID
-	case "task.title":
-		return facts.Task.Title
-	case "task.stage":
-		return facts.Task.Stage
-	case "pr.head":
-		if facts.PR != nil {
-			return facts.PR.Head
-		}
-		return ""
-	case "pr.branch":
-		if facts.PR != nil {
-			return facts.PR.Branch
-		}
-		return ""
-	case "pr.repo":
-		if facts.PR != nil {
-			return facts.PR.Repo
-		}
-		return ""
-	case "env.name":
-		return facts.Env.Name
-	case "env.write_repo":
-		return facts.Env.WriteRepo
-	case "run.note":
-		if facts.Run != nil {
-			return facts.Run.Note
-		}
-		return ""
-	case "run.summary":
-		if facts.Run != nil {
-			return facts.Run.Summary
-		}
-		return ""
-	case "run.reason":
-		if facts.Run != nil {
-			return facts.Run.Reason
-		}
-		return ""
-	case "run.verdict":
-		if facts.Run != nil {
-			return facts.Run.Verdict
-		}
-		return ""
-	case "run.questions":
-		if facts.Run != nil {
-			return facts.Run.Questions
-		}
-		return ""
-	case "run.walkthrough":
-		if facts.Run != nil {
-			return facts.Run.Walkthrough
-		}
-		return ""
-	case "run.message":
-		if facts.Run != nil {
-			return facts.Run.Message
-		}
-		return ""
-	case "run.size_estimate":
-		if facts.Run != nil {
-			return facts.Run.SizeEstimate
-		}
-		return 0
-	case "run.reviewers":
-		if facts.Run != nil {
-			return facts.Run.Reviewers
-		}
-		return nil
-	case "run.children":
-		if facts.Run != nil {
-			return facts.Run.Children
-		}
-		return nil
-	case "run.failing_check":
-		if facts.Run != nil {
-			return facts.Run.FailingCheck
-		}
-		return ""
-	case "run.lessons":
-		if facts.Run != nil {
-			return facts.Run.Lessons
-		}
-		return nil
+func lookupVar(wf *CompiledWorkflow, path string, facts Facts, ev Event) any {
+	val, known := lookupFactPath(wf, path, facts, ev)
+	if !known {
+		return "$" + path
 	}
-	if strings.HasPrefix(path, "event.") {
-		key := strings.TrimPrefix(path, "event.")
-		if ev.Data != nil {
-			if val, ok := ev.Data[key]; ok {
-				return val
-			}
-		}
-	}
-	return "$" + path
+	return val
 }
 
-// orderEffects places all remote/comment/label/PR effects first and stage.set strictly last (commit semantics).
-func orderEffects(in []Effect) []Effect {
+func hasFactNamespace(wf *CompiledWorkflow, root string) bool {
+	if wf == nil {
+		return false
+	}
+	for _, ns := range wf.FactNamespaces {
+		if ns == root {
+			return true
+		}
+	}
+	return false
+}
+
+// lookupFactPath resolves a dotted variable path against task, run, env, event, extras, or registered
+// plugin Namespaces. It returns (value, true) when the root namespace is known (returning "" for nil
+// or missing leaf fields) and (nil, false) when the root namespace is unknown.
+func lookupFactPath(wf *CompiledWorkflow, path string, facts Facts, ev Event) (any, bool) {
+	root, rest, hasRest := strings.Cut(path, ".")
+	var cur any
+	switch root {
+	case "task":
+		cur = taskToMap(facts.Task)
+	case "run":
+		cur = runToMap(facts.Run)
+	case "env":
+		cur = envToMap(facts.Env)
+	case "event":
+		cur = eventToMap(ev)
+	case "extras":
+		cur = facts.Extras
+	default:
+		if facts.Namespaces != nil {
+			if ns, ok := facts.Namespaces[root]; ok {
+				cur = toFactValue(ns)
+				break
+			}
+		}
+		if hasFactNamespace(wf, root) {
+			return "", true
+		}
+		return nil, false
+	}
+	if !hasRest {
+		if cur == nil {
+			return "", true
+		}
+		return cur, true
+	}
+	for _, seg := range strings.Split(rest, ".") {
+		if cur == nil {
+			return "", true
+		}
+		switch m := cur.(type) {
+		case map[string]any:
+			v, ok := m[seg]
+			if !ok || v == nil {
+				return "", true
+			}
+			cur = toFactValue(v)
+		case map[string]string:
+			return m[seg], true
+		default:
+			return "", true
+		}
+	}
+	if cur == nil {
+		return "", true
+	}
+	return cur, true
+}
+
+// orderEffects places non-commit effects first and CommitLast effects (including stage.set) strictly last.
+func orderEffects(wf *CompiledWorkflow, in []Effect) []Effect {
 	if len(in) <= 1 {
 		return in
 	}
-	var head, stages []Effect
+	var head, tail []Effect
 	for _, ef := range in {
-		if ef.Kind == EffectStageSet {
-			stages = append(stages, ef)
+		if ef.Kind == EffectStageSet || (wf != nil && wf.EffectSpecs[ef.Kind].CommitLast) {
+			tail = append(tail, ef)
 		} else {
 			head = append(head, ef)
 		}
 	}
-	return append(head, stages...)
+	return append(head, tail...)
 }

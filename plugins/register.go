@@ -19,15 +19,19 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	surfaceair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	surfacelocal "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	triggercron "github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggers/cron"
 	triggerwebhook "github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggers/webhook"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/webhook"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/youtrack"
 )
 
-// All returns every built-in plugin. notifications comes before slack and webhook, the channels it hosts.
+// All returns every built-in plugin. Domain kits (trackerkit, vcs, notifications) come before
+// the concrete adapters and channels they host.
 func All() []core.Plugin {
 	return []core.Plugin{
+		trackerkit.Plugin(), vcs.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		triggercron.Plugin(), triggerwebhook.Plugin(),

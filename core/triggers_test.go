@@ -23,13 +23,13 @@ func TestTriggerModuleTable(t *testing.T) {
 				"hourly":   {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
 				"daily":    {Agent: "bot", Schedule: "interval: 30 */6 *", Timezone: "Europe/Berlin", Output: "read-only"},
 				"hook":     {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/hook"},
-				"filtered": {Agent: "bot", On: []string{core.EventPRReviewed}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Output: "read-only"},
+				"filtered": {Agent: "bot", On: []string{"pr.reviewed"}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Output: "read-only"},
 				"chained":  {Agent: "bot", After: []string{"hourly"}, Output: "read-only"},
 			},
 		},
 	}
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, nil)
 	if err != nil {
 		t.Fatalf("compile failed: %v", err)
 	}
@@ -57,14 +57,14 @@ func TestTriggerModuleTable(t *testing.T) {
 
 	// B5: filters must match locally (mismatch blocked, match accepted).
 	miss, _ := core.Decide(cw, facts, core.Event{
-		Key: "r1", Kind: core.EventPRReviewed, Environment: "main",
+		Key: "r1", Kind: "pr.reviewed", Environment: "main",
 		Data: map[string]any{"review_state": "approved", "is_pr_draft": "false"},
 	})
 	if len(miss) != 0 {
 		t.Fatalf("B5: mismatched filter still fired: %+v", miss)
 	}
 	hit, _ := core.Decide(cw, facts, core.Event{
-		Key: "r2", Kind: core.EventPRReviewed, Environment: "main",
+		Key: "r2", Kind: "pr.reviewed", Environment: "main",
 		Data: map[string]any{"review_state": "CHANGES_REQUESTED", "is_pr_draft": "false"},
 	})
 	if len(hit) != 1 || hit[0].Args["node"] != "filtered" {
@@ -108,7 +108,7 @@ func TestTriggerModuleTable(t *testing.T) {
 	badSched.Workflow.Nodes = map[string]core.NodeSpec{
 		"broken": {Agent: "bot", Schedule: "interval:30m"},
 	}
-	if _, err := core.Compile(badSched); err == nil {
+	if _, err := core.Compile(badSched, nil); err == nil {
 		t.Fatal("B4: expected Compile error for invalid interval:30m schedule")
 	}
 

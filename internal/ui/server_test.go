@@ -15,6 +15,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -22,8 +24,8 @@ var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 type fakeVCS struct{}
 
 func (fakeVCS) Name() string { return "gh" }
-func (fakeVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*core.PRFacts, error) {
-	return &core.PRFacts{Number: 7, Repo: repo.Name, Branch: branch, Head: "abc123", CI: "green", URL: "https://example.com/pr/7"}, nil
+func (fakeVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
+	return &vcs.PRFacts{Number: 7, Repo: repo.Name, Branch: branch, Head: "abc123", CI: "green", URL: "https://example.com/pr/7"}, nil
 }
 func (fakeVCS) PushBranch(context.Context, string, string) (string, error) { return "", nil }
 func (fakeVCS) Apply(context.Context, core.Effect) error                   { return nil }
@@ -83,12 +85,13 @@ nodes:
 	must(t, os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflow), 0o644))
 	def, err := core.LoadDefinition(dir)
 	must(t, err)
-	cw, err := core.Compile(def)
-	must(t, err)
 	reg := core.NewRegistry()
-	must(t, reg.Register(markdown.Plugin()))
-	must(t, reg.Register(sqlite.Plugin()))
-	reg.RegisterVCS("fake-vcs", func(string, core.VCSConfig) (core.VCS, error) { return fakeVCS{}, nil })
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), sqlite.Plugin()} {
+		must(t, reg.Register(p))
+	}
+	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return fakeVCS{}, nil })
+	cw, err := core.Compile(def, reg)
+	must(t, err)
 	eng, err := core.NewEngine(cw, reg)
 	must(t, err)
 
@@ -233,6 +236,9 @@ func TestTaskDetail(t *testing.T) {
 	getJSON(t, e.srv.Handler(), "/api/tasks/md/T-1", &d)
 	if d.Task.ID != "T-1" || d.Task.Stage != "in-dev" || d.PR == nil || d.PR.Number != 7 {
 		t.Fatalf("detail: %+v", d)
+	}
+	if d.Labels == nil || !strings.Contains(d.Body, "Body of T-1") {
+		t.Fatalf("labels/body missing on TaskDetail: labels=%v body=%q", d.Labels, d.Body)
 	}
 	if len(d.History) != 2 || d.History[1].Stage != "in-dev" {
 		t.Fatalf("history: %+v", d.History)

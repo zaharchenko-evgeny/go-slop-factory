@@ -20,7 +20,7 @@ func TestDescribeNodeExtractsOutcomesEffectsAndInputs(t *testing.T) {
 	}
 	def.Workflow.Nodes["review"] = rev
 
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}

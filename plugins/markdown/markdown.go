@@ -26,14 +26,18 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "tracker-markdown" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+	r.RegisterTracker(adapter, func(name string, pc core.ProviderConfig) (core.Tracker, error) {
+		cfg, err := trackerkit.ParseConfig(pc)
+		if err != nil {
+			return nil, fmt.Errorf("tracker %q config: %w", name, err)
+		}
 		return New(name, cfg)
 	})
 	return nil
 }
 
 // New builds a markdown tracker rooted at cfg.Path.
-func New(name string, cfg core.TrackerConfig) (core.Tracker, error) {
+func New(name string, cfg trackerkit.Config) (core.Tracker, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("tracker %q: markdown adapter requires path", name)
 	}

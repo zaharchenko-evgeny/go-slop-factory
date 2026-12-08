@@ -23,7 +23,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Outcome.** A named result an agent reports for a run, such as `done` or `ask`. `OutcomeSpec` lists the effects for that name. An optional `if` / `else` pair picks between two effect lists.
 
-**Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `PR`, `Run`, `Env`, and `Extras`. CEL sees facts as `task`, `pr`, `run`, `env`, `extras`, and `labels`. Facts are always re-read, never taken from the event.
+**Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `Run`, `Env`, `Namespaces` (plugin-owned fact namespaces such as `pr` from `plugins/vcs`), and `Extras`. CEL sees core vars (`task`, `run`, `env`, `event`, `extras`, `stage_age_minutes`) plus plugin-registered namespaces and variables (such as `pr` and `labels`). Facts are always re-read, never taken from the event.
 
 **Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.opened`, `pr.merged`, `run.finished`, `webhook`, or `schedule.tick`. An event says that something may have changed. It does not carry the state.
 
@@ -31,11 +31,11 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Effect.** One idempotent mutation decided by `Decide`: `core.Effect` with a `Key`, a `Kind` (for example `stage.set`, `review.put`, `merge`), a `Target`, and `Args`. Effects are applied by the engine and each has a stable key.
 
-**Precondition (`Expect`).** An optimistic check on an effect, written as `expect:` in YAML. Today it checks `head` (the PR head SHA) and `stage`. If the check fails, the engine returns a `PreconditionError` and does not apply the effect.
+**Precondition (`Expect`).** An optimistic check on an effect, written as `expect:` in YAML. Core checks `stage` (`task.stage`) and any dotted fact path; plugins map shorthand keys via `EffectSpec.PreconditionPaths` (for example `plugins/vcs` maps `head` to `pr.head`). If the check fails, the engine returns a `PreconditionError` and does not apply the effect.
 
-**Tracker.** An adapter for an issue or task system, `core.Tracker`. It reads task facts, applies effects, and polls for events. Adapters are named by `TrackerConfig.adapter`: `youtrack`, `github-issues`, `sqlite`, `markdown`.
+**Tracker.** An adapter for an issue or task system, `core.Tracker`. It reads core stage facts plus tracker-specific fields in `TaskFacts.Data`, applies effects, and polls for events. Rich issue-tracker types (`Comment`, `Lesson`, `ChildIssueSpec`), effect specs, `hasLabel`/`hasPrefix` CEL macros, and `state_rules` live in `plugins/trackerkit`. Adapters are named by `adapter`: `youtrack`, `github-issues`, `sqlite`, `markdown`.
 
-**VCS.** An adapter for a code host, `core.VCS`. It reads PR facts, pushes branches, and applies PR effects such as `pr.open`, `review.put`, `merge`. Adapters are named by `VCSConfig.adapter`: `github`, `local-git`.
+**VCS.** An adapter for a code host, `vcs.VCS` in `plugins/vcs` (registered into the `vcs.adapter` slot). It reads `vcs.PRFacts`, pushes branches, and applies PR effects such as `pr.open`, `review.put`, `merge`. Adapters are named by `adapter`: `github`, `local-git`.
 
 **Surface.** A lifecycle host for the factory, `core.Surface`: `deploy`, `undeploy`, `start`, `stop`, and `run`. `SurfaceConfig.type` names the kind (`air`, `local`).
 

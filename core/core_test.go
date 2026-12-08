@@ -2,8 +2,11 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -23,9 +26,6 @@ trackers:
     state_rules:
       "Won't fix": stop
       "To be discussed": blocked
-vcs:
-  gh:
-    adapter: fake-vcs
 models:
   cheap: gpt-6-luna
   mid: claude-sonnet-5-5
@@ -50,7 +50,6 @@ agents:
 environments:
   jbeval:
     tracker: lme
-    vcs: gh
     repos:
       - { name: jbeval, url: https://example.com/jbeval.git, write: true }
       - { name: docs, url: https://example.com/docs.git }
@@ -69,7 +68,7 @@ stages:
 rules:
   - id: merge-ready
     on: [stage.changed, schedule.tick]
-    when: 'task.stage == "approved" && hasLabel("factory:merge") && !pr.conflicting && !pr.behind && pr.approved_at_head && pr.ci == "green"'
+    when: 'task.stage == "approved" && "factory:merge" in labels && !pr.conflicting && !pr.behind && pr.approved_at_head && pr.ci == "green"'
     do:
       - label.unset: "factory:merge"
       - merge: { expect: { head: "$pr.head" } }
@@ -78,7 +77,7 @@ nodes:
   implement:
     agent: dev-cheap
     on: [stage.changed]
-    when: 'task.stage == "in-dev" && !hasLabel("risk:blocked")'
+    when: 'task.stage == "in-dev" && !("risk:blocked" in labels)'
     output: create-pr
     outcomes:
       done:
@@ -117,16 +116,16 @@ nodes:
 
 func TestCompileAndDecideOrderingAndElseFallback(t *testing.T) {
 	def := sampleDefinition(t)
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 
 	// 1. Positive approve on green CI -> review.put FIRST, stage.set LAST.
 	facts := core.Facts{
-		Task: core.TaskFacts{ID: "LME-1", Tracker: "lme", Stage: "in-review"},
-		PR:   &core.PRFacts{Repo: "jbeval", Branch: "ez/factory/lme-1-x", Head: "abc123", CI: "green"},
-		Env:  core.EnvFacts{Name: "jbeval", WriteRepo: "jbeval"},
+		Task:       core.TaskFacts{ID: "LME-1", Tracker: "lme", Stage: "in-review"},
+		Namespaces: map[string]any{"pr": prFacts{Head: "abc123", CI: "green"}},
+		Env:        core.EnvFacts{Name: "jbeval", WriteRepo: "jbeval"},
 	}
 	ev := core.Event{
 		Key: "e1", Kind: core.EventRunFinished, Environment: "jbeval",
@@ -137,7 +136,7 @@ func TestCompileAndDecideOrderingAndElseFallback(t *testing.T) {
 	if len(effs) != 2 {
 		t.Fatalf("want 2 effects, got %d: %+v", len(effs), effs)
 	}
-	if effs[0].Kind != core.EffectReviewPut || effs[1].Kind != core.EffectStageSet {
+	if effs[0].Kind != effReviewPut || effs[1].Kind != core.EffectStageSet {
 		t.Fatalf("expected review.put first and stage.set last, got %s then %s", effs[0].Kind, effs[1].Kind)
 	}
 	if effs[0].Expect["head"] != "abc123" {
@@ -145,7 +144,7 @@ func TestCompileAndDecideOrderingAndElseFallback(t *testing.T) {
 	}
 
 	// 2. Approve on RED CI triggers else: changes!
-	facts.PR.CI = "red"
+	facts.Namespaces["pr"] = prFacts{Head: "abc123", CI: "red"}
 	effs, _ = core.Decide(cw, facts, ev)
 	if len(effs) != 2 || effs[1].Args["value"] != "changes-requested" {
 		t.Fatalf("expected else->changes-requested on red CI, got %+v", effs)
@@ -153,14 +152,14 @@ func TestCompileAndDecideOrderingAndElseFallback(t *testing.T) {
 
 	// 3. CEL label negation (!hasLabel).
 	devFacts := core.Facts{
-		Task: core.TaskFacts{ID: "LME-2", Tracker: "lme", Stage: "in-dev", Labels: []string{"risk:blocked"}},
+		Task: core.TaskFacts{ID: "LME-2", Tracker: "lme", Stage: "in-dev", Data: map[string]any{"labels": []string{"risk:blocked"}}},
 		Env:  core.EnvFacts{Name: "jbeval", WriteRepo: "jbeval"},
 	}
 	effs, _ = core.Decide(cw, devFacts, core.Event{Key: "e2", Kind: core.EventStageChanged, Environment: "jbeval"})
 	if len(effs) != 0 {
 		t.Fatalf("expected !hasLabel to block run.start, got %+v", effs)
 	}
-	devFacts.Task.Labels = nil
+	devFacts.Task.Data = nil
 	effs, _ = core.Decide(cw, devFacts, core.Event{Key: "e3", Kind: core.EventStageChanged, Environment: "jbeval"})
 	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart {
 		t.Fatalf("expected run.start when label absent, got %+v", effs)
@@ -169,7 +168,7 @@ func TestCompileAndDecideOrderingAndElseFallback(t *testing.T) {
 
 func TestReconcileEvidenceTimeoutAndStateRules(t *testing.T) {
 	def := sampleDefinition(t)
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +176,7 @@ func TestReconcileEvidenceTimeoutAndStateRules(t *testing.T) {
 
 	// 1. State rule "Won't fix" -> not-actionable.
 	effs, _ := core.ReconcileDecide(cw, core.Facts{
-		Task: core.TaskFacts{ID: "LME-10", Tracker: "lme", Stage: "in-dev", State: "Won't fix"},
+		Task: core.TaskFacts{ID: "LME-10", Tracker: "lme", Stage: "in-dev", Data: map[string]any{"state": "Won't fix"}},
 	}, "jbeval", now)
 	if len(effs) != 1 || effs[0].Kind != core.EffectStageSet || effs[0].Args["value"] != "not-actionable" {
 		t.Fatalf("expected state rule stop -> not-actionable, got %+v", effs)
@@ -185,8 +184,8 @@ func TestReconcileEvidenceTimeoutAndStateRules(t *testing.T) {
 
 	// 2. Working stage evidence present -> advances without re-running agent.
 	effs, _ = core.ReconcileDecide(cw, core.Facts{
-		Task: core.TaskFacts{ID: "LME-11", Tracker: "lme", Stage: "in-dev", StageSince: now.Add(-5 * time.Minute)},
-		PR:   &core.PRFacts{Head: "deadbeef"},
+		Task:       core.TaskFacts{ID: "LME-11", Tracker: "lme", Stage: "in-dev", StageSince: now.Add(-5 * time.Minute)},
+		Namespaces: map[string]any{"pr": prFacts{Head: "deadbeef"}},
 	}, "jbeval", now)
 	if len(effs) != 1 || effs[0].Kind != core.EffectStageSet || effs[0].Args["value"] != "in-review" {
 		t.Fatalf("expected evidence advance to in-review, got %+v", effs)
@@ -203,7 +202,7 @@ func TestReconcileEvidenceTimeoutAndStateRules(t *testing.T) {
 
 func TestReloadableWorkflowKeepsLastValid(t *testing.T) {
 	def := sampleDefinition(t)
-	rw, err := core.NewReloadableWorkflow(def.Dir)
+	rw, err := core.NewReloadableWorkflow(def.Dir, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,47 +222,24 @@ func TestReloadableWorkflowKeepsLastValid(t *testing.T) {
 	}
 }
 
-func TestFailClosedCELOnMissingPR(t *testing.T) {
+func TestFailClosedCELOnMissingNamespace(t *testing.T) {
 	def := sampleDefinition(t)
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
 	// merge-ready checks pr.conflicting etc., but PR is nil -> must fail closed (no panic, no match).
 	effs, _ := core.Decide(cw, core.Facts{
-		Task: core.TaskFacts{ID: "LME-99", Tracker: "lme", Stage: "approved", Labels: []string{"factory:merge"}},
-		PR:   nil,
+		Task: core.TaskFacts{ID: "LME-99", Tracker: "lme", Stage: "approved", Data: map[string]any{"labels": []string{"factory:merge"}}},
 	}, core.Event{Key: "e99", Kind: core.EventScheduleTick, Environment: "jbeval"})
 	if len(effs) != 0 {
 		t.Fatalf("expected fail-closed empty effects when PR is nil, got %+v", effs)
 	}
 }
 
-type stubTracker struct {
-	name    string
-	task    core.TaskFacts
-	applied []core.Effect
-}
-
-func (s *stubTracker) Name() string { return s.name }
-func (s *stubTracker) ReadTask(_ context.Context, _ core.TaskRef) (core.TaskFacts, error) {
-	return s.task, nil
-}
-func (s *stubTracker) ListActive(_ context.Context, _ map[string]string) ([]core.TaskRef, error) {
-	return []core.TaskRef{{Tracker: s.name, ID: s.task.ID}}, nil
-}
-func (s *stubTracker) EnsureStages(_ context.Context, _ []string) error { return nil }
-func (s *stubTracker) Apply(_ context.Context, eff core.Effect) error {
-	s.applied = append(s.applied, eff)
-	return nil
-}
-func (s *stubTracker) Poll(_ context.Context, _ map[string]string, _ time.Time) ([]core.Event, error) {
-	return nil, nil
-}
-
 func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 	def := sampleDefinition(t)
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,16 +247,15 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 	eng := &core.Engine{
 		Workflow: cw,
 		Trackers: map[string]core.Tracker{"lme": st},
-		VCS:      map[string]core.VCS{},
 		Handlers: map[string][]core.EffectHandler{},
 		Now:      time.Now,
 	}
 	facts := core.Facts{
-		Task: st.task,
-		PR:   &core.PRFacts{Head: "actual-head"},
+		Task:       st.task,
+		Namespaces: map[string]any{"pr": prFacts{Head: "actual-head"}},
 	}
 	effects := []core.Effect{
-		{Key: "k1", Kind: core.EffectReviewPut, Target: core.Ref{Kind: "pr"}, Expect: map[string]any{"head": "stale-head"}},
+		{Key: "k1", Kind: effReviewPut, Target: core.Ref{Kind: "pr"}, Expect: map[string]any{"head": "stale-head"}},
 		{Key: "k2", Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", Tracker: "lme", ID: "LME-1"}, Args: map[string]any{"value": "approved"}},
 	}
 	applied, err := eng.ApplyEffects(context.Background(), "jbeval", facts, effects)
@@ -316,7 +291,7 @@ environments:
   b: { tracker: other }
 `)
 	local, ok := def.Factory.Trackers["local"]
-	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Path != filepath.Join(def.Dir, ".factory", "tasks.sqlite") {
+	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Config["path"] != filepath.Join(def.Dir, ".factory", "tasks.sqlite") {
 		t.Fatalf("trackers = %+v", def.Factory.Trackers)
 	}
 	if got := def.Factory.Environments["a"].Tracker; got != "local" {
@@ -327,7 +302,7 @@ environments:
 	}
 }
 
-func TestLoadDefinitionResolvesRelativeLocalTrackerPaths(t *testing.T) {
+func TestLoadDefinitionResolvesRelativeTrackerPaths(t *testing.T) {
 	abs := filepath.Join(t.TempDir(), "abs.db")
 	def := loadFactory(t, `
 name: f
@@ -341,11 +316,11 @@ trackers:
 	if _, ok := tr["local"]; ok {
 		t.Fatal("local fallback must not be added when trackers are configured")
 	}
-	if tr["db"].Path != filepath.Join(def.Dir, "data", "tasks.db") || tr["md"].Path != filepath.Join(def.Dir, "tasks") {
+	if tr["db"].Config["path"] != filepath.Join(def.Dir, "data", "tasks.db") || tr["md"].Config["path"] != filepath.Join(def.Dir, "tasks") {
 		t.Fatalf("relative paths not resolved: %+v", tr)
 	}
-	if tr["fixed"].Path != abs || tr["gh"].Path != "keep/relative" {
-		t.Fatalf("paths changed unexpectedly: %+v", tr)
+	if tr["fixed"].Config["path"] != abs || tr["gh"].Config["path"] != filepath.Join(def.Dir, "keep", "relative") {
+		t.Fatalf("absolute path changed or relative path of any adapter left unresolved: %+v", tr)
 	}
 }
 
@@ -378,7 +353,7 @@ func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
 			},
 		},
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,45 +379,16 @@ func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
 	bad.Workflow.Nodes = map[string]core.NodeSpec{
 		"bad-pr": {Agent: "opus", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}},
 	}
-	if _, err := core.Compile(bad); err == nil {
+	if _, err := core.Compile(bad, testRegistry()); err == nil {
 		t.Fatal("expected Compile to reject create-pr node with {node} branch_pattern")
 	}
 
 	// defaults.settings.branch_pattern with {node} must fail at Compile time.
 	badDef := def
 	badDef.Factory.Defaults.Settings = map[string]any{"branch_pattern": "ez/{ticket}--{node}"}
-	if _, err := core.Compile(badDef); err == nil {
+	if _, err := core.Compile(badDef, testRegistry()); err == nil {
 		t.Fatal("expected Compile to reject defaults branch_pattern with {node}")
 	}
-}
-
-type statefulTracker struct {
-	name string
-	task core.TaskFacts
-}
-
-func (s *statefulTracker) Name() string { return s.name }
-func (s *statefulTracker) ReadTask(context.Context, core.TaskRef) (core.TaskFacts, error) {
-	return s.task, nil
-}
-func (s *statefulTracker) ListActive(context.Context, map[string]string) ([]core.TaskRef, error) {
-	return []core.TaskRef{{Tracker: s.name, ID: s.task.ID}}, nil
-}
-func (s *statefulTracker) EnsureStages(context.Context, []string) error { return nil }
-func (s *statefulTracker) Poll(context.Context, map[string]string, time.Time) ([]core.Event, error) {
-	return nil, nil
-}
-func (s *statefulTracker) Apply(_ context.Context, eff core.Effect) error {
-	switch eff.Kind {
-	case core.EffectLabelSet:
-		lbl := eff.Args["value"].(string)
-		if !s.task.HasLabel(lbl) {
-			s.task.Labels = append(s.task.Labels, lbl)
-		}
-	case core.EffectStageSet:
-		s.task.Stage = eff.Args["value"].(string)
-	}
-	return nil
 }
 
 func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
@@ -461,8 +407,8 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 			},
 			Rules: []core.RawRule{{
 				ID:   "join-all",
-				On:   []string{core.EventLabelAdded},
-				When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
+				On:   []string{evLabelAdded},
+				When: `task.stage == "in-dev" && "done:a" in labels && "done:b" in labels`,
 				Do:   []map[string]any{{"stage.set": "in-dev-select"}},
 			}},
 			Nodes: map[string]core.NodeSpec{
@@ -481,11 +427,11 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 			},
 		},
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &statefulTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "in-dev"}}
+	tr := &statefulTracker{stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "in-dev"}}}
 	eng := &core.Engine{
 		Workflow: cw,
 		Trackers: map[string]core.Tracker{"t": tr},
@@ -501,8 +447,8 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.task.Stage != "in-dev" || !tr.task.HasLabel("done:a") || len(prA.Starts) != 0 {
-		t.Fatalf("after A: stage=%q labels=%v starts=%v", tr.task.Stage, tr.task.Labels, prA.Starts)
+	if tr.task.Stage != "in-dev" || !hasLabel(tr.task, "done:a") || len(prA.Starts) != 0 {
+		t.Fatalf("after A: stage=%q labels=%v starts=%v", tr.task.Stage, taskLabels(tr.task), prA.Starts)
 	}
 
 	// Candidate B finishes: label.set -> label.added -> stage.set(in-dev-select) -> stage.changed -> start(select).
@@ -533,13 +479,14 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 }
 
 func TestDerivedEventsEmitsOneEventPerDistinctLabel(t *testing.T) {
+	cw := compile(t, core.Definition{Factory: core.FactoryConfig{Name: "d"}})
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	applied := []core.Effect{
-		{Key: "k1", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:a"}},
-		{Key: "k2", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:b"}},
-		{Key: "k3", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:a"}},
+		{Key: "k1", Kind: effLabelSet, Args: map[string]any{"value": "done:a"}},
+		{Key: "k2", Kind: effLabelSet, Args: map[string]any{"value": "done:b"}},
+		{Key: "k3", Kind: effLabelSet, Args: map[string]any{"value": "done:a"}},
 	}
-	evs := core.DerivedEvents("main", core.TaskRef{Tracker: "t", ID: "1"}, applied, now)
+	evs := core.DerivedEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "1"}, applied, now)
 	if len(evs) != 2 {
 		t.Fatalf("got %d events (%+v), want 2", len(evs), evs)
 	}
@@ -569,7 +516,7 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 		}
 	}
 
-	cw, err := core.Compile(baseDef())
+	cw, err := core.Compile(baseDef(), testRegistry())
 	if err != nil {
 		t.Fatalf("valid webhook/after/timezone/push-to-new-branch should compile: %v", err)
 	}
@@ -594,22 +541,22 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 	// Reject unknown webhook, unknown after node, invalid timezone, and invalid output mode.
 	badWebhook := baseDef()
 	badWebhook.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "missing"}
-	if _, err := core.Compile(badWebhook); err == nil {
+	if _, err := core.Compile(badWebhook, testRegistry()); err == nil {
 		t.Fatal("expected error for unknown webhook")
 	}
 	badAfter := baseDef()
 	badAfter.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", After: []string{"ghost"}}
-	if _, err := core.Compile(badAfter); err == nil {
+	if _, err := core.Compile(badAfter, testRegistry()); err == nil {
 		t.Fatal("expected error for unknown after node")
 	}
 	badTZ := baseDef()
 	badTZ.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", Schedule: "0 9 * * *", Timezone: "Mars/Olympus"}
-	if _, err := core.Compile(badTZ); err == nil {
+	if _, err := core.Compile(badTZ, testRegistry()); err == nil {
 		t.Fatal("expected error for invalid timezone")
 	}
 	badOut := baseDef()
 	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "ci", Output: "force-push"}
-	if _, err := core.Compile(badOut); err == nil {
+	if _, err := core.Compile(badOut, testRegistry()); err == nil {
 		t.Fatal("expected error for invalid output mode")
 	}
 }
@@ -620,12 +567,12 @@ func TestRunCancellerDispatch(t *testing.T) {
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}},
 			Rules: []core.RawRule{{
-				ID: "cancel-on-close", On: []string{core.EventTicketClosed},
+				ID: "cancel-on-close", On: []string{evTicketDone},
 				Do: []map[string]any{{"run.cancel": map[string]any{"run_id": "$run.active_run_id"}}},
 			}},
 		},
 	}
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,8 +597,8 @@ func TestRunCancellerDispatch(t *testing.T) {
 
 type stubEventSource struct{ name string }
 
-func (s stubEventSource) Name() string                                    { return s.name }
-func (s stubEventSource) Run(context.Context, func(core.Event)) error     { return nil }
+func (s stubEventSource) Name() string                                { return s.name }
+func (s stubEventSource) Run(context.Context, func(core.Event)) error { return nil }
 
 func TestEventSourceSlot(t *testing.T) {
 	reg := core.NewRegistry()
@@ -672,5 +619,213 @@ func TestEventSourceSlot(t *testing.T) {
 	src, err := fn(core.Definition{}, nil)
 	if err != nil || src.Name() != "cron" {
 		t.Fatalf("got %v, %v", src, err)
+	}
+}
+
+func TestOutcomeReportDataFlatJSONRoundTrip(t *testing.T) {
+	in := core.OutcomeReport{
+		Node: "review", Outcome: "changes", LaunchStage: "in-review", Note: "n",
+		Data: map[string]any{"summary": "s", "questions": []any{"q1", "q2"}, "nil": nil},
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flat map[string]any
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		t.Fatal(err)
+	}
+	if flat["summary"] != "s" || flat["node"] != "review" || flat["launch_stage"] != "in-review" {
+		t.Fatalf("payload must be flat: %s", raw)
+	}
+	if _, has := flat["data"]; has {
+		t.Fatalf("Data must not nest: %s", raw)
+	}
+	var out core.OutcomeReport
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Node != "review" || out.Outcome != "changes" || out.Note != "n" || out.DataString("summary") != "s" || len(out.Data["questions"].([]any)) != 2 {
+		t.Fatalf("round trip = %+v", out)
+	}
+	if _, has := out.Data["nil"]; has {
+		t.Fatalf("nil values are dropped: %+v", out.Data)
+	}
+	// An explicit nested "data" object folds into Data; top-level keys win.
+	var nested core.OutcomeReport
+	if err := json.Unmarshal([]byte(`{"node":"n","outcome":"o","data":{"a":"1","b":"2"},"b":"top"}`), &nested); err != nil {
+		t.Fatal(err)
+	}
+	if nested.DataString("a") != "1" || nested.DataString("b") != "top" {
+		t.Fatalf("nested data = %+v", nested.Data)
+	}
+}
+
+func TestOutcomeDataFlowsIntoRunVariablesAndEffects(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}}},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Nodes: map[string]core.NodeSpec{"n": {
+				Agent: "a",
+				Outcomes: map[string]core.OutcomeSpec{"done": {
+					If: `upper(run.verdict) == "APPROVE"`,
+					Do: []map[string]any{{effCommentPut: map[string]any{"body": "$run.summary"}}},
+				}},
+			}},
+		},
+	}
+	cw := compile(t, def)
+	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "x"}}
+	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: time.Now}
+	ref := core.TaskRef{Tracker: "t", ID: "T-1"}
+
+	rep := core.OutcomeReport{Node: "n", Outcome: "done", Data: map[string]any{"summary": "all good", "verdict": "approve"}}
+	res, err := eng.ApplyOutcome(context.Background(), "main", ref, rep, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied != 1 || len(tr.applied) != 1 || tr.applied[0].Args["body"] != "all good" {
+		t.Fatalf("applied=%d effects=%+v", res.Applied, tr.applied)
+	}
+
+	// The custom CEL function guards the outcome: a different verdict matches nothing.
+	rep.Data["verdict"] = "reject"
+	res, err = eng.ApplyOutcome(context.Background(), "main", ref, rep, false)
+	if err != nil || res.Applied != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if err := func() error {
+		_, e := eng.ApplyOutcome(context.Background(), "main", ref, core.OutcomeReport{Node: "n", Outcome: "bogus"}, false)
+		return e
+	}(); err == nil {
+		t.Fatal("unknown outcome must fail")
+	}
+}
+
+// deployExt is one engine extension that is both a FactProvider and a TargetEffectHandler.
+type deployExt struct{ got []core.Effect }
+
+func (*deployExt) Name() string       { return "deploy" }
+func (*deployExt) Namespace() string  { return "deploy" }
+func (*deployExt) TargetKind() string { return "deploy" }
+func (*deployExt) Read(context.Context, string, core.EnvironmentSpec, core.TaskRef, core.Facts) (any, error) {
+	return map[string]any{"version": "v1"}, nil
+}
+func (x *deployExt) Apply(_ context.Context, eff core.Effect) error {
+	x.got = append(x.got, eff)
+	return nil
+}
+
+func TestEngineExtensionAutoWiresFactProviderAndTargetHandler(t *testing.T) {
+	reg := testRegistry()
+	reg.RegisterTracker("fake-tracker", func(name string, _ core.ProviderConfig) (core.Tracker, error) {
+		return &stubTracker{name: name, task: core.TaskFacts{ID: "T-1", Tracker: name, Stage: "s"}}, nil
+	})
+	reg.RegisterFactNamespace("deploy")
+	reg.RegisterPreconditionAlias("version", "deploy.version")
+	reg.RegisterEffectSpec(core.EffectSpec{Kind: "deploy.start", DefaultTarget: "deploy"})
+	ext := &deployExt{}
+	reg.RegisterEngineExtension("deploy", func(*core.CompiledWorkflow, *core.Registry) (core.Extension, error) {
+		return core.Extension{Facts: ext, Target: ext, Value: ext}, nil
+	})
+
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name:         "f",
+			Trackers:     map[string]core.ProviderConfig{"t": {Adapter: "fake-tracker"}},
+			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
+		},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Rules: []core.RawRule{{
+				ID: "ship", On: []string{core.EventManual}, When: `deploy.version == "v1"`,
+				Do: []map[string]any{{"deploy.start": map[string]any{"version": "$deploy.version", "expect": map[string]any{"version": "v1"}}}},
+			}},
+		},
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := core.NewEngine(cw, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := core.EngineExtension[*deployExt](eng, "deploy"); !ok || got != ext {
+		t.Fatalf("EngineExtension = %v, %v", got, ok)
+	}
+	res, err := eng.Tick(context.Background(), core.Event{Key: "m", Kind: core.EventManual, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "T-1"}}, nil, false)
+	if err != nil || res.Applied != 1 || len(ext.got) != 1 {
+		t.Fatalf("res=%+v err=%v got=%+v", res, err, ext.got)
+	}
+	if e := ext.got[0]; e.Target.Kind != "deploy" || e.Target.Env != "main" || e.Args["version"] != "v1" {
+		t.Fatalf("effect = %+v", e)
+	}
+
+	// A stale precondition resolved through PreconditionPaths blocks the effect.
+	_, err = eng.ApplyEffects(context.Background(), "main", res.Facts, []core.Effect{{Key: "k", Kind: "deploy.start", Target: core.Ref{Kind: "deploy"}, Expect: map[string]any{"version": "v0"}}})
+	var pe *core.PreconditionError
+	if !errors.As(err, &pe) || len(ext.got) != 1 {
+		t.Fatalf("want PreconditionError, got %v (applied %d)", err, len(ext.got))
+	}
+}
+
+func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
+	reg := core.NewRegistry()
+	reg.RegisterEffectSpec(core.EffectSpec{
+		Kind: "ping", DefaultTarget: "svc", CommitLast: false,
+		ResolveTarget: func(r core.Ref, _ core.Facts, _ core.Event) core.Ref {
+			r.Attrs = map[string]string{"region": "eu"}
+			return r
+		},
+		NaturalKey: func(eff core.Effect, f core.Facts, _ core.Event) string {
+			return core.EffectKey("ping", eff.Target.Attr("region"), f.Task.ID)
+		},
+		Derived: func(eff core.Effect) []core.DerivedEventSpec {
+			return []core.DerivedEventSpec{{Kind: "pinged", Data: map[string]any{"v": eff.Args["value"]}}}
+		},
+	})
+	reg.RegisterEffectSpec(core.EffectSpec{Kind: "seal", CommitLast: true})
+	cw, err := core.Compile(core.Definition{
+		Factory: core.FactoryConfig{Name: "f"},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Rules: []core.RawRule{{ID: "r", On: []string{core.EventManual}, Do: []map[string]any{
+				{"seal": nil}, {"ping": "x"}, {"ping": "x"},
+			}}},
+		},
+	}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effs, _ := core.Decide(cw, core.Facts{Task: core.TaskFacts{ID: "T-9", Tracker: "t"}}, core.Event{Key: "e", Kind: core.EventManual})
+	if len(effs) != 2 || effs[0].Kind != "ping" || effs[1].Kind != "seal" {
+		t.Fatalf("duplicate natural keys collapse and CommitLast goes last: %+v", effs)
+	}
+	if effs[0].Key != "ping:eu:T-9" || effs[0].Target.Kind != "svc" || effs[0].Target.Attrs["region"] != "eu" {
+		t.Fatalf("ping = %+v", effs[0])
+	}
+	evs := core.DerivedEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "T-9"}, effs[:1], time.Now())
+	if len(evs) != 1 || evs[0].Kind != "pinged" || evs[0].Data["v"] != "x" {
+		t.Fatalf("derived = %+v", evs)
+	}
+}
+
+func TestRegistryProbeAndWaitWakeKinds(t *testing.T) {
+	reg := core.NewRegistry()
+	reg.RegisterProbeKinds("pr.opened", core.EventScheduleTick, "pr.opened", "ci.updated")
+	got := reg.ProbeKinds()
+	want := []string{core.EventStageChanged, "pr.opened", "ci.updated", core.EventScheduleTick}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ProbeKinds = %v, want %v", got, want)
+	}
+	cw := compile(t, core.Definition{Factory: core.FactoryConfig{Name: "f"}})
+	evs := core.ProbeEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "1"}, "s", "n1")
+	if len(evs) != 2 || evs[0].Kind != core.EventStageChanged || evs[1].Kind != core.EventScheduleTick {
+		t.Fatalf("ProbeEvents = %+v", evs)
+	}
+	if evs := core.ProbeEvents(cw, "main", core.TaskRef{ID: "1"}, "s", "n", "x.y"); len(evs) != 1 || evs[0].Kind != "x.y" {
+		t.Fatalf("explicit kinds = %+v", evs)
 	}
 }

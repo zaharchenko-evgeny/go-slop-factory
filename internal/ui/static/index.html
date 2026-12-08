@@ -118,9 +118,9 @@ async function showDetail(tracker, id, el) {
   const t = d.task, pr = d.pr;
   $("detail").style.display = "block";
   $("detail").innerHTML = `<h2>${esc(t.id)} — ${esc(t.title)}</h2>
-    <p><span class="pill">${esc(t.stage)}</span> ${t.labels.map(l => `<span class="pill">${esc(l)}</span>`).join(" ")}
+    <p><span class="pill">${esc(t.stage)}</span> ${(d.labels || []).map(l => `<span class="pill">${esc(l)}</span>`).join(" ")}
     ${t.url ? `· <span class="muted">${esc(t.url)}</span>` : ""}</p>
-    ${t.body ? `<pre>${esc(t.body)}</pre>` : ""}
+    ${d.body ? `<pre>${esc(d.body)}</pre>` : ""}
     <h2>Pull request</h2>${pr ? `<p>#${pr.number} ${esc(pr.repo)} · <span class="pill ${esc(pr.ci)}">CI ${esc(pr.ci)}</span> · head <code>${esc(pr.head)}</code>
       ${pr.approved_at_head ? '<span class="pill green">approved</span>' : ""}${pr.changes_requested_at_head ? '<span class="pill red">changes requested</span>' : ""}
       ${pr.merged ? '<span class="pill">merged</span>' : ""}${pr.url ? ` · <a href="${esc(pr.url)}">link</a>` : ""}</p>` : '<p class="muted">none</p>'}

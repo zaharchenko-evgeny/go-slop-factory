@@ -66,13 +66,7 @@ func (s *Surface) Name() string { return s.name }
 
 // SupportedEffects lists every standard effect kind: the local surface applies them all.
 func (s *Surface) SupportedEffects() []string {
-	return []string{
-		core.EffectStageSet, core.EffectLabelSet, core.EffectLabelUnset, core.EffectFieldSet,
-		core.EffectCommentPut, core.EffectCommentUpsert, core.EffectAssign, core.EffectIssueCreate,
-		core.EffectLessonRecord, core.EffectBlockerPark, core.EffectPROpen, core.EffectReviewPut,
-		core.EffectPRRequestReviewers, core.EffectPRMirrorStage, core.EffectBranchUpdate, core.EffectMerge,
-		core.EffectRunStart, core.EffectRunCancel, core.EffectNotify, core.EffectLogPut,
-	}
+	return s.reg.ListEffectKinds()
 }
 
 func stageNames(cw *core.CompiledWorkflow) []string {
@@ -86,7 +80,7 @@ func stageNames(cw *core.CompiledWorkflow) []string {
 
 // validate compiles def and runs every load-time check; it returns all problems at once.
 func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) {
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, s.reg)
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +768,7 @@ func dryTick(ctx context.Context, eng *core.Engine, envName string, ref core.Tas
 		return nil, err
 	}
 	var res *core.TickResult
-	for _, ev := range core.ProbeEvents(envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, "0") {
+	for _, ev := range core.ProbeEvents(eng.Workflow, envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, "0") {
 		if res, err = eng.Tick(ctx, ev, nil, true); err != nil {
 			return nil, err
 		}

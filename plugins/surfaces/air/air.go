@@ -61,17 +61,11 @@ func (s *Surface) extra(k string) string { v, _ := s.cfg.Extra[k].(string); retu
 // SupportedEffects lists every standard effect kind: in Air the engine runs inside the session,
 // run.start is served by the automations and run.cancel stops the Air run.
 func (s *Surface) SupportedEffects() []string {
-	return []string{
-		core.EffectStageSet, core.EffectLabelSet, core.EffectLabelUnset, core.EffectFieldSet,
-		core.EffectCommentPut, core.EffectCommentUpsert, core.EffectAssign, core.EffectIssueCreate,
-		core.EffectLessonRecord, core.EffectBlockerPark, core.EffectPROpen, core.EffectReviewPut,
-		core.EffectPRRequestReviewers, core.EffectPRMirrorStage, core.EffectBranchUpdate, core.EffectMerge,
-		core.EffectRunStart, core.EffectRunCancel, core.EffectNotify, core.EffectLogPut,
-	}
+	return s.reg.ListEffectKinds()
 }
 
 func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) {
-	cw, err := core.Compile(def)
+	cw, err := core.Compile(def, s.reg)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +449,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	}
 	var res *core.TickResult
 	nonce := fmt.Sprint(time.Now().UnixNano())
-	for _, ev := range core.ProbeEvents(envName, ref, facts.Task.Stage, nonce, kinds...) {
+	for _, ev := range core.ProbeEvents(cw, envName, ref, facts.Task.Stage, nonce, kinds...) {
 		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry})
 		if pr != nil {
 			res = pr.Tick

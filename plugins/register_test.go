@@ -7,6 +7,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
@@ -20,7 +21,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 	}{
 		{"trackers", r.ListTrackers(), []string{"exec", "github-issues", "markdown", "sqlite", "youtrack"}},
 		{"journals", r.ListJournals(), []string{"none", "sqlite"}},
-		{"vcs", r.ListVCS(), []string{"exec", "github", "local-git"}},
+		{"vcs", vcs.ListAdapters(r), []string{"exec", "github", "local-git"}},
 		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},

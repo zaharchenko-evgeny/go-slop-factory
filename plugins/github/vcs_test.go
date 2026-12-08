@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 type fPR struct {
@@ -59,7 +60,7 @@ func newFakeVCS(t *testing.T) (*fakeGHVCS, *VCS) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Setenv("GH_VCS_TOKEN", "tok")
-	v, err := NewVCS("gh", core.VCSConfig{Adapter: vcsAdapter, URL: srv.URL, TokenEnv: "GH_VCS_TOKEN"})
+	v, err := NewVCS("gh", vcs.Config{Adapter: vcsAdapter, URL: srv.URL, TokenEnv: "GH_VCS_TOKEN"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func (f *fakeGHVCS) called(s string) int {
 
 var repoSpec = core.RepoSpec{Name: "o/r", URL: "https://github.com/o/r.git"}
 
-func target(branch string) core.Ref { return core.Ref{Kind: "pr", Repo: "o/r", Branch: branch} }
+func target(branch string) core.Ref { return vcs.PRTarget("", "o/r", branch) }
 
 func (f *fakeGHVCS) add(branch, head string) *fPR {
 	p := &fPR{Number: len(f.prs) + 1, Branch: branch, Base: "main", Head: head, State: "open", Files: []string{"main.go"}}
@@ -285,7 +286,7 @@ func TestReadPRMergeabilityAndMergedAndFactoryOnlyFiles(t *testing.T) {
 
 func TestPROpenIsIdempotentAndDefaultsBase(t *testing.T) {
 	f, v := newFakeVCS(t)
-	eff := core.Effect{Key: "k", Kind: core.EffectPROpen, Target: target("feat"), Args: map[string]any{"title": "T", "body": "B"}}
+	eff := core.Effect{Key: "k", Kind: vcs.EffectPROpen, Target: target("feat"), Args: map[string]any{"title": "T", "body": "B"}}
 	for i := 0; i < 2; i++ {
 		if err := v.Apply(context.Background(), eff); err != nil {
 			t.Fatal(err)
@@ -304,7 +305,7 @@ func TestReviewPutDedupesAtHeadAndFocusAndChecksHead(t *testing.T) {
 	f, v := newFakeVCS(t)
 	f.add("feat", "h1")
 	put := func(focus, head string) error {
-		return v.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectReviewPut, Target: target("feat"),
+		return v.Apply(context.Background(), core.Effect{Key: "k", Kind: vcs.EffectReviewPut, Target: target("feat"),
 			Args: map[string]any{"focus": focus, "verdict": "approve", "body": "fine"}, Expect: map[string]any{"head": head}})
 	}
 	for i := 0; i < 2; i++ {
@@ -338,8 +339,8 @@ func TestReviewPutDedupesAtHeadAndFocusAndChecksHead(t *testing.T) {
 func TestMergeUsesExpectedShaAndMergeMethod(t *testing.T) {
 	f, v := newFakeVCS(t)
 	f.add("feat", "h1")
-	eff := core.Effect{Key: "k", Kind: core.EffectMerge, Target: target("feat"), Expect: map[string]any{"head": "h1"}}
-	if err := v.Apply(context.Background(), core.Effect{Key: "k", Kind: core.EffectMerge, Target: target("feat")}); err == nil {
+	eff := core.Effect{Key: "k", Kind: vcs.EffectMerge, Target: target("feat"), Expect: map[string]any{"head": "h1"}}
+	if err := v.Apply(context.Background(), core.Effect{Key: "k", Kind: vcs.EffectMerge, Target: target("feat")}); err == nil {
 		t.Fatal("expect.head required")
 	}
 	var pe *core.PreconditionError
@@ -365,27 +366,27 @@ func TestBranchUpdateReviewersAndMirrorStage(t *testing.T) {
 	p := f.add("feat", "h1")
 	p.Labels = []string{"keep", "stage:old"}
 	ctx := context.Background()
-	if err := v.Apply(ctx, core.Effect{Kind: core.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "h1"}}); err != nil {
+	if err := v.Apply(ctx, core.Effect{Kind: vcs.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "h1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if b := f.bodies["PUT /repos/o/r/pulls/1/update-branch"]; b["expected_head_sha"] != "h1" {
 		t.Fatalf("body %v", b)
 	}
 	var pe *core.PreconditionError
-	if err := v.Apply(ctx, core.Effect{Kind: core.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "zzz"}}); !errors.As(err, &pe) {
+	if err := v.Apply(ctx, core.Effect{Kind: vcs.EffectBranchUpdate, Target: target("feat"), Expect: map[string]any{"head": "zzz"}}); !errors.As(err, &pe) {
 		t.Fatalf("err %v", err)
 	}
-	if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRRequestReviewers, Target: target("feat"), Args: map[string]any{"reviewers": []any{"alice", "bob"}}}); err != nil {
+	if err := v.Apply(ctx, core.Effect{Kind: vcs.EffectPRRequestReviewers, Target: target("feat"), Args: map[string]any{"reviewers": []any{"alice", "bob"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if rs := f.bodies["POST /repos/o/r/pulls/1/requested_reviewers"]["reviewers"].([]any); len(rs) != 2 {
 		t.Fatalf("reviewers %v", rs)
 	}
-	if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRRequestReviewers, Target: target("feat")}); err == nil {
+	if err := v.Apply(ctx, core.Effect{Kind: vcs.EffectPRRequestReviewers, Target: target("feat")}); err == nil {
 		t.Fatal("reviewers required")
 	}
 	for i := 0; i < 2; i++ {
-		if err := v.Apply(ctx, core.Effect{Kind: core.EffectPRMirrorStage, Target: target("feat"), Args: map[string]any{"value": "in-review"}}); err != nil {
+		if err := v.Apply(ctx, core.Effect{Kind: vcs.EffectPRMirrorStage, Target: target("feat"), Args: map[string]any{"value": "in-review"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -399,16 +400,16 @@ func TestApplyErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, e := range []core.Effect{
 		{Kind: "bogus", Target: target("feat")},
-		{Kind: core.EffectMerge, Target: core.Ref{Repo: "norepo", Branch: "b"}},
-		{Kind: core.EffectMerge, Target: core.Ref{Repo: "o/r"}},
-		{Kind: core.EffectReviewPut, Target: target("none")},
+		{Kind: vcs.EffectMerge, Target: vcs.PRTarget("", "norepo", "b")},
+		{Kind: vcs.EffectMerge, Target: vcs.PRTarget("", "o/r", "")},
+		{Kind: vcs.EffectReviewPut, Target: target("none")},
 	} {
 		if err := v.Apply(ctx, e); err == nil {
 			t.Fatalf("%+v: want error", e)
 		}
 	}
 	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasVCS("github") {
+	if err := r.Register(Plugin()); err != nil || !vcs.HasAdapter(r, "github") {
 		t.Fatalf("register: %v", err)
 	}
 }
@@ -508,7 +509,7 @@ func pollServer(t *testing.T, t0 time.Time) (*httptest.Server, *[]string) {
 func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	srv, calls := pollServer(t, t0)
-	v, err := NewVCS("gh", core.VCSConfig{Adapter: vcsAdapter, URL: srv.URL})
+	v, err := NewVCS("gh", vcs.Config{Adapter: vcsAdapter, URL: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,12 +531,12 @@ func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 		keys[ev.Key] = true
 	}
 	want := []got{
-		{core.EventPROpened, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "is_pr_draft": false, "pr_author": "author", "labels": []string{"bug"}}},
-		{core.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "review_state": "approved", "reviewer": "alice", "pr_author": "author", "is_pr_draft": false}},
-		{core.EventPRPush, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "is_pr_draft": true, "pr_author": "author", "labels": []string{}}},
-		{core.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "review_state": "changes_requested", "reviewer": "carol", "pr_author": "author", "is_pr_draft": true}},
-		{core.EventPRMerged, map[string]any{"repo": "o/r", "pr_number": 3, "branch": "feat-3", "head": "sha3", "is_pr_draft": false, "pr_author": "author", "labels": []string{}}},
-		{core.EventCIUpdated, map[string]any{"repo": "o/r", "conclusion": "failure", "workflow_name": "CI", "branch": "feat-2", "head": "sha2"}},
+		{vcs.EventPROpened, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "is_pr_draft": false, "pr_author": "author", "labels": []string{"bug"}}},
+		{vcs.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "review_state": "approved", "reviewer": "alice", "pr_author": "author", "is_pr_draft": false}},
+		{vcs.EventPRPush, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "is_pr_draft": true, "pr_author": "author", "labels": []string{}}},
+		{vcs.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "review_state": "changes_requested", "reviewer": "carol", "pr_author": "author", "is_pr_draft": true}},
+		{vcs.EventPRMerged, map[string]any{"repo": "o/r", "pr_number": 3, "branch": "feat-3", "head": "sha3", "is_pr_draft": false, "pr_author": "author", "labels": []string{}}},
+		{vcs.EventCIUpdated, map[string]any{"repo": "o/r", "conclusion": "failure", "workflow_name": "CI", "branch": "feat-2", "head": "sha2"}},
 	}
 	if !reflect.DeepEqual(gotEvents, want) {
 		t.Fatalf("events:\n got %+v\nwant %+v", gotEvents, want)
@@ -553,7 +554,7 @@ func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
 	srv, _ := pollServer(t, time.Now().UTC().Add(time.Hour)) // every change lies after Run starts
 	def := core.Definition{Factory: core.FactoryConfig{
-		VCS: map[string]core.VCSConfig{"gh": {Adapter: vcsAdapter, URL: srv.URL}, "git": {Adapter: "local-git"}},
+		VCS: map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}, "git": {Adapter: "local-git"}},
 		Environments: map[string]core.EnvironmentSpec{
 			"main":  {VCS: "gh", Repos: []core.RepoSpec{repoSpec}},
 			"local": {VCS: "git", Repos: []core.RepoSpec{{Name: "app"}}},
