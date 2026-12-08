@@ -31,7 +31,6 @@ type plugin struct{}
 func (plugin) Name() string { return "effects-air" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterEffectSpec(core.EffectSpec{Kind: EffectLogPut, DefaultTarget: "task", Optional: true})
 	r.RegisterEffectHandler("air", New)
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEffectHandler, Name: "air", ConfigPath: "factory.yaml: logs",

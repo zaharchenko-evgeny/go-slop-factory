@@ -463,14 +463,14 @@ func TestPluginsReportsEventSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core.RegisterEventSource(app.Reg, "cron", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
+	core.RegisterEventSource(app.Reg, "probe", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
 	if err := app.Run(context.Background(), []string{"--json", "plugins"}); err != nil {
 		t.Fatal(err)
 	}
 	var info struct {
 		EventSources []string `json:"event_sources"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !slices.Contains(info.EventSources, "cron") {
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !slices.Contains(info.EventSources, "cron") || !slices.Contains(info.EventSources, "probe") {
 		t.Fatalf("event_sources = %v (err %v) in:\n%s", info.EventSources, err, out.String())
 	}
 	out.Reset()

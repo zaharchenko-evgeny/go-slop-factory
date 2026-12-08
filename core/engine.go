@@ -105,13 +105,15 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		}
 		e.RegisterHandler(h)
 	}
-	for _, name := range reg.engineExtensionNames() {
-		fn := reg.engineExtension(name)
-		ext, err := fn(cw, reg)
-		if err != nil {
-			return nil, fmt.Errorf("init extension %q: %w", name, err)
+	for _, d := range reg.sortedDomains() {
+		if d.Extension == nil {
+			continue
 		}
-		e.RegisterExtension(name, ext)
+		ext, err := d.Extension(cw, reg)
+		if err != nil {
+			return nil, fmt.Errorf("init extension %q: %w", d.Name, err)
+		}
+		e.RegisterExtension(d.Name, ext)
 	}
 	return e, nil
 }

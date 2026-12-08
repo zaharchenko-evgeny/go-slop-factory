@@ -89,7 +89,7 @@ factory files. Setup and deploy never start the UI automatically.
 
 | Path | Contents |
 | --- | --- |
-| `core/` | Config structs (`config.go`), provider interfaces and registry (`interfaces.go`), types (`types.go`), CEL compiler (`compiler.go`), pure decision function (`decide.go`), engine (`engine.go`). No I/O of its own. |
+| `core/` | Config structs (`config.go`), provider interfaces (`interfaces.go`), plugin registry and `Domain` (`registry.go`), types (`types.go`), CEL compiler (`compiler.go`), pure decision function (`decide.go`), engine (`engine.go`). No I/O of its own. |
 | `plugins/github` | Tracker `github-issues` and VCS `github`. |
 | `plugins/youtrack` | Tracker `youtrack`. |
 | `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` and `markdown`. `plugins/sqlite` also provides the `sqlite` journal. |
@@ -99,6 +99,7 @@ factory files. Setup and deploy never start the UI automatically.
 | `plugins/notifications` | `notify` effect handler and the `notifications.channel` slot. |
 | `plugins/slack` | Notification channel `slack`. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and the config-only `command`. |
+| `plugins/logs` | Run-log domain kit (`log.put` effect spec). |
 | `plugins/logs/air`, `plugins/logs/jsonl` | Run-log effect handlers `air` and `jsonl`. |
 | `plugins/redact` | Secret redaction for messages and logs. |
 | `plugins/executors/worktree` | Executor `worktree`: host git worktrees, agent run as a child process. Not yet committed, and not yet registered with `RegisterExecutor`. |
@@ -184,7 +185,10 @@ func main() { factorycmd.Main(email.Plugin()) }
 
 ## Writing a plugin
 
-A plugin is a `core.Plugin`: a `Name()` and a `Register(*core.Registry)`. This example adds an `email`
+A plugin is a `core.Plugin`: a `Name()` and a `Register(*core.Registry)`. Providers register with the
+typed `Register*` methods or a slot; a domain kit registers one `core.Domain` with `RegisterDomain` (effect
+specs, fact namespaces, CEL options, hooks, engine extension). Every name is registered once:
+`Registry.Register` fails for a duplicate or empty name, and plugin order does not matter. This example adds an `email`
 notification channel. It registers into the `notifications.channel` slot, so the existing `notify` effect
 routes to it.
 

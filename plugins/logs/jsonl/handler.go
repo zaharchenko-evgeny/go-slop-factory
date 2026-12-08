@@ -32,7 +32,6 @@ type plugin struct{}
 func (plugin) Name() string { return "effects-jsonl" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterEffectSpec(core.EffectSpec{Kind: EffectLogPut, DefaultTarget: "task", Optional: true})
 	r.RegisterEffectHandler("jsonl", New)
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEffectHandler, Name: "jsonl", ConfigPath: "factory.yaml: logs",

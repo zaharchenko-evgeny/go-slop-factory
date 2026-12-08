@@ -125,10 +125,10 @@ func newCELEnv(reg *Registry) (*cel.Env, error) {
 		cel.Variable("stage_age_minutes", cel.DoubleType),
 	}
 	if reg != nil {
-		for _, ns := range reg.FactNamespaces() {
+		for _, ns := range reg.factNamespaces() {
 			opts = append(opts, cel.Variable(ns, cel.DynType))
 		}
-		opts = append(opts, reg.CELOptions()...)
+		opts = append(opts, reg.celOptions()...)
 	}
 	return cel.NewEnv(opts...)
 }
@@ -152,7 +152,7 @@ func compileCEL(celEnv *cel.Env, expr string) (cel.Program, error) {
 }
 
 // Compile validates a Definition and expands stages, rules, and nodes into a CompiledWorkflow.
-// When reg is non-nil, plugin CEL options, fact namespaces, EffectSpecs, and reconcile hooks are bound.
+// When reg is non-nil, the registered domains' CEL options, fact namespaces, EffectSpecs, and hooks are bound.
 func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	celEnv, err := newCELEnv(reg)
 	if err != nil {
@@ -193,15 +193,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		ProbeKinds:          []string{EventStageChanged, EventScheduleTick},
 	}
 	if reg != nil {
-		cw.EffectSpecs = reg.EffectSpecs()
-		cw.TargetResolvers = reg.TargetResolvers()
-		cw.PreconditionAliases = reg.PreconditionAliases()
-		cw.FactNamespaces = reg.FactNamespaces()
-		cw.CELVarProviders = reg.CELVarProviders()
-		cw.ReconcileHooks = reg.ReconcileHooks()
-		cw.ProbeKinds = reg.ProbeKinds()
-		cw.WaitWakeEvents = reg.WaitWakeEvents()
-		cw.RunKeyFuncs = reg.RunKeyFuncs()
+		reg.bindDomains(cw)
 	}
 
 	// 1. Validate stages (R7: every stage is final, waiting, or working).
@@ -732,7 +724,7 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		}
 	}
 
-	for _, hook := range reg.ValidateHooks() {
+	for _, hook := range reg.validateHooks() {
 		errs = append(errs, hook(cw, reg, surfaceName)...)
 	}
 	return errs
