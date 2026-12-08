@@ -27,9 +27,10 @@ gofmt -l .
 
 1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, and the interfaces that plugins implement.
 2. Core owns three effect kinds: `stage.set`, `run.start`, and `run.cancel`. Every other effect kind belongs to a domain kit.
-3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin. Two names remain: `ToolSpec.DockerLayer` and the `sqlite` default for a tracker named `local`. `coreVendorDebt` in `internal/archtest` lists them. Remove an entry when you remove the name. Do not add one.
-4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, and `SurfaceConfig` carry a type name and an opaque map. Add a config key to the struct of the plugin that reads it, not to `core/config.go`. `EnvironmentSpec` and `ToolSpec` are still typed in core, with keys that only one plugin reads (`vm`, `network`, `ci`, `docker_layer`). Do not add a key of that kind to them.
-5. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
+3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin. `TestCoreNamesNoVendor` in `internal/archtest` enforces this rule, and its `coreVendorDebt` list is empty. Do not add an entry.
+4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and `EnvironmentSpec` carry an opaque map that the plugin reads with `Decode`. Add a config key to the struct of the plugin that reads it, not to `core/config.go`. `EnvironmentSpec` types only the keys that core or several packages read (`tracker`, `vcs`, `scope`, `repos`, `roles`, `tools`, `network`, `setup`, `settings`). The air surface decodes `vm` and the VCS kit decodes `ci`.
+5. Load a definition in a host with `plugins.LoadDefinition`. It adds the default `local` tracker that core does not know. `core.LoadDefinition` adds no default.
+6. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
 
 ## How to extend
 
