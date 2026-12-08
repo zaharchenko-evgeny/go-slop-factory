@@ -79,6 +79,20 @@ func mergeEngine(t *testing.T, when string, do []map[string]any, labels ...strin
 
 var mergeReady = []map[string]any{{effLabelUnset: "factory:merge"}, {effMerge: map[string]any{"expect": map[string]any{"head": "$pr.head"}}}}
 
+// only returns the one decision m stores.
+func (m *memJournal) only(t *testing.T) []core.Effect {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.decisions) != 1 {
+		t.Fatalf("decisions = %v, want one", m.decisions)
+	}
+	for _, effs := range m.decisions {
+		return effs
+	}
+	return nil
+}
+
 // The first effect makes the rule's own guard false and the second fails once. The replay resumes
 // the stored decision: the merge is applied once and the label is not removed twice.
 func TestReplayResumesDecisionWhoseGuardTheFirstEffectTurnedFalse(t *testing.T) {
@@ -133,9 +147,8 @@ func TestStaleStoredDecisionIsDecidedAgain(t *testing.T) {
 	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{}); err == nil {
 		t.Fatal("the first merge must fail")
 	}
-	stored, ok, _ := j.Decision(ctx, "ev-stale", "ev-stale")
-	if !ok || len(stored) != 2 || stored[1].Expect["head"] != "h1" {
-		t.Fatalf("stored decision = %+v, %v", stored, ok)
+	if stored := j.only(t); len(stored) != 2 || stored[1].Expect["head"] != "h1" {
+		t.Fatalf("stored decision = %+v", stored)
 	}
 
 	*head = "h2" // the pull request moved on: the stored merge is stale
@@ -145,8 +158,34 @@ func TestStaleStoredDecisionIsDecidedAgain(t *testing.T) {
 	if len(mh.heads) != 1 || mh.heads[0] != "h2" || tr.count[effLabelSet] != 1 {
 		t.Fatalf("merges=%v label.set=%d, want one merge at the fresh head", mh.heads, tr.count[effLabelSet])
 	}
-	if stored, _, _ := j.Decision(ctx, "ev-stale", "ev-stale"); len(stored) != 2 || stored[1].Expect["head"] != "h2" {
+	if stored := j.only(t); len(stored) != 2 || stored[1].Expect["head"] != "h2" {
 		t.Fatalf("the fresh decision must replace the stale one, got %+v", stored)
+	}
+}
+
+// A taskless delivery runs in every environment under one key: each environment keeps its own decision.
+func TestOneDeliveryInTwoEnvironmentsKeepsTwoDecisions(t *testing.T) {
+	ctx := context.Background()
+	cw := compile(t, core.Definition{
+		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"a": {Tracker: "t"}, "b": {Tracker: "t"}}},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Rules: []core.RawRule{{ID: "in", On: []string{core.EventManual}, When: `true`,
+				Do: []map[string]any{{effLabelSet: "$env.name"}}}},
+		},
+	})
+	tr := &labelTracker{stubTracker: stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, count: map[string]int{}}
+	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}
+	q := core.NewDeliveries(newMemJournal())
+	for _, env := range []string{"a", "b"} {
+		dl := manualDelivery("hook")
+		dl.Event.Environment = env
+		if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := taskLabels(tr.task); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("labels = %v, want one per environment", got)
 	}
 }
 

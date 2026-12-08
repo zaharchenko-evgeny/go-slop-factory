@@ -51,7 +51,8 @@ type Delivery struct {
 }
 
 // EffectLedger records, for one durable delivery, the effects each tick of its chain decided and
-// the effects applied. A tick is named by its event key; the delivery by its root event key.
+// the effects applied. The delivery is named by its root event key, a tick by its environment and
+// event key.
 type EffectLedger interface {
 	EffectApplied(ctx context.Context, eventKey, effectKey string) (bool, error)
 	MarkEffectApplied(ctx context.Context, eventKey, effectKey string) error

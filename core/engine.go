@@ -293,7 +293,7 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 	durable := opts.Ledger != nil && !opts.DryRun
 	resumed := false
 	if durable {
-		if res.Effects, resumed, err = opts.Ledger.Decision(ctx, root, ev.Key); err != nil {
+		if res.Effects, resumed, err = opts.Ledger.Decision(ctx, root, tickKey(ev)); err != nil {
 			return nil, fmt.Errorf("read decision %s: %w", ev.Key, err)
 		}
 	}
@@ -336,8 +336,12 @@ func (e *Engine) decide(res *TickResult) {
 	}
 }
 
+// tickKey names a tick within its delivery. It carries the environment because a taskless delivery
+// runs in every environment under one key.
+func tickKey(ev Event) string { return ev.Environment + "|" + ev.Key }
+
 func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickResult) error {
-	if err := l.StoreDecision(ctx, root, res.Event.Key, res.Effects); err != nil {
+	if err := l.StoreDecision(ctx, root, tickKey(res.Event), res.Effects); err != nil {
 		return fmt.Errorf("store decision %s: %w", res.Event.Key, err)
 	}
 	return nil
