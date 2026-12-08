@@ -486,7 +486,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		return nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
 	}
 	harnessName := firstNonEmpty(agentSpec.Harness, d.s.cfg.Harness, fc.Defaults.Harness)
-	if harnessName == "human" {
+	if harnessName == core.HarnessHuman {
 		return nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
 	harness, ok := d.s.reg.Agent(harnessName)

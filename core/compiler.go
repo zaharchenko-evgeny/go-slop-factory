@@ -338,7 +338,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 
 		// Entry rules (skip human/manual-only nodes without triggers).
 		agentSpec, hasAgent := def.Factory.Agents[node.Agent]
-		isHuman := hasAgent && agentSpec.Harness == "human"
+		isHuman := hasAgent && agentSpec.Harness == HarnessHuman
 		if !isHuman {
 			if len(node.On) > 0 {
 				prg, err := compileCEL(celEnv, node.When)
@@ -659,7 +659,7 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 		}
 	}
 	for agentName, ag := range fc.Agents {
-		if ag.Harness == "human" {
+		if ag.Harness == HarnessHuman {
 			continue
 		}
 		if ag.Role != "" {

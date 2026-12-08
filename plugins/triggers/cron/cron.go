@@ -66,7 +66,7 @@ type Source struct {
 func NewSource(def core.Definition) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
 	for name, node := range def.Workflow.Nodes {
-		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == "human" {
+		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
 			continue
 		}
 		sched, err := ParseSchedule(node.Schedule, node.Timezone)

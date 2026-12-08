@@ -312,7 +312,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 	}
 	for name, ag := range fc.Agents {
 		h := cmp.Or(ag.Harness, fc.Defaults.Harness)
-		if h == "" || h == "human" {
+		if h == "" || h == core.HarnessHuman {
 			continue
 		}
 		exercised[core.DocKindAgent+"/"+h] = true

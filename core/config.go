@@ -161,11 +161,14 @@ type RoleSpec struct {
 	Settings    map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
+// HarnessHuman is the harness of agents that are people: their nodes never start automatically.
+const HarnessHuman = "human"
+
 // AgentSpec binds a Role to a model alias, harness, and reasoning budget.
 type AgentSpec struct {
 	Role      string         `yaml:"role,omitempty" json:"role,omitempty"`
 	Model     string         `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // "claude", "codex", "pi", "junie", "human"
+	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // a registered agent, or HarnessHuman
 	Reasoning string         `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
 	Settings  map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
 }

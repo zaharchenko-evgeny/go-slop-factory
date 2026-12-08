@@ -396,7 +396,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		node := def.Workflow.Nodes[nodeName]
 		agent := fc.Agents[node.Agent]
 		executor := "AGENT"
-		if agent.Harness == "human" {
+		if agent.Harness == core.HarnessHuman {
 			if !humanOn {
 				continue
 			}
