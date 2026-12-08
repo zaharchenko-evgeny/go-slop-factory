@@ -37,6 +37,10 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		if len(rule.Environments) > 0 && ev.Environment != "" && !rule.Environments[ev.Environment] {
 			continue
 		}
+		if len(rule.Filters) > 0 && !MatchFilters(rule.Filters, ev, facts) {
+			traces = append(traces, RuleTrace{RuleID: rule.ID, Matched: false, Reason: "filters did not match"})
+			continue
+		}
 		matched, reason := evalCELFailClosed(rule.WhenProg, vars)
 		traces = append(traces, RuleTrace{RuleID: rule.ID, Matched: matched, Reason: reason})
 		if !matched {
@@ -361,6 +365,9 @@ func naturalKey(kind string, target Ref, args, expect map[string]any, facts Fact
 		return EffectKey(kind, target.Kind, target.Tracker, target.ID, slot)
 	case EffectRunStart:
 		node := fmt.Sprintf("%v", args["node"])
+		if facts.Task.ID == "" {
+			return EffectKey(kind, ev.Environment, node, ev.Key)
+		}
 		head := ""
 		if facts.PR != nil {
 			head = facts.PR.Head

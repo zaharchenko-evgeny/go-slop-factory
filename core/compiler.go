@@ -28,6 +28,7 @@ type CompiledRule struct {
 	ID           string
 	Environments map[string]bool // empty means all environments
 	On           map[string]bool
+	Filters      map[string]string
 	WhenSource   string
 	WhenProg     cel.Program
 	Do           []CompiledEffect
@@ -343,7 +344,11 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
 			}
 		}
-		if node.Timezone != "" {
+		if node.Schedule != "" {
+			if _, err := ParseSchedule(node.Schedule, node.Timezone); err != nil {
+				return nil, fmt.Errorf("node %q: %w", nodeName, err)
+			}
+		} else if node.Timezone != "" {
 			if _, err := time.LoadLocation(node.Timezone); err != nil {
 				return nil, fmt.Errorf("node %q: invalid timezone %q: %w", nodeName, node.Timezone, err)
 			}
@@ -385,14 +390,10 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 		}}
 
 		// Entry rules (skip human/manual-only nodes without triggers).
-		onEvents := append([]string(nil), node.On...)
-		if node.Schedule != "" {
-			onEvents = append(onEvents, EventScheduleTick)
-		}
 		agentSpec, hasAgent := def.Factory.Agents[node.Agent]
 		isHuman := hasAgent && agentSpec.Harness == "human"
 		if !isHuman {
-			if len(onEvents) > 0 {
+			if len(node.On) > 0 {
 				prg, err := compileCEL(celEnv, node.When)
 				if err != nil {
 					return nil, fmt.Errorf("node %q when: %w", nodeName, err)
@@ -401,8 +402,29 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 				cw.Rules = append(cw.Rules, CompiledRule{
 					ID:           fmt.Sprintf("node:%s:start", nodeName),
 					Environments: envSet,
-					On:           toSet(onEvents),
+					On:           toSet(node.On),
+					Filters:      node.Filters,
 					WhenSource:   node.When,
+					WhenProg:     prg,
+					Do:           startDo,
+				})
+			}
+			if node.Schedule != "" {
+				cond := fmt.Sprintf(`event.node == %q`, nodeName)
+				if strings.TrimSpace(node.When) != "" {
+					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
+				}
+				prg, err := compileCEL(celEnv, cond)
+				if err != nil {
+					return nil, fmt.Errorf("node %q schedule when: %w", nodeName, err)
+				}
+				cw.EffectKinds[EffectRunStart] = true
+				cw.Rules = append(cw.Rules, CompiledRule{
+					ID:           fmt.Sprintf("node:%s:start:schedule", nodeName),
+					Environments: envSet,
+					On:           map[string]bool{EventScheduleTick: true},
+					Filters:      node.Filters,
+					WhenSource:   cond,
 					WhenProg:     prg,
 					Do:           startDo,
 				})
@@ -421,6 +443,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 					ID:           fmt.Sprintf("node:%s:start:webhook", nodeName),
 					Environments: envSet,
 					On:           map[string]bool{EventWebhook: true},
+					Filters:      node.Filters,
 					WhenSource:   cond,
 					WhenProg:     prg,
 					Do:           startDo,
@@ -431,7 +454,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 				for i, prev := range node.After {
 					quoted[i] = fmt.Sprintf("%q", prev)
 				}
-				cond := fmt.Sprintf("event.node in [%s]", strings.Join(quoted, ", "))
+				cond := fmt.Sprintf(`event.node in [%s] && event.outcome != "failed" && event.outcome != "lost"`, strings.Join(quoted, ", "))
 				if strings.TrimSpace(node.When) != "" {
 					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
 				}
@@ -444,6 +467,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 					ID:           fmt.Sprintf("node:%s:start:after", nodeName),
 					Environments: envSet,
 					On:           map[string]bool{EventRunFinished: true},
+					Filters:      node.Filters,
 					WhenSource:   cond,
 					WhenProg:     prg,
 					Do:           startDo,
