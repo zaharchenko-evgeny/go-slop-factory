@@ -154,7 +154,7 @@ func (e *Engine) RunBranch(envName, nodeName string, task TaskFacts) string {
 // when a taskless push-to-new-branch node runs.
 func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID RunID) string {
 	node := e.Workflow.Definition.Workflow.Nodes[nodeName]
-	if node.Output == "push-to-new-branch" && node.ResultsBranchPrefix != "" {
+	if node.Output == OutputPushToNewBranch && node.ResultsBranchPrefix != "" {
 		prefix := strings.TrimRight(node.ResultsBranchPrefix, "/")
 		if task.ID != "" {
 			return prefix + "/" + Slugify(task.ID+"-"+task.Title, 48)

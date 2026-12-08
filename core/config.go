@@ -346,13 +346,24 @@ type NodeSpec struct {
 	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
 	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
 	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
-	Output              string                 `yaml:"output,omitempty" json:"output,omitempty"` // "read-only", "create-pr", "push-to-source", "push-to-new-branch", "as-instructed"
+	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
 	OutputDescription   string                 `yaml:"output_description,omitempty" json:"output_description,omitempty"`
 	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
 	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 }
+
+// OutputMode is what a node does with its changes.
+type OutputMode string
+
+const (
+	OutputReadOnly        OutputMode = "read-only"
+	OutputCreatePR        OutputMode = "create-pr"
+	OutputPushToSource    OutputMode = "push-to-source"
+	OutputPushToNewBranch OutputMode = "push-to-new-branch"
+	OutputAsInstructed    OutputMode = "as-instructed"
+)
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {

@@ -35,7 +35,7 @@ type OutcomeDescription struct {
 type NodeDescription struct {
 	Node         string               `json:"node"`
 	Agent        string               `json:"agent"`
-	Output       string               `json:"output,omitempty"`
+	Output       OutputMode           `json:"output,omitempty"`
 	When         string               `json:"when,omitempty"`
 	Environments []string             `json:"environments,omitempty"`
 	Settings     map[string]any       `json:"settings,omitempty"`

@@ -297,7 +297,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		if err != nil {
 			return last, err
 		}
-		if facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == "final" {
+		if facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal {
 			return last, nil
 		}
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
@@ -527,7 +527,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		toolDirs = []string{bin}
 	}
 	ws, err := d.ex.Prepare(ctx, core.WorkspaceSpec{
-		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Detach: node.Output == "read-only",
+		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Detach: node.Output == core.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtime.ToolsHash(d.def, envName, roleName),
 	})
@@ -603,8 +603,8 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
 		return nil, err
 	}
-	if publish := node.Output == "create-pr" || node.Output == "push-to-source" || node.Output == "push-to-new-branch"; publish && hasWrite {
-		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
+	if publish := node.Output == core.OutputCreatePR || node.Output == core.OutputPushToSource || node.Output == core.OutputPushToNewBranch; publish && hasWrite {
+		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == core.OutputCreatePR, facts, out.Outcome); err != nil {
 			return nil, err
 		}
 	}

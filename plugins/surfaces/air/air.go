@@ -506,7 +506,7 @@ func (s *Surface) runNow(def core.Definition, envName string) core.RunStarter {
 				return err
 			}
 			_, err = c.runNow(ctx, automationID(a), object{
-				"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), "read-only"),
+				"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), string(core.OutputReadOnly)),
 				"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
 				"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
 			})

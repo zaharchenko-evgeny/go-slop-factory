@@ -32,10 +32,19 @@ type CompiledRule struct {
 	Do           []CompiledEffect
 }
 
+// StageKind is the section of workflow.yaml stages a stage is declared in.
+type StageKind string
+
+const (
+	StageFinal   StageKind = "final"
+	StageWaiting StageKind = "waiting"
+	StageWorking StageKind = "working"
+)
+
 // CompiledStage records validated stage metadata and compiled wait/evidence CEL programs.
 type CompiledStage struct {
 	Name           string
-	Kind           string // "final", "waiting", "working"
+	Kind           StageKind
 	OwnerNode      string
 	Timeout        time.Duration
 	WaitSource     string
@@ -201,7 +210,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if _, dup := cw.Stages[s]; dup {
 			return nil, fmt.Errorf("duplicate stage %q", s)
 		}
-		cw.Stages[s] = CompiledStage{Name: s, Kind: "final"}
+		cw.Stages[s] = CompiledStage{Name: s, Kind: StageFinal}
 	}
 	for name, spec := range def.Workflow.Stages.Waiting {
 		if _, dup := cw.Stages[name]; dup {
@@ -214,7 +223,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("waiting stage %q: %w", name, err)
 		}
-		cw.Stages[name] = CompiledStage{Name: name, Kind: "waiting", WaitSource: spec.Wait, WaitProg: prg}
+		cw.Stages[name] = CompiledStage{Name: name, Kind: StageWaiting, WaitSource: spec.Wait, WaitProg: prg}
 	}
 	for name, spec := range def.Workflow.Stages.Working {
 		if _, dup := cw.Stages[name]; dup {
@@ -233,7 +242,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 		cw.Stages[name] = CompiledStage{
 			Name:           name,
-			Kind:           "working",
+			Kind:           StageWorking,
 			OwnerNode:      spec.Node,
 			Timeout:        timeout,
 			EvidenceSource: spec.Evidence,
@@ -286,7 +295,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 
 		if node.Output != "" {
 			switch node.Output {
-			case "read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed":
+			case OutputReadOnly, OutputPushToSource, OutputPushToNewBranch, OutputCreatePR, OutputAsInstructed:
 			default:
 				return nil, fmt.Errorf("node %q: invalid output mode %q", nodeName, node.Output)
 			}
@@ -312,7 +321,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 
 		// create-pr nodes must publish to the environment's canonical branch so fact providers observe it.
-		if node.Output == "create-pr" {
+		if node.Output == OutputCreatePR {
 			checkEnvs := envs
 			if len(checkEnvs) == 0 {
 				checkEnvs = []string{""}
@@ -331,7 +340,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 			Args: map[string]any{
 				"node":          nodeName,
 				"agent":         node.Agent,
-				"output":        node.Output,
+				"output":        string(node.Output),
 				"min_isolation": node.MinIsolation,
 			},
 		}}
