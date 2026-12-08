@@ -242,3 +242,53 @@ nodes:
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test("triggerWebhook without url evaluates locally even with FACTORY_WEBHOOK_URL set", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "factory-e2e-hook-"));
+  try {
+    const binPath = join(scratch, "factory");
+    await execFileAsync("go", ["build", "-o", binPath, "./cmd/factory"], { cwd: repoRoot, env: { ...process.env, CGO_ENABLED: "0" } });
+    const defDir = join(scratch, "hook-factory");
+    mkdirSync(join(defDir, "roles"), { recursive: true });
+    writeFileSync(
+      join(defDir, "factory.yaml"),
+      `name: hook-e2e
+defaults: { harness: shell }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev }
+environments:
+  main: {}
+webhooks:
+  ci: {}
+`,
+    );
+    writeFileSync(
+      join(defDir, "workflow.yaml"),
+      `stages:
+  final: [done]
+nodes:
+  ship:
+    agent: dev
+    webhook: ci
+    output: read-only
+    outcomes:
+      done: { do: [] }
+`,
+    );
+    writeFileSync(join(defDir, "roles", "dev.md"), "Ship it.\n");
+    // A dead receiver: contacting it would fail the call.
+    const exec = makeRealExec({ ...process.env, FACTORY_STATE: join(scratch, "state"), FACTORY_WEBHOOK_URL: "http://127.0.0.1:1" });
+    const client = new FactoryClient({ bin: async () => binPath, exec, dir: defDir });
+
+    const fired = await client.triggerWebhook("ci", { payload: { sha: "abc" }, dryRun: true });
+    assert.equal(fired.mode, "local", JSON.stringify(fired));
+    if (fired.mode !== "local") return;
+    assert.equal(fired.webhook, "ci");
+    assert.equal(fired.tick?.dry_run, true);
+    assert.ok(fired.tick?.effects?.some((e) => e.kind === "run.start" && e.args?.node === "ship"), JSON.stringify(fired));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

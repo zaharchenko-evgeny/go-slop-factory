@@ -415,12 +415,15 @@ test("FactoryClient runTask and triggerWebhook build run/trigger argv", async ()
     ["run", "T-1", "--step", "--dry-run", "--env", "main", "--tracker", "local"],
     ["run", "T-2"],
     ["trigger", "ci", "--payload", '{"sha":"abc"}', "--url", "http://hooks", "--env", "main", "--dry-run"],
-    ["trigger", "ci"],
+    ["trigger", "ci", "--local"],
   ]);
 });
 
+const localTrigger = { mode: "local", webhook: "ci", tick };
+const remoteTrigger = { mode: "remote", webhook: "ci", status: 202, response: { accepted: true } };
+
 test("factory_lifecycle run and trigger actions call the CLI and summarize the tick", async () => {
-  const fake = fakePi((args) => (args[0] === "run" || args[0] === "trigger" ? tick : overview));
+  const fake = fakePi((args) => (args[0] === "run" ? tick : args[0] === "trigger" ? (args.includes("--url") ? remoteTrigger : localTrigger) : overview));
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
   const { ctx } = fakeCtx([]);
   const lifecycle = fake.tools.get("factory_lifecycle");
@@ -430,15 +433,21 @@ test("factory_lifecycle run and trigger actions call the CLI and summarize the t
   assert.equal(ran.content[0].text, 'dry-run 0/1 effects · local/T-1 [in-dev]\n  run.start {"node":"ship"}');
   assert.deepEqual(ran.details, tick);
 
-  await lifecycle.execute("t1", { action: "trigger", webhook: "ci", payload: { k: "v" }, dryRun: true }, undefined, undefined, ctx);
-  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["trigger", "ci", "--payload", '{"k":"v"}', "--dry-run"]);
+  const fired = await lifecycle.execute("t1", { action: "trigger", webhook: "ci", payload: { k: "v" }, dryRun: true }, undefined, undefined, ctx);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["trigger", "ci", "--payload", '{"k":"v"}', "--local", "--dry-run"]);
+  assert.equal(fired.content[0].text, ran.content[0].text);
+  assert.deepEqual(fired.details, localTrigger);
+
+  const posted = await lifecycle.execute("t3", { action: "trigger", webhook: "ci", url: "http://hooks" }, undefined, undefined, ctx);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["trigger", "ci", "--url", "http://hooks"]);
+  assert.equal(posted.content[0].text, `ci: HTTP 202\n${JSON.stringify({ accepted: true }, null, 2)}`);
 
   await assert.rejects(lifecycle.execute("r2", { action: "run" }, undefined, undefined, ctx), /run needs ref/);
   await assert.rejects(lifecycle.execute("t2", { action: "trigger" }, undefined, undefined, ctx), /trigger needs webhook/);
 });
 
 test("/factory run and /factory trigger parse flags into CLI calls", async () => {
-  const fake = fakePi((args) => (args[0] === "trigger" && args.includes("--url") ? { accepted: true } : args[0] === "run" || args[0] === "trigger" ? tick : overview));
+  const fake = fakePi((args) => (args[0] === "run" ? tick : args[0] === "trigger" ? (args.includes("--url") ? remoteTrigger : localTrigger) : overview));
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
   const { ctx } = fakeCtx([]);
   const notes: string[] = [];
@@ -452,7 +461,11 @@ test("/factory run and /factory trigger parse flags into CLI calls", async () =>
 
   await factory.handler(`trigger ci --payload '{"sha": "abc"}' --url http://hooks`, ctx);
   assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["trigger", "ci", "--payload", '{"sha":"abc"}', "--url", "http://hooks"]);
-  assert.equal(notes.at(-1), JSON.stringify({ accepted: true }, null, 2));
+  assert.equal(notes.at(-1), `ci: HTTP 202\n${JSON.stringify({ accepted: true }, null, 2)}`);
+
+  await factory.handler("trigger ci --dry-run", ctx);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["trigger", "ci", "--local", "--dry-run"]);
+  assert.match(notes.at(-1) ?? "", /^dry-run 0\/1 effects/);
 
   const calls = fake.execCalls.length;
   await factory.handler("trigger ci --payload not-json", ctx);

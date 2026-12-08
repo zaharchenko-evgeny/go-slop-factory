@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, formatTick, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
+import { formatCreated, formatDeployPlan, formatDoctor, formatStatus, formatTick, formatTrigger, SETTINGS_ENTRY, type FactoryRuntime } from "./commands.ts";
 import { handbackTask, openTaskLocally, renderLocalTaskWidget } from "./local-work.ts";
 
 const dirParam = Type.Optional(Type.String({ description: "Factory definition directory (default: the current directory)" }));
@@ -196,7 +196,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
           { payload: params.payload, url: params.url, env: params.env, dryRun: params.dryRun },
           { signal },
         );
-        return result(formatTick(fired), fired);
+        return result(formatTrigger(fired), fired);
       }
       if (params.action === "status") {
         const status = await client.status({ signal });

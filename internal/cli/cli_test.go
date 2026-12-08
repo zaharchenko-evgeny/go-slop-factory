@@ -541,8 +541,21 @@ func TestTriggerPostsWebhookToURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigger --url: %v", err)
 	}
-	if gotPath != "/events/ci" || gotAuth != "ApiKey sekret" || gotBody != `{"k":"v"}` || !strings.Contains(out, `"accepted":true`) {
+	var remote struct {
+		Mode, Webhook string
+		Status        int
+		Response      map[string]any
+	}
+	if err := json.Unmarshal([]byte(out), &remote); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if gotPath != "/events/ci" || gotAuth != "ApiKey sekret" || gotBody != `{"k":"v"}` ||
+		remote.Mode != "remote" || remote.Webhook != "ci" || remote.Status != 200 || remote.Response["accepted"] != true {
 		t.Fatalf("path=%q auth=%q body=%q out=%q", gotPath, gotAuth, gotBody, out)
+	}
+	// Text mode prints the receiver's reply as is.
+	if out, _, err := runCLI(t, "-C", dir, "trigger", "ci", "--url", srv.URL); err != nil || strings.TrimSpace(out) != `{"accepted":true}` {
+		t.Fatalf("text trigger --url: err=%v out=%q", err, out)
 	}
 
 	// A custom path and a non-2xx reply surface as an error; FACTORY_WEBHOOK_URL stands in for --url.
@@ -562,12 +575,143 @@ func TestTriggerDryRunProcessesWebhookLocally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigger --dry-run: %v\n%s", err, out)
 	}
-	var res core.TickResult
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatalf("not a TickResult: %v\n%s", err, out)
+	var local struct {
+		Mode, Webhook string
+		Tick          core.TickResult
 	}
+	if err := json.Unmarshal([]byte(out), &local); err != nil || local.Mode != "local" || local.Webhook != "ci" {
+		t.Fatalf("not a tagged local result (err %v):\n%s", err, out)
+	}
+	res := local.Tick
 	if !res.DryRun || res.Event.Kind != core.EventWebhook || res.Event.Environment != "main" || len(res.Effects) != 1 ||
 		res.Effects[0].Kind != core.EffectRunStart || res.Effects[0].Args["node"] != "ship" {
 		t.Fatalf("unexpected tick result:\n%s", out)
+	}
+}
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for rel, body := range files {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// begin works without --task for nodes whose triggers carry no task (schedule, webhook, after:).
+func TestBeginTasklessNodes(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"factory.yaml": `
+name: taskless
+defaults: { harness: shell }
+trackers:
+  tasks: { adapter: markdown, path: tasks }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev }
+environments:
+  main:
+    tracker: tasks
+    repos:
+      - { name: app, url: https://git/app.git, branch: main, write: true }
+webhooks:
+  ci: { api_key_env: HOOK_KEY }
+`,
+		"workflow.yaml": `
+stages:
+  final: [done]
+nodes:
+  nightly:
+    agent: dev
+    schedule: "0 3 * * *"
+    output: push-to-new-branch
+    results_branch_prefix: factory/nightly/
+    outcomes:
+      done: { do: [] }
+  ship:
+    agent: dev
+    webhook: ci
+    output: read-only
+    outcomes:
+      done: { do: [] }
+  follow:
+    agent: dev
+    after: [nightly]
+    output: read-only
+    outcomes:
+      done: { do: [] }
+  implement:
+    agent: dev
+    on: [stage.changed]
+    output: read-only
+    outcomes:
+      done: { do: [] }
+`,
+		"roles/dev.md": "Work\n",
+		"tasks/.keep":  "",
+	})
+	for _, node := range []string{"nightly", "ship", "follow"} {
+		out, _, err := runCLI(t, "-C", dir, "begin", "--node", node)
+		if err != nil {
+			t.Fatalf("begin %s without --task: %v\n%s", node, err, out)
+		}
+		var res struct {
+			Eligible            bool
+			Environment, Branch string
+		}
+		if err := json.Unmarshal([]byte(out), &res); err != nil || !res.Eligible || res.Environment != "main" {
+			t.Fatalf("begin %s: err=%v out=%s", node, err, out)
+		}
+		if node == "nightly" && res.Branch != "factory/nightly/run" {
+			t.Fatalf("nightly branch = %q, want the results_branch_prefix branch", res.Branch)
+		}
+	}
+	var exitErr *cli.ExitError
+	if _, _, err := runCLI(t, "-C", dir, "begin", "--node", "implement"); !errors.As(err, &exitErr) || exitErr.Code != 2 {
+		t.Fatalf("begin on an on:-only node without --task: want exit 2, got %v", err)
+	}
+}
+
+// --local wins over $FACTORY_WEBHOOK_URL and the payload names the task and environment.
+func TestTriggerLocalLiftsTaskFromPayload(t *testing.T) {
+	t.Setenv("FACTORY_WEBHOOK_URL", "http://127.0.0.1:1") // would fail if contacted
+	dir := webhookFactory(t, "")
+	if err := os.WriteFile(filepath.Join(dir, "tasks", "T-7.md"), []byte("---\nid: T-7\ntitle: Hook\nstage: todo\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runCLI(t, "-C", dir, "--json", "trigger", "ci", "--local", "--dry-run",
+		"--payload", `{"task_id":"T-7","environment":"main"}`)
+	if err != nil {
+		t.Fatalf("trigger --local: %v\n%s", err, out)
+	}
+	var local struct {
+		Mode string
+		Tick core.TickResult
+	}
+	if err := json.Unmarshal([]byte(out), &local); err != nil || local.Mode != "local" {
+		t.Fatalf("not a tagged local result (err %v):\n%s", err, out)
+	}
+	if ev := local.Tick.Event; ev.Environment != "main" || ev.Task.ID != "T-7" || ev.Task.Tracker != "tasks" || local.Tick.Facts.Task.ID != "T-7" {
+		t.Fatalf("payload task/env not lifted: %+v\n%s", ev, out)
+	}
+}
+
+func TestTriggerAirSurfaceNeedsURLOrLocal(t *testing.T) {
+	t.Setenv("FACTORY_WEBHOOK_URL", "")
+	dir := webhookFactory(t, "")
+	var exitErr *cli.ExitError
+	_, _, err := runCLI(t, "-C", dir, "--surface", "air", "trigger", "ci", "--dry-run")
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(err.Error(), "--local") {
+		t.Fatalf("want exit 2 naming --local, got %v", err)
+	}
+	if out, _, err := runCLI(t, "-C", dir, "--surface", "air", "--json", "trigger", "ci", "--local", "--dry-run"); err != nil || !strings.Contains(out, `"mode": "local"`) {
+		t.Fatalf("--local on air: err=%v out=%s", err, out)
 	}
 }
