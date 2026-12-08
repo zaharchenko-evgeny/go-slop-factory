@@ -55,11 +55,16 @@ type App struct {
 	Reg    *core.Registry
 }
 
-// NewApp creates an App wired with all built-in plugins.
-func NewApp(stdin io.Reader, stdout, stderr io.Writer) (*App, error) {
+// NewApp creates an App wired with all built-in plugins, then the extra plugins in order.
+func NewApp(stdin io.Reader, stdout, stderr io.Writer, extra ...core.Plugin) (*App, error) {
 	reg := core.NewRegistry()
 	if err := plugins.RegisterAll(reg); err != nil {
 		return nil, err
+	}
+	for _, p := range extra {
+		if err := reg.Register(p); err != nil {
+			return nil, err
+		}
 	}
 	return &App{Stdin: stdin, Stdout: stdout, Stderr: stderr, Reg: reg}, nil
 }
