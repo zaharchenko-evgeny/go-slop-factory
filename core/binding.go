@@ -121,10 +121,49 @@ func (e *Engine) ResolveVCS(envName string) (string, VCS, bool) {
 	return name, v, ok
 }
 
+// EnvSettings merges environment-level settings: defaults -> environment -> workflow.settings.extra.
+func EnvSettings(def Definition, envName string) map[string]any {
+	fc := def.Factory
+	return MergeSettings(
+		fc.Defaults.Settings,
+		fc.Environments[envName].Settings,
+		def.Workflow.Settings.Extra,
+	)
+}
+
+// NodeSettings merges settings in inheritance order:
+// defaults -> environment -> role -> agent -> workflow.settings.extra -> node.
+func NodeSettings(def Definition, envName, nodeName string) map[string]any {
+	fc := def.Factory
+	env := fc.Environments[envName]
+	node := def.Workflow.Nodes[nodeName]
+	ag := fc.Agents[node.Agent]
+	role := fc.Roles[ag.Role]
+	return MergeSettings(
+		fc.Defaults.Settings,
+		env.Settings,
+		role.Settings,
+		ag.Settings,
+		def.Workflow.Settings.Extra,
+		node.Settings,
+	)
+}
+
+// PRBranch resolves the canonical pull-request branch for a task in envName.
+func (e *Engine) PRBranch(envName string, task TaskFacts) string {
+	pattern, _ := EnvSettings(e.Workflow.Definition, envName)["branch_pattern"].(string)
+	return FormatBranch(pattern, task.ID, task.Title)
+}
+
+// RunBranch resolves the run branch for one node, honoring merged per-node branch_pattern and {node}.
+func (e *Engine) RunBranch(envName, nodeName string, task TaskFacts) string {
+	pattern, _ := NodeSettings(e.Workflow.Definition, envName, nodeName)["branch_pattern"].(string)
+	return FormatNodeBranch(pattern, task.ID, task.Title, nodeName)
+}
+
 // BranchFor is the run branch of a task, from defaults.settings.branch_pattern.
 func (e *Engine) BranchFor(task TaskFacts) string {
-	pattern, _ := e.Workflow.Definition.Factory.Defaults.Settings["branch_pattern"].(string)
-	return FormatBranch(pattern, task.ID, task.Title)
+	return e.PRBranch("", task)
 }
 
 // DefaultProbeKinds are the events a surface tries, in order, to find what a task needs next.

@@ -116,6 +116,7 @@ type WorkspaceSpec struct {
 	RunID       RunID
 	Environment EnvironmentSpec
 	Branch      string
+	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
 	StateDir    string
 	WorkDirRoot string
 	SkillsDir   string

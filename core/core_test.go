@@ -348,3 +348,202 @@ trackers:
 		t.Fatalf("paths changed unexpectedly: %+v", tr)
 	}
 }
+
+func TestPRBranchRunBranchAndCompileValidation(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "f",
+			Defaults: core.DefaultsConfig{
+				Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}", "a": "def", "b": "def"},
+			},
+			Environments: map[string]core.EnvironmentSpec{
+				"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}", "a": "env", "c": "env"}},
+			},
+			Roles: map[string]core.RoleSpec{
+				"dev": {Settings: map[string]any{"a": "role"}},
+			},
+			Agents: map[string]core.AgentSpec{
+				"opus": {Role: "dev", Settings: map[string]any{"a": "agent"}},
+			},
+		},
+		Workflow: core.WorkflowConfig{
+			Settings: core.WorkflowSettings{Extra: map[string]any{"a": "wf"}},
+			Nodes: map[string]core.NodeSpec{
+				"impl-opus": {
+					Agent:    "opus",
+					Output:   "push-to-source",
+					Settings: map[string]any{"a": "node", "branch_pattern": "env/{ticket}-{slug}--{node}"},
+				},
+				"select": {Agent: "opus", Output: "create-pr"},
+			},
+		},
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &core.Engine{Workflow: cw}
+	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
+
+	if got := eng.PRBranch("main", task); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("PRBranch(main) = %q", got)
+	}
+	if got := eng.RunBranch("main", "impl-opus", task); got != "env/t-42-add-parallel-runs--impl-opus" {
+		t.Fatalf("RunBranch(impl-opus) = %q", got)
+	}
+	if got := eng.RunBranch("main", "select", task); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("RunBranch(select) = %q", got)
+	}
+	settings := core.NodeSettings(def, "main", "impl-opus")
+	if settings["a"] != "node" || settings["b"] != "def" || settings["c"] != "env" {
+		t.Fatalf("NodeSettings = %+v", settings)
+	}
+
+	// create-pr node with {node} branch_pattern must fail at Compile time.
+	bad := def
+	bad.Workflow.Nodes = map[string]core.NodeSpec{
+		"bad-pr": {Agent: "opus", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}},
+	}
+	if _, err := core.Compile(bad); err == nil {
+		t.Fatal("expected Compile to reject create-pr node with {node} branch_pattern")
+	}
+
+	// defaults.settings.branch_pattern with {node} must fail at Compile time.
+	badDef := def
+	badDef.Factory.Defaults.Settings = map[string]any{"branch_pattern": "ez/{ticket}--{node}"}
+	if _, err := core.Compile(badDef); err == nil {
+		t.Fatal("expected Compile to reject defaults branch_pattern with {node}")
+	}
+}
+
+type statefulTracker struct {
+	name string
+	task core.TaskFacts
+}
+
+func (s *statefulTracker) Name() string { return s.name }
+func (s *statefulTracker) ReadTask(context.Context, core.TaskRef) (core.TaskFacts, error) {
+	return s.task, nil
+}
+func (s *statefulTracker) ListActive(context.Context, map[string]string) ([]core.TaskRef, error) {
+	return []core.TaskRef{{Tracker: s.name, ID: s.task.ID}}, nil
+}
+func (s *statefulTracker) EnsureStages(context.Context, []string) error { return nil }
+func (s *statefulTracker) Poll(context.Context, map[string]string, time.Time) ([]core.Event, error) {
+	return nil, nil
+}
+func (s *statefulTracker) Apply(_ context.Context, eff core.Effect) error {
+	switch eff.Kind {
+	case core.EffectLabelSet:
+		lbl := eff.Args["value"].(string)
+		if !s.task.HasLabel(lbl) {
+			s.task.Labels = append(s.task.Labels, lbl)
+		}
+	case core.EffectStageSet:
+		s.task.Stage = eff.Args["value"].(string)
+	}
+	return nil
+}
+
+func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name:         "f",
+			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
+		},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{
+				Final: []string{"done"},
+				Working: map[string]core.WorkingStageSpec{
+					"in-dev":        {Node: "impl-a", Timeout: "1h"},
+					"in-dev-select": {Node: "select", Timeout: "1h"},
+				},
+			},
+			Rules: []core.RawRule{{
+				ID:   "join-all",
+				On:   []string{core.EventLabelAdded},
+				When: `task.stage == "in-dev" && hasLabel("done:a") && hasLabel("done:b")`,
+				Do:   []map[string]any{{"stage.set": "in-dev-select"}},
+			}},
+			Nodes: map[string]core.NodeSpec{
+				"impl-a": {
+					Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+					Outcomes: map[string]core.OutcomeSpec{"done": {Do: []map[string]any{{"label.set": "done:a"}}}},
+				},
+				"impl-b": {
+					Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+					Outcomes: map[string]core.OutcomeSpec{"done": {Do: []map[string]any{{"label.set": "done:b"}}}},
+				},
+				"select": {
+					Agent: "judge", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`,
+					Outcomes: map[string]core.OutcomeSpec{"done": {Do: []map[string]any{{"stage.set": "done"}}}},
+				},
+			},
+		},
+	}
+	cw, err := core.Compile(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &statefulTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "in-dev"}}
+	eng := &core.Engine{
+		Workflow: cw,
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+	}
+	ref := core.TaskRef{Tracker: "t", ID: "T-1"}
+
+	// Candidate A finishes in in-dev: label.set derived -> label.added, still waiting for B.
+	prA, err := eng.ProcessEvent(context.Background(), core.Event{
+		Key: "fin-a", Kind: core.EventRunFinished, Environment: "main", Task: ref,
+		Data: map[string]any{"node": "impl-a", "outcome": "done", "launch_stage": "in-dev"},
+	}, &core.RunFacts{Node: "impl-a", Outcome: "done"}, core.ProcessOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.task.Stage != "in-dev" || !tr.task.HasLabel("done:a") || len(prA.Starts) != 0 {
+		t.Fatalf("after A: stage=%q labels=%v starts=%v", tr.task.Stage, tr.task.Labels, prA.Starts)
+	}
+
+	// Candidate B finishes: label.set -> label.added -> stage.set(in-dev-select) -> stage.changed -> start(select).
+	prB, err := eng.ProcessEvent(context.Background(), core.Event{
+		Key: "fin-b", Kind: core.EventRunFinished, Environment: "main", Task: ref,
+		Data: map[string]any{"node": "impl-b", "outcome": "done", "launch_stage": "in-dev"},
+	}, &core.RunFacts{Node: "impl-b", Outcome: "done"}, core.ProcessOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prB.StageChanged || prB.NewStage != "in-dev-select" || tr.task.Stage != "in-dev-select" {
+		t.Fatalf("after B: prB=%+v stage=%q", prB, tr.task.Stage)
+	}
+	if len(prB.Starts) != 1 || prB.Starts[0].Args["node"] != "select" {
+		t.Fatalf("starts = %+v, want [select]", prB.Starts)
+	}
+
+	// Late stale outcome launched in in-dev is ignored now that task is in in-dev-select.
+	staleRes, err := eng.ApplyOutcome(context.Background(), "main", ref, core.OutcomeReport{
+		Node: "impl-a", Outcome: "done", LaunchStage: "in-dev",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleRes.Applied != 0 || len(staleRes.Effects) != 0 {
+		t.Fatalf("stale outcome from old stage must be ignored, got %+v", staleRes)
+	}
+}
+
+func TestDerivedEventsEmitsOneEventPerDistinctLabel(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	applied := []core.Effect{
+		{Key: "k1", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:a"}},
+		{Key: "k2", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:b"}},
+		{Key: "k3", Kind: core.EffectLabelSet, Args: map[string]any{"value": "done:a"}},
+	}
+	evs := core.DerivedEvents("main", core.TaskRef{Tracker: "t", ID: "1"}, applied, now)
+	if len(evs) != 2 {
+		t.Fatalf("got %d events (%+v), want 2", len(evs), evs)
+	}
+	if evs[0].Data["label"] != "done:a" || evs[1].Data["label"] != "done:b" {
+		t.Fatalf("labels = %v, %v", evs[0].Data["label"], evs[1].Data["label"])
+	}
+}

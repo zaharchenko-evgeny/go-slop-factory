@@ -260,11 +260,12 @@ func buildCELVars(facts Facts, ev Event, now time.Time) map[string]any {
 	}
 
 	eventMap := map[string]any{
-		"key":         ev.Key,
-		"kind":        ev.Kind,
-		"environment": ev.Environment,
-		"node":        "",
-		"outcome":     "",
+		"key":          ev.Key,
+		"kind":         ev.Kind,
+		"environment":  ev.Environment,
+		"node":         "",
+		"outcome":      "",
+		"launch_stage": "",
 	}
 	for k, v := range ev.Data {
 		eventMap[k] = v

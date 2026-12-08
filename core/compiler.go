@@ -217,8 +217,17 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init CEL environment: %w", err)
 	}
-	// Validate environments: at most one write repo per environment.
+	// Validate environments: at most one write repo per environment, and canonical PR branch patterns cannot use {node}.
+	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		return nil, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat)
+	}
+	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+		return nil, fmt.Errorf("workflow settings branch_pattern %q cannot contain {node}", pat)
+	}
 	for envName, envSpec := range def.Factory.Environments {
+		if pat, _ := envSpec.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+			return nil, fmt.Errorf("environment %q: branch_pattern %q cannot contain {node}", envName, pat)
+		}
 		writes := 0
 		for _, repo := range envSpec.Repos {
 			if repo.Name == "" || repo.URL == "" {
@@ -327,6 +336,21 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
 		envSet := toSet(envs)
 
+		// create-pr nodes must publish to the environment's PR branch so ReadFacts observes the PR.
+		if node.Output == "create-pr" {
+			checkEnvs := envs
+			if len(checkEnvs) == 0 {
+				checkEnvs = []string{""}
+			}
+			for _, envName := range checkEnvs {
+				prPat, _ := EnvSettings(def, envName)["branch_pattern"].(string)
+				runPat, _ := NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
+				if strings.Contains(runPat, "{node}") || runPat != prPat {
+					return nil, fmt.Errorf("node %q (create-pr): branch_pattern %q must match environment PR branch_pattern %q", nodeName, runPat, prPat)
+				}
+			}
+		}
+
 		// Entry rule (skip human/manual-only nodes without triggers).
 		onEvents := append([]string(nil), node.On...)
 		if node.Schedule != "" {
@@ -370,7 +394,7 @@ func Compile(def Definition) (*CompiledWorkflow, error) {
 			if err := checkElseCycle(nodeName, outcomeName, node.Outcomes); err != nil {
 				return nil, err
 			}
-			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q`, nodeName, outcomeName)
+			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, nodeName, outcomeName)
 			if spec.If != "" {
 				// Positive branch.
 				cond := fmt.Sprintf("(%s) && (%s)", baseCond, spec.If)

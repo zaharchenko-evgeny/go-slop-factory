@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ func newFake(t *testing.T) (*fakeGH, *Tracker) {
 	mux.HandleFunc("POST "+p+"/issues", f.h(f.createIssue))
 	mux.HandleFunc("GET "+p+"/issues/{n}", f.h(f.getIssue))
 	mux.HandleFunc("PATCH "+p+"/issues/{n}", f.h(f.patchIssue))
+	mux.HandleFunc("POST "+p+"/issues/{n}/labels", f.h(f.addLabels))
 	mux.HandleFunc("PUT "+p+"/issues/{n}/labels", f.h(f.putLabels))
 	mux.HandleFunc("DELETE "+p+"/issues/{n}/labels/{name}", f.h(f.delLabel))
 	mux.HandleFunc("GET "+p+"/issues/{n}/comments", f.h(f.listComments))
@@ -213,6 +215,19 @@ func (f *fakeGH) patchIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	i.UpdatedAt = f.now
 	writeJSON(w, 200, i.json())
+}
+
+func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
+	i := f.issue(r)
+	var b struct{ Labels []string }
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	for _, l := range b.Labels {
+		if !slices.Contains(i.Labels, l) {
+			i.Labels = append(i.Labels, l)
+		}
+	}
+	i.UpdatedAt = f.now
+	writeJSON(w, 200, []any{})
 }
 
 func (f *fakeGH) putLabels(w http.ResponseWriter, r *http.Request) {
@@ -395,6 +410,17 @@ func TestScopedLabelReplacementFieldsAndUnset(t *testing.T) {
 	mustApply(t, tr, eff(core.EffectLabelUnset, i.Number, map[string]any{"value": "x"})) // already gone
 	if got, _ = tr.ReadTask(context.Background(), core.TaskRef{ID: "1"}); got.HasLabel("x") {
 		t.Fatalf("labels %v", got.Labels)
+	}
+}
+
+func TestUnscopedLabelSetUsesAdditivePost(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "", "stage:in-dev")
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "done:opus"}))
+	mustApply(t, tr, eff(core.EffectLabelSet, i.Number, map[string]any{"value": "done:sonnet"}))
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{Tracker: "gh", ID: strconv.Itoa(i.Number)})
+	if err != nil || !got.HasLabel("stage:in-dev") || !got.HasLabel("done:opus") || !got.HasLabel("done:sonnet") {
+		t.Fatalf("labels = %v, err=%v", got.Labels, err)
 	}
 }
 

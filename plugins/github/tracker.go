@@ -319,11 +319,6 @@ func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.
 	return out, nil
 }
 
-func (t *Tracker) setLabels(ctx context.Context, id string, labels []string) error {
-	_, err := t.c.Do(ctx, http.MethodPut, t.path("/issues/%s/labels", id), map[string]any{"labels": labels}, nil)
-	return err
-}
-
 func (t *Tracker) patch(ctx context.Context, id string, body map[string]any) error {
 	_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/%s", id), body, nil)
 	return err
@@ -350,18 +345,20 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 			return err
 		}
 		want := t.prefix + stage
-		var labels []string
+		alreadySet := false
 		for _, l := range is.labelNames() {
-			if !strings.HasPrefix(l, t.prefix) {
-				labels = append(labels, l)
+			if l == want {
+				alreadySet = true
+			} else if strings.HasPrefix(l, t.prefix) {
+				if err := t.deleteLabel(ctx, id, l); err != nil {
+					return err
+				}
 			}
 		}
-		labels = append(labels, want)
-		if err := t.createLabel(ctx, want); err != nil {
-			return err
-		}
-		if err := t.setLabels(ctx, id, labels); err != nil {
-			return err
+		if !alreadySet {
+			if err := t.addLabel(ctx, id, want); err != nil {
+				return err
+			}
 		}
 		mirrored, ok := t.cfg.StateMirror[stage]
 		if (stage == "done" || (ok && t.cfg.DoneState != "" && mirrored == t.cfg.DoneState)) && is.State != "closed" {
@@ -371,13 +368,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 	case core.EffectLabelSet:
 		return t.replaceLabel(ctx, id, trackerkit.ArgValue(eff))
 	case core.EffectLabelUnset:
-		l := trackerkit.ArgValue(eff)
-		_, err := t.c.Do(ctx, http.MethodDelete, t.path("/issues/%s/labels/%s", id, url.PathEscape(l)), nil, nil)
-		var he *trackerkit.HTTPError
-		if errors.As(err, &he) && he.Status == http.StatusNotFound {
-			return nil
-		}
-		return err
+		return t.deleteLabel(ctx, id, trackerkit.ArgValue(eff))
 	case core.EffectFieldSet:
 		fs, err := trackerkit.ResolveField(eff.Args)
 		if err != nil {
@@ -425,44 +416,58 @@ func (t *Tracker) replaceLabel(ctx context.Context, id, label string) error {
 	return t.replaceLabelPrefixed(ctx, id, label, "")
 }
 
-// replaceLabelPrefixed sets label, dropping labels that share a configured scoped prefix or extra.
-func (t *Tracker) replaceLabelPrefixed(ctx context.Context, id, label, extra string) error {
-	is, err := t.issue(ctx, id)
-	if err != nil {
+func (t *Tracker) deleteLabel(ctx context.Context, id, label string) error {
+	_, err := t.c.Do(ctx, http.MethodDelete, t.path("/issues/%s/labels/%s", id, url.PathEscape(label)), nil, nil)
+	var he *trackerkit.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (t *Tracker) addLabel(ctx context.Context, id, label string) error {
+	if err := t.createLabel(ctx, label); err != nil {
 		return err
 	}
+	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/labels", id), map[string]any{"labels": []string{label}}, nil)
+	return err
+}
+
+// replaceLabelPrefixed sets label, dropping labels that share a configured scoped prefix or extra.
+// Uses DELETE + additive POST (never whole-set PUT) so concurrent Air sessions never erase sibling labels.
+func (t *Tracker) replaceLabelPrefixed(ctx context.Context, id, label, extra string) error {
 	prefixes := append([]string(nil), t.cfg.ScopedPrefix...)
 	if extra != "" {
 		prefixes = append(prefixes, extra)
 	}
-	have := is.labelNames()
-	labels := trackerkit.ScopedReplace(have, label, prefixes)
-	if sameSet(have, labels) {
-		return nil
-	}
-	if err := t.createLabel(ctx, label); err != nil {
-		return err
-	}
-	return t.setLabels(ctx, id, labels)
-}
-
-func sameSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	m := map[string]int{}
-	for _, x := range a {
-		m[x]++
-	}
-	for _, x := range b {
-		m[x]--
-	}
-	for _, n := range m {
-		if n != 0 {
-			return false
+	matchedPrefix := ""
+	for _, p := range prefixes {
+		if p != "" && strings.HasPrefix(label, p) {
+			matchedPrefix = p
+			break
 		}
 	}
-	return true
+	if matchedPrefix == "" {
+		return t.addLabel(ctx, id, label)
+	}
+	is, err := t.issue(ctx, id)
+	if err != nil {
+		return err
+	}
+	alreadySet := false
+	for _, l := range is.labelNames() {
+		if l == label {
+			alreadySet = true
+		} else if strings.HasPrefix(l, matchedPrefix) {
+			if err := t.deleteLabel(ctx, id, l); err != nil {
+				return err
+			}
+		}
+	}
+	if alreadySet {
+		return nil
+	}
+	return t.addLabel(ctx, id, label)
 }
 
 func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) error {

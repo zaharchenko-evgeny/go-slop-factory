@@ -27,8 +27,9 @@ CREATE TABLE IF NOT EXISTS runs (
 	outcome     TEXT NOT NULL DEFAULT '',
 	note        TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task
-	ON runs (tracker, task_id) WHERE state IN ('pending', 'running');
+DROP INDEX IF EXISTS runs_one_active_per_task;
+CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
+	ON runs (tracker, task_id, node) WHERE state IN ('pending', 'running');
 CREATE TABLE IF NOT EXISTS inbox (
 	event_key   TEXT PRIMARY KEY,
 	kind        TEXT NOT NULL,
@@ -72,7 +73,7 @@ func parseTS(s string) time.Time {
 	return t
 }
 
-// ClaimRun inserts rec unless its task already has an active run (or the run id exists).
+// ClaimRun inserts rec unless its (task, node) already has an active run (or the run id exists).
 // It reports whether the claim succeeded.
 func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error) {
 	if rec.RunID == "" {
