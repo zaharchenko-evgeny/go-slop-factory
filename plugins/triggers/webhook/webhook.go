@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
+
+//go:embed doc.md
+var docMD string
 
 // MaxBody caps an accepted request body.
 const MaxBody = 1 << 20
@@ -32,6 +36,11 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "webhook", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		addr, _ := cfg["listen_addr"].(string)
 		return &Server{def: def, addr: addr, getenv: os.Getenv}, nil
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEventSource, Name: "webhook", ConfigPath: "factory.yaml: webhooks.<name>",
+		Summary: "Serves declared inbound webhooks and emits webhook events.",
+		Doc:     docMD,
 	})
 	return nil
 }

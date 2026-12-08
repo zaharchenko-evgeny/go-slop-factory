@@ -1,0 +1,42 @@
+# claude harness
+
+Runs Claude Code in print mode: `claude -p [--model M] [--effort R] [--mcp-config <run config dir>/mcp-config.json]`. The prompt arrives on stdin.
+
+## Config options (`agents.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `harness` | string | no | surface `harness`, then `defaults.harness` | Set `claude` to use Claude Code. |
+| `model` | string | no | `defaults.model` | Alias in `models`, else passed as-is to `--model`. |
+| `reasoning` | string | no | | Passed as-is to `--effort`. |
+| `settings` | map | no | | Merged into node settings: `defaults.settings`, environment, role, agent, workflow, node. Later layers win. |
+
+## Environment
+
+- Set on every run: `FACTORY_OUT` (outcome dir), `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`.
+- The local surface also sets `GIT_TERMINAL_PROMPT=0` and a `factory` git identity (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`).
+- `defaults.env` and `roles.<name>.env` add variables: `value`, else the host variable of the same name. A `required` variable that is unset fails the run.
+- Executors pass only an allowlist of host variables. Put agent credentials in `executors.<name>.secrets` or `env`, or in `defaults.env`.
+
+## Prerequisites
+
+- The `claude` CLI on the executor `PATH` (host or image).
+- MCP servers from the role are written to `mcp-config.json` (mode 0600) and passed with `--mcp-config`.
+
+## Example
+
+```yaml factory
+name: demo
+roles:
+  developer:
+    prompt: roles/developer.md
+agents:
+  dev:
+    role: developer
+    harness: claude
+    model: sonnet
+    reasoning: high
+models:
+  sonnet: claude-sonnet-4-5
+```

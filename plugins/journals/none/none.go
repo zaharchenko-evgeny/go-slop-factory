@@ -3,6 +3,7 @@ package none
 
 import (
 	"context"
+	_ "embed"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -19,8 +20,13 @@ func (plugin) Name() string { return "journal-none" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterJournal(Name, func(string, core.JournalConfig) (core.Journal, error) { return journal{}, nil })
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindJournal, Name: Name,
+		Summary: "Stateless journal (air surface default)", ConfigPath: "factory.yaml: surfaces.<name>.journal", Doc: doc})
 	return nil
 }
+
+//go:embed doc.md
+var doc string
 
 type journal struct{}
 

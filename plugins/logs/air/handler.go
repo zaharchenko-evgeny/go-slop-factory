@@ -3,6 +3,7 @@ package logair
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
+//go:embed doc.md
+var docMD string
+
 // Plugin registers the "air" effect handler for log.put.
 func Plugin() core.Plugin { return plugin{} }
 
@@ -24,6 +28,11 @@ func (plugin) Name() string { return "effects-air" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterEffectHandler("air", New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEffectHandler, Name: "air", ConfigPath: "factory.yaml: logs",
+		Summary: "Log sink: appends redacted log.put lines with URL queries stripped.",
+		Doc:     docMD,
+	})
 	return nil
 }
 

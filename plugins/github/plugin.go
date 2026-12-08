@@ -4,6 +4,7 @@ package github
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log"
 	"sort"
@@ -39,8 +40,23 @@ func (plugin) Register(r *core.Registry) error {
 		return NewVCS(name, cfg)
 	})
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: trackerAdapter,
+		Summary: "GitHub Issues tracker; stage is a label", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindVCS, Name: vcsAdapter,
+		Summary: "GitHub pull requests, reviews, merges and CI", ConfigPath: "factory.yaml: vcs.<name>", Doc: vcsDoc})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindEventSource, Name: eventSourceName,
+		Summary: "Polls GitHub PRs, reviews and failed CI runs", ConfigPath: "factory.yaml: surfaces.<name>.extra", Doc: eventSourceDoc})
 	return nil
 }
+
+var (
+	//go:embed doc_tracker.md
+	trackerDoc string
+	//go:embed doc_vcs.md
+	vcsDoc string
+	//go:embed doc_event_source.md
+	eventSourceDoc string
+)
 
 type pollTarget struct {
 	env  string

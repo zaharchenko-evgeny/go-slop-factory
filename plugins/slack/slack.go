@@ -4,6 +4,7 @@ package slack
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
 
+//go:embed doc.md
+var docMD string
+
 // Plugin registers the "slack" channel in plugins/notifications' ChannelSlot.
 func Plugin() core.Plugin { return plugin{} }
 
@@ -24,6 +28,11 @@ func (plugin) Name() string { return "slack" }
 
 func (plugin) Register(r *core.Registry) error {
 	notifications.RegisterChannel(r, "slack", NewChannel)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindNotificationChannel, Name: "slack", ConfigPath: "factory.yaml: notifications.channels.<name>",
+		Summary: "Posts notifications to a Slack Workflow Builder webhook.",
+		Doc:     docMD,
+	})
 	return nil
 }
 

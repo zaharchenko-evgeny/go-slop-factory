@@ -1,0 +1,48 @@
+# github-issues tracker
+
+Tracks tasks as GitHub issues in one repository. The stage is a label such as `stage:implement`.
+
+## Options
+
+Keys sit under `trackers.<name>`.
+
+| Key | Type | Required | Default | Description |
+|-----|------|----------|---------|-------------|
+| adapter | string | yes | | Must be `github-issues`. |
+| repo | string | yes | | Repository as `owner/name`. |
+| url | string | no | `https://api.github.com` | REST API base URL. Set it for GitHub Enterprise. |
+| token_env | string | no | | Name of the env var that holds the API token. |
+| label_prefix | string | no | `stage:` | Prefix of the stage label. |
+| done_state | string | no | | A stage whose `state_mirror` value equals this closes the issue. |
+| state_mirror | map | no | | Stage to state map. Used with `done_state` to decide when to close. |
+| state_rules | map | no | | Issue state to `stop` or `blocked`. |
+| scoped_prefixes | list | no | | Label prefixes that allow one label each, such as `risk:`. |
+
+## Environment variables
+
+- The variable named by `token_env`, for example `GITHUB_TOKEN`. It is sent as a Bearer token. Without it the adapter calls the API unauthenticated, so writes fail.
+
+## Behavior
+
+- Stage `done` always closes the issue as completed.
+- `field.set` writes a `<field>:<value>` label and drops other labels with that prefix.
+- `environments.<env>.scope` filters issues by `<key>:<value>` labels.
+- Comments from Bot users or with a factory marker count as bot comments.
+- Label changes use add and delete calls, never a full replace.
+
+## Example
+
+```yaml factory
+name: demo
+trackers:
+  gh:
+    adapter: github-issues
+    repo: acme/app
+    token_env: GITHUB_TOKEN
+    scoped_prefixes: ["risk:"]
+environments:
+  app:
+    tracker: gh
+    scope:
+      team: core
+```

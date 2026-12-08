@@ -582,10 +582,6 @@ func docApp(t *testing.T) (*cli.App, *bytes.Buffer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core.RegisterProviderDoc(app.Reg, core.ProviderDoc{
-		Kind: core.DocKindTracker, Name: "markdown", Summary: "Markdown files as tasks",
-		ConfigPath: "trackers.<name>", Caps: map[string]any{"local": true}, Doc: "# markdown\n\nSet path.",
-	})
 	return app, &out
 }
 
@@ -601,7 +597,7 @@ func runApp(t *testing.T, app *cli.App, out *bytes.Buffer, args ...string) strin
 func TestPluginsIndex(t *testing.T) {
 	app, out := docApp(t)
 	text := runApp(t, app, out, "plugins")
-	for _, want := range []string{"trackers:\n", "  markdown       Markdown files as tasks\n", "surfaces:", "event_sources:", "factory plugins <kind> [name]", "factory plugins core <factory|workflow|effects|events>"} {
+	for _, want := range []string{"trackers:\n", "  markdown ", "surfaces:", "event_sources:", "factory plugins <kind> [name]", "factory plugins core <factory|workflow|effects|events>"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("index lacks %q:\n%s", want, text)
 		}
@@ -620,8 +616,14 @@ func TestPluginsIndex(t *testing.T) {
 	var topics []string
 	_ = json.Unmarshal(info["docs"], &docs)
 	_ = json.Unmarshal(info["core_topics"], &topics)
-	if len(docs) != 1 || docs[0]["name"] != "markdown" || docs[0]["config_path"] != "trackers.<name>" || docs[0]["doc"] != nil {
-		t.Errorf("docs = %v", docs)
+	if len(docs) < 20 {
+		t.Errorf("expected all built-in provider docs, got %d", len(docs))
+	}
+	mdIdx := slices.IndexFunc(docs, func(d map[string]any) bool {
+		return d["kind"] == core.DocKindTracker && d["name"] == "markdown"
+	})
+	if mdIdx < 0 || docs[mdIdx]["config_path"] == "" || docs[mdIdx]["doc"] != nil {
+		t.Errorf("markdown summary entry invalid: %v", docs)
 	}
 	if !slices.Equal(topics, []string{"factory", "workflow", "effects", "events"}) {
 		t.Errorf("core_topics = %v", topics)
@@ -632,7 +634,7 @@ func TestPluginsKindAndName(t *testing.T) {
 	app, out := docApp(t)
 
 	text := runApp(t, app, out, "plugins", "surfaces")
-	if !strings.Contains(text, "local (surface)") || !strings.Contains(text, "effects: stage.set") || !strings.Contains(text, "trigger_mappers:") {
+	if !strings.Contains(text, "local  ") || !strings.Contains(text, "effects: stage.set") || !strings.Contains(text, "trigger_mappers:") {
 		t.Errorf("plugins surfaces:\n%s", text)
 	}
 	var surfaces []core.ProviderDoc
@@ -644,7 +646,7 @@ func TestPluginsKindAndName(t *testing.T) {
 	}
 
 	text = runApp(t, app, out, "plugins", "executor")
-	if !strings.Contains(text, "worktree (executor)") || !strings.Contains(text, "isolation: host") || !strings.Contains(text, "isolation: microvm") {
+	if !strings.Contains(text, "worktree  ") || !strings.Contains(text, "isolation: host") || !strings.Contains(text, "isolation: microvm") {
 		t.Errorf("plugins executor:\n%s", text)
 	}
 	var execs []core.ProviderDoc
@@ -656,7 +658,7 @@ func TestPluginsKindAndName(t *testing.T) {
 	}
 
 	text = runApp(t, app, out, "plugins", "trackers", "markdown")
-	for _, want := range []string{"markdown  Markdown files as tasks", "config: trackers.<name>", "local: true", "# markdown"} {
+	for _, want := range []string{"markdown  ", "config: factory.yaml: trackers.<name>", "```yaml factory"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tracker markdown lacks %q:\n%s", want, text)
 		}
@@ -667,9 +669,12 @@ func TestPluginsKindAndName(t *testing.T) {
 	}
 
 	// Registered without a doc: a clean fallback, not an error.
-	text = runApp(t, app, out, "plugins", "executor", "worktree")
-	if !strings.Contains(text, "worktree (executor)") || !strings.Contains(text, "no config guide registered") {
-		t.Errorf("executor worktree fallback:\n%s", text)
+	app.Reg.RegisterExecutor("undocumented-stub", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+		return nil, errors.New("stub")
+	})
+	text = runApp(t, app, out, "plugins", "executor", "undocumented-stub")
+	if !strings.Contains(text, "undocumented-stub (executor)") || !strings.Contains(text, "no config guide registered") {
+		t.Errorf("executor fallback:\n%s", text)
 	}
 }
 

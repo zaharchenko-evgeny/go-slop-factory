@@ -1,0 +1,59 @@
+# docker executor
+
+Runs the agent in a Docker container on top of host git worktrees.
+Every path is mounted at its host location, so worktree gitdir pointers and `FACTORY_OUT` work unchanged.
+
+## Config options
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `docker`. |
+| `image` | string | one of `image`, `dockerfile` | | Image to run. Wins over `dockerfile`. |
+| `dockerfile` | string | one of `image`, `dockerfile` | | Dockerfile built once per process as `factory-<factory name>:latest`. The build context is the Dockerfile's directory. |
+| `cpus` | int | no | unlimited | Passed as `--cpus`. |
+| `memory` | string | no | unlimited | Passed as `--memory`, for example `4g`. |
+| `timeout` | int (seconds) | no | none | Stops the container (`docker stop -t 5`) after this many seconds. The run fails. |
+| `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. Passed with `-e`. |
+| `secrets` | map NAME to host variable | no | | Written to a 0600 env file `<run config dir>/secrets.env` and passed with `--env-file`, so values stay out of `ps`. |
+| `network.mode` | string | no | open | `none` adds `--network=none`. `open` uses the Docker default. `allowlist` is refused. |
+| `network.allow` | list of string | no | | Not supported by this executor. |
+
+`sbx_version` and `auth_files` are not read.
+
+## Environment
+
+- The container gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- `environments.<name>.network` wins over the executor's `network`.
+
+## Prerequisites
+
+- The `docker` CLI on `PATH` and a running daemon.
+- The image must contain the agent CLI and every tool the role needs. Host `tools` are not installed for container runs.
+
+## Caveats
+
+- The container runs as the host user (`--user uid:gid`).
+- Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
+- Containers are named `factory-<factory>-<run>` and labelled `factory.name` and `factory.run`.
+
+## Example
+
+```yaml factory
+name: demo
+surface: dev
+surfaces:
+  dev:
+    type: local
+    executor: box
+executors:
+  box:
+    type: docker
+    image: ghcr.io/example/agent:latest
+    cpus: 2
+    memory: 4g
+    timeout: 3600
+    network:
+      mode: none
+    secrets:
+      ANTHROPIC_API_KEY: ANTHROPIC_API_KEY
+```

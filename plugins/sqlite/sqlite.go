@@ -3,6 +3,7 @@ package sqlite
 
 import (
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,19 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.Journal, error) {
 		return openJournal(cfg.Path)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
+		Summary: "Offline tracker in one SQLite file (default)", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindJournal, Name: adapter,
+		Summary: "Durable SQLite journal (local surface default)", ConfigPath: "factory.yaml: surfaces.<name>.journal", Doc: journalDoc})
 	return nil
 }
+
+var (
+	//go:embed doc_tracker.md
+	trackerDoc string
+	//go:embed doc_journal.md
+	journalDoc string
+)
 
 // New opens (creating if needed) the database at cfg.Path.
 func New(name string, cfg core.TrackerConfig) (core.Tracker, error) {

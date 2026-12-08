@@ -4,6 +4,7 @@ package logjsonl
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
+//go:embed doc.md
+var docMD string
+
 // Plugin registers the "jsonl" effect handler for log.put.
 func Plugin() core.Plugin { return plugin{} }
 
@@ -25,6 +29,11 @@ func (plugin) Name() string { return "effects-jsonl" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterEffectHandler("jsonl", New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEffectHandler, Name: "jsonl", ConfigPath: "factory.yaml: logs",
+		Summary: "Log sink: appends redacted log.put records to a JSON Lines file.",
+		Doc:     docMD,
+	})
 	return nil
 }
 

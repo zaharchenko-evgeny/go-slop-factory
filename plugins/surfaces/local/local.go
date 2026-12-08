@@ -5,6 +5,7 @@ package local
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log"
@@ -29,6 +30,9 @@ const Type = "local"
 
 const defaultPollInterval = 30 * time.Second
 
+//go:embed doc.md
+var doc string
+
 type plugin struct{}
 
 // Plugin registers the "local" surface.
@@ -39,6 +43,10 @@ func (plugin) Name() string { return "surface-local" }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterSurface(Type, func(name string, cfg core.SurfaceConfig, reg *core.Registry) (core.Surface, error) {
 		return New(name, cfg, reg)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindSurface, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>",
+		Summary: "runs the factory on this machine: daemon, one-shot runs, SQLite journal", Doc: doc,
 	})
 	return nil
 }

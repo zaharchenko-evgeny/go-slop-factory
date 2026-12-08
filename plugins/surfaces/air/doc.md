@@ -1,0 +1,51 @@
+# air surface
+
+Deploys the factory to JetBrains Air. It manages one env-config per environment, one automation per node and environment, and a scheduled reconcile automation.
+Only Air resources named `<factory>/...` are managed. Air keeps the state.
+
+## Config options (`surfaces.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `air`. |
+| `project_id` | string | no | | Air project for env-configs, automations and bots. Required when `targets.air.bots` is set. |
+| `journal` | string | no | `none` | Journal plugin. The surface stores nothing by default. |
+| `extra.base_url` | string | no | `AIR_API_URL`, then `https://api.jetbrains.cloud` | Air API host. |
+| `extra.token_env` | string | no | `AIR_API_TOKEN` | Variable with the unified token, used when a per-service token is unset. |
+| `extra.backend_token_env` | string | no | `AIR_BACKEND_TOKEN` | Variable with the air-backend (env-configs) token. |
+| `extra.automations_token_env` | string | no | `AIR_AUTOMATIONS_TOKEN` | Variable with the air-automations-backend token. |
+| `extra.gateway_token_env` | string | no | `AIR_GATEWAY_TOKEN` | Variable with the air-automations-gateway token. |
+| `extra.gateway_invoke` | bool | no | false | Outside an Air session, `run.start` fires the node's automation through the gateway (Run Now). |
+
+`executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
+
+## Environment
+
+- Tokens: `AIR_API_TOKEN`, or per service `AIR_BACKEND_TOKEN`, `AIR_AUTOMATIONS_TOKEN`, `AIR_GATEWAY_TOKEN`. A per-service token wins over the unified one.
+- `AIR_API_URL` overrides the API host when `extra.base_url` is empty.
+- `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
+- `AIR_EVENT_KIND` also limits the event probed in `run`.
+- `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
+
+## Caveats
+
+- Run Now needs a deployed automation named `<factory>/<node>@<env>`.
+- `run.cancel` always stops the Air run.
+- An environment `network.mode` without an Air equivalent fails the deploy.
+- Nodes without an Air trigger are skipped.
+
+## Example
+
+```yaml factory
+name: demo
+surface: cloud
+defaults:
+  harness: claude
+surfaces:
+  cloud:
+    type: air
+    project_id: my-project
+    extra:
+      token_env: MY_AIR_TOKEN
+      gateway_invoke: true
+```

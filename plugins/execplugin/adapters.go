@@ -2,12 +2,16 @@ package execplugin
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
+
+//go:embed doc.md
+var docMD string
 
 const adapterName = "exec"
 
@@ -23,14 +27,34 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterTracker(adapterName, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
 		return NewTracker(name, cfg.Extra)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindTracker, Name: adapterName, ConfigPath: "factory.yaml: trackers.<name>",
+		Summary: "Tracker backed by an external stdio JSON-RPC program.",
+		Doc:     docMD,
+	})
 	r.RegisterVCS(adapterName, func(name string, cfg core.VCSConfig) (core.VCS, error) {
 		return NewVCS(name, cfg.Extra)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindVCS, Name: adapterName, ConfigPath: "factory.yaml: vcs.<name>",
+		Summary: "VCS backed by an external stdio JSON-RPC program.",
+		Doc:     docMD,
 	})
 	r.RegisterEffectHandler(adapterName, func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return NewEffectHandler(name, cfg)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEffectHandler, Name: adapterName, ConfigPath: "factory.yaml: effects.<name>",
+		Summary: "Effect handler backed by an external stdio JSON-RPC program.",
+		Doc:     docMD,
+	})
 	notifications.RegisterChannel(r, adapterName, func(name string, cfg map[string]any) (notifications.Channel, error) {
 		return NewChannel(name, cfg)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindNotificationChannel, Name: adapterName, ConfigPath: "factory.yaml: notifications.channels.<name>",
+		Summary: "Notification channel backed by an external stdio JSON-RPC program.",
+		Doc:     docMD,
 	})
 	return nil
 }

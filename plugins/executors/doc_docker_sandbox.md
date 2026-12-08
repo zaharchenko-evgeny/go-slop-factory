@@ -1,0 +1,60 @@
+# docker-sandbox executor
+
+Runs the agent in a Docker Sandbox microVM through the `sbx` CLI.
+Host worktrees are bind-mounted at their own paths. The agent command runs with `sbx exec` in a `shell` sandbox.
+
+## Config options
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `docker-sandbox`. |
+| `cpus` | int | no | sbx default | Passed as `--cpus` to `sbx create`. |
+| `memory` | string | no | sbx default | Passed as `--memory` to `sbx create`. |
+| `timeout` | int (seconds) | no | none | Cancels `sbx exec` and runs `sbx stop` after this many seconds. The run fails. |
+| `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. |
+| `secrets` | map NAME to host variable | no | | Sets `NAME` from the named host variable. An empty host variable name means `NAME`. |
+| `auth_files` | string | no | | Comma-separated absolute host paths, each mounted read-only. `~` is not expanded. Use it for agent login files. |
+| `network.mode` | string | no | open | `none` denies all hosts. `allowlist` denies all, then allows `network.allow`. |
+| `network.allow` | list of string | no | | Hosts allowed with `sbx policy allow network` in `allowlist` mode. |
+
+`image`, `dockerfile` and `sbx_version` are not read.
+
+## Environment
+
+- The sandbox gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- `FACTORY_NAME` and `FACTORY_RUN` are set on create.
+- `environments.<name>.network` wins over the executor's `network`.
+
+## Prerequisites
+
+- The `sbx` CLI on `PATH`.
+- Host `tools` are not installed for sandbox runs.
+
+## Caveats
+
+- `env` and `secrets` are passed as `sbx exec -e NAME=value` arguments, so values show in the host process list.
+- The writable repo is the primary workspace. Sibling repos, the skills dir and the config dir mount read-only.
+- Sandboxes are named `factory-<factory>-<run>`.
+
+## Example
+
+```yaml factory
+name: demo
+surface: dev
+surfaces:
+  dev:
+    type: local
+    executor: vm
+executors:
+  vm:
+    type: docker-sandbox
+    cpus: 4
+    memory: 8g
+    timeout: 3600
+    auth_files: /home/me/.claude.json,/home/me/.codex/auth.json
+    network:
+      mode: allowlist
+      allow:
+        - api.anthropic.com
+        - github.com
+```

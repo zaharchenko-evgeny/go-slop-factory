@@ -8,6 +8,7 @@ package localgit
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +36,13 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterVCS(adapter, func(name string, cfg core.VCSConfig) (core.VCS, error) {
 		return New(name, cfg)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindVCS, Name: adapter,
+		Summary: "Offline VCS over local bare repos for tests", ConfigPath: "factory.yaml: vcs.<name>", Doc: doc})
 	return nil
 }
+
+//go:embed doc.md
+var doc string
 
 type reviewRec struct {
 	ID        string    `json:"id"`

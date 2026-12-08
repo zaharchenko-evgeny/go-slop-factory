@@ -6,6 +6,7 @@ package notifications
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"sort"
 	"sync"
@@ -13,6 +14,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
+
+//go:embed doc.md
+var docMD string
 
 // ChannelSlot is the Registry slot name for pluggable notification channels.
 const ChannelSlot = "notifications.channel"
@@ -55,6 +59,11 @@ func (plugin) Name() string { return "notifications" }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterEffectHandler("notifications", func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return New(name, cfg, r)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEffectHandler, Name: "notifications", ConfigPath: "factory.yaml: notifications",
+		Summary: "Routes notify effects to named channels with redaction and dedup.",
+		Doc:     docMD,
 	})
 	return nil
 }

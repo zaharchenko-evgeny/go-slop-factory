@@ -4,6 +4,7 @@ package markdown
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -29,8 +30,13 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
 		return New(name, cfg)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
+		Summary: "Offline tracker, one Markdown file per task", ConfigPath: "factory.yaml: trackers.<name>", Doc: doc})
 	return nil
 }
+
+//go:embed doc.md
+var doc string
 
 // New builds a markdown tracker rooted at cfg.Path.
 func New(name string, cfg core.TrackerConfig) (core.Tracker, error) {

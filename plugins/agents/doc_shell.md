@@ -1,0 +1,47 @@
+# shell harness
+
+Runs `sh -c <settings.command>`. Use it for tests and scripted nodes. The rendered prompt arrives on stdin.
+
+## Config options (`agents.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `harness` | string | no | surface `harness`, then `defaults.harness` | Set `shell` to run a shell command instead of an agent. |
+| `model` | string | no | `defaults.model` | Not applied. |
+| `reasoning` | string | no | | Not applied. |
+| `settings` | map | no | | Merged into node settings: `defaults.settings`, environment, role, agent, workflow, node. Later layers win. |
+
+## Environment
+
+- Set on every run: `FACTORY_OUT` (outcome dir), `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`.
+- The local surface also sets `GIT_TERMINAL_PROMPT=0` and a `factory` git identity (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`).
+- `defaults.env` and `roles.<name>.env` add variables: `value`, else the host variable of the same name. A `required` variable that is unset fails the run.
+- Executors pass only an allowlist of host variables. Put agent credentials in `executors.<name>.secrets` or `env`, or in `defaults.env`.
+
+## Settings
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `command` | string | yes | | Shell command run with `sh -c`. Set it in `agents.<name>.settings` or any merged settings layer. |
+
+## Caveats
+
+- An empty `command` fails the run.
+- MCP servers are not supported. No config file is written.
+- The command must write `outcome.json` to `$FACTORY_OUT`, or the run fails for a missing outcome.
+
+## Example
+
+```yaml factory
+name: demo
+roles:
+  scripted:
+    prompt: roles/scripted.md
+agents:
+  script:
+    role: scripted
+    harness: shell
+    settings:
+      command: ./scripts/check.sh
+```

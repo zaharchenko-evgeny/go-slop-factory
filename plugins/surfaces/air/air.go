@@ -6,6 +6,7 @@ package air
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,9 @@ import (
 // Type is the surface type name in factory.yaml.
 const Type = "air"
 
+//go:embed doc.md
+var doc string
+
 type plugin struct{}
 
 // Plugin registers the "air" surface and the built-in trigger mappers.
@@ -29,6 +33,10 @@ func (plugin) Name() string { return "surface-air" }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterSurface(Type, func(name string, cfg core.SurfaceConfig, reg *core.Registry) (core.Surface, error) {
 		return New(name, cfg, reg)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindSurface, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>",
+		Summary: "deploys env-configs and automations to JetBrains Air", Doc: doc,
 	})
 	registerBuiltinMappers(r)
 	return nil

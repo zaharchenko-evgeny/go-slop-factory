@@ -4,6 +4,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,12 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
+
+//go:embed doc_channel.md
+var docChannelMD string
+
+//go:embed doc_effect.md
+var docEffectMD string
 
 // EffectPost is the effect kind applied by the "webhook" effect handler.
 const EffectPost = "webhook.post"
@@ -28,8 +35,18 @@ func (plugin) Name() string { return "webhook" }
 
 func (plugin) Register(r *core.Registry) error {
 	notifications.RegisterChannel(r, "webhook", NewChannel)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindNotificationChannel, Name: "webhook", ConfigPath: "factory.yaml: notifications.channels.<name>",
+		Summary: "POSTs notifications as JSON to a URL.",
+		Doc:     docChannelMD,
+	})
 	r.RegisterEffectHandler("webhook", func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return &Handler{name: name, poster: newPoster(cfg)}, nil
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEffectHandler, Name: "webhook", ConfigPath: "factory.yaml: effects.<name>",
+		Summary: "Applies webhook.post effects by POSTing redacted JSON.",
+		Doc:     docEffectMD,
 	})
 	return nil
 }

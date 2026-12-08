@@ -1,0 +1,53 @@
+# local surface
+
+Runs the factory on this machine. `start` runs a daemon that polls trackers and reconciles tasks. `run` drives one task once.
+It applies every standard effect kind.
+
+## Config options (`surfaces.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `local`. |
+| `executor` | string | no | zero-config `worktree` | Key in `executors`. An unknown key fails. |
+| `harness` | string | no | `defaults.harness` | Harness for agents that set no `harness`. |
+| `max_parallel` | int | no | 1 | Agent runs at the same time. Values below 1 mean 1. |
+| `poll_interval` | duration | no | `30s` | Go duration between daemon passes, for example `1m`. Must be positive. |
+| `worktree_root` | string | no | `<state>/worktrees` | Where run worktrees are created. |
+| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. |
+| `extra` | map | no | | Passed to the journal and to every event source. The `webhook` source reads `listen_addr`. |
+
+`project_id` is not read.
+
+## Environment
+
+- `FACTORY_STATE` sets the state base dir. Else `$XDG_STATE_HOME/factory`. Else `~/.local/state/factory`.
+- Each factory keeps state in `<base>/<factory name>/`: owner marker, lock, journal, run dirs, logs and worktrees.
+
+## Caveats
+
+- One daemon per state dir. `start` without `--foreground` spawns a background process and returns once it holds the lock. It logs to `<state>/logs/daemon.log`.
+- Nodes whose agent harness is `human` are not run.
+- A node with `min_isolation` above the executor's isolation fails.
+- Host `tools` are installed only for `host` isolation executors.
+- `settings.limits.run_timeout_minutes` in the workflow bounds each agent run.
+
+## Example
+
+```yaml factory
+name: demo
+surface: dev
+defaults:
+  harness: claude
+surfaces:
+  dev:
+    type: local
+    executor: host
+    max_parallel: 2
+    poll_interval: 1m
+    journal: sqlite
+    extra:
+      listen_addr: 127.0.0.1:8787
+executors:
+  host:
+    type: worktree
+```

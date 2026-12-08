@@ -2,6 +2,7 @@
 package agents
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,11 +19,28 @@ type plugin struct{}
 func (plugin) Name() string { return "agents" }
 
 func (plugin) Register(r *core.Registry) error {
-	for _, a := range []core.Agent{claude, codex, pi, junie, shell} {
+	for _, a := range []harness{claude, codex, pi, junie, shell} {
 		r.RegisterAgent(a)
+		core.RegisterProviderDoc(r, core.ProviderDoc{
+			Kind: core.DocKindAgent, Name: a.name, ConfigPath: "factory.yaml: agents.<name>",
+			Summary: a.summary, Doc: a.doc,
+		})
 	}
 	return nil
 }
+
+var (
+	//go:embed doc_claude.md
+	docClaude string
+	//go:embed doc_codex.md
+	docCodex string
+	//go:embed doc_pi.md
+	docPi string
+	//go:embed doc_junie.md
+	docJunie string
+	//go:embed doc_shell.md
+	docShell string
+)
 
 // harness is one CLI adapter: a binary, its argument builder, and an optional MCP config flag.
 type harness struct {
@@ -30,6 +48,8 @@ type harness struct {
 	binary  string
 	args    func(spec core.AgentRunSpec) ([]string, error)
 	mcpFlag func(path string) []string // nil when the CLI has no MCP config flag
+	summary string                     // one-line ProviderDoc summary
+	doc     string                     // embedded ProviderDoc Markdown
 }
 
 var (
@@ -43,6 +63,8 @@ var (
 			return appendFlag(args, "--effort", s.Reasoning), nil
 		},
 		mcpFlag: func(p string) []string { return []string{"--mcp-config", p} },
+		summary: "Claude Code CLI (claude -p) with --model, --effort and --mcp-config",
+		doc:     docClaude,
 	}
 
 	codex = harness{
@@ -56,6 +78,8 @@ var (
 			}
 			return append(args, "-"), nil // "-" reads the prompt from stdin
 		},
+		summary: "Codex CLI (codex exec) with --model and model_reasoning_effort",
+		doc:     docCodex,
 	}
 
 	pi = harness{
@@ -67,6 +91,8 @@ var (
 			return appendFlag(args, "--thinking", s.Reasoning), nil
 		},
 		mcpFlag: func(p string) []string { return []string{"--mcp-config", p} },
+		summary: "Pi coding agent (pi -p) with --model, --thinking and --mcp-config",
+		doc:     docPi,
 	}
 
 	junie = harness{
@@ -79,6 +105,8 @@ var (
 			// Junie has no model or MCP flag here, so the model and MCP config are not applied.
 			return []string{"--task=" + s.PromptText}, nil
 		},
+		summary: "Junie CLI (junie --task); model and reasoning are not applied",
+		doc:     docJunie,
 	}
 
 	shell = harness{
@@ -91,6 +119,8 @@ var (
 			}
 			return []string{"-c", cmd}, nil
 		},
+		summary: "runs settings.command with sh -c; for tests and scripted nodes",
+		doc:     docShell,
 	}
 )
 

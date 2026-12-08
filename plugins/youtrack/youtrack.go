@@ -6,6 +6,7 @@ package youtrack
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,8 +45,13 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterTracker(adapter, func(name string, cfg core.TrackerConfig) (core.Tracker, error) {
 		return New(name, cfg)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
+		Summary: "YouTrack issues tracker; stage is a tag", ConfigPath: "factory.yaml: trackers.<name>", Doc: doc})
 	return nil
 }
+
+//go:embed doc.md
+var doc string
 
 // Tracker implements core.Tracker over YouTrack.
 type Tracker struct {

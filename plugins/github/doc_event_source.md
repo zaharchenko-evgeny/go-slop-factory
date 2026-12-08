@@ -1,0 +1,47 @@
+# github-vcs event source
+
+Polls GitHub for pull request and CI changes and emits them as events.
+
+## Options
+
+Keys sit under `surfaces.<name>.extra`.
+
+| Key | Type | Required | Default | Description |
+|-----|------|----------|---------|-------------|
+| poll_interval | duration | no | `30s` | Poll period as a Go duration. Must be positive. |
+
+## Environment variables
+
+- None of its own. It uses the `token_env` of each `github` VCS.
+
+## Behavior
+
+- Only the `local` surface runs event sources.
+- It polls every repo of every environment whose `vcs` uses the `github` adapter. With no such environment it does nothing.
+- The first poll starts when the surface starts. Old history is not replayed.
+- Each window overlaps the last one by one minute. Event keys remove the repeats.
+- Events: `pr.opened`, `pr.pushed`, `pr.reviewed`, `pr.merged`, `ci.updated`.
+- `ci.updated` covers only failed workflow runs: `failure`, `timed_out`, `startup_failure`.
+- A failed poll is logged and retried on the next tick.
+
+## Example
+
+```yaml factory
+name: demo
+vcs:
+  gh:
+    adapter: github
+    token_env: GITHUB_TOKEN
+environments:
+  app:
+    vcs: gh
+    repos:
+      - name: acme/app
+        url: https://github.com/acme/app.git
+        write: true
+surfaces:
+  local:
+    type: local
+    extra:
+      poll_interval: 1m
+```

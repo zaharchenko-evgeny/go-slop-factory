@@ -3,6 +3,7 @@ package cron
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"sort"
 	"strconv"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
+
+//go:embed doc.md
+var docMD string
 
 // Plugin registers the "cron" event source.
 func Plugin() core.Plugin { return plugin{} }
@@ -22,6 +26,11 @@ func (plugin) Name() string { return "trigger-cron" }
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "cron", func(def core.Definition, _ map[string]any) (core.EventSource, error) {
 		return NewSource(def)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindEventSource, Name: "cron", ConfigPath: "workflow.yaml: nodes.<name>.schedule",
+		Summary: "Emits schedule.tick for nodes with a cron or interval schedule.",
+		Doc:     docMD,
 	})
 	return nil
 }
