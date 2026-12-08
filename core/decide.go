@@ -50,6 +50,18 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		}
 		for _, cef := range rule.Do {
 			eff := instantiateEffect(wf, cef, facts, ev)
+			if eff.Kind == EffectRunStart {
+				if kind, reason, exceeded := checkRunLimits(wf, facts, eff); exceeded {
+					traces = append(traces, RuleTrace{RuleID: "limit:" + kind, Matched: true, Reason: reason})
+					for _, limitEff := range limitBlockedEffects(wf, facts, kind, reason) {
+						if !seenKeys[limitEff.Key] {
+							seenKeys[limitEff.Key] = true
+							effects = append(effects, limitEff)
+						}
+					}
+					continue
+				}
+			}
 			if seenKeys[eff.Key] {
 				continue
 			}
@@ -217,6 +229,7 @@ func runToMap(r *RunFacts) map[string]any {
 		"note":          "",
 		"fix_rounds":    int64(0),
 		"agent_runs":    int64(0),
+		"cost_usd":      float64(0),
 	}
 	if r == nil {
 		return m
@@ -228,6 +241,7 @@ func runToMap(r *RunFacts) map[string]any {
 	m["note"] = r.Note
 	m["fix_rounds"] = int64(r.FixRounds)
 	m["agent_runs"] = int64(r.AgentRuns)
+	m["cost_usd"] = r.CostUSD
 	return m
 }
 

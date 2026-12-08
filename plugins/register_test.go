@@ -36,6 +36,9 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications", "webhook"}},
+		{"observers", r.ListObservers(), []string{"decisions", "jsonl", "otel"}},
+		{"evaluators", r.ListEvaluators(), []string{"harbor"}},
+		{"run_stats", r.ListRunStats(), []string{"air", "sqlite"}},
 		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack", "webhook"}},
 		{"event sources", core.ListEventSources(r), []string{"cron", "exec", "github-vcs", "webhook"}},
 	}

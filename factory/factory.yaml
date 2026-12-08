@@ -5,6 +5,23 @@ owner: zaharchenko-evgeny            # the GitHub login that person-waits are as
 surface: local                       # default surface; `--surface air` deploys to Air
 logs: [jsonl, air]
 
+# Observability plugins: otel is enabled (exports when OTEL_EXPORTER_OTLP_ENDPOINT is set)
+# alongside local jsonl telemetry for `factory analyze`.
+observers:
+  - name: otel
+    enabled: true
+    endpoint_env: OTEL_EXPORTER_OTLP_ENDPOINT
+    service_name: go-slop-factory
+  - name: jsonl
+    enabled: true
+
+# Optional evaluation plugins: Harbor is disabled by default until opted in.
+evaluators:
+  harbor:
+    adapter: harbor
+    enabled: false
+    suite: evals/factory
+
 trackers:
   issues:
     adapter: github-issues
@@ -49,7 +66,7 @@ skills:
   simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
   go-tdd: { path: skills/go-tdd, sha256: a0d7b2485b9694f0d33c01b4ae19bdc2468364c6b633cd42c5fc7e6f953b42b2 }
   code-review: { path: skills/code-review, sha256: f7560d4d981aa8019a4b84a9f13815f19cba08e619acce99ef79462267eb8a17 }
-  retro: { path: skills/retro, sha256: b291397f18e3d7ec8969e5394c2c33b810fcd02ceedf86ef5763d37721146073 }
+  retro: { path: skills/retro, sha256: 78eb09c5069af7f6f74fa58347ea38dffda62060bbc85c473657bd16208bd9bf }
   to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }
   pr: { path: skills/pr, sha256: d7579b2cc9ebcfac9815a95326a20f27461b0e5bfd89253099b15c14d39aa5a4 }
   merge-risk: { path: skills/merge-risk, sha256: 8c8f21ed68cb6cd634782dd80369b14ecd6480f544f2c3842cf59af384435119 }

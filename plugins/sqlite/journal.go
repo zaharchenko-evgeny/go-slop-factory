@@ -21,7 +21,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	environment TEXT NOT NULL DEFAULT '',
 	tracker     TEXT NOT NULL DEFAULT '',
 	task_id     TEXT NOT NULL DEFAULT '',
+	stage       TEXT NOT NULL DEFAULT '',
 	node        TEXT NOT NULL DEFAULT '',
+	agent       TEXT NOT NULL DEFAULT '',
+	model       TEXT NOT NULL DEFAULT '',
+	harness     TEXT NOT NULL DEFAULT '',
 	executor    TEXT NOT NULL DEFAULT '',
 	start_key   TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
@@ -29,7 +33,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	started_at  TEXT NOT NULL,
 	finished_at TEXT,
 	outcome     TEXT NOT NULL DEFAULT '',
-	note        TEXT NOT NULL DEFAULT ''
+	note        TEXT NOT NULL DEFAULT '',
+	input_tokens  INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_tokens  INTEGER NOT NULL DEFAULT 0,
+	cost_usd      REAL NOT NULL DEFAULT 0
 );
 DROP INDEX IF EXISTS runs_one_active_per_task;
 DROP INDEX IF EXISTS runs_one_active_per_task_node;
@@ -82,7 +90,11 @@ DROP TABLE inbox;`
 // Journal is the durable SQLite journal (runs, events, stored decisions, applied effects).
 type Journal struct{ db *sql.DB }
 
-var _ core.Journal = (*Journal)(nil)
+var (
+	_ core.Journal          = (*Journal)(nil)
+	_ core.UsageRecorder    = (*Journal)(nil)
+	_ core.RunStatsProvider = (*Journal)(nil)
+)
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
 func openJournal(path string) (*Journal, error) {
@@ -100,13 +112,14 @@ func openJournal(path string) (*Journal, error) {
 	return &Journal{db: db}, nil
 }
 
-// schemaCurrent reads whether the journal is in WAL mode with every current table and index and
-// none of the legacy ones; then opening it writes nothing.
+// schemaCurrent reads whether the journal is in WAL mode with every current table, column, and
+// index and none of the legacy ones; then opening it writes nothing.
 const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
 		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending')) = 8
+	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd')) = 9
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -160,19 +173,48 @@ func enableWAL(ctx context.Context, conn *sql.Conn) error {
 	}
 }
 
-// addStartKey adds the start_key column to a runs table from before it, ahead of its index.
-const addStartKey = `
-SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'
-	AND NOT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'start_key')`
-
 func migrate(ctx context.Context, conn *sql.Conn) error {
-	var old int
-	if err := conn.QueryRowContext(ctx, addStartKey).Scan(&old); err != nil {
+	var hasRuns int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'`).Scan(&hasRuns); err != nil {
 		return err
 	}
-	if old > 0 {
-		if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN start_key TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("add runs.start_key: %w", err)
+	if hasRuns > 0 {
+		rows, err := conn.QueryContext(ctx, `PRAGMA table_info(runs)`)
+		if err != nil {
+			return err
+		}
+		existing := map[string]bool{}
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			existing[name] = true
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, col := range []struct{ name, ddl string }{
+			{"start_key", "TEXT NOT NULL DEFAULT ''"},
+			{"stage", "TEXT NOT NULL DEFAULT ''"},
+			{"agent", "TEXT NOT NULL DEFAULT ''"},
+			{"model", "TEXT NOT NULL DEFAULT ''"},
+			{"harness", "TEXT NOT NULL DEFAULT ''"},
+			{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+			{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+			{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},
+			{"cost_usd", "REAL NOT NULL DEFAULT 0"},
+		} {
+			if existing[col.name] {
+				continue
+			}
+			if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN `+col.name+` `+col.ddl); err != nil {
+				return fmt.Errorf("add runs.%s: %w", col.name, err)
+			}
 		}
 	}
 	if _, err := conn.ExecContext(ctx, schema); err != nil {
@@ -219,9 +261,9 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 		rec.StartedAt = time.Now()
 	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, node, executor, start_key, state, external_id, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Node, rec.Executor, rec.StartKey,
+		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor, rec.StartKey,
 		string(rec.State), rec.ExternalID, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
@@ -246,6 +288,49 @@ func (j *Journal) FinishRun(ctx context.Context, id core.RunID, st core.RunState
 	return checkAffected(res, err)
 }
 
+// RecordRunUsage stores parsed token and dollar usage for a run.
+func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.RunUsage) error {
+	res, err := j.db.ExecContext(ctx,
+		`UPDATE runs SET input_tokens = ?, output_tokens = ?, cache_tokens = ?, cost_usd = ? WHERE run_id = ?`,
+		usage.InputTokens, usage.OutputTokens, usage.CacheTokens, usage.CostUSD, string(id))
+	return checkAffected(res, err)
+}
+
+func (j *Journal) Name() string { return adapter }
+
+// TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
+// FixRounds counts runs of the fix node only (not merge-conflict update runs on changes-requested).
+func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef) (core.TaskUsage, error) {
+	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
+	args := []any{task.Tracker, task.ID}
+	if env != "" {
+		q += ` AND (environment = ? OR environment = '')`
+		args = append(args, env)
+	}
+	rows, err := j.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return core.TaskUsage{}, err
+	}
+	defer rows.Close()
+	var out core.TaskUsage
+	for rows.Next() {
+		var node string
+		var inTok, outTok int64
+		var cost float64
+		if err := rows.Scan(&node, &inTok, &outTok, &cost); err != nil {
+			return core.TaskUsage{}, err
+		}
+		out.AgentRuns++
+		if node == "fix" {
+			out.FixRounds++
+		}
+		out.TokensIn += inTok
+		out.TokensOut += outTok
+		out.CostUSD += cost
+	}
+	return out, rows.Err()
+}
+
 func checkAffected(res sql.Result, err error) error {
 	if err != nil {
 		return err
@@ -256,7 +341,7 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, node, executor, start_key, state, external_id, started_at, finished_at, outcome, note`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
 
 type scanner interface{ Scan(...any) error }
 
@@ -264,8 +349,9 @@ func scanRun(s scanner) (core.RunRecord, error) {
 	var r core.RunRecord
 	var id, st, started string
 	var fin sql.NullString
-	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Node, &r.Executor, &r.StartKey,
-		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note)
+	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.StartKey,
+		&st, &r.ExternalID, &started, &fin, &r.Outcome, &r.Note,
+		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheTokens, &r.Usage.CostUSD)
 	if err != nil {
 		return r, err
 	}

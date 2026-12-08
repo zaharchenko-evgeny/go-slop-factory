@@ -91,6 +91,8 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
   the other keys: factory plugins executor <type>.
 - notifications: {default_channel, channels: map name -> channel config}.
 - logs: list of log sinks, either a name ("jsonl") or {name: jsonl, <config keys>}.
+- observers: list of telemetry observers, either a name ("otel") or {name, adapter, enabled, <config keys>}.
+- evaluators: map name -> {adapter, enabled, suite, <config keys>} for optional evaluation plugins.
 - effects: map handler name -> {adapter, <config keys>} for custom effect handlers.
 - webhooks: map name -> {description, api_key_env, path}; nodes start on them with webhook: <name>.
 - targets: free-form per-target maps for surface-specific overrides.

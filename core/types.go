@@ -182,6 +182,7 @@ type RunFacts struct {
 	Note        string         `json:"note,omitempty"`
 	FixRounds   int            `json:"fix_rounds,omitempty"`
 	AgentRuns   int            `json:"agent_runs,omitempty"`
+	CostUSD     float64        `json:"cost_usd,omitempty"`
 	Data        map[string]any `json:"data,omitempty"`
 }
 

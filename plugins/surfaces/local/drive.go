@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,9 +44,11 @@ type driver struct {
 	def      core.Definition
 	cw       *core.CompiledWorkflow
 	eng      *core.Engine
+	obs      core.Observer
 	sd       *state.StateDir
 	j        core.Journal
 	dl       *core.Deliveries
+	rsCloser io.Closer
 	ex       core.Executor
 	exName   string
 	wm       *workspace.Manager
@@ -59,30 +63,71 @@ func (s *Surface) newDriver(def core.Definition, cw *core.CompiledWorkflow, sd *
 	if err != nil {
 		return nil, err
 	}
-	j, err := s.openJournal(sd)
+	eng.CheckHalt = func(context.Context) (core.HaltState, error) { return sd.ReadHalt() }
+	obs, err := core.OpenObserver(def, s.reg)
 	if err != nil {
 		_ = eng.Close()
 		return nil, err
 	}
+	eng.Observer = obs
+	j, err := s.openJournal(sd)
+	if err != nil {
+		_ = obs.Close(context.Background())
+		return nil, err
+	}
+	var rsCloser io.Closer
+	if s.cfg.RunStats != "" {
+		rs, rerr := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.JournalPath(), Extra: s.cfg.Extra})
+		if rerr != nil {
+			j.Close()
+			_ = obs.Close(context.Background())
+			return nil, rerr
+		}
+		eng.RunStats = rs
+		if c, ok := rs.(io.Closer); ok {
+			rsCloser = c
+		}
+	} else if rs, ok := j.(core.RunStatsProvider); ok {
+		eng.RunStats = rs
+	}
 	ex, exName, err := s.newExecutor(def)
 	if err != nil {
-		_ = errors.Join(eng.Close(), j.Close())
+		if rsCloser != nil {
+			_ = rsCloser.Close()
+		}
+		_ = errors.Join(eng.Close(), j.Close(), obs.Close(context.Background()))
 		return nil, err
 	}
 	skills, err := embedded.SkillFiles()
 	if err != nil {
-		_ = errors.Join(eng.Close(), j.Close())
+		if rsCloser != nil {
+			_ = rsCloser.Close()
+		}
+		_ = errors.Join(eng.Close(), j.Close(), obs.Close(context.Background()))
 		return nil, err
 	}
-	return &driver{s: s, def: def, cw: cw, eng: eng, sd: sd, j: j, dl: core.NewDeliveries(j), ex: ex, exName: exName,
+	return &driver{s: s, def: def, cw: cw, eng: eng, obs: obs, sd: sd, j: j, dl: core.NewDeliveries(j), rsCloser: rsCloser, ex: ex, exName: exName,
 		wm: common.ManagerFor(sd.Root(), s.cfg.WorktreeRoot), embedded: skills,
 		sem: make(chan struct{}, max(1, s.cfg.MaxParallel))}, nil
 }
 
+// close releases the engine, journal, run stats provider, and flushes the observers.
 func (d *driver) close() {
-	if err := errors.Join(d.eng.Close(), d.j.Close()); err != nil {
+	var errs []error
+	if d.rsCloser != nil {
+		errs = append(errs, d.rsCloser.Close())
+	}
+	errs = append(errs, d.eng.Close(), d.j.Close())
+	if d.obs != nil {
+		errs = append(errs, d.obs.Close(context.Background()))
+	}
+	if err := errors.Join(errs...); err != nil {
 		d.s.logf("close driver: %v", err)
 	}
+}
+
+func (d *driver) identify(nodeName string) core.RunIdentity {
+	return core.ResolveRunIdentity(d.def, d.s.cfg.Harness, nodeName)
 }
 
 // settle ends one attempt of a delivery this driver claimed; see core.Deliveries.Settle.
@@ -513,30 +558,44 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 	}
 
 	runID := core.RunID(newRunID())
-	claimed, err := d.j.ClaimRun(runCtx, core.RunRecord{
-		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Tracker: ref.Tracker, TaskID: ref.ID,
-		Node: nodeName, Executor: d.exName, StartKey: eff.Key, State: core.RunStatePending,
-	})
-	if err != nil {
-		return "", nil, err
+	id := d.identify(nodeName)
+	meta := core.RunMeta{
+		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
+		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
+		Executor: d.exName, StartKey: eff.Key, StartedAt: time.Now(),
 	}
-	if !claimed {
-		return "", nil, d.refused(runCtx, ref, nodeName)
+	sess, err := core.BeginRun(runCtx, d.j, d.eng.Observer, meta)
+	if err != nil {
+		if errors.Is(err, core.ErrRunAlreadyActive) {
+			return "", nil, d.refused(runCtx, ref, nodeName)
+		}
+		return "", nil, err
 	}
 
 	bg := context.WithoutCancel(runCtx)
 	defer func() { _ = d.ex.Teardown(bg, runID) }()
 
-	rep, runErr := d.execute(runCtx, envName, ref, nodeName, runID, facts)
+	out, runErr := d.execute(sess.Ctx, envName, ref, nodeName, runID, id, facts, sess.Env)
+	exitCode := 0
+	var usage core.RunUsage
+	if out != nil {
+		exitCode = out.ExitCode
+		usage = out.Usage
+	}
 	if runCtx.Err() != nil {
 		_ = d.ex.Stop(bg, runID)
-		_ = d.j.FinishRun(bg, runID, core.RunStateCancelled, "", "run cancelled")
+		_ = sess.Finish(bg, core.RunResult{
+			State: core.RunStateCancelled, ExitCode: exitCode, Usage: usage, Note: "run cancelled", Err: runCtx.Err(), At: time.Now(),
+		})
 		return runID, nil, runCtx.Err()
 	}
 	final := core.RunStateSucceeded
+	var rep *core.OutcomeReport
 	if runErr != nil {
 		final = core.RunStateFailed
 		rep = &core.OutcomeReport{Outcome: failedOutcome, Note: runErr.Error()}
+	} else {
+		rep = out.Outcome
 	}
 	rep.Node = nodeName
 	fin := &core.Delivery{
@@ -548,10 +607,14 @@ func (d *driver) execRun(runCtx context.Context, envName string, ref core.TaskRe
 		Run: d.runFacts(bg, ref, runID, rep),
 	}
 	if _, err := d.dl.Accept(bg, *fin); err != nil {
-		_ = d.j.FinishRun(bg, runID, core.RunStateFailed, failedOutcome, "record run.finished: "+err.Error())
+		_ = sess.Finish(bg, core.RunResult{
+			State: core.RunStateFailed, Outcome: failedOutcome, ExitCode: exitCode, Usage: usage, Note: "record run.finished: " + err.Error(), Err: err, At: time.Now(),
+		})
 		return runID, nil, err
 	}
-	if err := d.j.FinishRun(bg, runID, final, rep.Outcome, runNote(rep.Note, rep.Data)); err != nil {
+	if err := sess.Finish(bg, core.RunResult{
+		State: final, Outcome: rep.Outcome, ExitCode: exitCode, Usage: usage, Note: runNote(rep.Note, rep.Data), Err: runErr, At: time.Now(),
+	}); err != nil {
 		d.dl.Release(fin.Event.Key)
 		return runID, nil, err
 	}
@@ -600,8 +663,10 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // execute prepares the workspace, runs the agent, checks hygiene and publishes the branch.
-// A non-nil error means the run failed (the caller turns it into the "failed" outcome).
-func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, facts core.Facts) (*core.OutcomeReport, error) {
+// A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
+// returned once the agent was collected, also on a later failure, so the exit code and usage are known.
+// obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
+func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, nodeName string, runID core.RunID, id core.RunIdentity, facts core.Facts, obsEnv map[string]string) (*core.RunOutput, error) {
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
 	if !ok {
@@ -611,7 +676,7 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if !ok {
 		return nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
 	}
-	harnessName := firstNonEmpty(agentSpec.Harness, d.s.cfg.Harness, fc.Defaults.Harness)
+	harnessName := id.Harness
 	if harnessName == core.HarnessHuman {
 		return nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
@@ -695,8 +760,9 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(env, obsEnv)
 	cmd, err := harness.BuildCommand(core.AgentRunSpec{
-		RunID: runID, Node: nodeName, Model: fc.ResolveModel(agentSpec.Model), Reasoning: agentSpec.Reasoning,
+		RunID: runID, Node: nodeName, Model: id.Model, Reasoning: agentSpec.Reasoning,
 		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		MCPs: mcps, Env: env,
 		Settings: nodeSettings,
@@ -726,21 +792,26 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 		}
 		return nil, fmt.Errorf("collect agent output: %w", err)
 	}
+	if parser, ok := harness.(core.UsageParser); ok {
+		if parsed, ok := parser.ParseUsage(out); ok {
+			out.Usage = parsed
+		}
+	}
 	if out.State != core.RunStateSucceeded {
-		return nil, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))
+		return &out, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))
 	}
 	if out.Outcome == nil {
-		return nil, errors.New("agent finished without reporting an outcome (outcome.json is missing)")
+		return &out, errors.New("agent finished without reporting an outcome (outcome.json is missing)")
 	}
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
-		return nil, err
+		return &out, err
 	}
 	if publish := node.Output == core.OutputCreatePR || node.Output == core.OutputPushToSource || node.Output == core.OutputPushToNewBranch; publish && hasWrite {
 		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == core.OutputCreatePR, facts, out.Outcome); err != nil {
-			return nil, err
+			return &out, err
 		}
 	}
-	return out.Outcome, nil
+	return &out, nil
 }
 
 func tail(s string, n int) string {
@@ -758,6 +829,9 @@ func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, err
 		"GIT_TERMINAL_PROMPT": "0",
 		"GIT_AUTHOR_NAME":     "factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
 		"GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost",
+	}
+	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
+		env["FACTORY_STATE"] = fs
 	}
 	for _, layer := range []map[string]core.EnvVarSpec{fc.Defaults.Env, role.Env} {
 		for name, spec := range layer {

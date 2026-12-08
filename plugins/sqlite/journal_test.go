@@ -160,3 +160,110 @@ func TestOpeningCurrentJournalWritesNothing(t *testing.T) {
 		t.Fatalf("reopening a current journal changed the database (data_version %d -> %d)", before, after)
 	}
 }
+
+func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
+	s := jpath(t)
+	db, err := sql.Open("sqlite", "file:"+s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `CREATE TABLE runs (
+		run_id TEXT PRIMARY KEY, factory TEXT NOT NULL DEFAULT '', environment TEXT NOT NULL DEFAULT '',
+		tracker TEXT NOT NULL DEFAULT '', task_id TEXT NOT NULL DEFAULT '', node TEXT NOT NULL DEFAULT '',
+		executor TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '',
+		started_at TEXT NOT NULL, finished_at TEXT, outcome TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT ''
+	);`
+	if _, err := db.Exec(legacy); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	j := openJ(t, s)
+	defer j.Close()
+	ctx := context.Background()
+	want := core.RunRecord{
+		RunID: "r-meta", Factory: "f", Environment: "e", Tracker: "t", TaskID: "7",
+		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude", Executor: "worktree",
+	}
+	if ok, err := j.ClaimRun(ctx, want); !ok || err != nil {
+		t.Fatalf("ClaimRun: %v %v", ok, err)
+	}
+	got, err := j.GetRun(ctx, "r-meta")
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if got.Stage != want.Stage || got.Agent != want.Agent || got.Model != want.Model || got.Harness != want.Harness {
+		t.Fatalf("metadata mismatch: got %+v, want %+v", got, want)
+	}
+}
+
+func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
+	s := jpath(t)
+	j := openJ(t, s)
+	defer j.Close()
+	ctx := context.Background()
+
+	var rec core.UsageRecorder = j
+	var stats core.RunStatsProvider = j
+
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "in-dev", Node: "dev"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r1: %v %v", ok, err)
+	}
+	if err := rec.RecordRunUsage(ctx, "r1", core.RunUsage{InputTokens: 1000, OutputTokens: 200, CacheTokens: 50, CostUSD: 1.50}); err != nil {
+		t.Fatalf("RecordRunUsage r1: %v", err)
+	}
+	if err := j.FinishRun(ctx, "r1", core.RunStateSucceeded, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r2", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "fix"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r2: %v %v", ok, err)
+	}
+	if err := rec.RecordRunUsage(ctx, "r2", core.RunUsage{InputTokens: 500, OutputTokens: 100, CostUSD: 0.75}); err != nil {
+		t.Fatalf("RecordRunUsage r2: %v", err)
+	}
+	if err := j.FinishRun(ctx, "r2", core.RunStateSucceeded, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	// A merge-conflict update run on changes-requested must NOT count as a fix round.
+	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r3", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "update"}); !ok || err != nil {
+		t.Fatalf("ClaimRun r3: %v %v", ok, err)
+	}
+	if err := j.FinishRun(ctx, "r3", core.RunStateSucceeded, "resolved", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRun, err := j.GetRun(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRun.Usage.InputTokens != 1000 || gotRun.Usage.OutputTokens != 200 || gotRun.Usage.CacheTokens != 50 || gotRun.Usage.CostUSD != 1.50 {
+		t.Fatalf("GetRun usage mismatch: %+v", gotRun.Usage)
+	}
+
+	tu, err := stats.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	if err != nil {
+		t.Fatalf("TaskUsage: %v", err)
+	}
+	if tu.AgentRuns != 3 || tu.FixRounds != 1 || tu.TokensIn != 1500 || tu.TokensOut != 300 || tu.CostUSD != 2.25 {
+		t.Fatalf("unexpected TaskUsage: %+v", tu)
+	}
+
+	// Verify registry construction via RegisterRunStats.
+	reg := core.NewRegistry()
+	if err := reg.Register(Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := reg.NewRunStats("sqlite", core.RunStatsConfig{Path: s})
+	if err != nil {
+		t.Fatalf("NewRunStats: %v", err)
+	}
+	if closer, ok := prov.(interface{ Close() error }); ok {
+		defer closer.Close()
+	}
+	tu2, err := prov.TaskUsage(ctx, "main", core.TaskRef{Tracker: "gh", ID: "42"})
+	if err != nil || tu2 != tu {
+		t.Fatalf("registry RunStatsProvider mismatch: %+v (err=%v)", tu2, err)
+	}
+}

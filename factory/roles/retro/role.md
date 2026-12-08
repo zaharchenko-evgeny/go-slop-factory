@@ -12,7 +12,7 @@ the factory itself should change. Follow the `retro` skill for the admission tes
 
 ## Collect
 
-1. Read the tickets the engine closed since the last retro, with their pull requests and reviews. Accept only
+1. Run `factory -C factory analyze --window 7d --json` to read run failure rates, fix rounds, stage dwell times, and deterministic suggestions alongside tickets closed since the last retro. Accept only
    what the engine recorded; never count rounds or reviews by hand.
 2. Read the lessons the agents wrote in their outcomes (`lesson:` lines) and the `Status` comments of each
    ticket.
@@ -35,6 +35,8 @@ an anecdote. Otherwise make at most 3 suggestions, each one `setting -> change <
 - The reviewer: findings that held, findings the next round dropped, findings it missed.
 - The developer: findings fixed one by one or in one batch, a fix round that changed nothing, a stop.
 - The tier: the model of each agent that ran, against those numbers.
+
+If an evaluator such as Harbor is enabled in `factory/factory.yaml`, run `factory -C factory eval run --dry-run` or include the before and after comparison in the pull request.
 
 A suggestion becomes an `Engine`, `Factory` or `Project` item under `## Ticket candidates`, never a lesson
 line. A person files the ticket.

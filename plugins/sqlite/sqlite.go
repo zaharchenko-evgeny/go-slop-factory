@@ -41,6 +41,12 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "Offline tracker in one SQLite file (default)", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindJournal, Name: adapter,
 		Summary: "Durable SQLite journal (local surface default)", ConfigPath: "factory.yaml: surfaces.<name>.journal", Doc: journalDoc})
+	r.RegisterRunStats(adapter, func(_ string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
+		if cfg.Path == "" {
+			return nil, fmt.Errorf("run_stats %q: sqlite provider requires path", adapter)
+		}
+		return openJournal(cfg.Path)
+	})
 	return nil
 }
 

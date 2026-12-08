@@ -41,6 +41,9 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "deploys env-configs and automations to JetBrains Air", Doc: doc,
 		CapsFunc: docCaps,
 	})
+	r.RegisterRunStats(Type, func(name string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
+		return NewRunStats(name, cfg)
+	})
 	registerBuiltinMappers(r)
 	return nil
 }
@@ -452,6 +455,12 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer eng.Close()
+	obs, err := core.OpenObserver(def, s.reg)
+	if err != nil {
+		return nil, err
+	}
+	defer obs.Close(context.Background())
+	eng.Observer = obs
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err

@@ -357,6 +357,243 @@ func TestInitWritesTrackerPath(t *testing.T) {
 	}
 }
 
+func TestCLIHaltAndResumeBlocksTickMutations(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `
+name: halt-cli-factory
+surface: local
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+environments:
+  main:
+    tracker: md
+surfaces:
+  local:
+    type: local
+`
+	workflowYAML := `
+stages:
+  final: [done]
+  waiting:
+    ready:
+      wait: "true"
+rules:
+  - id: finish-ready
+    on: [schedule.tick]
+    when: 'task.stage == "ready"'
+    do:
+      - stage.set: done
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	taskMD := "---\nid: \"1\"\ntitle: Test task\nstage: ready\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte(taskMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCLI(t, "-C", dir, "halt", "--reason", "deploy freeze", "--by", "ez")
+	if err != nil || !strings.Contains(out, "deploy freeze") {
+		t.Fatalf("halt out=%q err=%v", out, err)
+	}
+	_, _, err = runCLI(t, "-C", dir, "tick", "--task", "1")
+	if !errors.Is(err, core.ErrHalted) {
+		t.Fatalf("expected ErrHalted from halted tick, got %v", err)
+	}
+	// Dry-run still works while halted.
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1", "--dry-run"); err != nil {
+		t.Fatalf("dry-run should pass while halted: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "resume"); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1"); err != nil {
+		t.Fatalf("tick after resume should succeed: %v", err)
+	}
+}
+
+func TestCLIReplayDetectsWorkflowRuleChanges(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "decisions.sqlite")
+	factoryYAML := `
+name: replay-cli-factory
+surface: local
+observers:
+  - name: decisions
+    path: ` + dbPath + `
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+environments:
+  main:
+    tracker: md
+surfaces:
+  local:
+    type: local
+`
+	wfV1 := `
+stages:
+  final: [done, not-actionable]
+  waiting:
+    ready:
+      wait: "true"
+rules:
+  - id: route
+    on: [stage.changed]
+    when: 'task.stage == "ready"'
+    do:
+      - stage.set: done
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(wfV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte("---\nid: \"1\"\ntitle: Demo\nstage: ready\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "tick", "--task", "1", "--event", "stage.changed"); err != nil {
+		t.Fatalf("tick v1: %v", err)
+	}
+
+	// Replay against v1: zero diffs.
+	out, _, err := runCLI(t, "-C", dir, "--json", "replay")
+	if err != nil {
+		t.Fatalf("replay v1: %v", err)
+	}
+	var rep1 struct {
+		Replayed int `json:"replayed"`
+		Changed  int `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep1); err != nil || rep1.Replayed < 1 || rep1.Changed != 0 {
+		t.Fatalf("want replayed>=1 changed=0, got %s (err=%v)", out, err)
+	}
+
+	// Update workflow to route to not-actionable and replay: 1 diff.
+	wfV2 := strings.ReplaceAll(wfV1, "stage.set: done", "stage.set: not-actionable")
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(wfV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runCLI(t, "-C", dir, "--json", "replay")
+	if err != nil {
+		t.Fatalf("replay v2: %v", err)
+	}
+	var rep2 struct {
+		Replayed int `json:"replayed"`
+		Changed  int `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep2); err != nil || rep2.Replayed != rep1.Replayed || rep2.Changed != 1 {
+		t.Fatalf("want replayed=%d changed=1, got %s (err=%v)", rep1.Replayed, out, err)
+	}
+}
+
+func TestCLIHaltRejectsAirSurfaceAndBeginEnforcesAirRunStats(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	t.Setenv("TEST_AIR_TOKEN", "tok")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(core.TaskUsage{AgentRuns: 2, CostUSD: 15.0})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tasksDir := filepath.Join(dir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "roles", "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles", "dev", "role.md"), []byte("# Dev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `
+name: air-cli-factory
+surface: air
+trackers:
+  md:
+    adapter: markdown
+    path: ` + tasksDir + `
+    label_prefix: "factory:"
+models:
+  cheap: gpt-6-luna
+roles:
+  dev:
+    prompt: roles/dev/role.md
+agents:
+  dev: { role: dev, model: cheap, harness: shell }
+environments:
+  main:
+    tracker: md
+surfaces:
+  air:
+    type: air
+    project_id: proj-1
+    extra:
+      base_url: ` + srv.URL + `
+      token_env: TEST_AIR_TOKEN
+`
+	workflowYAML := `
+stages:
+  final: [done]
+  waiting:
+    blocked: { wait: "task.last_human_comment_after_bot" }
+  working:
+    in-dev: { node: dev, timeout: 30m }
+settings:
+  limits:
+    max_cost_usd_per_ticket: 10.0
+nodes:
+  dev:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "1.md"), []byte("---\nid: \"1\"\ntitle: Costly\nstage: in-dev\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// halt on an Air surface must fail and point to factory stop.
+	_, _, err := runCLI(t, "-C", dir, "halt", "--reason", "test")
+	if err == nil || !strings.Contains(err.Error(), "factory stop") {
+		t.Fatalf("expected halt on air surface to suggest factory stop, got %v", err)
+	}
+
+	// begin on Air must query the Air REST RunStatsProvider and exit 10 when over cost cap.
+	_, _, err = runCLI(t, "-C", dir, "begin", "--task", "1", "--node", "dev")
+	var exitErr *cli.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != cli.ExitIneligible {
+		t.Fatalf("expected ExitIneligible (10) from over-budget begin on Air, got %v", err)
+	}
+}
+
 func TestParallelBeginAndOutcomeJoin(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	dir := t.TempDir()

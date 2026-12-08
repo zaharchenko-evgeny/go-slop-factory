@@ -186,7 +186,7 @@ type RunHandle struct {
 	StartedAt  time.Time
 }
 
-// RunOutput holds the collected exit status, logs, and parsed OutcomeReport from a finished run.
+// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
 type RunOutput struct {
 	RunID    RunID
 	State    RunState
@@ -194,6 +194,7 @@ type RunOutput struct {
 	Stdout   string
 	Stderr   string
 	Outcome  *OutcomeReport
+	Usage    RunUsage
 }
 
 // Executor prepares isolated workspaces and runs agent commands inside them.
@@ -314,4 +315,7 @@ type (
 	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
+	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)
+	EvaluatorFactory     func(name string, cfg EvalConfig) (Evaluator, error)
+	RunStatsFactory      func(name string, cfg RunStatsConfig) (RunStatsProvider, error)
 )

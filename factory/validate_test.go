@@ -212,3 +212,24 @@ func TestDecideApprovedCIFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestObservabilityAndEvalDefaults(t *testing.T) {
+	def, _ := load(t)
+	var otelFound, otelEnabled bool
+	for _, obs := range def.Factory.Observers {
+		if obs.EffectiveAdapter() == "otel" {
+			otelFound = true
+			otelEnabled = obs.IsEnabled()
+		}
+	}
+	if !otelFound || !otelEnabled {
+		t.Fatalf("expected otel observer configured and enabled by default, got %+v", def.Factory.Observers)
+	}
+	harborCfg, ok := def.Factory.Evaluators["harbor"]
+	if !ok {
+		t.Fatalf("expected harbor evaluator configured in factory.yaml")
+	}
+	if harborCfg.Enabled {
+		t.Fatalf("expected harbor evaluator disabled by default")
+	}
+}

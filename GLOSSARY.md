@@ -71,4 +71,14 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Effect ledger.** The record of effects applied for one delivery, keyed by (event key, effect key), together with its stored decisions. The engine checks it through `ProcessOpts.Ledger` before each effect. An effect it holds is skipped but still counts as applied, so follow-up events derive from it again. `run.start` is not recorded: a replay hands it to the surface again. `ClaimRun` stores the `run.start` key on the run record and refuses a key that a run holds unless that run was cancelled or lost, so a replay never runs an agent twice for one key. It also allows one active run per task and node.
 
+**Observer.** A read-only telemetry plugin, `core.Observer`, configured under `observers:` in `factory.yaml`. Observers receive ticks, effects, stage transitions, agent runs (returning trace context env vars such as `TRACEPARENT`), and evaluation runs without mutating workflow state. Built-in observers are `otel` (OTLP/HTTP JSON), `jsonl`, and `decisions` (append-only redacted SQLite snapshots).
+
+**Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before every non-`log.put` mutation. `factory halt` and `factory resume` toggle the local sentinel (`halt.json`); Air deployments pause via `factory stop`.
+
+**Run stats.** A pluggable read interface, `core.RunStatsProvider`, that supplies accumulated per-task `AgentRuns`, `FixRounds`, and `CostUSD` into `Engine.ReadFacts` for pure cap enforcement in `Decide`. Built-in adapters are `sqlite` (local) and `air` (Air REST API).
+
+**Replay.** Offline re-evaluation (`factory replay`) of recorded `DecisionRecord` snapshots from the `decisions` observer against a candidate `workflow.yaml`, diffing old versus new effect keys with zero external calls.
+
+**Evaluator.** An optional evaluation plugin, `core.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
+
 **Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed.

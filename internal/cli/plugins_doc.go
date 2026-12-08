@@ -29,6 +29,9 @@ func (a *App) pluginCategories() []pluginCategory {
 		{"executors", core.DocKindExecutor, a.Reg.ListExecutors},
 		{"agents", core.DocKindAgent, a.Reg.ListAgents},
 		{"effect_handlers", core.DocKindEffectHandler, a.Reg.ListEffectHandlers},
+		{"observers", "", a.Reg.ListObservers},
+		{"evaluators", "", a.Reg.ListEvaluators},
+		{"run_stats", "", a.Reg.ListRunStats},
 		{"notification_channels", core.DocKindNotificationChannel, func() []string { return notifications.ListChannels(a.Reg) }},
 		{"event_sources", core.DocKindEventSource, func() []string { return core.ListEventSources(a.Reg) }},
 	}

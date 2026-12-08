@@ -16,7 +16,11 @@ type RunRecord struct {
 	Environment string
 	Tracker     string
 	TaskID      string
+	Stage       string
 	Node        string
+	Agent       string
+	Model       string
+	Harness     string
 	Executor    string
 	StartKey    string // key of the run.start effect that launched the run
 	State       RunState
@@ -25,6 +29,7 @@ type RunRecord struct {
 	FinishedAt  time.Time // zero while active
 	Outcome     string
 	Note        string
+	Usage       RunUsage
 }
 
 // Active reports whether the run still occupies its task.
@@ -36,6 +41,63 @@ func (r RunRecord) Active() bool {
 type RunCounts struct {
 	Total  int
 	ByNode map[string]int
+}
+
+// RunIdentity is the resolved agent, model, and harness for one workflow node.
+type RunIdentity struct {
+	Agent   string
+	Model   string
+	Harness string
+}
+
+// ResolveRunIdentity resolves a node's agent, model, and harness using one shared precedence rule:
+// agent.harness -> surfaceHarness -> defaults.harness.
+func ResolveRunIdentity(def Definition, surfaceHarness, nodeName string) RunIdentity {
+	node := def.Workflow.Nodes[nodeName]
+	ag := def.Factory.Agents[node.Agent]
+	harness := ag.Harness
+	if harness == "" {
+		harness = surfaceHarness
+	}
+	if harness == "" {
+		harness = def.Factory.Defaults.Harness
+	}
+	return RunIdentity{
+		Agent:   node.Agent,
+		Model:   def.Factory.ResolveModel(ag.Model),
+		Harness: harness,
+	}
+}
+
+// NodeFixRounds returns how many retries of node have occurred for (tracker, taskID) beyond the first run.
+func NodeFixRounds(runs []RunRecord, tracker, taskID, node string) int {
+	sameNode := 0
+	for _, r := range runs {
+		if r.Tracker == tracker && r.TaskID == taskID && r.Node == node {
+			sameNode++
+		}
+	}
+	if sameNode <= 1 {
+		return 0
+	}
+	return sameNode - 1
+}
+
+// TaskFixRounds sums per-node retry counts (runs beyond the first per node) for finished runs of one task.
+func TaskFixRounds(runs []RunRecord, tracker, taskID string) int {
+	byNode := map[string]int{}
+	for _, r := range runs {
+		if r.Tracker == tracker && r.TaskID == taskID && !r.Active() && r.Node != "" {
+			byNode[r.Node]++
+		}
+	}
+	total := 0
+	for _, n := range byNode {
+		if n > 1 {
+			total += n - 1
+		}
+	}
+	return total
 }
 
 // JournalConfig configures a journal plugin instance.

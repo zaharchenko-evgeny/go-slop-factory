@@ -1,6 +1,6 @@
 ---
 name: retro
-description: "Use when turning the tickets the factory closed into lessons: which line earns a place in the knowledge base, and which one is a ticket instead."
+description: "Use when turning the tickets the factory closed and factory telemetry into lessons: which line earns a place in the knowledge base, and which one is a ticket instead."
 ---
 
 # Retro
@@ -8,8 +8,9 @@ description: "Use when turning the tickets the factory closed into lessons: whic
 The knowledge base is a short set of rules, not a log. Every agent reads `lessons/_shared.md` on every run,
 so each line costs tokens on every run. Keep a line only when it pays for that.
 
-Read the tickets the factory closed since the last retro: their runs, reviews, fix rounds and comments. The
-run facts say where rounds and time went; you never count rounds by hand.
+Start with `factory analyze --window 7d --json` to inspect failure rates, fix rounds, escalations, and stage
+bottlenecks, then cross-check against the tickets the factory closed since the last retro: their runs,
+reviews, fix rounds and comments. The run facts say where rounds and time went; you never count rounds by hand.
 
 ## Admission test
 

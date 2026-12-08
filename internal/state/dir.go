@@ -3,6 +3,7 @@
 package state
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 // OwnerID identifies who may use a factory's state directory: the git origin URL
@@ -65,12 +69,73 @@ func NewStateDirAt(root, name string) *StateDir { return &StateDir{root: root, n
 func (s *StateDir) Name() string           { return s.name }
 func (s *StateDir) Root() string           { return s.root }
 func (s *StateDir) JournalPath() string    { return filepath.Join(s.root, "journal.sqlite") }
+func (s *StateDir) TelemetryPath() string  { return filepath.Join(s.root, "telemetry.jsonl") }
 func (s *StateDir) OwnerPath() string      { return filepath.Join(s.root, "owner") }
 func (s *StateDir) LockPath() string       { return filepath.Join(s.root, "lock") }
 func (s *StateDir) MirrorsDir() string     { return filepath.Join(s.root, "mirrors") }
 func (s *StateDir) SkillsCacheDir() string { return filepath.Join(s.root, "skills-cache") }
 func (s *StateDir) ToolsDir() string       { return filepath.Join(s.root, "tools") }
 func (s *StateDir) LogsDir() string        { return filepath.Join(s.root, "logs") }
+func (s *StateDir) HaltPath() string       { return filepath.Join(s.root, "halt.json") }
+func (s *StateDir) DecisionsPath() string  { return filepath.Join(s.root, "decisions.sqlite") }
+
+// WriteHalt atomically persists the kill-switch marker via temp file and rename.
+func (s *StateDir) WriteHalt(st core.HaltState) error {
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		return err
+	}
+	st.Halted = true
+	if st.At.IsZero() {
+		st.At = time.Now().UTC()
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.root, "halt-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, s.HaltPath()); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// ClearHalt removes the kill-switch marker. Calling it when not halted succeeds.
+func (s *StateDir) ClearHalt() error {
+	if err := os.Remove(s.HaltPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ReadHalt reads the kill-switch marker. A missing file means not halted; a corrupt file returns an error.
+func (s *StateDir) ReadHalt() (core.HaltState, error) {
+	raw, err := os.ReadFile(s.HaltPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return core.HaltState{}, nil
+	}
+	if err != nil {
+		return core.HaltState{}, err
+	}
+	var st core.HaltState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return core.HaltState{}, fmt.Errorf("parse %s: %w", s.HaltPath(), err)
+	}
+	return st, nil
+}
 
 func (s *StateDir) runsDir() string { return filepath.Join(s.root, "runs") }
 

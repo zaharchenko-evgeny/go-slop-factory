@@ -58,6 +58,9 @@ type Engine struct {
 	Handlers       map[string][]EffectHandler       // keyed by effect kind; every handler of a kind runs
 	TargetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
 	FactProviders  []FactProvider
+	Observer       Observer
+	RunStats       RunStatsProvider
+	CheckHalt      func(ctx context.Context) (HaltState, error)
 	extensions     map[string]any
 	Now            func() time.Time
 }
@@ -69,6 +72,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry) (*Engine, error) {
 		Trackers:       map[string]Tracker{},
 		Handlers:       map[string][]EffectHandler{},
 		TargetHandlers: map[string][]TargetEffectHandler{},
+		Observer:       NopObserver{},
 		extensions:     map[string]any{},
 		Now:            time.Now,
 	}
@@ -198,6 +202,20 @@ func (e *Engine) Close() error {
 	return errors.Join(errs...)
 }
 
+func (e *Engine) observer() Observer {
+	if e == nil || e.Observer == nil {
+		return NopObserver{}
+	}
+	return e.Observer
+}
+
+func (e *Engine) factoryName() string {
+	if e == nil || e.Workflow == nil {
+		return ""
+	}
+	return e.Workflow.Definition.Factory.Name
+}
+
 // RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
 func (e *Engine) RegisterHandler(h EffectHandler) {
 	if h == nil {
@@ -264,6 +282,25 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		}
 	}
 
+	if e.RunStats != nil && facts.Task.ID != "" {
+		taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
+		if taskRef.Tracker == "" {
+			taskRef.Tracker = ref.Tracker
+		}
+		usage, err := e.RunStats.TaskUsage(ctx, envName, taskRef)
+		if err != nil {
+			return Facts{}, fmt.Errorf("read run stats for %s: %w", taskRef, err)
+		}
+		var merged RunFacts
+		if facts.Run != nil {
+			merged = *facts.Run
+		}
+		merged.AgentRuns = usage.AgentRuns
+		merged.FixRounds = usage.FixRounds
+		merged.CostUSD = usage.CostUSD
+		facts.Run = &merged
+	}
+
 	return facts, nil
 }
 
@@ -277,48 +314,86 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 // that turned its own rule's guard false cannot drop the effects after it. A stored effect whose
 // precondition no longer holds makes the decision stale: the tick is decided again, once.
 func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string) (*TickResult, error) {
+	started := e.Now()
 	if ev.At.IsZero() {
-		ev.At = e.Now()
+		ev.At = started
 	}
-	facts, err := e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts)
+	obs := TickObservation{
+		Factory:     e.factoryName(),
+		Environment: ev.Environment,
+		Task:        ev.Task,
+		EventKind:   ev.Kind,
+		EventKey:    ev.Key,
+		DryRun:      opts.DryRun,
+		At:          started,
+	}
+	tickCtx, endTick := e.observer().StartTick(ctx, obs)
+	if tickCtx == nil {
+		tickCtx = ctx
+	}
+	finish := func(res *TickResult, err error) (*TickResult, error) {
+		if res != nil {
+			obs.Stage = res.Facts.Task.Stage
+			if res.Facts.Task.ID != "" {
+				obs.Task = TaskRef{Tracker: res.Facts.Task.Tracker, ID: res.Facts.Task.ID}
+			}
+			obs.MatchedRules = 0
+			for _, tr := range res.Traces {
+				if tr.Matched {
+					obs.MatchedRules++
+				}
+			}
+			obs.Effects = len(res.Effects)
+			obs.Applied = res.Applied
+			obs.Result = res
+		}
+		obs.Duration = e.Now().Sub(started)
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		endTick(obs)
+		return res, err
+	}
+
+	facts, err := e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	res := &TickResult{Event: ev, Facts: facts, DryRun: opts.DryRun}
 	durable := opts.Ledger != nil && !opts.DryRun
 	resumed := false
 	if durable {
-		if res.Effects, resumed, err = opts.Ledger.Decision(ctx, root, tickKey(ev)); err != nil {
-			return nil, fmt.Errorf("read decision %s: %w", ev.Key, err)
+		if res.Effects, resumed, err = opts.Ledger.Decision(tickCtx, root, tickKey(ev)); err != nil {
+			return finish(nil, fmt.Errorf("read decision %s: %w", ev.Key, err))
 		}
 	}
 	if !resumed {
 		e.decide(res)
 		if opts.DryRun || len(res.Effects) == 0 {
-			return res, nil
+			return finish(res, nil)
 		}
 		if durable {
-			if err := storeDecision(ctx, opts.Ledger, root, res); err != nil {
-				return res, err
+			if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil {
+				return finish(res, err)
 			}
 		}
 	}
 
-	res.Applied, err = e.applyEffects(ctx, ev.Environment, res.Facts, res.Effects, opts, root)
+	res.Applied, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root)
 	var pe *PreconditionError
 	if !resumed || !errors.As(err, &pe) {
-		return res, err
+		return finish(res, err)
 	}
 	res.Applied = 0
-	if res.Facts, err = e.ReadFacts(ctx, ev.Environment, ev.Task, runFacts); err != nil {
-		return res, err
+	if res.Facts, err = e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts); err != nil {
+		return finish(res, err)
 	}
 	e.decide(res)
-	if err := storeDecision(ctx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
-		return res, err
+	if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
+		return finish(res, err)
 	}
-	res.Applied, err = e.applyEffects(ctx, ev.Environment, res.Facts, res.Effects, opts, root)
-	return res, err
+	res.Applied, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root)
+	return finish(res, err)
 }
 
 // decide sets the effects and traces of res from its event and facts.
@@ -366,8 +441,19 @@ func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, 
 // launch it before a crash, so a replay hands it over again. ClaimRun starts each run.start key
 // once and keeps one active run per task and node.
 func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string) (int, error) {
+	taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	applied := 0
 	for _, eff := range effects {
+		effStart := e.Now()
+		effObs := EffectObservation{
+			Factory:     e.factoryName(),
+			Environment: envName,
+			Task:        taskRef,
+			Key:         eff.Key,
+			Kind:        eff.Kind,
+			TargetKind:  eff.Target.Kind,
+			At:          effStart,
+		}
 		ledgered := opts.Ledger != nil && eff.Kind != EffectRunStart
 		if ledgered {
 			done, err := opts.Ledger.EffectApplied(ctx, root, eff.Key)
@@ -379,11 +465,54 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 				continue
 			}
 		}
+		if eff.Kind != "log.put" {
+			if haltErr := e.checkHalt(ctx, eff.Key); haltErr != nil {
+				effObs.Status = "halted"
+				effObs.Duration = e.Now().Sub(effStart)
+				effObs.Err = haltErr.Error()
+				e.observer().ObserveEffect(ctx, effObs)
+				return applied, haltErr
+			}
+		}
 		if err := checkPreconditions(e.Workflow, eff, facts); err != nil {
+			effObs.Status = "precondition_failed"
+			effObs.Duration = e.Now().Sub(effStart)
+			effObs.Err = err.Error()
+			e.observer().ObserveEffect(ctx, effObs)
 			return applied, err
 		}
 		if err := e.applyOne(ctx, envName, facts, eff, opts.Runs); err != nil {
+			var preErr *PreconditionError
+			if errors.As(err, &preErr) {
+				effObs.Status = "precondition_failed"
+			} else {
+				effObs.Status = "error"
+			}
+			effObs.Duration = e.Now().Sub(effStart)
+			effObs.Err = err.Error()
+			e.observer().ObserveEffect(ctx, effObs)
 			return applied, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, err)
+		}
+		effEnd := e.Now()
+		effObs.Status = "applied"
+		effObs.Duration = effEnd.Sub(effStart)
+		e.observer().ObserveEffect(ctx, effObs)
+		if eff.Kind == EffectStageSet {
+			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && toStage != facts.Task.Stage {
+				var stageAge time.Duration
+				if !facts.Task.StageSince.IsZero() && effEnd.After(facts.Task.StageSince) {
+					stageAge = effEnd.Sub(facts.Task.StageSince)
+				}
+				e.observer().ObserveStageTransition(ctx, StageTransitionObservation{
+					Factory:     e.factoryName(),
+					Environment: envName,
+					Task:        taskRef,
+					FromStage:   facts.Task.Stage,
+					ToStage:     toStage,
+					StageAge:    stageAge,
+					At:          effEnd,
+				})
+			}
 		}
 		if ledgered {
 			if err := opts.Ledger.MarkEffectApplied(ctx, root, eff.Key); err != nil {
@@ -393,6 +522,20 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		applied++
 	}
 	return applied, nil
+}
+
+func (e *Engine) checkHalt(ctx context.Context, effectKey string) error {
+	if e.CheckHalt == nil {
+		return nil
+	}
+	hs, err := e.CheckHalt(ctx)
+	if err != nil {
+		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}}
+	}
+	if hs.Halted {
+		return &HaltError{EffectKey: effectKey, State: hs}
+	}
+	return nil
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect, runs RunControl) error {
