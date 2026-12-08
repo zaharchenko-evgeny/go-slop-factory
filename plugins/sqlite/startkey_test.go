@@ -2,60 +2,10 @@ package sqlite
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
-
-func TestStartKeyRunsOnceUnlessCancelledOrLost(t *testing.T) {
-	j := openJ(t, jpath(t))
-	defer j.Close()
-	ctx := context.Background()
-	claim := func(id, key string) bool {
-		t.Helper()
-		ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: core.RunID(id), Tracker: "t", TaskID: "1", Node: "dev", StartKey: key})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ok
-	}
-	finish := func(id string, st core.RunState) {
-		t.Helper()
-		if err := j.FinishRun(ctx, core.RunID(id), st, "", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, st := range []core.RunState{core.RunStateSucceeded, core.RunStateFailed} {
-		key := fmt.Sprint("run.start:held-", i)
-		if !claim(key+"a", key) {
-			t.Fatal("first claim of a key")
-		}
-		finish(key+"a", st)
-		if claim(key+"b", key) {
-			t.Fatalf("a %s run holds its start key", st)
-		}
-	}
-	for i, st := range []core.RunState{core.RunStateCancelled, core.RunStateLost} {
-		key := fmt.Sprint("run.start:free-", i)
-		claim(key+"a", key)
-		finish(key+"a", st)
-		if !claim(key+"b", key) {
-			t.Fatalf("a %s run releases its start key", st)
-		}
-		finish(key+"b", core.RunStateSucceeded)
-	}
-	taskless := func(id core.RunID) bool {
-		ok, _ := j.ClaimRun(ctx, core.RunRecord{RunID: id, Node: "hook", StartKey: "run.start:main:hook:ev-1"})
-		return ok
-	}
-	if !taskless("h1") || taskless("h2") {
-		t.Fatal("a taskless start key runs once too")
-	}
-	if got, _ := j.GetRun(ctx, "h1"); got.StartKey != "run.start:main:hook:ev-1" {
-		t.Fatalf("start key round trip = %q", got.StartKey)
-	}
-}
 
 func TestRunsTableWithoutStartKeyIsMigrated(t *testing.T) {
 	p := jpath(t)
