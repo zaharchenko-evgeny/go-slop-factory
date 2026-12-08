@@ -373,7 +373,8 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	defer active.Delete(sd.Root())
 
 	d.recoverStale(ctx)
-	l := &loop{d: d, inflight: map[string]bool{}, since: map[string]time.Time{}}
+	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Event{}, since: map[string]time.Time{}}
+	l.startSources(ctx)
 	l.pass(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -457,7 +458,89 @@ type loop struct {
 
 	mu       sync.Mutex
 	inflight map[string]bool
-	since    map[string]time.Time // per environment: last successful poll
+	queued   map[string][]*core.Event // events that arrived while their task was being driven
+	since    map[string]time.Time     // per environment: last successful poll
+}
+
+// startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
+// fails to build or run is logged and does not stop the others.
+func (l *loop) startSources(ctx context.Context) {
+	s := l.d.s
+	for _, name := range core.ListEventSources(s.reg) {
+		fn, ok := core.LookupEventSource(s.reg, name)
+		if !ok {
+			continue
+		}
+		src, err := fn(l.d.def, s.cfg.Extra)
+		if err != nil {
+			s.logf("event source %s: %v", name, err)
+			continue
+		}
+		if src == nil {
+			continue
+		}
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			if err := src.Run(ctx, func(ev core.Event) { l.emit(ctx, ev) }); err != nil && ctx.Err() == nil {
+				s.logf("event source %s: %v", name, err)
+			}
+		}()
+	}
+}
+
+// emit accepts one event from an EventSource: a task event drives its task; a taskless event runs
+// the rules that match without a task, and a taskless schedule tick also reconciles every task.
+func (l *loop) emit(ctx context.Context, ev core.Event) {
+	d := l.d
+	if ctx.Err() != nil {
+		return
+	}
+	if ev.At.IsZero() {
+		ev.At = time.Now().UTC()
+	}
+	if fresh, err := d.j.AcceptEvent(ctx, ev); err != nil {
+		d.s.logf("inbox: %v", err)
+		return
+	} else if !fresh {
+		return
+	}
+	if ev.Task.ID != "" {
+		d.engMu.Lock()
+		envName, _, tracker, err := d.eng.ResolveEnvironment(ctx, ev.Environment, ev.Task.Tracker, ev.Task.ID)
+		d.engMu.Unlock()
+		if err != nil {
+			d.s.logf("event %s: %v", ev.Key, err)
+			return
+		}
+		ev.Environment, ev.Task.Tracker = envName, tracker
+		l.spawn(ctx, envName, ev.Task, &ev)
+		return
+	}
+	envs := []string{ev.Environment}
+	if ev.Environment == "" {
+		envs = envs[:0]
+		for n := range d.def.Factory.Environments {
+			envs = append(envs, n)
+		}
+		sort.Strings(envs)
+	}
+	for _, envName := range envs {
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			if err := d.driveTaskless(ctx, envName, ev); err != nil && ctx.Err() == nil {
+				d.s.logf("event %s in %s: %v", ev.Key, envName, err)
+			}
+		}()
+	}
+	if ev.Kind == core.EventScheduleTick {
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			l.pass(ctx)
+		}()
+	}
 }
 
 // pass polls every environment's tracker for wake events, then reconciles all active tasks.
@@ -506,7 +589,8 @@ func (l *loop) pass(ctx context.Context) {
 	}
 }
 
-// spawn drives one task in the background unless it is leased or already being driven.
+// spawn drives one task in the background unless it is leased or already being driven; an event
+// for a task being driven is queued and drives it again once the current drive ends.
 // Concurrency across agent executions is bounded per-run by driver.sem.
 func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Event) {
 	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
@@ -515,6 +599,9 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 	key := envName + "|" + ref.String()
 	l.mu.Lock()
 	if l.inflight[key] {
+		if first != nil {
+			l.queued[key] = append(l.queued[key], first)
+		}
 		l.mu.Unlock()
 		return
 	}
@@ -523,13 +610,20 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		defer func() {
+		for ev := first; ; {
+			if _, err := l.d.drive(ctx, envName, ref, false, ev); err != nil && ctx.Err() == nil {
+				l.d.s.logf("drive %s: %v", ref, err)
+			}
 			l.mu.Lock()
-			delete(l.inflight, key)
+			q := l.queued[key]
+			if len(q) == 0 || ctx.Err() != nil {
+				delete(l.inflight, key)
+				delete(l.queued, key)
+				l.mu.Unlock()
+				return
+			}
+			ev, l.queued[key] = q[0], q[1:]
 			l.mu.Unlock()
-		}()
-		if _, err := l.d.drive(ctx, envName, ref, false, first); err != nil && ctx.Err() == nil {
-			l.d.s.logf("drive %s: %v", ref, err)
 		}
 	}()
 }

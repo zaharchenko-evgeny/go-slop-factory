@@ -129,12 +129,55 @@ func (d *driver) recoverStale(ctx context.Context) {
 }
 
 // processEvent drains ev and its derived domain events through Engine.ProcessEvent under engMu.
-func (d *driver) processEvent(ctx context.Context, ev core.Event, runFacts *core.RunFacts, opts core.ProcessOpts) (*core.ProcessResult, error) {
+// run.cancel effects cancel the matching runs of rs (the caller's in-flight runs, may be nil).
+func (d *driver) processEvent(ctx context.Context, ev core.Event, runFacts *core.RunFacts, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	e := *d.eng
 	e.Outbox = d.j
+	e.RunCanceller = func(ctx context.Context, eff core.Effect, facts core.Facts) error {
+		return d.cancelRuns(ctx, rs, eff, facts)
+	}
 	d.engMu.Lock()
 	defer d.engMu.Unlock()
 	return e.ProcessEvent(ctx, ev, runFacts, opts)
+}
+
+// cancelRuns applies run.cancel: args run_id, else node (or the shorthand value), else every run of
+// the task. Runs of rs are cancelled through their context (execRun records them cancelled); active
+// journal runs outside rs are stopped on the executor and marked cancelled here.
+func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, facts core.Facts) error {
+	runID := str(eff.Args["run_id"])
+	node := firstNonEmpty(str(eff.Args["node"]), str(eff.Args["value"]))
+	if runID == "" && facts.Task.ID == "" {
+		return nil // no run and no task to scope the cancel to
+	}
+	active, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		return err
+	}
+	bg := context.WithoutCancel(ctx)
+	for _, r := range active {
+		if runID != "" && string(r.RunID) != runID ||
+			runID == "" && (r.Tracker != facts.Task.Tracker || r.TaskID != facts.Task.ID) ||
+			node != "" && r.Node != node {
+			continue
+		}
+		ours := rs != nil && rs.Cancel(r.Node)
+		_ = d.ex.Stop(bg, r.RunID)
+		if !ours {
+			if err := d.j.FinishRun(bg, r.RunID, core.RunStateCancelled, "", "cancelled by run.cancel"); err != nil {
+				return err
+			}
+		}
+	}
+	if runID == "" && rs != nil {
+		rs.Cancel(node) // runs still queued on the semaphore have no journal record yet
+	}
+	return nil
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func (d *driver) readFacts(ctx context.Context, envName string, ref core.TaskRef) (core.Facts, error) {
@@ -217,7 +260,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				Task:        ref,
 				Data:        map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
 			}
-			pr, err := d.processEvent(ctx, ev, rf, core.ProcessOpts{StopOnStageChange: step && waveLaunched})
+			pr, err := d.processEvent(ctx, ev, rf, core.ProcessOpts{StopOnStageChange: step && waveLaunched}, rs)
 			if err != nil {
 				return last, err
 			}
@@ -266,7 +309,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 
 		var pr *core.ProcessResult
 		for _, ev := range events {
-			if pr, err = d.processEvent(ctx, ev, nil, core.ProcessOpts{}); err != nil {
+			if pr, err = d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs); err != nil {
 				return last, err
 			}
 			if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
@@ -289,6 +332,41 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		if step && rs.Active() == 0 {
 			return last, nil
 		}
+	}
+}
+
+// driveTaskless runs ev without a task (a schedule tick or webhook): decide, launch the run.start
+// effects, and feed each completion back as a taskless run.finished until no run is left.
+func (d *driver) driveTaskless(ctx context.Context, envName string, ev core.Event) error {
+	rs := newRunSet(ctx, d.execRun)
+	defer rs.Close()
+	ev.Environment = envName
+	pr, err := d.processEvent(ctx, ev, nil, core.ProcessOpts{}, rs)
+	for {
+		if err != nil {
+			return err
+		}
+		if pr != nil && pr.Tick != nil {
+			for _, eff := range pr.Starts {
+				if d.markStarted(eff.Key) && !rs.Launch(envName, core.TaskRef{}, eff, pr.Tick.Facts) {
+					d.unmarkStarted(eff.Key)
+				}
+			}
+		}
+		done, ok := rs.Next(ctx)
+		if !ok {
+			return ctx.Err()
+		}
+		if done.err != nil {
+			return done.err
+		}
+		fin := core.Event{
+			Key: core.EffectKey(core.EventRunFinished, string(done.runID)), Kind: core.EventRunFinished, Environment: envName,
+			Data: map[string]any{"node": done.node, "outcome": done.rep.Outcome, "run_id": string(done.runID), "launch_stage": done.stage},
+		}
+		rf := done.rep.ToRunFacts()
+		rf.ActiveRunID = string(done.runID)
+		pr, err = d.processEvent(ctx, fin, rf, core.ProcessOpts{}, rs)
 	}
 }
 
@@ -425,6 +503,9 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	branch := ""
 	if hasWrite {
 		branch = d.eng.RunBranch(envName, nodeName, facts.Task)
+		if node.Output == "push-to-new-branch" && node.ResultsBranchPrefix != "" {
+			branch = resultsBranch(node.ResultsBranchPrefix, facts.Task, runID)
+		}
 	}
 	nodeSettings := core.NodeSettings(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
@@ -520,12 +601,22 @@ func (d *driver) execute(ctx context.Context, envName string, ref core.TaskRef, 
 	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
 		return nil, err
 	}
-	if publish := node.Output == "create-pr" || node.Output == "push-to-source"; publish && hasWrite {
+	if publish := node.Output == "create-pr" || node.Output == "push-to-source" || node.Output == "push-to-new-branch"; publish && hasWrite {
 		if err := d.publish(ctx, envName, writeRepo, ws, branch, node.Output == "create-pr", facts, out.Outcome); err != nil {
 			return nil, err
 		}
 	}
 	return out.Outcome, nil
+}
+
+// resultsBranch names the fresh branch a push-to-new-branch node pushes to: <prefix>/<task slug>,
+// or <prefix>/<run id> for a taskless run.
+func resultsBranch(prefix string, task core.TaskFacts, runID core.RunID) string {
+	prefix = strings.TrimRight(prefix, "/")
+	if task.ID == "" {
+		return prefix + "/" + string(runID)
+	}
+	return prefix + "/" + core.Slugify(task.ID+"-"+task.Title, 48)
 }
 
 func tail(s string, n int) string {

@@ -19,14 +19,18 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	surfaceair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	surfacelocal "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+	triggercron "github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggers/cron"
+	triggerwebhook "github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggers/webhook"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/webhook"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/youtrack"
 )
 
-// All returns every built-in plugin. notifications comes before slack, the channel it hosts.
+// All returns every built-in plugin. notifications comes before slack and webhook, the channels it hosts.
 func All() []core.Plugin {
 	return []core.Plugin{
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
-		agents.Plugin(), notifications.Plugin(), slack.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		agents.Plugin(), notifications.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		triggercron.Plugin(), triggerwebhook.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
 	}
 }

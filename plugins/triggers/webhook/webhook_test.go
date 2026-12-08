@@ -1,0 +1,172 @@
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+func testDef() core.Definition {
+	return core.Definition{Factory: core.FactoryConfig{Webhooks: map[string]core.WebhookConfig{
+		"deploy": {APIKeyEnv: "DEPLOY_KEY"},
+		"open":   {Path: "hooks/open"},
+		"nokey":  {APIKeyEnv: "UNSET_KEY"},
+	}}}
+}
+
+type recorder struct {
+	mu     sync.Mutex
+	events []core.Event
+}
+
+func (r *recorder) emit(ev core.Event) { r.mu.Lock(); r.events = append(r.events, ev); r.mu.Unlock() }
+
+func send(t *testing.T, h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func handler(rec *recorder) http.Handler {
+	env := map[string]string{"DEPLOY_KEY": "s3cret"}
+	return NewHandler(testDef(), func(k string) string { return env[k] }, rec.emit)
+}
+
+func TestAcceptedWebhookEmitsEvent(t *testing.T) {
+	rec := &recorder{}
+	resp := send(t, handler(rec), http.MethodPost, "/events/deploy", "ApiKey s3cret",
+		`{"task_id":"SF-12","tracker":"youtrack","environment":"prod","extra":{"n":1}}`)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", resp.Code, resp.Body)
+	}
+	if len(rec.events) != 1 {
+		t.Fatalf("got %d events", len(rec.events))
+	}
+	ev := rec.events[0]
+	if ev.Kind != core.EventWebhook || ev.Environment != "prod" || ev.Task != (core.TaskRef{Tracker: "youtrack", ID: "SF-12"}) ||
+		ev.Data["webhook"] != "deploy" || !strings.HasPrefix(ev.Key, "webhook:deploy:") || ev.At.IsZero() {
+		t.Fatalf("event = %+v", ev)
+	}
+	payload := ev.Data["payload"].(map[string]any)
+	if payload["extra"].(map[string]any)["n"] != 1.0 || payload["task_id"] != "SF-12" {
+		t.Fatalf("payload not kept whole: %+v", payload)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "accepted" || body["webhook"] != "deploy" || body["event_key"] != ev.Key {
+		t.Fatalf("response = %v", body)
+	}
+}
+
+func TestCustomPathAndEmptyBody(t *testing.T) {
+	rec := &recorder{}
+	h := handler(rec)
+	if resp := send(t, h, http.MethodPost, "/hooks/open", "", ""); resp.Code != http.StatusAccepted {
+		t.Fatalf("custom path status %d: %s", resp.Code, resp.Body)
+	}
+	if resp := send(t, h, http.MethodPost, "/events/open", "", ""); resp.Code != http.StatusNotFound {
+		t.Fatalf("default path of a custom-path webhook: status %d", resp.Code)
+	}
+	if len(rec.events) != 1 || rec.events[0].Data["payload"] != nil || rec.events[0].Data["webhook"] != "open" {
+		t.Fatalf("events = %+v", rec.events)
+	}
+}
+
+func TestRejectedRequestsEmitNothing(t *testing.T) {
+	rec := &recorder{}
+	h := handler(rec)
+	for _, c := range []struct {
+		name, method, path, auth, body string
+		want                           int
+	}{
+		{"missing key", http.MethodPost, "/events/deploy", "", "{}", http.StatusUnauthorized},
+		{"wrong key", http.MethodPost, "/events/deploy", "ApiKey nope", "{}", http.StatusUnauthorized},
+		{"bearer scheme", http.MethodPost, "/events/deploy", "Bearer s3cret", "{}", http.StatusUnauthorized},
+		{"key env unset", http.MethodPost, "/events/nokey", "ApiKey x", "{}", http.StatusServiceUnavailable},
+		{"unknown webhook", http.MethodPost, "/events/nope", "", "{}", http.StatusNotFound},
+		{"not POST", http.MethodGet, "/hooks/open", "", "", http.StatusMethodNotAllowed},
+		{"bad JSON", http.MethodPost, "/hooks/open", "", "{not json", http.StatusBadRequest},
+		{"oversized", http.MethodPost, "/hooks/open", "", `"` + strings.Repeat("a", MaxBody) + `"`, http.StatusRequestEntityTooLarge},
+	} {
+		if resp := send(t, h, c.method, c.path, c.auth, c.body); resp.Code != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, resp.Code, c.want)
+		}
+	}
+	if len(rec.events) != 0 {
+		t.Fatalf("rejected requests emitted %+v", rec.events)
+	}
+}
+
+func TestRunServesAndShutsDown(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	r := core.NewRegistry()
+	if err := r.Register(Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	fn, ok := core.LookupEventSource(r, "webhook")
+	if !ok {
+		t.Fatal("webhook source not registered")
+	}
+	src, err := fn(testDef(), map[string]any{"listen_addr": addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- src.Run(ctx, rec.emit) }()
+
+	var resp *http.Response
+	for i := 0; i < 50; i++ {
+		if resp, err = http.Post("http://"+addr+"/hooks/open", "application/json", strings.NewReader(`{}`)); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.events) != 1 {
+		t.Fatalf("got %d events", len(rec.events))
+	}
+}
+
+func TestRunWithoutWebhooksIsNoop(t *testing.T) {
+	s := &Server{}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := s.Run(ctx, func(core.Event) {}); err != nil || ctx.Err() == nil {
+		t.Fatalf("Run = %v before ctx ended: %v", err, ctx.Err())
+	}
+}

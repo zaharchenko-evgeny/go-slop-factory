@@ -24,8 +24,9 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"agents", r.ListAgents(), []string{"claude", "codex", "junie", "pi", "shell"}},
 		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
-		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications"}},
-		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack"}},
+		{"effect handlers", r.ListEffectHandlers(), []string{"air", "exec", "jsonl", "notifications", "webhook"}},
+		{"notification channels", notifications.ListChannels(r), []string{"exec", "slack", "webhook"}},
+		{"event sources", core.ListEventSources(r), []string{"cron", "github-vcs", "webhook"}},
 	}
 	for _, c := range checks {
 		if !reflect.DeepEqual(c.got, c.want) {

@@ -115,6 +115,19 @@ func (rs *runSet) Next(ctx context.Context) (runCompletion, bool) {
 	return runCompletion{}, false
 }
 
+// Cancel cancels the in-flight run of node, or every in-flight run when node is empty. The cancelled
+// completions are dropped by Next/Supersede/Close; it reports whether any run was cancelled.
+func (rs *runSet) Cancel(node string) bool {
+	found := false
+	for name, ar := range rs.running {
+		if node == "" || name == node {
+			ar.cancel()
+			found = true
+		}
+	}
+	return found
+}
+
 // Active reports the number of in-flight runs.
 func (rs *runSet) Active() int { return len(rs.running) }
 

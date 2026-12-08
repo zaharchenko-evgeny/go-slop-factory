@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -441,5 +442,158 @@ func TestPushBranchRunsRealGitPush(t *testing.T) {
 	}
 	if _, err := v.PushBranch(context.Background(), work, "missing"); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+// pollServer serves fixed pulls, reviews and workflow runs pages, timed relative to t0.
+func pollServer(t *testing.T, t0 time.Time) (*httptest.Server, *[]string) {
+	at := func(d time.Duration) string { return t0.Add(d).Format(time.RFC3339) }
+	pr := func(n int, state string, draft bool, created, updated time.Duration, merged *time.Duration, branch, sha string, labels ...string) map[string]any {
+		ls := []map[string]string{}
+		for _, l := range labels {
+			ls = append(ls, map[string]string{"name": l})
+		}
+		m := map[string]any{"number": n, "state": state, "draft": draft, "created_at": at(created), "updated_at": at(updated),
+			"user": map[string]string{"login": "author"}, "head": map[string]string{"ref": branch, "sha": sha}, "labels": ls}
+		if merged != nil {
+			m["merged_at"] = at(*merged)
+		}
+		return m
+	}
+	review := func(id int, state, user, sha string, submitted time.Duration) map[string]any {
+		return map[string]any{"id": id, "state": state, "commit_id": sha, "user": map[string]string{"login": user}, "submitted_at": at(submitted)}
+	}
+	mergedAt := time.Minute
+	pages := map[string]any{
+		"/repos/o/r/pulls": []map[string]any{
+			pr(1, "open", false, time.Minute, 5*time.Minute, nil, "feat-1", "sha1", "bug"),
+			pr(2, "open", true, -time.Hour, 2*time.Minute, nil, "feat-2", "sha2"),
+			pr(3, "closed", false, -2*time.Hour, time.Minute, &mergedAt, "feat-3", "sha3"),
+			pr(4, "open", false, -2*time.Hour, -time.Minute, nil, "feat-4", "sha4"),
+		},
+		"/repos/o/r/pulls/1/reviews": []map[string]any{
+			review(11, "APPROVED", "alice", "sha1", 3*time.Minute),
+			review(12, "COMMENTED", "bob", "sha1", 4*time.Minute),
+		},
+		"/repos/o/r/pulls/2/reviews": []map[string]any{
+			review(21, "CHANGES_REQUESTED", "carol", "sha2", time.Minute),
+			review(22, "APPROVED", "dave", "sha2", -10*time.Minute),
+		},
+		"/repos/o/r/actions/runs": map[string]any{"workflow_runs": []map[string]any{
+			{"id": 10, "name": "CI", "conclusion": "failure", "head_branch": "feat-2", "head_sha": "sha2", "updated_at": at(time.Minute)},
+			{"id": 11, "name": "CI", "conclusion": "success", "head_branch": "feat-1", "head_sha": "sha1", "updated_at": at(time.Minute)},
+			{"id": 12, "name": "Nightly", "conclusion": "timed_out", "head_branch": "main", "head_sha": "sha0", "updated_at": at(-time.Hour)},
+		}},
+	}
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		page, ok := pages[r.URL.Path]
+		if !ok && strings.HasSuffix(r.URL.Path, "/reviews") {
+			page, ok = []any{}, true
+		}
+		if !ok {
+			jw(w, 404, map[string]string{"message": "not found"})
+			return
+		}
+		jw(w, 200, page)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	srv, calls := pollServer(t, t0)
+	v, err := NewVCS("gh", core.VCSConfig{Adapter: vcsAdapter, URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := v.PollEvents(context.Background(), repoSpec, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type got struct {
+		Kind string
+		Data map[string]any
+	}
+	var gotEvents []got
+	keys := map[string]bool{}
+	for _, ev := range events {
+		gotEvents = append(gotEvents, got{ev.Kind, ev.Data})
+		if ev.Key == "" || keys[ev.Key] {
+			t.Errorf("event %s has an empty or duplicate key %q", ev.Kind, ev.Key)
+		}
+		keys[ev.Key] = true
+	}
+	want := []got{
+		{core.EventPROpened, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "is_pr_draft": false, "pr_author": "author", "labels": []string{"bug"}}},
+		{core.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "review_state": "approved", "reviewer": "alice", "pr_author": "author", "is_pr_draft": false}},
+		{core.EventPRPush, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "is_pr_draft": true, "pr_author": "author", "labels": []string{}}},
+		{core.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "review_state": "changes_requested", "reviewer": "carol", "pr_author": "author", "is_pr_draft": true}},
+		{core.EventPRMerged, map[string]any{"repo": "o/r", "pr_number": 3, "branch": "feat-3", "head": "sha3", "is_pr_draft": false, "pr_author": "author", "labels": []string{}}},
+		{core.EventCIUpdated, map[string]any{"repo": "o/r", "conclusion": "failure", "workflow_name": "CI", "branch": "feat-2", "head": "sha2"}},
+	}
+	if !reflect.DeepEqual(gotEvents, want) {
+		t.Fatalf("events:\n got %+v\nwant %+v", gotEvents, want)
+	}
+	for _, c := range *calls {
+		if strings.HasPrefix(c, "/repos/o/r/pulls/4/") || strings.HasPrefix(c, "/repos/o/r/pulls/3/") {
+			t.Errorf("reviews read for a stale or closed PR: %s", c)
+		}
+	}
+	if (*calls)[0] != "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=30" {
+		t.Errorf("pulls query = %s", (*calls)[0])
+	}
+}
+
+func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
+	srv, _ := pollServer(t, time.Now().UTC().Add(time.Hour)) // every change lies after Run starts
+	def := core.Definition{Factory: core.FactoryConfig{
+		VCS: map[string]core.VCSConfig{"gh": {Adapter: vcsAdapter, URL: srv.URL}, "git": {Adapter: "local-git"}},
+		Environments: map[string]core.EnvironmentSpec{
+			"main":  {VCS: "gh", Repos: []core.RepoSpec{repoSpec}},
+			"local": {VCS: "git", Repos: []core.RepoSpec{{Name: "app"}}},
+		},
+	}}
+	src, err := NewEventSource(def, map[string]any{"poll_interval": "10ms"})
+	if err != nil || src == nil || src.Name() != "github-vcs" {
+		t.Fatalf("src = %v, %v", src, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var got []core.Event
+	go func() {
+		_ = src.Run(ctx, func(ev core.Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, ev)
+			if len(got) == 6 {
+				cancel()
+			}
+		})
+	}()
+	<-ctx.Done()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) < 6 {
+		t.Fatalf("got %d events before timeout", len(got))
+	}
+	for _, ev := range got {
+		if ev.Environment != "main" {
+			t.Fatalf("event %s has environment %q", ev.Kind, ev.Environment)
+		}
+	}
+
+	def.Factory.Environments = map[string]core.EnvironmentSpec{"local": def.Factory.Environments["local"]}
+	if src, err := NewEventSource(def, nil); err != nil || src != nil {
+		t.Fatalf("without a GitHub environment the source must be nil, got %v, %v", src, err)
+	}
+	if _, err := NewEventSource(def, map[string]any{"poll_interval": "soon"}); err == nil {
+		t.Fatal("an invalid poll_interval must be rejected")
 	}
 }
