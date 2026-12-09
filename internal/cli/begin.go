@@ -106,21 +106,25 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		return nil, err
 	}
 	cliDesc := formatNodeDescription(cw, desc)
+	data := runtimekit.PromptData(def, cw, envResolved, nodeName, facts, map[string]any{
+		"ask": askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride), "branch": vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
+	})
 	out := map[string]any{
 		"eligible":     eligible,
 		"node":         nodeName,
 		"environment":  envResolved,
-		"branch":       vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
+		"branch":       data["branch"],
 		"launch_stage": facts.Task.Stage,
 		"output":       vcs.NodeOutput(def.Workflow.Nodes[nodeName]),
-		"settings":     runtimekit.NodeSettings(def, envResolved, nodeName),
+		"settings":     data["settings"],
 		"outcomes":     cliDesc.Outcomes,
 		"task":         facts.Task,
-		"pr":           vcs.PRFromFacts(facts),
 		"env":          facts.Env,
 	}
-	if askPol, err := askkit.ResolveAskPolicy(def, envResolved, nodeName); err == nil && askPol.Enabled {
-		out["ask"] = askkit.AskPromptData(askPol, surfaceOverride)
+	for _, ns := range cw.FactNamespaces {
+		if v, ok := data[ns]; ok {
+			out[ns] = v
+		}
 	}
 	return out, nil
 }

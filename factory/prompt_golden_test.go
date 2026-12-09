@@ -25,29 +25,22 @@ func promptFixture(env string) core.Facts {
 	return f
 }
 
-// oldLocalPromptData is the hand-built prompt data of the local surface before runtimekit.PromptData.
-func oldLocalPromptData(def core.Definition, env, node string, facts core.Facts) map[string]any {
+// localPromptData is the prompt data the local surface passes to RenderRolePrompt, with fixed workspace values.
+func localPromptData(def core.Definition, cw *core.CompiledWorkflow, env, node string, facts core.Facts) map[string]any {
 	envSpec := def.Factory.Environments[env]
 	repoNames := make([]string, 0, len(envSpec.Repos))
 	for _, r := range envSpec.Repos {
 		repoNames = append(repoNames, r.Name)
 	}
-	promptData := map[string]any{
-		"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": trackerkit.Body(facts.Task), "stage": facts.Task.Stage,
-			"url": facts.Task.URL, "labels": trackerkit.Labels(facts.Task)},
-		"pr": vcs.PRFromFacts(facts), "env": env, "node": node, "run_id": "run-fixture", "branch": "arch/fixture-" + node,
+	return runtimekit.PromptData(def, cw, env, node, facts, map[string]any{
+		"ask": askkit.PromptEntry(def, env, node, "local"), "branch": "arch/fixture-" + node, "run_id": "run-fixture",
 		"repos": repoNames, "write_repo": "go-slop-factory", "work_dir": "/work/fixture", "out_dir": "/out/fixture",
-		"settings": runtimekit.NodeSettings(def, env, node),
-	}
-	if askPol, _ := askkit.ResolveAskPolicy(def, env, node); askPol.Enabled {
-		promptData["ask"] = askkit.AskPromptData(askPol, "local")
-	}
-	return promptData
+	})
 }
 
 // TestRolePromptGolden pins the prompt every repo role renders for each environment and node that runs it.
 func TestRolePromptGolden(t *testing.T) {
-	def, _ := load(t)
+	def, cw := load(t)
 	rk := runtimekit.Config(def)
 	seenRoles := map[string]bool{}
 	for _, env := range sortedKeys(def.Factory.Environments) {
@@ -58,7 +51,7 @@ func TestRolePromptGolden(t *testing.T) {
 			}
 			seenRoles[agent.Role] = true
 			facts := promptFixture(env)
-			prompt, err := runtimekit.RenderRolePrompt(def, agent.Role, oldLocalPromptData(def, env, node, facts))
+			prompt, err := runtimekit.RenderRolePrompt(def, agent.Role, localPromptData(def, cw, env, node, facts))
 			if err != nil {
 				t.Fatalf("render %s for %s/%s: %v", agent.Role, env, node, err)
 			}

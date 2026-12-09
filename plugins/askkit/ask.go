@@ -294,19 +294,6 @@ func AskSendExample(p AskPolicy, surface string) string {
 	return b.String()
 }
 
-// AskPromptData exposes an AskPolicy as a template-friendly map for prompts and JSON output.
-func AskPromptData(p AskPolicy, surface string) map[string]any {
-	return map[string]any{
-		"enabled":          p.Enabled,
-		"channels":         p.Channels,
-		"wait_timeout":     FormatDuration(p.WaitTimeout),
-		"poll_interval":    FormatDuration(p.PollInterval),
-		"fallback_outcome": p.FallbackOutcome,
-		"example_cmd":      AskCommandExample(p, surface),
-		"send_cmd":         AskSendExample(p, surface),
-	}
-}
-
 // AskMarker is the machine-readable metadata embedded in a tracker comment posted by `ask`.
 type AskMarker struct {
 	ID       string   `json:"id"`
