@@ -881,3 +881,69 @@ func restartStopsOrphan(t *testing.T, cancelled bool) {
 	})
 	waitFor(t, "the orphan is still running", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
 }
+
+func TestFinishedRunLeavesNoPendingCompletion(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.task().Stage != "done" {
+		t.Fatalf("stage = %q, want done", f.task().Stage)
+	}
+	j := f.journal()
+	defer j.Close()
+	pending, err := j.ListPendingCompletions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("pending completions = %+v, want empty", pending)
+	}
+}
+
+func TestShutdownPreservesRecoverableRun(t *testing.T) {
+	f := newFixture(t, devScript)
+	started := filepath.Join(t.TempDir(), "started")
+	script := filepath.Join(t.TempDir(), "agent.sh")
+	body := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "start" ]; then
+  echo "sess-shutdown-1"
+  touch %q
+  trap 'exit 0' TERM INT
+  while :; do sleep 0.05; done
+fi
+printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
+`, started)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.def.Workflow.Nodes, "review")
+	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+		"binary":        script,
+		"session_regex": `^(sess-\S+)$`,
+		"args":          []any{"start"},
+		"resume_args":   []any{"{session_id}"},
+	}}
+
+	stop := startDaemon(t, f)
+	waitFor(t, "agent did not start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	stop()
+
+	runs := f.runs()
+	if len(runs) != 1 || !runs[0].Active() || runs[0].Recovery == nil || runs[0].Recovery.SessionID != "sess-shutdown-1" {
+		t.Fatalf("runs after shutdown = %+v, want one active recoverable run with sess-shutdown-1", runs)
+	}
+	originalID := runs[0].RunID
+
+	stop = startDaemon(t, f)
+	waitFor(t, "recovered session did not finish task", func() bool { return f.task().Stage == "in-review" })
+	stop()
+	runs = f.runs()
+	if len(runs) != 1 || runs[0].RunID != originalID || runs[0].State != core.RunStateSucceeded {
+		t.Fatalf("runs after recovery = %+v, want original run %s succeeded", runs, originalID)
+	}
+}
