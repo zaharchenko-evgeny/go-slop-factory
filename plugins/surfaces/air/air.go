@@ -65,7 +65,7 @@ func docCaps(r *core.Registry) map[string]any {
 			mappers = append(mappers, m)
 		}
 	}
-	return map[string]any{"effects": (&Surface{reg: r}).SupportedEffects(), "trigger_mappers": mappers}
+	return map[string]any{"effects": r.ListEffectKinds(), "trigger_mappers": mappers}
 }
 
 // Config is the Air surface's surfaces.<name> block.
@@ -214,18 +214,6 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	return plan, nil
 }
 
-// defaultJournal is the journal plugin used when the surface config does not name one: Air keeps
-// the state, so the surface itself stores nothing.
-const defaultJournal = "none"
-
-func (s *Surface) openJournal() (core.Journal, error) {
-	kind := s.cfg.Journal
-	if kind == "" {
-		kind = defaultJournal
-	}
-	return s.reg.NewJournal(kind, core.JournalConfig{Extra: s.cfg.Extra})
-}
-
 // slackNotification is the snapshot notification from notifications.channels.slack, if any.
 func slackNotification(def core.Definition) object {
 	n := def.Factory.Notifications
@@ -248,13 +236,6 @@ func slackNotification(def core.Definition) object {
 func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) error {
 	cw, err := s.validate(def)
 	if err != nil {
-		return err
-	}
-	j, err := s.openJournal()
-	if err != nil {
-		return err
-	}
-	if err := j.Close(); err != nil {
 		return err
 	}
 	want, err := s.desired(def)

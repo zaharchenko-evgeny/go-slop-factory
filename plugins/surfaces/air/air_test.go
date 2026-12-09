@@ -1190,16 +1190,6 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	}
 }
 
-func TestApplyResolvesConfiguredJournal(t *testing.T) {
-	e := newEnv(t)
-	cfg := e.def.Factory.Surfaces["air"]
-	cfg.Journal = "missing"
-	s, _ := air.New("air", cfg, e.reg)
-	if err := s.Apply(context.Background(), e.def, core.Plan{}); err == nil || !strings.Contains(err.Error(), `unknown journal "missing"`) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 	e := newEnv(t)
 	role := e.def.Factory.Roles["dev"]
