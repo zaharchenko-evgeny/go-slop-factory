@@ -47,6 +47,18 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{Name: "github", Events: events()})
 	registerMappers(r)
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)
+	core.RegisterEventProducer(r, eventSourceName, func(def core.Definition, envName string, _ map[string]any) []string {
+		if vcs.Provider(def.Factory, def.Factory.Environments[envName].VCS).Adapter == vcsAdapter {
+			return []string{vcs.EventPROpened, vcs.EventPRPush, vcs.EventPRReviewed, vcs.EventPRMerged, vcs.EventCIUpdated}
+		}
+		return nil
+	})
+	core.RegisterEventProducer(r, trackerAdapter, func(def core.Definition, envName string, _ map[string]any) []string {
+		if trackerkit.EnvTrackerAdapter(def, envName) == trackerAdapter {
+			return trackerkit.PollEventKinds()
+		}
+		return nil
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: trackerAdapter,
 		Summary: "GitHub Issues tracker; stage is a label", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindVCS, Name: vcsAdapter,

@@ -168,9 +168,9 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
-| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | **not built** (flags and MCP schema are still hand-wired in `internal/cli`) |
+| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
 | `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
-| per-run node skill | node, stage, outcomes, effects, commands | **not built** |
+| per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, effects, commands) | built |
 
 ## 7. Surfaces and runtime requirements
 
@@ -181,7 +181,7 @@ the three requirements that actually vary across `local` and `air` today, one fa
 
 | Requirement | Interface / declaration | `local` | `air` | Fail-closed rule |
 |---|---|---|---|---|
-| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` (local `Place` not built) | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
+| Trigger kind | `core.PlacementSurface` (`Place`) | `native` (runtime, probed, waiting-wake, registered `EventProducer`, or workflow-derived) or `unsupported` | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
 | Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
 | Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | any node whose harness `RunsHarness` rejects fails validation |
 
@@ -219,12 +219,12 @@ delivery guarantee), and `vcs` (publication).
 | Step | Effort | Works on `local` | Works on `air` |
 |---|---|---|---|
 | New package under `plugins/<name>` (core + kits only) + one line in `plugins/register.go` or `factorycmd.Main(extra...)` | 1 package, 0 core edits, 0 host edits | — | — |
-| Effect: `Domain.Effects` (`EffectSpec`) + handler (`Domain.Extension` or `RegisterEffectHandler`) + `RegisterProviderDoc` | ~40 lines | yes (`Compile` rejects undeclared effect kinds) | yes (engine runs in the session; secrets/egress are still added by hand to roles env and `network.allow`) |
+| Effect: `Domain.Effects` (`EffectSpec` with `Args` + `Needs`/`NeedsFrom`) + handler (`Domain.Extension` or `RegisterEffectHandler`) + `RegisterProviderDoc` | ~40 lines | yes (`Compile` rejects undeclared effect kinds; `factory outcome`, MCP schema, and per-run `factory-node` skill generated from `DescribeNode`) | yes (engine runs in the session; Air provisions `secret:X` into env variables and `egress:host` into `allowedDomains` when allowlisted) |
 | Event kind declaration: `Domain.Events` (`core.EventSpec`: `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`; `Domain.EventsFrom` for definition-driven kinds) | ~10 lines | yes (`Compile` rejects unknown `on:` kinds and `filters:` keys with closest-name suggestions) | yes (same compile check, plus `cw.EventOwner(kind)` routes to the domain's Air mapper) |
-| Local trigger: `core.RegisterEventSource` (`emit` returns error so webhooks answer 503 and pollers keep cursor; reads `surfaces.<name>.extra`) | ~60 lines | yes | — |
+| Local trigger: `core.RegisterEventSource` + `core.RegisterEventProducer` (`emit` returns error so webhooks answer 503 and pollers keep cursor; reads `surfaces.<name>.extra`) | ~60 lines | yes (`local.Place` marks unproduced kinds `unsupported`) | — |
 | Air native trigger: `triggerkit.Register(r, "<domain>", "", mapper)` keyed by owning domain | ~30 lines | — | yes, with 0 edits to Air (`CompiledWorkflow.Triggers` + `cw.EventOwner(kind)`). Without a mapper: node starts and taskless kinds are `unsupported`; pollable workflow rules are `bridged` via `factory tick --all` (`core.BridgedProbes`) |
 | Custom node key trigger: `Domain.NodeKeys` + `Domain.Node` hook returning `NodePlan{Triggers, StartArgs, Manual}` | ~30 lines | yes | yes (published into `CompiledWorkflow.Triggers`; Air deploy, placement, `begin`, `tick`, and `cron` all read the trigger plan) |
-| Surface validation: `factory validate [--surface S \| --all-surfaces]` and `deploy` preflight | 0 extra lines | checks `runtimekit.RuntimeSurface` (isolation tier, harness) fail-closed | checks `core.PlacementSurface` (`native`/`bridged`/`unsupported`, with node starts native-only) and `runtimekit.RuntimeSurface` fail-closed before any remote call |
+| Surface validation: `factory validate [--surface S \| --all-surfaces]` and `deploy` preflight | 0 extra lines | checks `core.PlacementSurface` (`native`/`unsupported`) and `runtimekit.RuntimeSurface` (isolation tier, harness) fail-closed | checks `core.PlacementSurface` (`native`/`bridged`/`unsupported`, with node starts native-only) and `runtimekit.RuntimeSurface` fail-closed before any remote call |
 
 ```go
 func (plugin) Register(r *core.Registry) error {
@@ -268,14 +268,6 @@ native-only) and fail-closed `RuntimeSurface` checks, and `factory plugins` / `f
 
 ### Not built yet
 
-- **Generated agent contract:** `factory outcome` flags (`internal/cli/outcome.go`) and the MCP tool
-  property list (`internal/cli/mcp.go`) are still hand-wired (extra fields pass through MCP, but a new
-  effect field cannot be passed via CLI flags on Air without editing `internal/cli`); per-run node skills
-  are not yet generated from `DescribeNode` + effect field specs.
 - **Plugin command slot:** `factory ask` still lives in `internal/cli/ask.go`.
 - **End-to-end plugin harness:** `plugins/plugintest` is not built; plugins test directly against
   `core.Compile`, `core.NewEngine`, and the surface test fixtures.
-- **Declarative secret/egress provisioning:** `EffectSpec` has no `Needs` field; secrets and egress hosts
-  are configured in role env and `network.allow`.
-- **Local trigger placement:** `local` does not yet implement `core.PlacementSurface`, so unproduced
-  event kinds still report `native` on `local`.

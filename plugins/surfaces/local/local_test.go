@@ -27,6 +27,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
+	triggerwebhook "github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggers/webhook"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -90,7 +91,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), triggerwebhook.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -1344,6 +1345,17 @@ func (s *fakeSource) Run(ctx context.Context, emit func(core.Event) error) error
 	return nil
 }
 
+func registerFakeSource(reg *core.Registry, src *fakeSource) {
+	core.RegisterEventSource(reg, "fake", func(core.Definition, map[string]any) (core.EventSource, error) { return src, nil })
+	core.RegisterEventProducer(reg, "fake", func(core.Definition, string, map[string]any) []string {
+		kinds := make([]string, 0, len(src.evs))
+		for _, ev := range src.evs {
+			kinds = append(kinds, ev.Kind)
+		}
+		return kinds
+	})
+}
+
 func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "waiting")
@@ -1361,9 +1373,7 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 		},
 	}
 	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: triggerkit.EventWebhook, Task: f.ref()}}}
-	core.RegisterEventSource(f.reg, "fake", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
-		return src, nil
-	})
+	registerFakeSource(f.reg, src)
 	core.RegisterEventSource(f.reg, "absent", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1480,7 +1490,7 @@ const doneScript = `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
 // runDaemon runs the foreground daemon with src as its only extra event source until cond holds.
 func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func([]runtimekit.RunRecord) bool) []runtimekit.RunRecord {
 	t.Helper()
-	core.RegisterEventSource(f.reg, "fake", func(core.Definition, map[string]any) (core.EventSource, error) { return src, nil })
+	registerFakeSource(f.reg, src)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()

@@ -55,3 +55,77 @@ func TestDescribeNodeExtractsOutcomesEffectsAndInputs(t *testing.T) {
 		t.Fatalf("expected unknown outcome error listing valid outcomes, got %v", err)
 	}
 }
+
+func TestDescribeNodeArgsAndEnvironmentNeeds(t *testing.T) {
+	reg := core.NewRegistry()
+	reg.RegisterDomain(core.Domain{
+		Name: "pagerduty",
+		Effects: []core.EffectSpec{{
+			Kind:          "pagerduty.ack",
+			DefaultTarget: "task",
+			Args: map[string]core.ArgSpec{
+				"incident_id": {Type: core.ArgString, Description: "incident identifier"},
+				"attempts":    {Type: core.ArgInt, Description: "retry count"},
+				"notify":      {Type: core.ArgStringList, Description: "responders"},
+			},
+			Needs: []string{"secret:PD_TOKEN", "egress:events.pagerduty.com"},
+			NeedsFrom: func(def core.Definition, envName string) []string {
+				return []string{"secret:ENV_" + strings.ToUpper(envName), "egress:api.pagerduty.com"}
+			},
+		}},
+	})
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "fx",
+			Environments: map[string]core.EnvironmentSpec{
+				"prod":    {Repos: []core.RepoSpec{{Name: "r", URL: "https://example.com/o/r", Write: true}}},
+				"staging": {Repos: []core.RepoSpec{{Name: "r", URL: "https://example.com/o/r", Write: true}}},
+			},
+		},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Nodes: map[string]core.NodeSpec{
+				"oncall": {
+					Agent:        "bot",
+					Environments: []string{"prod"},
+					On:           []string{core.EventStageChanged},
+					Outcomes: map[string]core.OutcomeSpec{
+						"acked": {Do: []map[string]any{{
+							"pagerduty.ack": map[string]any{
+								"incident_id": "$run.incident",
+								"attempts":    "$run.tries",
+								"notify":      "$run.responders",
+							},
+						}}},
+					},
+				},
+			},
+		},
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := core.DescribeInputs(cw, "oncall")
+	if len(inputs) != 3 {
+		t.Fatalf("want 3 inputs, got %+v", inputs)
+	}
+	byField := map[string]core.InputSpec{}
+	for _, in := range inputs {
+		byField[in.Field] = in
+	}
+	if byField["incident"].Type != core.ArgString || byField["incident"].Description != "incident identifier" {
+		t.Fatalf("incident = %+v", byField["incident"])
+	}
+	if byField["tries"].Type != core.ArgInt || byField["responders"].Type != core.ArgStringList {
+		t.Fatalf("types = %+v", byField)
+	}
+	secs, eg := core.EnvironmentNeeds(cw, "prod")
+	if strings.Join(secs, ",") != "ENV_PROD,PD_TOKEN" || strings.Join(eg, ",") != "api.pagerduty.com,events.pagerduty.com" {
+		t.Fatalf("prod needs: secrets=%v egress=%v", secs, eg)
+	}
+	secs, eg = core.EnvironmentNeeds(cw, "staging")
+	if len(secs) != 0 || len(eg) != 0 {
+		t.Fatalf("staging should have no needs, got secrets=%v egress=%v", secs, eg)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -49,10 +50,41 @@ func (plugin) Register(r *core.Registry) error {
 		Doc:     docEffectMD,
 	})
 	r.RegisterDomain(core.Domain{
-		Name:    "webhook",
-		Effects: []core.EffectSpec{{Kind: EffectPost, DefaultTarget: "task"}},
+		Name: "webhook",
+		Effects: []core.EffectSpec{{
+			Kind:          EffectPost,
+			DefaultTarget: "task",
+			Description:   "POST redacted JSON to a configured HTTP endpoint",
+			Args: map[string]core.ArgSpec{
+				"payload": {Type: core.ArgJSON, Description: "JSON payload to POST"},
+				"url":     {Type: core.ArgString, Description: "override target URL"},
+			},
+			NeedsFrom: webhookNeeds,
+		}},
 	})
 	return nil
+}
+
+func webhookNeeds(def core.Definition, _ string) []string {
+	var out []string
+	for name, ec := range def.Factory.Effects {
+		adapter := ec.Adapter
+		if adapter == "" {
+			adapter = name
+		}
+		if adapter != "webhook" {
+			continue
+		}
+		if tok, ok := ec.Config["token_env"].(string); ok && tok != "" {
+			out = append(out, "secret:"+tok)
+		}
+		if raw, ok := ec.Config["url"].(string); ok && raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+				out = append(out, "egress:"+u.Hostname())
+			}
+		}
+	}
+	return out
 }
 
 // poster sends JSON to cfg["url"] with an optional Bearer token from cfg["token_env"] and cfg["headers"].

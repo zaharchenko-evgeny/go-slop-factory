@@ -25,9 +25,8 @@ Never change labels, stages, reviews, or comments directly. Inspect the current 
    - Read `branch`, `launch_stage`, `output`, `settings`, `task`, `pr`, and `outcomes` from the JSON output. Each entry in `outcomes` lists its `if`/`else` guard, `effects`, required `inputs` (exact flags), and `example_cmd`.
 2. If you need the list of possible outcomes and effects for a node at any time, run `factory describe --node <node>`.
 3. Complete the role's work in the environment's writable repository (never write `.factory/` files and never edit read-only sibling repositories).
-4. Report exactly one declared outcome using `factory outcome <outcome>` with the required flags from `begin` / `describe`:
+4. Report exactly one declared outcome using `factory outcome <outcome>` with the flags shown by `factory begin`, `factory describe --node <node>`, or the generated `factory-node` skill:
    - In agent-driven CLI / Air mode (`--apply`), pass `--launch-stage <launch_stage>` (from step 1) so late outcomes are ignored if another parallel run already advanced the task stage.
-   - Text fields: `--note`, `--summary`, `--reason`, `--verdict`, `--questions`, `--walkthrough`, `--message`, `--failing-check` (`@path` reads from a file for `--note`).
-   - Structured fields: `--size-estimate <int>`, `--reviewers <a,b>`, `--children-file <path.json>`.
-   - Actionable lessons for later runs: repeatable `--lesson "<scope>:<target>:<text>"` (`project`, `factory`, or `engine`).
+   - Outcome payload flags are generated from the node's effects (`--<field>` for each `$run.<field>`; `@path` reads text/JSON from a file, JSON fields also accept `--<field>-file <path>`, list fields take comma-separated values).
+   - Pass any extra payload field with repeatable `--field key=value`.
 5. An undeclared outcome is rejected with the valid outcome list. Fix the outcome or flags and retry; never bypass the gate.

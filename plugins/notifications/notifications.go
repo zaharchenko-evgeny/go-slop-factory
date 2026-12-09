@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -71,13 +72,46 @@ func (plugin) Register(r *core.Registry) error {
 		Doc:     docMD,
 	})
 	r.RegisterDomain(core.Domain{
-		Name:      "notifications",
-		Sections:  []string{Section},
-		Effects:   []core.EffectSpec{{Kind: EffectNotify, DefaultTarget: "task", Optional: true}},
+		Name:     "notifications",
+		Sections: []string{Section},
+		Effects: []core.EffectSpec{{
+			Kind:          EffectNotify,
+			DefaultTarget: "task",
+			Description:   "send a notification to a configured channel",
+			Args: map[string]core.ArgSpec{
+				"channel":   {Type: core.ArgString, Description: "notification channel name"},
+				"recipient": {Type: core.ArgString, Description: "recipient login or handle"},
+				"title":     {Type: core.ArgString, Description: "notification title"},
+				"text":      {Type: core.ArgString, Description: "notification body text"},
+			},
+			NeedsFrom: notifyNeeds,
+			Optional:  true,
+		}},
 		Validate:  validateNotifications,
 		Extension: newExtension,
 	})
 	return nil
+}
+
+func notifyNeeds(def core.Definition, _ string) []string {
+	nc, err := Of(def.Factory)
+	if err != nil || nc == nil {
+		return nil
+	}
+	var out []string
+	for _, cfg := range nc.Channels {
+		for _, k := range []string{"token_env", "webhook_env"} {
+			if s, ok := cfg[k].(string); ok && s != "" {
+				out = append(out, "secret:"+s)
+			}
+		}
+		if raw, ok := cfg["url"].(string); ok && raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+				out = append(out, "egress:"+u.Hostname())
+			}
+		}
+	}
+	return out
 }
 
 func validateNotifications(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []error {

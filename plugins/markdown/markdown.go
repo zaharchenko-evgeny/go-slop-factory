@@ -35,6 +35,12 @@ func (plugin) Register(r *core.Registry) error {
 		}
 		return New(name, cfg)
 	})
+	core.RegisterEventProducer(r, adapter, func(def core.Definition, envName string, _ map[string]any) []string {
+		if trackerkit.EnvTrackerAdapter(def, envName) == adapter {
+			return trackerkit.PollEventKinds()
+		}
+		return nil
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
 		Summary: "Offline tracker, one Markdown file per task", ConfigPath: "factory.yaml: trackers.<name>", Doc: doc})
 	return nil

@@ -368,6 +368,7 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 			}
 
 			if mode == "finish" {
+				f.def.Factory.Config[triggerkit.SectionWebhooks] = map[string]any{"cancel": map[string]any{}}
 				f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
 					ID: "cancel-checkpointed-run", On: []string{triggerkit.EventWebhook}, When: "true",
 					Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
@@ -481,6 +482,8 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	cancelDef := f.def
+	cancelDef.Factory.Config = core.CloneMap(f.def.Factory.Config)
+	cancelDef.Factory.Config[triggerkit.SectionWebhooks] = map[string]any{"cancel": map[string]any{}}
 	cancelDef.Workflow.Rules = append(append([]core.RawRule{}, f.def.Workflow.Rules...), core.RawRule{
 		ID: "cancel-other-task-run", On: []string{triggerkit.EventWebhook}, When: "true",
 		Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},

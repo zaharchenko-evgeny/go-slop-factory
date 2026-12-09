@@ -50,8 +50,21 @@ func (plugin) Register(r *core.Registry) error {
 		Doc:        docMD,
 	})
 	r.RegisterDomain(core.Domain{
-		Name:           EffectAsk,
-		Effects:        []core.EffectSpec{{Kind: EffectAsk, DefaultTarget: "task", NaturalKey: naturalKey}},
+		Name: EffectAsk,
+		Effects: []core.EffectSpec{{
+			Kind:          EffectAsk,
+			DefaultTarget: "task",
+			Description:   "ask a person a question via tracker and notification channels",
+			Args: map[string]core.ArgSpec{
+				"question":    {Type: core.ArgString, Description: "question text"},
+				"question_id": {Type: core.ArgString, Description: "stable question identifier"},
+				"channels":    {Type: core.ArgStringList, Description: "comma-separated channel names"},
+				"slot":        {Type: core.ArgString, Description: "optional comment slot"},
+				"recipient":   {Type: core.ArgString, Description: "target recipient login"},
+				"title":       {Type: core.ArgString, Description: "question title"},
+			},
+			NaturalKey: naturalKey,
+		}},
 		FactNamespaces: []string{EffectAsk},
 		Events: []core.EventSpec{{Kind: EventAskRequested, Description: "an agent asked a person a question",
 			Data: map[string]string{"question": "text", "question_id": "id", "asked_at": "time", "channels": "channels", "slot": "slot", "recipient": "person", "title": "title", "node": "asking node"}}},

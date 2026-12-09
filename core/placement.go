@@ -65,13 +65,6 @@ func TriggerSites(cw *CompiledWorkflow) []Placement {
 	return out
 }
 
-func ruleEnvironments(cw *CompiledWorkflow, r CompiledRule) []string {
-	if len(r.Environments) > 0 {
-		return slices.Sorted(maps.Keys(r.Environments))
-	}
-	return slices.Sorted(maps.Keys(cw.Definition.Factory.Environments))
-}
-
 // NativePlacements returns TriggerSites with every verdict native.
 func NativePlacements(cw *CompiledWorkflow, detail string) []Placement {
 	out := TriggerSites(cw)

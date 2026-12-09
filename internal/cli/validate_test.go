@@ -126,17 +126,28 @@ func exitCode(err error) int {
 }
 
 func TestValidateReportsPlacementPerSurface(t *testing.T) {
-	dir := validateDef(t, "http://127.0.0.1:1", closerNode+queueNode)
-
-	out, _, err := runCLI(t, "-C", dir, "validate", "--surface", "local")
+	// A node on queue.message (produced by local's exec_event_source) passes on local and fails on air.
+	queueDir := validateDef(t, "http://127.0.0.1:1", queueNode)
+	out, _, err := runCLI(t, "-C", queueDir, "validate", "--surface", "local")
 	if err != nil || !strings.Contains(out, "validate: OK") || !strings.Contains(out, "queue.message") {
-		t.Fatalf("local must accept every declared kind: %v\n%s", err, out)
+		t.Fatalf("local must accept exec_event_source kind: %v\n%s", err, out)
 	}
+
+	// Adding closer on ticket.closed (no producer on local or air) fails both surfaces.
+	dir := validateDef(t, "http://127.0.0.1:1", closerNode+queueNode)
 	out, _, err = runCLI(t, "-C", dir, "validate", "--all-surfaces")
 	if exitCode(err) != 1 {
 		t.Fatalf("want exit 1, got %v\n%s", err, out)
 	}
-	for _, want := range []string{"validate: FAIL", `node "implement" (environment main)`, `"queue.message" is not supported on surface "air"`, `node "closer" (environment main)`, `"ticket.closed" is not supported on surface "air"`, "reconcile pass cannot start a node", "surface local: OK"} {
+	for _, want := range []string{
+		"validate: FAIL",
+		`node "implement" (environment main)`,
+		`"queue.message" is not supported on surface "air"`,
+		`node "closer" (environment main)`,
+		`"ticket.closed" is not supported on surface "air"`,
+		`"ticket.closed" is not supported on surface "local"`,
+		"reconcile pass cannot start a node",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text output lacks %q:\n%s", want, out)
 		}
@@ -159,13 +170,15 @@ func TestValidateReportsPlacementPerSurface(t *testing.T) {
 		}
 	}
 	if rep.OK || len(rep.Surfaces) != 2 || verdicts["air closer ticket.closed"] != "unsupported" ||
+		verdicts["local closer ticket.closed"] != "unsupported" ||
 		verdicts["air implement queue.message"] != "unsupported" || verdicts["local implement queue.message"] != "native" {
 		t.Fatalf("report = %+v\nverdicts = %v", rep, verdicts)
 	}
 }
 
 func TestValidatePassesWhenEveryKindIsPlaced(t *testing.T) {
-	dir := validateDef(t, "http://127.0.0.1:1", cronNode, closeRules)
+	bothRules := strings.ReplaceAll(closeRules, "ticket.closed", "comment.by_person")
+	dir := validateDef(t, "http://127.0.0.1:1", cronNode, bothRules)
 	out, _, err := runCLI(t, "-C", dir, "--json", "validate", "--all-surfaces")
 	if err != nil {
 		t.Fatalf("validate: %v\n%s", err, out)

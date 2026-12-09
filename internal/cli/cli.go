@@ -78,7 +78,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "replay":
 		return a.cmdReplay(ctx, *dir, subArgs, *jsonOut)
 	case "mcp":
-		return a.cmdMCP(ctx, subArgs)
+		return a.cmdMCP(ctx, *dir, subArgs)
 	case "ui":
 		return a.cmdUI(ctx, *dir, subArgs)
 	case "analyze":

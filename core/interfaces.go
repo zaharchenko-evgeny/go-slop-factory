@@ -131,11 +131,32 @@ type FactProvider interface {
 	Read(ctx context.Context, envName string, env EnvironmentSpec, ref TaskRef, current Facts) (any, error)
 }
 
+// ArgType classifies the value shape of an effect argument or outcome input field.
+type ArgType string
+
+const (
+	ArgString     ArgType = "string"
+	ArgInt        ArgType = "integer"
+	ArgBool       ArgType = "boolean"
+	ArgStringList ArgType = "string_list"
+	ArgJSON       ArgType = "json"
+)
+
+// ArgSpec describes one named argument of an EffectSpec (for flag, schema, and skill generation).
+type ArgSpec struct {
+	Type        ArgType `json:"type,omitempty"`
+	Description string  `json:"description,omitempty"`
+}
+
 // EffectSpec declares pure, zero-I/O metadata for one domain effect kind so Compile, Decide,
 // and DerivedEvents stay domain-agnostic.
 type EffectSpec struct {
 	Kind            string
 	DefaultTarget   string // e.g. "task", "pr", "env"
+	Description     string
+	Args            map[string]ArgSpec
+	Needs           []string // static needs: "secret:<ENV_VAR>" or "egress:<host>"
+	NeedsFrom       func(def Definition, envName string) []string
 	AllowWhenHalted bool
 	CommitLast      bool // ordered after non-commit effects (e.g. stage.set)
 	Optional        bool // no-op when no handler is configured (e.g. log.put, notify)
@@ -194,6 +215,40 @@ func LookupEventSource(r *Registry, name string) (EventSourceFactory, bool) {
 // ListEventSources returns the sorted names of all registered event sources on r.
 func ListEventSources(r *Registry) []string {
 	return ListSlot(r, EventSourceSlot)
+}
+
+// EventProducerSlot is the Registry slot name for declaring which event kinds an EventSource or
+// tracker adapter emits in an environment on a polling/daemon surface (zero I/O).
+const EventProducerSlot = "event.producer"
+
+// EventProducer reports the event kinds a source or tracker produces in envName for def and
+// optional surface extra config. It must not perform I/O.
+type EventProducer func(def Definition, envName string, surfaceExtra map[string]any) []string
+
+// RegisterEventProducer registers an EventProducer into the event.producer slot on r.
+func RegisterEventProducer(r *Registry, name string, fn EventProducer) {
+	ProvideSlot(r, EventProducerSlot, name, fn)
+}
+
+// ProducedEvents returns the set of event kinds declared by all registered EventProducers for
+// envName under def and surfaceExtra.
+func ProducedEvents(r *Registry, def Definition, envName string, surfaceExtra map[string]any) map[string]bool {
+	out := map[string]bool{}
+	if r == nil {
+		return out
+	}
+	for _, name := range ListSlot(r, EventProducerSlot) {
+		fn, ok := LookupSlot[EventProducer](r, EventProducerSlot, name)
+		if !ok || fn == nil {
+			continue
+		}
+		for _, k := range fn(def, envName, surfaceExtra) {
+			if k != "" {
+				out[k] = true
+			}
+		}
+	}
+	return out
 }
 
 // Plugin registers one or more providers and domain specs into a core Registry.

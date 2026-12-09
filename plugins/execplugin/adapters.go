@@ -84,6 +84,19 @@ func (plugin) Register(r *core.Registry) error {
 		}
 		return NewEventSource(m)
 	})
+	core.RegisterEventProducer(r, adapterName, func(def core.Definition, envName string, extra map[string]any) []string {
+		var out []string
+		if src, ok := extra["exec_event_source"].(map[string]any); ok {
+			out = append(out, stringSlice(src["events"])...)
+		}
+		if trackerkit.EnvTrackerAdapter(def, envName) == adapterName {
+			out = append(out, core.EventStageChanged)
+			if tr, ok := def.Factory.Trackers[def.Factory.Environments[envName].Tracker]; ok {
+				out = append(out, stringSlice(tr.Config["events"])...)
+			}
+		}
+		return out
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEventSource, Name: adapterName, ConfigPath: "factory.yaml: surfaces.<name>.extra.exec_event_source",
 		Summary: "Event source that polls an external stdio JSON-RPC program.",

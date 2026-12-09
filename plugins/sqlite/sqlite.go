@@ -37,6 +37,12 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		return openJournal(cfg.Path)
 	})
+	core.RegisterEventProducer(r, adapter, func(def core.Definition, envName string, _ map[string]any) []string {
+		if trackerkit.EnvTrackerAdapter(def, envName) == adapter {
+			return trackerkit.PollEventKinds()
+		}
+		return nil
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
 		Summary: "Offline tracker in one SQLite file (default)", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindJournal, Name: adapter,

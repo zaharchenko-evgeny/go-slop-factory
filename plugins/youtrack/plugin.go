@@ -25,6 +25,12 @@ func (plugin) Register(r *core.Registry) error {
 		return New(name, cfg)
 	})
 	r.RegisterDomain(core.Domain{Name: "youtrack", Events: events()})
+	core.RegisterEventProducer(r, adapter, func(def core.Definition, envName string, _ map[string]any) []string {
+		if trackerkit.EnvTrackerAdapter(def, envName) == adapter {
+			return trackerkit.PollEventKinds()
+		}
+		return nil
+	})
 	for _, domain := range []string{core.DomainCore, trackerkit.DomainName, "youtrack"} {
 		triggerkit.Register(r, domain, adapter, mapTrigger)
 	}

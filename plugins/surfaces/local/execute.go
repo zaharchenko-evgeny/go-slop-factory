@@ -247,8 +247,6 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	var out runtimekit.RunOutput
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
-	fc := d.def.Factory
-	envSpec := fc.Environments[envName]
 	rk := runtimekit.Config(d.def)
 	agentSpec, role := rk.AgentRole(meta.Agent)
 	roleName := agentSpec.Role
@@ -262,21 +260,9 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	)
 	if recovery != nil {
 		prompt = "Continue the interrupted Factory run in this workspace. Check the existing work and follow the original task and outcome instructions."
-	} else if roleName != "" {
-		if _, err := runtimekit.MaterializeSkills(d.def, roleName, d.sd.SkillsCacheDir(), skillsDir, d.embedded); err != nil {
-			return out, recovery, fmt.Errorf("materialize skills: %w", err)
-		}
-		repoNames := make([]string, 0, len(envSpec.Repos))
-		for _, r := range envSpec.Repos {
-			repoNames = append(repoNames, r.Name)
-		}
-		promptData := runtimekit.PromptData(d.def, d.cw, envName, nodeName, facts, map[string]any{
-			"ask": askkit.PromptEntry(d.def, envName, nodeName, d.s.name), "branch": branch, "run_id": string(runID),
-			"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
-		})
-		prompt, err = runtimekit.RenderRolePrompt(d.def, roleName, promptData)
-		if err != nil {
-			return out, recovery, fmt.Errorf("render prompt: %w", err)
+	} else {
+		if prompt, err = d.preparePromptAndSkills(meta, roleName, facts, ws, branch); err != nil {
+			return out, recovery, err
 		}
 	}
 	if roleName != "" {

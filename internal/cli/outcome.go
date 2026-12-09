@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,13 +18,12 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // cmdOutcome writes FACTORY_OUT in orchestrated mode or submits a verified transition to the
 // surface when --apply (or --task + --node without FACTORY_OUT) is given.
 func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
-	o, err := parseOutcomeFlags(a, args)
+	o, err := parseOutcomeFlags(a, dir, args)
 	if err != nil {
 		return err
 	}
@@ -37,12 +37,8 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 		LaunchStage: o.launchStage,
 		Note:        noteText,
 	}
-	data, err := outcomeData(o)
-	if err != nil {
-		return err
-	}
-	if len(data) > 0 {
-		rep.Data = data
+	if len(o.data) > 0 {
+		rep.Data = o.data
 	}
 
 	shouldApply := o.applyNow || (o.outDir == "" && o.taskArg != "")
@@ -67,33 +63,74 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	return a.applyOutcome(ctx, dir, surfaceOverride, o, rep, jsonOut)
 }
 
-// outcomeOpts holds the flags of `factory outcome`.
+// outcomeOpts holds the core flags and dynamically generated payload fields of `factory outcome`.
 type outcomeOpts struct {
-	outcome, nodeName, note, summary, reason, verdict, questions, walkthrough, message string
-	failingCheck, reviewers, childrenFile, outDir, envName, taskArg, trackerName       string
-	launchStage                                                                        string
-	sizeEstimate                                                                       int
-	applyNow, dryRun                                                                   bool
-	lessons                                                                            stringSliceFlag
+	outcome, nodeName, note, outDir, envName, taskArg, trackerName, launchStage string
+	applyNow, dryRun                                                            bool
+	fields                                                                      stringSliceFlag
+	data                                                                        map[string]any
 }
 
-func parseOutcomeFlags(a *App, args []string) (*outcomeOpts, error) {
-	o := &outcomeOpts{}
+type dynFlag struct {
+	set    func(string) error
+	isBool bool
+}
+
+func (f *dynFlag) String() string     { return "" }
+func (f *dynFlag) Set(s string) error { return f.set(s) }
+func (f *dynFlag) IsBoolFlag() bool   { return f.isBool }
+
+func (a *App) tryCompileWorkflow(dir string) (*core.CompiledWorkflow, bool) {
+	candidates := []string{dir}
+	if envDir := os.Getenv("FACTORY_DIR"); envDir != "" && envDir != dir {
+		candidates = append(candidates, envDir)
+	}
+	for _, d := range candidates {
+		if d == "" {
+			continue
+		}
+		def, err := plugins.LoadDefinition(d)
+		if err != nil {
+			continue
+		}
+		cw, err := core.Compile(def, a.Reg)
+		if err != nil {
+			continue
+		}
+		return cw, true
+	}
+	return nil, false
+}
+
+func peekFlag(args []string, name string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-")
+		if trimmed == arg {
+			continue
+		}
+		if k, v, ok := strings.Cut(trimmed, "="); ok {
+			if k == name {
+				return v
+			}
+			continue
+		}
+		if trimmed == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, error) {
+	o := &outcomeOpts{data: map[string]any{}}
 	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	fs.StringVar(&o.nodeName, "node", os.Getenv("FACTORY_NODE"), "node name")
 	fs.StringVar(&o.note, "note", "", "note text (or @path to file)")
-	fs.StringVar(&o.summary, "summary", "", "summary text")
-	fs.StringVar(&o.reason, "reason", "", "reason text")
-	fs.StringVar(&o.verdict, "verdict", "", "verdict text")
-	fs.StringVar(&o.questions, "questions", "", "questions text")
-	fs.StringVar(&o.walkthrough, "walkthrough", "", "walkthrough text")
-	fs.StringVar(&o.message, "message", "", "message text")
-	fs.StringVar(&o.failingCheck, "failing-check", "", "failing check name")
-	fs.IntVar(&o.sizeEstimate, "size-estimate", 0, "estimated changed lines")
-	fs.StringVar(&o.reviewers, "reviewers", "", "comma-separated reviewer logins")
-	fs.StringVar(&o.childrenFile, "children-file", "", "path to JSON file of child issues ([]ChildIssueSpec)")
-	fs.StringVar(&o.childrenFile, "children", "", "alias for --children-file")
 	fs.StringVar(&o.outDir, "out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
 	fs.BoolVar(&o.applyNow, "apply", false, "submit the verified transition to the surface (agent-driven CLI mode)")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "preview --apply effects without writing")
@@ -101,8 +138,16 @@ func parseOutcomeFlags(a *App, args []string) (*outcomeOpts, error) {
 	fs.StringVar(&o.taskArg, "task", "", "task ID (for --apply)")
 	fs.StringVar(&o.trackerName, "tracker", "", "tracker name (for --apply)")
 	fs.StringVar(&o.launchStage, "launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
-	fs.Var(&o.lessons, "lesson", "repeatable lesson as scope:target:text")
-	fs.Var(&o.lessons, "lessons", "alias for --lesson")
+	fs.Var(&o.fields, "field", "repeatable extra payload field as key=value")
+
+	nodeHint := peekFlag(args, "node")
+	if nodeHint == "" {
+		nodeHint = os.Getenv("FACTORY_NODE")
+	}
+	cw, _ := a.tryCompileWorkflow(dir)
+	inputs := core.DescribeInputs(cw, nodeHint)
+	byField := registerInputFlags(fs, inputs, o.data)
+
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return nil, &ExitError{Code: 2, Err: err}
 	}
@@ -110,58 +155,98 @@ func parseOutcomeFlags(a *App, args []string) (*outcomeOpts, error) {
 		return nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--note ...] [--apply --task ID --node N]")}
 	}
 	o.outcome = fs.Arg(0)
+	for _, raw := range o.fields {
+		k, v, ok := strings.Cut(raw, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, &ExitError{Code: 2, Err: fmt.Errorf("invalid --field %q: want key=value", raw)}
+		}
+		k = strings.TrimSpace(k)
+		parsed, err := parseOutcomeValue(byField[k].Type, v, false)
+		if err != nil {
+			return nil, &ExitError{Code: 2, Err: fmt.Errorf("--field %s: %w", k, err)}
+		}
+		o.data[k] = parsed
+	}
 	return o, nil
 }
 
-// outcomeData collects the optional report fields that the flags set.
-func outcomeData(o *outcomeOpts) (map[string]any, error) {
-	data := map[string]any{}
-	for k, v := range map[string]string{
-		"summary": o.summary, "reason": o.reason, "verdict": o.verdict, "questions": o.questions,
-		"walkthrough": o.walkthrough, "message": o.message, "failing_check": o.failingCheck,
-	} {
-		if v != "" {
-			data[k] = v
+func registerInputFlags(fs *flag.FlagSet, inputs []core.InputSpec, data map[string]any) map[string]core.InputSpec {
+	byField := make(map[string]core.InputSpec, len(inputs))
+	for _, in := range inputs {
+		byField[in.Field] = in
+		fl := strings.ReplaceAll(in.Field, "_", "-")
+		if fs.Lookup(fl) != nil {
+			continue
+		}
+		usage := in.Description
+		if usage == "" {
+			usage = fmt.Sprintf("value for %s", in.Var)
+		}
+		field, typ := in.Field, in.Type
+		fs.Var(&dynFlag{
+			isBool: typ == core.ArgBool,
+			set: func(raw string) error {
+				v, err := parseOutcomeValue(typ, raw, false)
+				if err != nil {
+					return err
+				}
+				data[field] = v
+				return nil
+			},
+		}, fl, usage)
+		if typ == core.ArgJSON && fs.Lookup(fl+"-file") == nil {
+			fs.Var(&dynFlag{
+				set: func(raw string) error {
+					v, err := parseOutcomeValue(core.ArgJSON, raw, true)
+					if err != nil {
+						return err
+					}
+					data[field] = v
+					return nil
+				},
+			}, fl+"-file", fmt.Sprintf("path to JSON file for %s", in.Var))
 		}
 	}
-	if o.sizeEstimate != 0 {
-		data["size_estimate"] = o.sizeEstimate
-	}
-	var reviewerList []string
-	for _, r := range strings.Split(o.reviewers, ",") {
-		if r = strings.TrimSpace(r); r != "" {
-			reviewerList = append(reviewerList, r)
+	return byField
+}
+
+func parseOutcomeValue(typ core.ArgType, raw string, fileOnly bool) (any, error) {
+	switch typ {
+	case core.ArgInt:
+		return strconv.Atoi(strings.TrimSpace(raw))
+	case core.ArgBool:
+		return strconv.ParseBool(strings.TrimSpace(raw))
+	case core.ArgStringList:
+		var out []string
+		for _, item := range strings.Split(raw, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				out = append(out, item)
+			}
 		}
-	}
-	if len(reviewerList) > 0 {
-		data["reviewers"] = reviewerList
-	}
-	if o.childrenFile != "" {
-		raw, err := os.ReadFile(o.childrenFile)
-		if err != nil {
-			return nil, fmt.Errorf("read --children-file: %w", err)
-		}
-		var children []trackerkit.ChildIssueSpec
-		if err := json.Unmarshal(raw, &children); err != nil {
-			return nil, fmt.Errorf("parse --children-file: %w", err)
-		}
-		if len(children) > 0 {
-			data["children"] = children
-		}
-	}
-	var lessons []trackerkit.Lesson
-	for _, raw := range o.lessons {
-		parts := strings.SplitN(raw, ":", 3)
-		if len(parts) == 3 {
-			lessons = append(lessons, trackerkit.Lesson{Scope: parts[0], Target: parts[1], Text: parts[2]})
+		return out, nil
+	case core.ArgJSON:
+		var b []byte
+		var err error
+		if fileOnly {
+			b, err = os.ReadFile(raw)
+		} else if path, ok := strings.CutPrefix(raw, "@"); ok {
+			b, err = os.ReadFile(path)
+		} else if trimmed := strings.TrimSpace(raw); len(trimmed) > 0 && strings.ContainsAny(trimmed[:1], `{["-0123456789tfn`) {
+			b = []byte(trimmed)
 		} else {
-			lessons = append(lessons, trackerkit.Lesson{Scope: "project", Text: raw})
+			b, err = os.ReadFile(raw)
 		}
+		if err != nil {
+			return nil, err
+		}
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			return nil, fmt.Errorf("parse JSON: %w", err)
+		}
+		return v, nil
+	default:
+		return readMaybeFile(raw)
 	}
-	if len(lessons) > 0 {
-		data["lessons"] = lessons
-	}
-	return data, nil
 }
 
 // applyOutcome submits the outcome to the surface, or previews it with --dry-run.

@@ -10,8 +10,10 @@ import (
 
 // InputSpec describes one payload field an outcome's effects consume from OutcomeReport.
 type InputSpec struct {
-	Var   string `json:"var"`   // e.g. "$run.summary"
-	Field string `json:"field"` // e.g. "summary"
+	Var         string  `json:"var"`                   // e.g. "$run.summary"
+	Field       string  `json:"field"`                 // e.g. "summary"
+	Type        ArgType `json:"type,omitempty"`        // e.g. "string", "integer", "string_list", "json"
+	Description string  `json:"description,omitempty"` // from EffectSpec.Args[argName]
 }
 
 // EffectDescription summarizes one effect template declared on an outcome.
@@ -72,8 +74,7 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 				Args:   cef.Args,
 				Expect: cef.Expect,
 			})
-			collectRunInputs(cef.Args, inputSet)
-			collectRunInputs(cef.Expect, inputSet)
+			collectEffectInputs(cw.EffectSpecs[cef.Kind], cef, inputSet)
 		}
 		inputKeys := slices.Sorted(maps.Keys(inputSet))
 		inputs := make([]InputSpec, 0, len(inputKeys))
@@ -115,10 +116,135 @@ func ValidateOutcome(cw *CompiledWorkflow, nodeName, outcome string) error {
 	return fmt.Errorf("unknown outcome %q for node %q (valid: %s)", outcome, nodeName, strings.Join(valid, ", "))
 }
 
-func collectRunInputs(v any, out map[string]InputSpec) {
-	walkStrings(v, func(s string) {
-		if field, ok := strings.CutPrefix(s, "$run."); ok {
-			out[field] = InputSpec{Var: s, Field: field}
+func coreEffectArgs(kind string) map[string]ArgSpec {
+	switch kind {
+	case EffectStageSet:
+		return map[string]ArgSpec{"value": {Type: ArgString, Description: "target stage name"}}
+	case EffectRunStart:
+		return map[string]ArgSpec{
+			"node":   {Type: ArgString, Description: "workflow node to start"},
+			"branch": {Type: ArgString, Description: "optional branch override"},
 		}
+	case EffectRunCancel:
+		return map[string]ArgSpec{"run_id": {Type: ArgString, Description: "active run ID to cancel"}}
+	default:
+		return nil
+	}
+}
+
+func collectEffectInputs(spec EffectSpec, cef CompiledEffect, out map[string]InputSpec) {
+	args := spec.Args
+	if len(args) == 0 {
+		args = coreEffectArgs(cef.Kind)
+	}
+	for _, argKey := range slices.Sorted(maps.Keys(cef.Args)) {
+		collectRunInputs(cef.Args[argKey], args[argKey], out)
+	}
+	collectRunInputs(cef.Expect, ArgSpec{}, out)
+}
+
+func collectRunInputs(v any, hint ArgSpec, out map[string]InputSpec) {
+	walkStrings(v, func(s string) {
+		field, ok := strings.CutPrefix(s, "$run.")
+		if !ok {
+			return
+		}
+		cur := out[field]
+		cur.Var = s
+		cur.Field = field
+		if hint.Type != "" && (cur.Type == "" || cur.Type == ArgString) {
+			cur.Type = hint.Type
+		}
+		if cur.Type == "" {
+			cur.Type = ArgString
+		}
+		if cur.Description == "" && hint.Description != "" {
+			cur.Description = hint.Description
+		}
+		out[field] = cur
 	})
+}
+
+// DescribeInputs returns the sorted union of outcome InputSpecs for nodeName, or across all
+// workflow nodes when nodeName is empty or not declared in cw.
+func DescribeInputs(cw *CompiledWorkflow, nodeName string) []InputSpec {
+	if cw == nil {
+		return nil
+	}
+	merged := map[string]InputSpec{}
+	addNode := func(name string) {
+		desc, err := DescribeNode(cw, name)
+		if err != nil {
+			return
+		}
+		for _, o := range desc.Outcomes {
+			for _, in := range o.Inputs {
+				cur, ok := merged[in.Field]
+				if !ok {
+					merged[in.Field] = in
+					continue
+				}
+				if (cur.Type == "" || cur.Type == ArgString) && in.Type != "" {
+					cur.Type = in.Type
+				}
+				if cur.Description == "" && in.Description != "" {
+					cur.Description = in.Description
+				}
+				merged[in.Field] = cur
+			}
+		}
+	}
+	if _, ok := cw.Definition.Workflow.Nodes[nodeName]; ok {
+		addNode(nodeName)
+	} else {
+		for _, n := range slices.Sorted(maps.Keys(cw.Definition.Workflow.Nodes)) {
+			addNode(n)
+		}
+	}
+	out := make([]InputSpec, 0, len(merged))
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
+		out = append(out, merged[k])
+	}
+	return out
+}
+
+// EnvironmentNeeds collects the sorted, deduplicated secret env var names ("secret:X") and egress
+// hostnames ("egress:host") declared by EffectSpecs of effects used in envName.
+func EnvironmentNeeds(cw *CompiledWorkflow, envName string) (secrets []string, egress []string) {
+	if cw == nil {
+		return nil, nil
+	}
+	kinds := map[string]bool{}
+	for _, r := range cw.Rules {
+		if len(r.Environments) > 0 && !r.Environments[envName] {
+			continue
+		}
+		for _, ef := range r.Do {
+			kinds[ef.Kind] = true
+		}
+	}
+	for _, ef := range cw.limitEffects {
+		kinds[ef.Kind] = true
+	}
+	secSet, egSet := map[string]bool{}, map[string]bool{}
+	add := func(list []string) {
+		for _, need := range list {
+			if k, ok := strings.CutPrefix(need, "secret:"); ok && k != "" {
+				secSet[k] = true
+			} else if h, ok := strings.CutPrefix(need, "egress:"); ok && h != "" {
+				egSet[h] = true
+			}
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		spec, ok := cw.EffectSpecs[kind]
+		if !ok {
+			continue
+		}
+		add(spec.Needs)
+		if spec.NeedsFrom != nil {
+			add(spec.NeedsFrom(cw.Definition, envName))
+		}
+	}
+	return slices.Sorted(maps.Keys(secSet)), slices.Sorted(maps.Keys(egSet))
 }

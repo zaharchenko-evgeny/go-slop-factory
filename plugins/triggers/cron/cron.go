@@ -36,6 +36,9 @@ func (plugin) Register(r *core.Registry) error {
 		}
 		return src, nil
 	})
+	core.RegisterEventProducer(r, "cron", func(core.Definition, string, map[string]any) []string {
+		return []string{core.EventScheduleTick}
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEventSource, Name: "cron", ConfigPath: "workflow.yaml: nodes.<name>.schedule",
 		Summary: "Emits schedule.tick for nodes with a cron or interval schedule.",

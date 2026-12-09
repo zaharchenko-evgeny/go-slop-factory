@@ -177,7 +177,8 @@ var envPassthrough = map[string]bool{
 	"repositoryStartupScripts": true, "externalSecrets": true,
 }
 
-func (s *Surface) envConfig(def core.Definition, envName string) (object, error) {
+func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName string) (object, error) {
+	def := cw.Definition
 	env := def.Factory.Environments[envName]
 	primary, others, err := splitRepos(envName, env)
 	if err != nil {
@@ -214,12 +215,10 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 		}
 		body["networkAccess"] = na
 	}
-	if len(env.Network.Allow) > 0 {
-		allow := append([]string(nil), env.Network.Allow...)
-		sort.Strings(allow)
+	if allow := allowedDomains(cw, envName); len(allow) > 0 {
 		body["allowedDomains"] = allow
 	}
-	if vars := s.variables(def, envName); len(vars) > 0 {
+	if vars := s.variables(cw, envName); len(vars) > 0 {
 		body["variables"] = vars
 	}
 	if extra := s.cfg.Environments[envName]; len(extra) > 0 {
@@ -247,7 +246,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		branch  string
 	}{}
 	for _, envName := range slices.Sorted(maps.Keys(fc.Environments)) {
-		body, err := s.envConfig(def, envName)
+		body, err := s.envConfig(cw, envName)
 		if err != nil {
 			return d, err
 		}

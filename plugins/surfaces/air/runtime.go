@@ -33,7 +33,8 @@ func envRoles(def core.Definition, envName string) []string {
 	return out
 }
 
-func (s *Surface) variables(def core.Definition, envName string) []object {
+func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object {
+	def := cw.Definition
 	rk := runtimekit.Config(def)
 	specs := core.CloneMap(rk.Defaults.Env)
 	if specs == nil {
@@ -42,6 +43,12 @@ func (s *Surface) variables(def core.Definition, envName string) []object {
 	for _, r := range envRoles(def, envName) {
 		for k, v := range rk.Roles[r].Env {
 			specs[k] = v
+		}
+	}
+	secrets, _ := core.EnvironmentNeeds(cw, envName)
+	for _, k := range secrets {
+		if _, ok := specs[k]; !ok {
+			specs[k] = runtimekit.EnvVarSpec{Secret: true, Description: "required by workflow effects"}
 		}
 	}
 	var out []object
@@ -58,6 +65,17 @@ func (s *Surface) variables(def core.Definition, envName string) []object {
 		out = append(out, v)
 	}
 	return out
+}
+
+func allowedDomains(cw *core.CompiledWorkflow, envName string) []string {
+	env := cw.Definition.Factory.Environments[envName]
+	if env.Network.Mode != "allowlist" && len(env.Network.Allow) == 0 {
+		return nil
+	}
+	_, egress := core.EnvironmentNeeds(cw, envName)
+	allow := dedupe(env.Network.Allow, egress)
+	sort.Strings(allow)
+	return allow
 }
 
 // mcpBinding is the air binding of an MCP: mcps.<name>.air.

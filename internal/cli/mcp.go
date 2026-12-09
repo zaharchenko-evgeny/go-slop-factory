@@ -14,21 +14,24 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func (a *App) cmdMCP(ctx context.Context, args []string) error {
+func (a *App) cmdMCP(ctx context.Context, dir string, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
+	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
+	cw, _ := a.tryCompileWorkflow(dir)
+	tools := buildMCPTools(cw, *nodeName)
 	statusFn := func() (any, error) {
 		return map[string]any{
 			"run_id": os.Getenv("FACTORY_RUN_ID"),
-			"node":   os.Getenv("FACTORY_NODE"),
+			"node":   *nodeName,
 			"out":    *outDir,
 		}, nil
 	}
-	return serveStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, statusFn)
+	return serveStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, tools, statusFn)
 }
 
 type mcpRPCRequest struct {
@@ -50,31 +53,65 @@ type mcpRPCResponse struct {
 	Error   *mcpRPCError    `json:"error,omitempty"`
 }
 
-var mcpTools = []map[string]any{
-	{
-		"name":        "factory_outcome",
-		"description": "Report the final outcome of this run. Writes outcome.json.",
-		"inputSchema": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"node":      map[string]any{"type": "string"},
-				"outcome":   map[string]any{"type": "string"},
-				"note":      map[string]any{"type": "string"},
-				"summary":   map[string]any{"type": "string"},
-				"reason":    map[string]any{"type": "string"},
-				"verdict":   map[string]any{"type": "string"},
-				"questions": map[string]any{"type": "string"},
-				"message":   map[string]any{"type": "string"},
+func argJSONSchema(in core.InputSpec) map[string]any {
+	prop := map[string]any{}
+	switch in.Type {
+	case core.ArgInt:
+		prop["type"] = "integer"
+	case core.ArgBool:
+		prop["type"] = "boolean"
+	case core.ArgStringList:
+		prop["type"] = "array"
+		prop["items"] = map[string]any{"type": "string"}
+	case core.ArgJSON:
+		// Accept any JSON value (array or object).
+	default:
+		prop["type"] = "string"
+	}
+	if in.Description != "" {
+		prop["description"] = in.Description
+	}
+	return prop
+}
+
+func buildMCPTools(cw *core.CompiledWorkflow, nodeName string) []map[string]any {
+	outcomeProp := map[string]any{"type": "string", "description": "declared outcome name"}
+	if cw != nil && nodeName != "" {
+		if desc, err := core.DescribeNode(cw, nodeName); err == nil && len(desc.Outcomes) > 0 {
+			enums := make([]string, len(desc.Outcomes))
+			for i, o := range desc.Outcomes {
+				enums[i] = o.Name
+			}
+			outcomeProp["enum"] = enums
+		}
+	}
+	props := map[string]any{
+		"node":    map[string]any{"type": "string", "description": "workflow node name"},
+		"outcome": outcomeProp,
+		"note":    map[string]any{"type": "string", "description": "optional note"},
+	}
+	for _, in := range core.DescribeInputs(cw, nodeName) {
+		if _, exists := props[in.Field]; !exists {
+			props[in.Field] = argJSONSchema(in)
+		}
+	}
+	return []map[string]any{
+		{
+			"name":        "factory_outcome",
+			"description": "Report the final outcome of this run. Writes outcome.json.",
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           props,
+				"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
+				"required":             []string{"outcome"},
 			},
-			"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
-			"required":             []string{"outcome"},
 		},
-	},
-	{
-		"name":        "factory_status",
-		"description": "Return the current factory status for this run.",
-		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-	},
+		{
+			"name":        "factory_status",
+			"description": "Return the current factory status for this run.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+	}
 }
 
 func mcpToolText(text string, isErr bool) map[string]any {
@@ -121,7 +158,10 @@ func handleMCPToolCall(params json.RawMessage, outDir string, statusFn func() (a
 
 // serveStdioMCP serves a minimal MCP server over newline-delimited JSON-RPC 2.0
 // until r hits EOF or ctx is cancelled.
-func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string, statusFn func() (any, error)) error {
+func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string, tools []map[string]any, statusFn func() (any, error)) error {
+	if len(tools) == 0 {
+		tools = buildMCPTools(nil, "")
+	}
 	done := make(chan struct{})
 	defer close(done)
 	lines := readMCPLines(r, done)
@@ -152,10 +192,10 @@ func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string,
 		}
 		if len(req.ID) == 0 {
 			// A notification gets no reply, but its tool call still runs.
-			mcpReply(req, outDir, statusFn)
+			mcpReply(req, outDir, tools, statusFn)
 			continue
 		}
-		if err := enc.Encode(mcpReply(req, outDir, statusFn)); err != nil {
+		if err := enc.Encode(mcpReply(req, outDir, tools, statusFn)); err != nil {
 			return err
 		}
 	}
@@ -193,7 +233,7 @@ func readMCPLines(r io.Reader, done <-chan struct{}) <-chan mcpLine {
 }
 
 // mcpReply answers one request by method name.
-func mcpReply(req mcpRPCRequest, outDir string, statusFn func() (any, error)) mcpRPCResponse {
+func mcpReply(req mcpRPCRequest, outDir string, tools []map[string]any, statusFn func() (any, error)) mcpRPCResponse {
 	resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "initialize":
@@ -205,7 +245,7 @@ func mcpReply(req mcpRPCRequest, outDir string, statusFn func() (any, error)) mc
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		sorted := append([]map[string]any(nil), mcpTools...)
+		sorted := append([]map[string]any(nil), tools...)
 		sort.Slice(sorted, func(i, j int) bool { return sorted[i]["name"].(string) < sorted[j]["name"].(string) })
 		resp.Result = map[string]any{"tools": sorted}
 	case "tools/call":

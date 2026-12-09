@@ -1205,13 +1205,45 @@ func TestTriggerAirSurfaceNeedsURLOrLocal(t *testing.T) {
 }
 
 func TestOutcomeFlagsLandFlatInData(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"factory.yaml": `
+name: fx
+trackers:
+  t: { adapter: markdown }
+environments:
+  main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  bot: { role: dev, harness: shell }
+`,
+		"roles/dev.md": "work\n",
+		"workflow.yaml": `
+stages:
+  work: [ready]
+  final: [done]
+nodes:
+  n:
+    agent: bot
+    on: [stage.changed]
+    outcomes:
+      done:
+        do:
+          - comment.put: { body: "$run.summary" }
+          - field.set: { name: Effort, from: "$run.size_estimate", sizes: { S: 50, M: 200 } }
+          - pr.request_reviewers: { reviewers: "$run.reviewers" }
+          - issue.create: { children: "$run.children" }
+          - stage.set: done
+`,
+	})
 	outDir := t.TempDir()
 	children := filepath.Join(t.TempDir(), "children.json")
 	if err := os.WriteFile(children, []byte(`[{"title":"child","body":"b"}]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runCLI(t, "outcome", "done", "--node", "n", "--out", outDir, "--summary", "s", "--size-estimate", "7",
-		"--reviewers", "a, b", "--children-file", children, "--lesson", "project:x:text"); err != nil {
+	if _, _, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "n", "--out", outDir,
+		"--summary", "s", "--size-estimate", "7", "--reviewers", "a, b",
+		"--children-file", children, "--field", "extra_note=hello"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(outDir, "outcome.json"))
@@ -1223,12 +1255,71 @@ func TestOutcomeFlagsLandFlatInData(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m["summary"] != "s" || m["size_estimate"] != float64(7) || len(m["reviewers"].([]any)) != 2 ||
-		len(m["children"].([]any)) != 1 || len(m["lessons"].([]any)) != 1 {
+		len(m["children"].([]any)) != 1 || m["extra_note"] != "hello" {
 		t.Fatalf("payload = %s", raw)
 	}
 	for _, unset := range []string{"reason", "verdict", "questions", "walkthrough", "message", "failing_check", "data"} {
 		if _, has := m[unset]; has {
 			t.Fatalf("%q must be omitted when empty: %s", unset, raw)
 		}
+	}
+}
+
+func TestOutcomeGeneratedFlagsForPluginEffect(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"factory.yaml": `
+name: fx
+trackers:
+  t: { adapter: markdown }
+environments:
+  main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  bot: { role: dev, harness: shell }
+`,
+		"roles/dev.md": "work\n",
+		"workflow.yaml": `
+stages:
+  work: [ready]
+  final: [done]
+nodes:
+  oncall:
+    agent: bot
+    on: [stage.changed]
+    outcomes:
+      acked:
+        do:
+          - pagerduty.ack: { incident_id: "$run.incident_id", retry_count: "$run.retry_count" }
+          - stage.set: done
+`,
+	})
+	var stdout, stderr bytes.Buffer
+	app, err := cli.NewApp(strings.NewReader(""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Reg.RegisterDomain(core.Domain{
+		Name: "pagerduty",
+		Effects: []core.EffectSpec{{
+			Kind:          "pagerduty.ack",
+			DefaultTarget: "task",
+			Args: map[string]core.ArgSpec{
+				"incident_id": {Type: core.ArgString, Description: "PagerDuty incident ID"},
+				"retry_count": {Type: core.ArgInt, Description: "number of retries"},
+			},
+		}},
+	})
+	outDir := t.TempDir()
+	if err := app.Run(context.Background(), []string{"-C", dir, "outcome", "acked", "--node", "oncall", "--out", outDir,
+		"--incident-id", "INC-42", "--retry-count", "3"}); err != nil {
+		t.Fatalf("err=%v stderr=%s", err, stderr.String())
+	}
+	rep, err := runtimekit.ReadOutcome(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Data["incident_id"] != "INC-42" || rep.Data["retry_count"] != float64(3) {
+		t.Fatalf("unexpected outcome data: %#v", rep.Data)
 	}
 }

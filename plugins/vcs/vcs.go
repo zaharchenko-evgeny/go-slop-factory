@@ -222,7 +222,7 @@ func (plugin) Register(r *core.Registry) error {
 		Extension:           newRuntime,
 		PreconditionAliases: map[string]string{"head": "pr.head"},
 		TargetResolvers:     map[string]core.TargetResolver{"pr": resolvePR},
-		Effects:             effectSpecs,
+		Effects:             effectSpecs(),
 	})
 	return nil
 }
@@ -275,65 +275,6 @@ func resolvePR(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
 		ref.Attrs["branch"] = branch
 	}
 	return ref
-}
-
-var effectSpecs = []core.EffectSpec{
-	{
-		Kind:          EffectPROpen,
-		DefaultTarget: "pr",
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			return []core.DerivedEventSpec{{Kind: EventPRPush}}
-		},
-	},
-	{
-		Kind:          EffectReviewPut,
-		DefaultTarget: "pr",
-		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
-			head := fmt.Sprintf("%v", eff.Expect["head"])
-			focus := fmt.Sprintf("%v", eff.Args["focus"])
-			return core.EffectKey(eff.Kind, TargetRepo(eff), TargetBranch(eff), head, focus)
-		},
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			data := map[string]any{}
-			if v, ok := eff.Args["verdict"]; ok {
-				data["verdict"] = v
-			}
-			if v, ok := eff.Args["focus"]; ok {
-				data["focus"] = v
-			}
-			return []core.DerivedEventSpec{{Kind: EventPRReviewed, Data: data}}
-		},
-	},
-	{
-		Kind:          EffectPRRequestReviewers,
-		DefaultTarget: "pr",
-	},
-	{
-		Kind:          EffectPRMirrorStage,
-		DefaultTarget: "pr",
-	},
-	{
-		Kind:          EffectBranchUpdate,
-		DefaultTarget: "pr",
-		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
-			head := fmt.Sprintf("%v", eff.Expect["head"])
-			return core.EffectKey(eff.Kind, TargetRepo(eff), TargetBranch(eff), head)
-		},
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			return []core.DerivedEventSpec{{Kind: EventPRPush}}
-		},
-	},
-	{
-		Kind:          EffectMerge,
-		DefaultTarget: "pr",
-		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
-			head := fmt.Sprintf("%v", eff.Expect["head"])
-			return core.EffectKey(eff.Kind, TargetRepo(eff), TargetBranch(eff), head)
-		},
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			return []core.DerivedEventSpec{{Kind: EventPRMerged}}
-		},
-	},
 }
 
 // Runtime is the per-Engine VCS extension: it holds configured VCS adapters, reads PRFacts

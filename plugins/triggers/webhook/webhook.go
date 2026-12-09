@@ -42,6 +42,15 @@ func (plugin) Register(r *core.Registry) error {
 		addr, _ := cfg["listen_addr"].(string)
 		return &Server{def: def, addr: addr, getenv: os.Getenv, logf: logf}, nil
 	})
+	core.RegisterEventProducer(r, "webhook", func(def core.Definition, _ string, extra map[string]any) []string {
+		if addr, _ := extra["listen_addr"].(string); addr != "" {
+			return []string{triggerkit.EventWebhook}
+		}
+		if hooks, err := triggerkit.Webhooks(def); err == nil && len(hooks) > 0 {
+			return []string{triggerkit.EventWebhook}
+		}
+		return nil
+	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEventSource, Name: "webhook", ConfigPath: "factory.yaml: webhooks.<name>",
 		Summary: "Serves declared inbound webhooks and emits webhook events.",

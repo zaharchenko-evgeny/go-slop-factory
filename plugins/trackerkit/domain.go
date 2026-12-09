@@ -404,41 +404,6 @@ var celOptions = []cel.EnvOption{
 	),
 }
 
-func effectSpecs() []core.EffectSpec {
-	labelKey := func(eff core.Effect, _ core.Facts, _ core.Event) string {
-		return core.EffectKey(eff.Kind, eff.Target.Kind, eff.Target.Tracker, eff.Target.Attr("repo"), eff.Target.ID, ArgValue(eff))
-	}
-
-	specs := []core.EffectSpec{{
-		Kind:          EffectLabelSet,
-		DefaultTarget: "task",
-		NaturalKey:    labelKey,
-		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			val := fmt.Sprint(eff.Args["value"])
-			return []core.DerivedEventSpec{{
-				Kind:     EventLabelAdded,
-				DedupKey: EventLabelAdded + ":" + val,
-				Data:     map[string]any{"label": eff.Args["value"]},
-			}}
-		},
-	}, {
-		Kind:          EffectLabelUnset,
-		DefaultTarget: "task",
-		NaturalKey:    labelKey,
-	}, {
-		Kind:          EffectCommentUpsert,
-		DefaultTarget: "task",
-		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
-			slot := fmt.Sprintf("%v", eff.Args["slot"])
-			return core.EffectKey(eff.Kind, eff.Target.Kind, eff.Target.Tracker, eff.Target.ID, slot)
-		},
-	}}
-	for _, k := range []string{EffectFieldSet, EffectCommentPut, EffectAssign, EffectIssueCreate, EffectLessonRecord, EffectBlockerPark} {
-		specs = append(specs, core.EffectSpec{Kind: k, DefaultTarget: "task"})
-	}
-	return specs
-}
-
 func validateTrackers(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 	var errs []error
 	for name, tc := range cw.Definition.Factory.Trackers {

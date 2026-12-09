@@ -17,9 +17,20 @@ func (plugin) Name() string { return "logs" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
-		Name:      "logs",
-		Sections:  []string{Section},
-		Effects:   []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true, AllowWhenHalted: true}},
+		Name:     "logs",
+		Sections: []string{Section},
+		Effects: []core.EffectSpec{{
+			Kind:          EffectLogPut,
+			DefaultTarget: "task",
+			Description:   "write a structured run log entry to configured sinks",
+			Args: map[string]core.ArgSpec{
+				"summary": {Type: core.ArgString, Description: "log summary text"},
+				"run_id":  {Type: core.ArgString, Description: "run identifier"},
+				"data":    {Type: core.ArgJSON, Description: "structured log payload"},
+			},
+			Optional:        true,
+			AllowWhenHalted: true,
+		}},
 		Validate:  validateSinks,
 		Extension: newExtension,
 	})
