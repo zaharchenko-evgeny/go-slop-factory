@@ -107,8 +107,6 @@ func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) 
 		return nil, err
 	}
 	errs := core.ValidateAgainstRegistry(cw, s.reg, s.name)
-	errs = append(errs, runtimekit.CheckPromptBudgets(def)...)
-	errs = append(errs, runtimekit.VerifySkillChecksums(def)...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

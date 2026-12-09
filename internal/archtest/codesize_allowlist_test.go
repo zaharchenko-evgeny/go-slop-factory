@@ -16,7 +16,7 @@ var oversizedFiles = map[string]int{
 	"plugins/surfaces/air/compile.go":       491,
 	"plugins/surfaces/local/daemon.go":      478,
 	"plugins/surfaces/local/execute.go":     462,
-	"plugins/surfaces/local/local.go":       507,
+	"plugins/surfaces/local/local.go":       505,
 	"plugins/trackerkit/domain.go":          508,
 	"plugins/trackerkit/kittest/kittest.go": 472,
 	"plugins/vcs/vcs.go":                    476,
