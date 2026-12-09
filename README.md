@@ -257,7 +257,8 @@ Setup and observability:
 | Command | Action |
 | --- | --- |
 | `init <name>` | Create a new definition from an embedded template. |
-| `doctor` | Validate definition, CEL rules, plugins, skills, prompts, and required env vars. |
+| `validate [--surface S \| --all-surfaces] [--json]` | Check the definition offline (no credentials, no network): load, compile, registry checks, and where each trigger and effect runs on the surface (`native`, `bridged`, `unsupported`). Exit 1 on any error. |
+| `doctor` | Run `validate`, then check skills, prompts, notifications, and required env vars. |
 | `skills install --agent <A>` | Install embedded engine skills (`claude`, `codex`, `pi`, `junie`). |
 | `plugins [<kind> [name] \| core [topic]]` | List registered plugins or show config guides. |
 | `ui` | Serve the read-only progress UI or export a static snapshot. |
@@ -705,9 +706,10 @@ Check the definition and plan a local deploy without writing anything:
 
 ```sh
 go build -o factory ./cmd/factory
+./factory -C factory validate --all-surfaces
 ./factory -C factory doctor
 ./factory -C factory --surface local deploy --plan
 ```
 
-`factory -C factory doctor` runs the definition checks. `deploy --plan` prints the planned diff for the
+`factory -C factory validate` runs the definition checks and prints the placement of every trigger and effect; `deploy` and `deploy --plan` run it for the selected surface first and refuse on an error before any remote call. A trigger the surface cannot serve (neither a native trigger, nor a pollable kind the reconcile pass probes, nor `schedule.tick`) fails validation. `deploy --plan` prints the planned diff for the
 `local` surface, which uses the `sqlite` journal.

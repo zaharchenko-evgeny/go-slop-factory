@@ -38,7 +38,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	if reg != nil {
 		reg.bindDomains(c.cw)
 	}
-	for _, step := range []func() error{c.sections, c.stages, c.rules, c.nodes, c.limits} {
+	for _, step := range []func() error{c.sections, c.stages, c.rules, c.nodes, c.checkEvents, c.limits} {
 		if err := step(); err != nil {
 			return nil, err
 		}
@@ -179,6 +179,7 @@ func (c *compiler) rules() error {
 			WhenSource:   rr.When,
 			WhenProg:     prg,
 			Do:           effects,
+			Authored:     i < authored,
 		}, i < authored)
 	}
 	return nil

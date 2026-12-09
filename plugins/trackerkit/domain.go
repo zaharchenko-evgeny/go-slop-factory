@@ -230,9 +230,8 @@ func History(tf core.TaskFacts) []StageTransition {
 	}
 }
 
-// Plugin registers the issue-tracker domain kit: tracker EffectSpecs, hasLabel/hasPrefix CEL
-// macros & functions, labels CEL var, label.added probe kind, comment.by_person wait-wake event,
-// and the tracker state_rules reconcile hook.
+// Plugin registers the issue-tracker domain kit: tracker EffectSpecs and EventSpecs, hasLabel/hasPrefix CEL
+// macros, labels CEL var, label.added probe kind, comment.by_person wait-wake event, state_rules reconcile hook.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -243,6 +242,7 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:           "trackerkit",
 		ProbeKinds:     []string{EventLabelAdded},
+		Events:         events(),
 		WaitWakeEvents: []string{EventHumanComment},
 		Reconcile:      stateRulesReconcile,
 		Validate:       validateTrackers,

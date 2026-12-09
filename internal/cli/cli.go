@@ -37,6 +37,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.cmdSkills(*dir, subArgs)
 	case "doctor":
 		return a.cmdDoctor(*dir, *surfaceOverride, *jsonOut)
+	case "validate":
+		return a.cmdValidate(*dir, *surfaceOverride, subArgs, *jsonOut)
 	case "deploy":
 		return a.cmdDeploy(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "undeploy":

@@ -56,6 +56,7 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "VCS backed by an external stdio JSON-RPC program.",
 		Doc:     docMD,
 	})
+	r.RegisterDomain(core.Domain{Name: "exec", EventsFrom: declaredEvents})
 	r.RegisterEffectHandler(adapterName, func(name string, cfg map[string]any) (core.EffectHandler, error) {
 		return NewEffectHandler(name, cfg)
 	})
@@ -417,4 +418,17 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event) error) erro
 			since = began
 		}
 	}
+}
+
+// declaredEvents lists the kinds an exec event source says it emits: exec_event_source.events.
+func declaredEvents(def core.Definition) []core.EventSpec {
+	var out []core.EventSpec
+	for _, sc := range def.Factory.Surfaces {
+		extra, _ := sc.Config["extra"].(map[string]any)
+		src, _ := extra["exec_event_source"].(map[string]any)
+		for _, k := range stringSlice(src["events"]) {
+			out = append(out, core.EventSpec{Kind: k, Description: "emitted by the exec event source"})
+		}
+	}
+	return out
 }

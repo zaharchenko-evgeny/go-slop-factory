@@ -38,7 +38,7 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 		return err
 	}
 	var surf core.Surface
-	if !*dryRun {
+	if !*dryRun || *all {
 		if surf, _, err = a.resolveSurface(def, surfaceOverride); err != nil {
 			return err
 		}
@@ -59,7 +59,7 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 	}
 	var probes [][]core.Event
 	if *all {
-		probes, err = reconcileProbes(ctx, eng)
+		probes, err = reconcileProbes(ctx, eng, core.TriggerPlacements(cw, surf))
 	} else {
 		probes, err = nodeProbes(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName)
 	}
@@ -151,8 +151,9 @@ func (a *App) printTickResults(results []*core.TickResult, jsonOut bool) error {
 	return nil
 }
 
-// reconcileProbes holds one reconcile tick for every active task of every environment.
-func reconcileProbes(ctx context.Context, eng *core.Engine) ([][]core.Event, error) {
+// reconcileProbes holds one reconcile tick for every active task of every environment, followed by the
+// probes of the triggers the surface bridges (ps) that the environment's nodes listen to.
+func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement) ([][]core.Event, error) {
 	envs := eng.Workflow().Definition.Factory.Environments
 	names := make([]string, 0, len(envs))
 	for n := range envs {
@@ -171,10 +172,11 @@ func reconcileProbes(ctx context.Context, eng *core.Engine) ([][]core.Event, err
 			return nil, fmt.Errorf("list active tasks for env %q: %w", envName, err)
 		}
 		for _, ref := range tasks {
-			out = append(out, []core.Event{{
+			tick := core.Event{
 				Key:  core.EffectKey("reconcile", envName, ref.Tracker, ref.ID),
 				Kind: core.EventScheduleTick, Environment: envName, Task: ref, At: now,
-			}})
+			}
+			out = append(out, append([]core.Event{tick}, core.BridgedProbes(eng.Workflow(), ps, envName, ref, "")...))
 		}
 	}
 	return out, nil

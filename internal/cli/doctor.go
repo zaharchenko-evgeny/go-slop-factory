@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -29,59 +28,25 @@ type DoctorReport struct {
 
 func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	report := DoctorReport{OK: true, Findings: []DoctorFinding{}}
-
-	def, err := plugins.LoadDefinition(dir)
-	if err != nil {
-		report.OK = false
-		report.Findings = append(report.Findings, DoctorFinding{
-			Level:   "error",
-			Check:   "definition",
-			Message: err.Error(),
-			Fix:     "fix syntax or required fields in factory.yaml / workflow.yaml",
-		})
-		return a.emitDoctor(report, jsonOut)
-	}
+	def, cw, errs := a.checkDefinition(dir)
 	report.Factory = def.Factory.Name
-	surfName := surfaceOverride
-	if surfName == "" {
-		surfName = def.Factory.Surface
+	if len(errs) == 0 {
+		name, _ := resolveSurfaceConfig(def, surfaceOverride)
+		report.Surface = name
+		errs = a.checkSurface(cw, name).Errors
 	}
-	if surfName == "" {
-		surfName = "local"
-	}
-	report.Surface = surfName
-
-	cw, err := core.Compile(def, a.Reg)
-	if err != nil {
+	for _, e := range errs {
 		report.OK = false
-		report.Findings = append(report.Findings, DoctorFinding{
-			Level:   "error",
-			Check:   "compile",
-			Message: err.Error(),
-			Fix:     "fix the invalid stage, node, or CEL expression in workflow.yaml",
-		})
+		report.Findings = append(report.Findings, DoctorFinding{Level: "error", Check: e.Check, Message: e.Message, Fix: e.Fix})
+	}
+	if cw == nil {
 		return a.emitDoctor(report, jsonOut)
 	}
-
-	a.doctorPlugins(&report, cw, surfName)
 	a.doctorNotifications(&report, def)
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
 	doctorCredentials(&report, def)
 	return a.emitDoctor(report, jsonOut)
-}
-
-// doctorPlugins checks the registry, plugins, effects, and isolation caps against the surface.
-func (a *App) doctorPlugins(report *DoctorReport, cw *core.CompiledWorkflow, surfName string) {
-	for _, regErr := range core.ValidateAgainstRegistry(cw, a.Reg, surfName) {
-		report.OK = false
-		report.Findings = append(report.Findings, DoctorFinding{
-			Level:   "error",
-			Check:   "plugins",
-			Message: regErr.Error(),
-			Fix:     "register the missing plugin or align factory.yaml/workflow.yaml with supported surface effects and isolation caps",
-		})
-	}
 }
 
 // doctorNotifications checks that every notification channel resolves to a registered adapter.

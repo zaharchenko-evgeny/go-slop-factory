@@ -18,7 +18,9 @@ func (plugin) Register(r *core.Registry) error {
 		Name:     "triggers",
 		Sections: []string{SectionWebhooks},
 		NodeKeys: []string{"schedule", "timezone", "webhook"},
-		Node:     nodePlan,
+		Events: []core.EventSpec{{Kind: EventWebhook, Description: "an inbound webhook delivery",
+			Data: map[string]string{"webhook": "webhook name", "payload": "the JSON body"}}},
+		Node: nodePlan,
 	})
 	return nil
 }

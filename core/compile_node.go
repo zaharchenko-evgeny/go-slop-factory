@@ -119,6 +119,7 @@ func (c *compiler) startRules(n nodeCtx, plan NodePlan) error {
 			WhenProg:     prg,
 			Do:           startDo,
 			Probe:        t.Probe,
+			Node:         n.name,
 		}, true)
 	}
 	return nil
@@ -171,6 +172,7 @@ func (c *compiler) outcomeRule(n nodeCtx, outcome, id, cond string, do []map[str
 		WhenSource:   cond,
 		WhenProg:     prg,
 		Do:           effects,
+		Node:         n.name,
 	}, true)
 	return nil
 }

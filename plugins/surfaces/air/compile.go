@@ -297,8 +297,8 @@ func reconcilePrompt(def core.Definition, surface string) string {
 }
 
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
-func (s *Surface) desired(def core.Definition) (desired, error) {
-	fc := def.Factory
+func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
+	def, fc := cw.Definition, cw.Definition.Factory
 	rk := runtimekit.Config(def)
 	prefix := fc.Name + "/"
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
@@ -354,7 +354,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				a.req.AgentAndModel = &agentAndModel{ID: rk.ResolveModel(na.spec.Model), Name: node.Agent,
 					AgentID: na.harness, ReasoningEffort: na.spec.Reasoning}
 			}
-			trigs, notes, err := s.nodeTriggers(def, envName, nodeName, name, node)
+			trigs, notes, err := s.nodeTriggers(cw, envName, nodeName, name, node)
 			if err != nil {
 				return d, err
 			}
