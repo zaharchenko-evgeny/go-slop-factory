@@ -137,7 +137,7 @@ func TestEventsGuideCoversEveryEvent(t *testing.T) {
 // celNames returns the first string argument of every cel.Variable and cel.Function call in newCELEnv.
 func celNames(t *testing.T) []string {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), "compiler.go", nil, 0)
+	f, err := parser.ParseFile(token.NewFileSet(), "cel.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
