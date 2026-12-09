@@ -1185,7 +1185,7 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)
 	}
-	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "jira", "youtrack"}) {
+	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "youtrack"}) {
 		t.Fatalf("mappers = %v", got)
 	}
 }
