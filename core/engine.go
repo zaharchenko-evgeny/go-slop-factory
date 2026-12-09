@@ -28,9 +28,14 @@ type TickResult struct {
 	Effects []Effect    `json:"effects"`
 	Applied int         `json:"applied"`
 	DryRun  bool        `json:"dry_run"`
+}
 
-	appliedEffects []Effect
-	ledgeredKeys   map[string]bool
+// tickApplied is what applying the effects of one tick produced beyond the count in TickResult.
+type tickApplied struct {
+	effects    []Effect // every effect applied or found in the ledger, in order
+	starts     []Effect // run.start effects collected for the surface
+	stageMoved bool     // a stage.set moved the task out of the stage the tick was decided in
+	newStage   string   // the stage of the last moving stage.set
 }
 
 // ProcessOpts configures one Engine.Tick or Engine.ProcessEvent call.
@@ -93,23 +98,19 @@ type engineDispatcher struct {
 	depth   int
 }
 
+// DispatchEffect applies eff through the engine. run.start and run.cancel are refused: the tick
+// applies them after its stage-move gate, and a composite handler must not bypass it.
 func (d *engineDispatcher) DispatchEffect(ctx context.Context, eff Effect) error {
+	if eff.Kind == EffectRunStart || eff.Kind == EffectRunCancel {
+		return fmt.Errorf("cannot dispatch %s from an effect handler: run effects belong to the tick", eff.Kind)
+	}
 	if d.depth >= maxSubEffectDepth {
 		return fmt.Errorf("sub-effect recursion depth %d exceeded dispatching %s", maxSubEffectDepth, eff.Kind)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	child := &engineDispatcher{
-		eng:     d.eng,
-		envName: d.envName,
-		facts:   d.facts,
-		opts:    d.opts,
-		root:    d.root,
-		depth:   d.depth + 1,
-	}
-	childCtx := WithEffectDispatcher(ctx, child)
-	_, _, _, _, err := d.eng.applyEffects(childCtx, d.envName, d.facts, []Effect{eff}, d.opts, d.root, false)
+	_, _, err := d.eng.applyEffects(ctx, d.envName, d.facts, []Effect{eff}, d.opts, d.root, false)
 	return err
 }
 
@@ -487,7 +488,7 @@ func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 // With a ledger, the first decision of the tick is stored and a replay resumes it, so an effect
 // that turned its own rule's guard false cannot drop the effects after it. A stored effect whose
 // precondition no longer holds makes the decision stale: the tick is decided again, once.
-func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string, deferStarts bool) (*TickResult, []Effect, error) {
+func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string, deferStarts bool) (*TickResult, tickApplied, error) {
 	started := e.Now()
 	if ev.At.IsZero() {
 		ev.At = started
@@ -505,7 +506,7 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 	if tickCtx == nil {
 		tickCtx = ctx
 	}
-	finish := func(res *TickResult, starts []Effect, err error) (*TickResult, []Effect, error) {
+	finish := func(res *TickResult, applied tickApplied, err error) (*TickResult, tickApplied, error) {
 		if res != nil {
 			obs.Stage = res.Facts.Task.Stage
 			if res.Facts.Task.ID != "" {
@@ -526,54 +527,49 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 			obs.Err = err.Error()
 		}
 		endTick(obs)
-		return res, starts, err
+		return res, applied, err
 	}
 
 	facts, err := e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
-		return finish(nil, nil, err)
+		return finish(nil, tickApplied{}, err)
 	}
 	res := &TickResult{Event: ev, Facts: facts, DryRun: opts.DryRun}
 	durable := opts.Ledger != nil && !opts.DryRun
 	resumed := false
 	if durable {
 		if res.Effects, resumed, err = opts.Ledger.Decision(tickCtx, root, tickKey(ev)); err != nil {
-			return finish(nil, nil, fmt.Errorf("read decision %s: %w", ev.Key, err))
+			return finish(nil, tickApplied{}, fmt.Errorf("read decision %s: %w", ev.Key, err))
 		}
 	}
 	if !resumed {
 		e.decide(res)
 		if opts.DryRun || len(res.Effects) == 0 {
-			return finish(res, nil, nil)
+			return finish(res, tickApplied{}, nil)
 		}
 		if durable {
 			if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil {
-				return finish(res, nil, err)
+				return finish(res, tickApplied{}, err)
 			}
 		}
 	}
 
-	var starts []Effect
-	var ledgeredKeys map[string]bool
-	res.Applied, res.appliedEffects, starts, ledgeredKeys, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
-	res.ledgeredKeys = ledgeredKeys
+	var out tickApplied
+	res.Applied, out, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
 	var pe *PreconditionError
 	if !resumed || !errors.As(err, &pe) {
-		return finish(res, starts, err)
+		return finish(res, out, err)
 	}
 	res.Applied = 0
-	res.appliedEffects = nil
-	res.ledgeredKeys = nil
 	if res.Facts, err = e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts); err != nil {
-		return finish(res, nil, err)
+		return finish(res, tickApplied{}, err)
 	}
 	e.decide(res)
 	if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
-		return finish(res, nil, err)
+		return finish(res, tickApplied{}, err)
 	}
-	res.Applied, res.appliedEffects, starts, ledgeredKeys, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
-	res.ledgeredKeys = ledgeredKeys
-	return finish(res, starts, err)
+	res.Applied, out, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
+	return finish(res, out, err)
 }
 
 // decide sets the effects and traces of res from its event and facts.
@@ -590,21 +586,46 @@ func (e *Engine) decide(res *TickResult) {
 // runs in every environment under one key.
 func tickKey(ev Event) string { return ev.Environment + "|" + ev.Key }
 
+// decidedStageArg is the stage.set argument that carries the stage the task was in when the
+// decision was stored. A replay reads fresh facts, so it cannot tell a move from a no-op without it.
+const decidedStageArg = "decided_stage"
+
+// stageMove reports the stage a stage.set moves the task to. It is false for a no-op, which sets the
+// stage the task was decided in: the stored one on a replay, otherwise the stage in facts.
+func stageMove(eff Effect, facts Facts) (to string, moved bool) {
+	if eff.Kind != EffectStageSet {
+		return "", false
+	}
+	to, _ = eff.Args["value"].(string)
+	from := facts.Task.Stage
+	if decided, ok := eff.Args[decidedStageArg].(string); ok {
+		from = decided
+	}
+	return to, to != "" && to != from
+}
+
 // storeDecision stores the effects of res. A tick with a moving stage.set omits run.start effects
 // from the stored decision so replay never starts a run in a stage the task already exited.
-// Otherwise a task's run.start gets the stage it was decided in as a precondition.
+// Otherwise a task's run.start gets the stage it was decided in as a precondition. Each stage.set
+// stores the stage it was decided in.
 func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickResult) error {
 	hasMovingStageSet := false
 	for _, eff := range res.Effects {
-		if eff.Kind == EffectStageSet {
-			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && toStage != res.Facts.Task.Stage {
-				hasMovingStageSet = true
-				break
-			}
+		if _, moved := stageMove(eff, res.Facts); moved {
+			hasMovingStageSet = true
+			break
 		}
 	}
 	stored := make([]Effect, 0, len(res.Effects))
 	for _, eff := range res.Effects {
+		if eff.Kind == EffectStageSet {
+			args := maps.Clone(eff.Args)
+			if args == nil {
+				args = map[string]any{}
+			}
+			args[decidedStageArg] = res.Facts.Task.Stage
+			eff.Args = args
+		}
 		if eff.Kind == EffectRunStart {
 			if hasMovingStageSet {
 				continue
@@ -627,34 +648,22 @@ func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickRe
 
 // ApplyEffects validates Expect preconditions and applies effects in order (commit-last effects last).
 func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, runs RunControl) (int, error) {
-	applied, _, _, _, err := e.applyEffects(ctx, envName, facts, effects, ProcessOpts{Runs: runs}, "", false)
+	applied, _, err := e.applyEffects(ctx, envName, facts, effects, ProcessOpts{Runs: runs}, "", false)
 	return applied, err
 }
 
 // applyEffects runs in two passes: Pass 1 applies every non-run.start effect (and reads/updates the
 // ledger); Pass 2 applies run.start effects only if Pass 1 did not move the task's stage, ensuring
 // a failing or stage-moving tick never launches a run.
-func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string, deferStarts bool) (applied int, appliedEffects []Effect, starts []Effect, ledgeredKeys map[string]bool, err error) {
+func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string, deferStarts bool) (applied int, out tickApplied, err error) {
 	taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	if _, isEngDisp := EffectDispatcherFrom(ctx).(*engineDispatcher); isEngDisp || EffectDispatcherFrom(ctx) == nil {
-		depth := 0
-		if d, ok := EffectDispatcherFrom(ctx).(*engineDispatcher); ok {
-			depth = d.depth
-		}
-		ctx = WithEffectDispatcher(ctx, &engineDispatcher{
-			eng:     e,
-			envName: envName,
-			facts:   facts,
-			opts:    opts,
-			root:    root,
-			depth:   depth,
-		})
+	depth := 0 // an engine dispatcher on ctx belongs to the effect being applied, so this is one level deeper
+	if d, ok := EffectDispatcherFrom(ctx).(*engineDispatcher); ok {
+		depth = d.depth + 1
 	}
-	ledgeredKeys = map[string]bool{}
-	stageMoved := false
-	hasLedgeredStageSet := false
+	ctx = WithEffectDispatcher(ctx, &engineDispatcher{eng: e, envName: envName, facts: facts, opts: opts, root: root, depth: depth})
 
-	applySingle := func(eff Effect, collectStart bool) (fromLedger bool, runStartSkipped bool, ferr error) {
+	applySingle := func(eff Effect, collectStart bool) (fromLedger bool, ferr error) {
 		effStart := e.Now()
 		effObs := EffectObservation{
 			Factory:     e.factoryName(),
@@ -669,10 +678,10 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		if ledgered {
 			done, lerr := opts.Ledger.EffectApplied(ctx, root, eff.Key)
 			if lerr != nil {
-				return false, false, fmt.Errorf("read effect ledger %s: %w", eff.Key, lerr)
+				return false, fmt.Errorf("read effect ledger %s: %w", eff.Key, lerr)
 			}
 			if done {
-				return true, false, nil
+				return true, nil
 			}
 		}
 		if e.workflow == nil || !e.workflow.EffectSpecs[eff.Kind].AllowWhenHalted {
@@ -681,18 +690,15 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 				effObs.Duration = e.Now().Sub(effStart)
 				effObs.Err = haltErr.Error()
 				e.observer().ObserveEffect(ctx, effObs)
-				return false, false, haltErr
+				return false, haltErr
 			}
 		}
 		if perr := checkPreconditions(e.workflow, eff, facts); perr != nil {
-			if eff.Kind == EffectRunStart && hasLedgeredStageSet {
-				return false, true, nil
-			}
 			effObs.Status = "precondition_failed"
 			effObs.Duration = e.Now().Sub(effStart)
 			effObs.Err = perr.Error()
 			e.observer().ObserveEffect(ctx, effObs)
-			return false, false, perr
+			return false, perr
 		}
 		var aerr error
 		if eff.Kind == EffectRunStart && collectStart && opts.Runs == nil {
@@ -711,14 +717,14 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 			effObs.Duration = e.Now().Sub(effStart)
 			effObs.Err = aerr.Error()
 			e.observer().ObserveEffect(ctx, effObs)
-			return false, false, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, aerr)
+			return false, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, aerr)
 		}
 		effEnd := e.Now()
 		effObs.Status = "applied"
 		effObs.Duration = effEnd.Sub(effStart)
 		e.observer().ObserveEffect(ctx, effObs)
 		if eff.Kind == EffectStageSet {
-			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && toStage != facts.Task.Stage {
+			if toStage, moved := stageMove(eff, facts); moved {
 				var stageAge time.Duration
 				if !facts.Task.StageSince.IsZero() && effEnd.After(facts.Task.StageSince) {
 					stageAge = effEnd.Sub(facts.Task.StageSince)
@@ -736,10 +742,10 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		}
 		if ledgered {
 			if merr := opts.Ledger.MarkEffectApplied(ctx, root, eff.Key); merr != nil {
-				return false, false, fmt.Errorf("mark effect applied %s: %w", eff.Key, merr)
+				return false, fmt.Errorf("mark effect applied %s: %w", eff.Key, merr)
 			}
 		}
-		return false, false, nil
+		return false, nil
 	}
 
 	// Pass 1: apply all non-run.start effects.
@@ -747,44 +753,32 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		if eff.Kind == EffectRunStart {
 			continue
 		}
-		fromLedger, _, aerr := applySingle(eff, deferStarts)
-		if aerr != nil {
-			return applied, appliedEffects, starts, ledgeredKeys, aerr
+		if _, aerr := applySingle(eff, deferStarts); aerr != nil {
+			return applied, out, aerr
 		}
-		if fromLedger {
-			ledgeredKeys[eff.Key] = true
-		}
-		appliedEffects = append(appliedEffects, eff)
+		out.effects = append(out.effects, eff)
 		applied++
-		if eff.Kind == EffectStageSet {
-			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && (fromLedger || toStage != facts.Task.Stage) {
-				stageMoved = true
-				if fromLedger {
-					hasLedgeredStageSet = true
-				}
-			}
+		if toStage, moved := stageMove(eff, facts); moved {
+			out.stageMoved = true
+			out.newStage = toStage
 		}
 	}
 
 	// Pass 2: apply run.start effects only if Pass 1 did not move the task's stage.
-	if !stageMoved {
+	if !out.stageMoved {
 		for _, eff := range effects {
 			if eff.Kind != EffectRunStart {
 				continue
 			}
-			_, skipped, aerr := applySingle(eff, deferStarts)
-			if aerr != nil {
-				return applied, appliedEffects, starts, ledgeredKeys, aerr
+			if _, aerr := applySingle(eff, deferStarts); aerr != nil {
+				return applied, out, aerr
 			}
-			if skipped {
-				continue
-			}
-			appliedEffects = append(appliedEffects, eff)
-			starts = append(starts, eff)
+			out.effects = append(out.effects, eff)
+			out.starts = append(out.starts, eff)
 			applied++
 		}
 	}
-	return applied, appliedEffects, starts, ledgeredKeys, nil
+	return applied, out, nil
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect, runs RunControl) error {
@@ -877,8 +871,6 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 			cp := *r
 			cp.Traces = append([]RuleTrace(nil), r.Traces...)
 			cp.Effects = append([]Effect(nil), r.Effects...)
-			cp.appliedEffects = nil
-			cp.ledgeredKeys = nil
 			out.Tick = &cp
 			return
 		}
@@ -888,7 +880,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		out.Tick.Applied += r.Applied
 	}
 
-	res, starts, err := e.tick(ctx, ev, runFacts, opts, root, true)
+	res, first, err := e.tick(ctx, ev, runFacts, opts, root, true)
 	mergeTick(res)
 	if err != nil {
 		return out, err
@@ -905,26 +897,18 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 	var queue []Event
 	seenSig := map[string]bool{}
 
-	recordApplied := func(envName string, r *TickResult, tickStarts []Effect) {
+	recordApplied := func(envName string, r *TickResult, a tickApplied) {
 		if r.Applied == 0 {
 			return
 		}
-		applied := r.appliedEffects
-		stageMoved := false
-		for _, ef := range applied {
-			if ef.Kind != EffectStageSet {
-				continue
-			}
-			if newStage, ok := ef.Args["value"].(string); ok && newStage != "" && (r.ledgeredKeys[ef.Key] || newStage != r.Facts.Task.Stage) {
-				stageMoved = true
-				out.StageChanged = true
-				out.NewStage = newStage
-			}
-		}
+		applied := a.effects
+		stageMoved := a.stageMoved
 		if stageMoved {
+			out.StageChanged = true
+			out.NewStage = a.newStage
 			out.Starts = nil
-		} else if len(tickStarts) > 0 {
-			out.Starts = append(out.Starts, tickStarts...)
+		} else if len(a.starts) > 0 {
+			out.Starts = append(out.Starts, a.starts...)
 		}
 		sig := effectSignature(applied)
 		if seenSig[sig] {
@@ -939,7 +923,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		}
 	}
 
-	recordApplied(ev.Environment, res, starts)
+	recordApplied(ev.Environment, res, first)
 
 	steps := 1
 	for len(queue) > 0 {
@@ -948,7 +932,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		}
 		next := queue[0]
 		queue = queue[1:]
-		r, tickStarts, err := e.tick(ctx, next, nil, opts, root, true)
+		r, a, err := e.tick(ctx, next, nil, opts, root, true)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			mergeTick(r)
 		}
@@ -962,7 +946,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		if r.Facts.Task.ID != "" {
 			task = TaskRef{Tracker: r.Facts.Task.Tracker, ID: r.Facts.Task.ID}
 		}
-		recordApplied(next.Environment, r, tickStarts)
+		recordApplied(next.Environment, r, a)
 	}
 	return out, nil
 }
