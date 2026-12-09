@@ -64,55 +64,13 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if err != nil {
 		return err
 	}
-
-	// Evaluate every trigger declared on this node (on, schedule, webhook, after) against fresh facts.
-	eligible := false
-	for _, ev := range core.NodeProbeEvents(def, envResolved, ref, facts.Task.Stage, *nodeName) {
-		effs, _ := core.Decide(cw, facts, ev)
-		for _, ef := range effs {
-			if ef.Kind == core.EffectRunStart && fmt.Sprint(ef.Args["node"]) == *nodeName {
-				eligible = true
-				break
-			}
-		}
-		if eligible {
-			break
-		}
-	}
-
-	desc, err := core.DescribeNode(cw, *nodeName)
+	eligible := nodeEligible(cw, def, envResolved, ref, facts, *nodeName)
+	out, err := a.beginReport(eng, cw, def, surfaceOverride, envResolved, *nodeName, facts, eligible)
 	if err != nil {
 		return err
 	}
-	cliDesc := formatNodeDescription(desc)
-	out := map[string]any{
-		"eligible":     eligible,
-		"node":         *nodeName,
-		"environment":  envResolved,
-		"branch":       eng.RunBranch(envResolved, *nodeName, facts.Task),
-		"launch_stage": facts.Task.Stage,
-		"output":       desc.Output,
-		"settings":     core.NodeSettings(def, envResolved, *nodeName),
-		"outcomes":     cliDesc.Outcomes,
-		"task":         facts.Task,
-		"pr":           vcs.PRFromFacts(facts),
-		"env":          facts.Env,
-	}
-	if askPol, err := askkit.ResolveAskPolicy(def, envResolved, *nodeName); err == nil && askPol.Enabled {
-		out["ask"] = askkit.AskPromptData(askPol, surfaceOverride)
-	}
 	if eligible {
-		if err := runtimekit.WriteRunContext(def.Dir, runtimekit.RunContext{
-			Dir:         def.Dir,
-			Surface:     surfaceOverride,
-			Env:         envResolved,
-			Task:        ref.ID,
-			Tracker:     ref.Tracker,
-			Node:        *nodeName,
-			LaunchStage: facts.Task.Stage,
-		}); err != nil {
-			fmt.Fprintf(a.Stderr, "warning: save run context: %v\n", err)
-		}
+		a.saveRunContext(def, surfaceOverride, envResolved, ref, *nodeName, facts.Task.Stage)
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
@@ -121,4 +79,58 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 		return &ExitError{Code: ExitIneligible, Err: fmt.Errorf("node %q is not eligible for %s in stage %q", *nodeName, ref, facts.Task.Stage)}
 	}
 	return nil
+}
+
+// nodeEligible reports whether any trigger of the node, evaluated against fresh facts, starts that node.
+func nodeEligible(cw *core.CompiledWorkflow, def core.Definition, envResolved string, ref core.TaskRef, facts core.Facts, nodeName string) bool {
+	for _, ev := range core.NodeProbeEvents(def, envResolved, ref, facts.Task.Stage, nodeName) {
+		effs, _ := core.Decide(cw, facts, ev)
+		for _, ef := range effs {
+			if ef.Kind == core.EffectRunStart && fmt.Sprint(ef.Args["node"]) == nodeName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// beginReport builds the JSON answer of `factory begin` for the node.
+func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.Definition, surfaceOverride, envResolved, nodeName string, facts core.Facts, eligible bool) (map[string]any, error) {
+	desc, err := core.DescribeNode(cw, nodeName)
+	if err != nil {
+		return nil, err
+	}
+	cliDesc := formatNodeDescription(desc)
+	out := map[string]any{
+		"eligible":     eligible,
+		"node":         nodeName,
+		"environment":  envResolved,
+		"branch":       eng.RunBranch(envResolved, nodeName, facts.Task),
+		"launch_stage": facts.Task.Stage,
+		"output":       desc.Output,
+		"settings":     core.NodeSettings(def, envResolved, nodeName),
+		"outcomes":     cliDesc.Outcomes,
+		"task":         facts.Task,
+		"pr":           vcs.PRFromFacts(facts),
+		"env":          facts.Env,
+	}
+	if askPol, err := askkit.ResolveAskPolicy(def, envResolved, nodeName); err == nil && askPol.Enabled {
+		out["ask"] = askkit.AskPromptData(askPol, surfaceOverride)
+	}
+	return out, nil
+}
+
+// saveRunContext records the launch context of an eligible node for the agent that runs it next.
+func (a *App) saveRunContext(def core.Definition, surfaceOverride, envResolved string, ref core.TaskRef, nodeName, stage string) {
+	if err := runtimekit.WriteRunContext(def.Dir, runtimekit.RunContext{
+		Dir:         def.Dir,
+		Surface:     surfaceOverride,
+		Env:         envResolved,
+		Task:        ref.ID,
+		Tracker:     ref.Tracker,
+		Node:        nodeName,
+		LaunchStage: stage,
+	}); err != nil {
+		fmt.Fprintf(a.Stderr, "warning: save run context: %v\n", err)
+	}
 }
