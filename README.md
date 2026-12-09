@@ -340,7 +340,7 @@ registers one or more providers, slots, or domains:
 | Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
 | Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
 | Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |
-| Native trigger mapper | `triggerkit.Register(r, adapter, fn)` | `triggerkit.Mapper` |
+| Native trigger mapper | `triggerkit.Register(r, domain, adapter, fn)` (the domain that owns the event kind; adapter `""` for any) | `triggerkit.Mapper` |
 | New domain | `r.RegisterDomain(core.Domain{...})` | Effects, facts, CEL options, hooks, `Extension` |
 
 Rules every plugin must follow:

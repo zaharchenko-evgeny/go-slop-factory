@@ -37,12 +37,13 @@ func (s *Surface) Place(cw *core.CompiledWorkflow) []core.Placement {
 func (s *Surface) placeSite(cw *core.CompiledWorkflow, env, owner, kind string) served {
 	best := served{verdict: core.VerdictUnsupported, detail: "no trigger lists it"}
 	rank := map[core.Verdict]int{core.VerdictUnsupported: 0, core.VerdictBridged: 1, core.VerdictNative: 2}
+	found := false
 	for _, t := range cw.TriggersOf(owner) {
 		if !slices.Contains(t.Kinds, kind) {
 			continue
 		}
-		if r, err := s.serve(cw, env, t, kind); err == nil && rank[r.verdict] > rank[best.verdict] {
-			best = r
+		if r, err := s.serve(cw, env, t, kind); err == nil && (!found || rank[r.verdict] > rank[best.verdict]) {
+			best, found = r, true
 		}
 	}
 	return best
