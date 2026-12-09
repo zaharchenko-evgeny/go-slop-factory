@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	vcskit "github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 	"slices"
@@ -167,15 +168,8 @@ func parseRepo(raw string) (repository, error) {
 	if !strings.Contains(path, "/") {
 		return repository{}, fmt.Errorf("repository url %q: want owner/repo in the path", raw)
 	}
-	provider := host
-	switch {
-	case strings.Contains(host, "github"):
-		provider = "github"
-	case strings.Contains(host, "gitlab"):
-		provider = "gitlab"
-	}
 	browse := scheme + "://" + host + "/" + path
-	return repository{FullName: path, CloneURL: browse + ".git", BrowseURL: browse, Provider: provider, Host: host}, nil
+	return repository{FullName: path, CloneURL: browse + ".git", BrowseURL: browse, Provider: vcskit.HostProvider(host), Host: host}, nil
 }
 
 // splitRepos returns the writable repo (else the first) and the others.
@@ -439,33 +433,12 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
 					AgentID: cmp.Or(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
 			}
-			webhookTrig := node.Webhook != ""
-			for _, ev := range node.On {
-				switch ev {
-				case core.EventWebhook:
-					webhookTrig = true
-					continue
-				case core.EventScheduleTick:
-					continue // served by node.Schedule
-				}
-				trigs, ok := s.mapEvent(def, envName, node, ev)
-				if !ok {
-					d.notes = append(d.notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: name,
-						Detail: fmt.Sprintf("event %q has no Air trigger: the reconcile automation serves it", ev)})
-					continue
-				}
-				a.triggers = append(a.triggers, trigs...)
+			trigs, notes, err := s.nodeTriggers(def, envName, nodeName, name, node)
+			if err != nil {
+				return d, err
 			}
-			if node.Schedule != "" {
-				t, err := scheduled(s.reg, node.Schedule, node.Timezone)
-				if err != nil {
-					return d, fmt.Errorf("node %q: %w", nodeName, err)
-				}
-				a.triggers = append(a.triggers, t)
-			}
-			if webhookTrig {
-				a.triggers = append(a.triggers, Trigger{TriggerType: "WEBHOOK"})
-			}
+			a.triggers = append(a.triggers, trigs...)
+			d.notes = append(d.notes, notes...)
 			for _, up := range node.After {
 				a.after = append(a.after, fmt.Sprintf("%s%s@%s", prefix, up, envName))
 			}
@@ -475,7 +448,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 
 	if envs := slices.Sorted(maps.Keys(fc.Environments)); len(envs) > 0 {
 		cron := cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *")
-		t, err := scheduled(s.reg, cron, "UTC")
+		t, err := scheduled(cron, "UTC")
 		if err != nil {
 			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
 		}
@@ -535,25 +508,21 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
-	vcs := vcskit.Provider(def.Factory, env.VCS).Adapter
-	if vcs == "" {
-		if primary, _, err := splitRepos(envName, env); err == nil {
-			r, _ := parseRepo(primary.URL) // zero on error
-			vcs = r.Provider
-		}
-	}
-	for _, c := range []struct{ via, adapter string }{
-		{"tracker", strings.TrimSuffix(tracker.Adapter, "-issues")}, {"vcs", vcs},
+	for _, c := range []struct {
+		via     triggerkit.Binding
+		adapter string
+	}{
+		{triggerkit.ViaTracker, tracker.Adapter}, {triggerkit.ViaVCS, vcskit.Provider(def.Factory, env.VCS).Adapter},
 	} {
 		if c.adapter == "" {
 			continue
 		}
-		fn, ok := core.LookupSlot[TriggerMapper](s.reg, TriggerMapperSlot, c.adapter)
+		fn, ok := triggerkit.Lookup(s.reg, c.adapter)
 		if !ok {
 			continue
 		}
-		if trigs, ok := fn(TriggerRequest{Event: ev, Spec: node, Via: c.via, Tracker: tracker}); ok {
-			return trigs, true
+		if trigs, ok := fn(triggerkit.Request{Event: ev, Filters: node.Filters, Via: c.via, Tracker: tracker}); ok {
+			return wire(trigs), true
 		}
 	}
 	return nil, false

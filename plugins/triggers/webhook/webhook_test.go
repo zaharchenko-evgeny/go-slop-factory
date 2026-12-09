@@ -13,14 +13,20 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
+// webhooks builds a definition whose factory.yaml declares the given `webhooks` section.
+func webhooks(section map[string]any) core.Definition {
+	return core.Definition{Factory: core.FactoryConfig{Config: map[string]any{"webhooks": section}}}
+}
+
 func testDef() core.Definition {
-	return core.Definition{Factory: core.FactoryConfig{Webhooks: map[string]core.WebhookConfig{
-		"deploy": {APIKeyEnv: "DEPLOY_KEY"},
-		"open":   {Path: "hooks/open"},
-		"nokey":  {APIKeyEnv: "UNSET_KEY"},
-	}}}
+	return webhooks(map[string]any{
+		"deploy": map[string]any{"api_key_env": "DEPLOY_KEY"},
+		"open":   map[string]any{"path": "hooks/open"},
+		"nokey":  map[string]any{"api_key_env": "UNSET_KEY"},
+	})
 }
 
 type recorder struct {
@@ -61,10 +67,10 @@ func handler(t *testing.T, rec *recorder) http.Handler {
 }
 
 func TestDuplicateWebhookPathRejected(t *testing.T) {
-	def := core.Definition{Factory: core.FactoryConfig{Webhooks: map[string]core.WebhookConfig{
-		"a": {Path: "/hooks/shared"},
-		"b": {Path: "hooks/shared"},
-	}}}
+	def := webhooks(map[string]any{
+		"a": map[string]any{"path": "/hooks/shared"},
+		"b": map[string]any{"path": "hooks/shared"},
+	})
 	if _, err := NewHandler(def, nil, func(core.Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "collides") {
 		t.Fatalf("expected duplicate path collision error, got %v", err)
 	}
@@ -98,7 +104,7 @@ func TestAcceptedWebhookEmitsEvent(t *testing.T) {
 		t.Fatalf("got %d events", len(rec.events))
 	}
 	ev := rec.events[0]
-	if ev.Kind != core.EventWebhook || ev.Environment != "prod" || ev.Task != (core.TaskRef{Tracker: "youtrack", ID: "SF-12"}) ||
+	if ev.Kind != triggerkit.EventWebhook || ev.Environment != "prod" || ev.Task != (core.TaskRef{Tracker: "youtrack", ID: "SF-12"}) ||
 		ev.Data["webhook"] != "deploy" || !strings.HasPrefix(ev.Key, "webhook:deploy:") || ev.At.IsZero() {
 		t.Fatalf("event = %+v", ev)
 	}

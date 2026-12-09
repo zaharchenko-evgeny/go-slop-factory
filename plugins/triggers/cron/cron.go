@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 //go:embed doc.md
@@ -27,7 +28,7 @@ func (plugin) Name() string { return "trigger-cron" }
 
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "cron", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
-		src, err := NewSource(def, r)
+		src, err := NewSource(def)
 		if err != nil {
 			return nil, err
 		}
@@ -44,14 +45,9 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
-// Schedule and ParseSchedule are core's, the single parser for cron and "interval:" lines.
-type Schedule = core.Schedule
-
-var ParseSchedule = core.ParseSchedule
-
 type entry struct {
 	node, env string
-	sched     *Schedule
+	sched     *triggerkit.Schedule
 }
 
 // Source emits one schedule.tick per scheduled node and environment at each fire time.
@@ -64,14 +60,19 @@ type Source struct {
 	Wait func(ctx context.Context, until time.Time) error
 }
 
-// NewSource parses the schedule of every non-human node in def using reg (when non-nil), skipping (and recording) bad ones.
-func NewSource(def core.Definition, reg *core.Registry) (*Source, error) {
+// NewSource parses the schedule of every non-human node in def, skipping (and recording) bad ones.
+func NewSource(def core.Definition) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
 	for name, node := range def.Workflow.Nodes {
-		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
+		keys, err := triggerkit.OfNode(node)
+		if err != nil {
+			src.Skipped = append(src.Skipped, fmt.Errorf("node %q skipped: %w", name, err))
 			continue
 		}
-		sched, err := ParseSchedule(reg, node.Schedule, node.Timezone)
+		if keys.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
+			continue
+		}
+		sched, err := triggerkit.ParseSchedule(keys.Schedule, keys.Timezone)
 		if err != nil {
 			src.Skipped = append(src.Skipped, fmt.Errorf("node %q skipped: %w", name, err))
 			continue

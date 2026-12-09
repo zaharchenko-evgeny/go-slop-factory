@@ -10,6 +10,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -40,7 +41,11 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if !ok {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
-	taskless := nodeSpec.Schedule != "" || nodeSpec.Webhook != "" || len(nodeSpec.After) > 0
+	keys, err := triggerkit.OfNode(nodeSpec)
+	if err != nil {
+		return err
+	}
+	taskless := keys.Taskless() || len(nodeSpec.After) > 0
 	if *taskArg == "" && !taskless {
 		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
 	}

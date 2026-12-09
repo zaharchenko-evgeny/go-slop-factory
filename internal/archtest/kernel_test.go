@@ -5,18 +5,22 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-// kernelForbidden are agent-runtime and run-store names (plugins/runtimekit) and output-mode names (plugins/vcs).
+// kernelForbidden are names that core must not declare: the agent runtime and the run store live in
+// plugins/runtimekit, output modes in plugins/vcs, the schedule grammar and webhooks in plugins/triggerkit.
 var kernelForbidden = map[string]bool{
 	"Executor": true, "Agent": true, "Workspace": true, "WorkspaceSpec": true, "AgentCmd": true,
 	"AgentRunSpec": true, "Caps": true, "IsolationRank": true, "RunRecord": true, "RunCompletion": true,
 	"OutputMode": true, "OutputReadOnly": true, "OutputCreatePR": true,
+	"Schedule": true, "ParseSchedule": true, "ScheduleParserSlot": true, "ScheduleParser": true, "NewSchedule": true,
+	"WebhookConfig": true, "ParseWebhookEvent": true, "EventWebhook": true,
 }
 
-// TestCoreDeclaresNoRuntimeIdentifiers keeps the agent runtime and the run store out of core.
+// TestCoreDeclaresNoRuntimeIdentifiers keeps the agent runtime, the run store and the trigger grammar out of core.
 func TestCoreDeclaresNoRuntimeIdentifiers(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, "../../core", func(fi fs.FileInfo) bool {
@@ -50,6 +54,37 @@ func TestCoreDeclaresNoRuntimeIdentifiers(t *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+}
+
+// hostingVendor matches the tracker and code-host names that the Air surface must leave to the plugins.
+var hostingVendor = regexp.MustCompile(`(?i)youtrack|github|gitlab|jira`)
+
+// TestAirNamesNoHostingVendor keeps tracker and code-host knowledge out of the Air surface: the
+// plugin that owns a vendor registers its native trigger mapper through triggerkit.
+func TestAirNamesNoHostingVendor(t *testing.T) {
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, "../../plugins/surfaces/air", func(fi fs.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go")
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.Files {
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if ok && gen.Tok == token.IMPORT {
+					continue
+				}
+				ast.Inspect(decl, func(n ast.Node) bool {
+					if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && hostingVendor.MatchString(lit.Value) {
+						t.Errorf("%s: the Air surface names a vendor in %s", fset.Position(lit.Pos()), lit.Value)
+					}
+					return true
+				})
 			}
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 )
 
 // nodeCtx is one workflow node being expanded into rules.
@@ -48,20 +47,6 @@ func (c *compiler) node(name string) error {
 // checkNode validates the authored node fields that need no compilation.
 func (c *compiler) checkNode(n nodeCtx) error {
 	node := n.spec
-	if node.Schedule != "" {
-		if _, err := ParseSchedule(c.reg, node.Schedule, node.Timezone); err != nil {
-			return fmt.Errorf("node %q: %w", n.name, err)
-		}
-	} else if node.Timezone != "" {
-		if _, err := time.LoadLocation(node.Timezone); err != nil {
-			return fmt.Errorf("node %q: invalid timezone %q: %w", n.name, node.Timezone, err)
-		}
-	}
-	if node.Webhook != "" {
-		if _, ok := c.def.Factory.Webhooks[node.Webhook]; !ok {
-			return fmt.Errorf("node %q: unknown webhook %q", n.name, node.Webhook)
-		}
-	}
 	for _, prev := range node.After {
 		if _, ok := c.def.Workflow.Nodes[prev]; !ok {
 			return fmt.Errorf("node %q: after references unknown node %q", n.name, prev)
@@ -78,7 +63,7 @@ func withWhen(cond, when string) string {
 	return and(cond, when)
 }
 
-// coreTriggers are the triggers core types itself: `on`, `schedule`, `webhook` and `after`.
+// coreTriggers are the triggers core types itself: `on` and `after`.
 func coreTriggers(name string, node NodeSpec) []NodeTrigger {
 	var out []NodeTrigger
 	if len(node.On) > 0 {
@@ -87,14 +72,6 @@ func coreTriggers(name string, node NodeSpec) []NodeTrigger {
 			probe[k] = v
 		}
 		out = append(out, NodeTrigger{On: node.On, When: "", Probe: probe})
-	}
-	if node.Schedule != "" {
-		out = append(out, NodeTrigger{Suffix: "schedule", On: []string{EventScheduleTick}, When: fmt.Sprintf(`event.node == %q`, name),
-			Probe: map[string]any{"node": name, "schedule": node.Schedule}})
-	}
-	if node.Webhook != "" {
-		out = append(out, NodeTrigger{Suffix: "webhook", On: []string{EventWebhook}, When: fmt.Sprintf("event.webhook == %q", node.Webhook),
-			Probe: map[string]any{"webhook": node.Webhook}})
 	}
 	if len(node.After) > 0 {
 		quoted := make([]string, len(node.After))

@@ -13,7 +13,7 @@ type NodeHook func(def Definition, name string, node NodeSpec) (NodePlan, error)
 
 // NodePlan is what one domain contributes to the compiled form of one node.
 type NodePlan struct {
-	// Triggers become start rules next to the node's own `on`, `schedule`, `webhook` and `after` triggers.
+	// Triggers become start rules next to the node's own `on` and `after` triggers.
 	Triggers []NodeTrigger
 	// StartArgs are merged into the run.start args of every start rule. Two domains must not set one key.
 	StartArgs map[string]any

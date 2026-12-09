@@ -19,6 +19,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 )
@@ -34,7 +35,7 @@ var runStatsDoc string
 
 type plugin struct{}
 
-// Plugin registers the "air" surface and the built-in trigger mappers.
+// Plugin registers the "air" surface.
 func Plugin() core.Plugin { return plugin{} }
 
 func (plugin) Name() string { return "surface-air" }
@@ -55,8 +56,6 @@ func (plugin) Register(r *core.Registry) error {
 		Kind: core.DocKindRunStats, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>.run_stats",
 		Summary: "Queries task run counts and spend from the Air Cloud usage REST API", Doc: runStatsDoc,
 	})
-	core.ProvideSlot(r, core.ScheduleParserSlot, Type, core.ScheduleParser(parseIntervalSchedule))
-	registerBuiltinMappers(r)
 	return nil
 }
 
@@ -64,7 +63,7 @@ func (plugin) Register(r *core.Registry) error {
 func docCaps(r *core.Registry) map[string]any {
 	adapters := append(r.ListTrackers(), vcs.ListAdapters(r)...)
 	mappers := []string{}
-	for _, m := range core.ListSlot(r, TriggerMapperSlot) {
+	for _, m := range core.ListSlot(r, triggerkit.MapperSlot) {
 		if slices.Contains(adapters, m) {
 			mappers = append(mappers, m)
 		}

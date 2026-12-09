@@ -1,4 +1,4 @@
-package core_test
+package triggerkit
 
 import (
 	"strings"
@@ -8,12 +8,23 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+func registry(t *testing.T) *core.Registry {
+	t.Helper()
+	reg := core.NewRegistry()
+	if err := reg.Register(Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+func first(effs []core.Effect, _ []core.RuleTrace) []core.Effect { return effs }
+
 func TestTriggerModuleTable(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
-			Name:     "trig-deep",
-			Webhooks: map[string]core.WebhookConfig{"ci": {APIKeyEnv: "K"}},
-			Agents:   map[string]core.AgentSpec{"bot": {Harness: "shell"}},
+			Name:   "trig-deep",
+			Config: map[string]any{"webhooks": map[string]any{"ci": map[string]any{"api_key_env": "K"}}},
+			Agents: map[string]core.AgentSpec{"bot": {Harness: "shell"}},
 			Environments: map[string]core.EnvironmentSpec{
 				"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
 			},
@@ -21,16 +32,16 @@ func TestTriggerModuleTable(t *testing.T) {
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}},
 			Nodes: map[string]core.NodeSpec{
-				"hourly":   {Agent: "bot", Schedule: "0 * * * *", Config: map[string]any{"output": "read-only"}},
-				"daily":    {Agent: "bot", Schedule: "30 */6 * * *", Timezone: "Europe/Berlin", Config: map[string]any{"output": "read-only"}},
-				"hook":     {Agent: "bot", Webhook: "ci", Config: map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "air/hook"}},
+				"hourly":   {Agent: "bot", Config: map[string]any{"schedule": "0 * * * *", "output": "read-only"}},
+				"daily":    {Agent: "bot", Config: map[string]any{"schedule": "30 */6 * * *", "timezone": "Europe/Berlin", "output": "read-only"}},
+				"hook":     {Agent: "bot", Config: map[string]any{"webhook": "ci", "output": "push-to-new-branch", "results_branch_prefix": "air/hook"}},
 				"filtered": {Agent: "bot", On: []string{"pr.reviewed"}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Config: map[string]any{"output": "read-only"}},
 				"chained":  {Agent: "bot", After: []string{"hourly"}, Config: map[string]any{"output": "read-only"}},
 			},
 		},
 	}
 
-	cw, err := core.Compile(def, testRegistry())
+	cw, err := core.Compile(def, registry(t))
 	if err != nil {
 		t.Fatalf("compile failed: %v", err)
 	}
@@ -50,8 +61,8 @@ func TestTriggerModuleTable(t *testing.T) {
 	}
 
 	// B2: two distinct taskless webhook deliveries must produce distinct run.start keys.
-	e1, _ := core.Decide(cw, facts, core.ParseWebhookEvent("ci", map[string]any{"n": 1}, "wh-1", time.Now()))
-	e2, _ := core.Decide(cw, facts, core.ParseWebhookEvent("ci", map[string]any{"n": 2}, "wh-2", time.Now()))
+	e1, _ := core.Decide(cw, facts, ParseWebhookEvent("ci", map[string]any{"n": 1}, "wh-1", time.Now()))
+	e2, _ := core.Decide(cw, facts, ParseWebhookEvent("ci", map[string]any{"n": 2}, "wh-2", time.Now()))
 	if len(e1) != 1 || len(e2) != 1 || e1[0].Key == e2[0].Key {
 		t.Fatalf("B2: taskless keys collided or missing: e1=%+v e2=%+v", e1, e2)
 	}
@@ -107,59 +118,53 @@ func TestTriggerModuleTable(t *testing.T) {
 	// B4: invalid schedule rejected at Compile time.
 	badSched := def
 	badSched.Workflow.Nodes = map[string]core.NodeSpec{
-		"broken": {Agent: "bot", Schedule: "interval:30m"},
+		"broken": {Agent: "bot", Config: map[string]any{"schedule": "interval:30m"}},
 	}
-	if _, err := core.Compile(badSched, nil); err == nil {
+	if _, err := core.Compile(badSched, registry(t)); err == nil {
 		t.Fatal("B4: expected Compile error for invalid interval:30m schedule")
-	}
-
-	// B8: custom ScheduleParserSlot is consulted when registered.
-	reg := core.NewRegistry()
-	core.ProvideSlot(reg, core.ScheduleParserSlot, "custom", core.ScheduleParser(func(expr string, loc *time.Location) (*core.Schedule, error) {
-		if !strings.HasPrefix(expr, "every:") {
-			return nil, nil
-		}
-		return core.NewSchedule(expr, loc, func(after time.Time) time.Time { return after.Add(time.Minute) }), nil
-	}))
-	s, err := core.ParseSchedule(reg, "every:1m", "UTC")
-	if err != nil {
-		t.Fatalf("ParseSchedule slot: %v", err)
-	}
-	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if !s.Next(t0).Equal(t0.Add(time.Minute)) {
-		t.Fatalf("slot Next = %v", s.Next(t0))
 	}
 }
 
-func first(effs []core.Effect, _ []core.RuleTrace) []core.Effect { return effs }
-
-func TestMatchFiltersDispatchesToDomainFilter(t *testing.T) {
-	reg := core.NewRegistry()
-	reg.RegisterDomain(core.Domain{Name: "d", Filter: func(key, want string, _ core.Event, facts core.Facts) (bool, bool) {
-		if key != "owned" {
-			return false, false
+func TestNodeKeysAreValidatedAtCompile(t *testing.T) {
+	def := func(node core.NodeSpec) core.Definition {
+		node.Agent = "bot"
+		return core.Definition{
+			Factory: core.FactoryConfig{
+				Name:   "keys",
+				Config: map[string]any{"webhooks": map[string]any{"ci": map[string]any{}}},
+				Agents: map[string]core.AgentSpec{"bot": {Harness: "shell"}},
+				Environments: map[string]core.EnvironmentSpec{
+					"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
+				},
+			},
+			Workflow: core.WorkflowConfig{
+				Stages: core.StagesConfig{Final: []string{"done"}},
+				Nodes:  map[string]core.NodeSpec{"n": node},
+			},
 		}
-		return facts.Task.Stage == want, true
-	}})
-	cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
-	if err != nil {
-		t.Fatal(err)
 	}
-	facts := core.Facts{Task: core.TaskFacts{Stage: "s1"}}
-	ev := core.Event{Data: map[string]any{"owned": "s2", "other": 7}}
 	for _, tc := range []struct {
-		filters map[string]string
-		want    bool
+		name string
+		cfg  map[string]any
+		want string // empty: compiles
 	}{
-		{map[string]string{"owned": "s1"}, true},  // the domain reads facts and ignores ev.Data
-		{map[string]string{"owned": "s2"}, false}, // the domain's answer is final
-		{map[string]string{"other": "7"}, true},   // unowned key: exact ev.Data match
-		{map[string]string{"other": "8"}, false},
-		{map[string]string{"missing": "x"}, false},
-		{map[string]string{"missing": ""}, true}, // empty wants are skipped
+		{"webhook", map[string]any{"webhook": "ci"}, ""},
+		{"timezone with schedule", map[string]any{"schedule": "0 9 * * *", "timezone": "Europe/Berlin"}, ""},
+		{"unknown webhook", map[string]any{"webhook": "missing"}, `node "n": unknown webhook "missing"`},
+		{"bad timezone", map[string]any{"schedule": "0 9 * * *", "timezone": "Mars/Olympus"}, `node "n": schedule "0 9 * * *": invalid timezone "Mars/Olympus"`},
+		{"timezone alone", map[string]any{"timezone": "Mars/Olympus"}, `node "n": invalid timezone "Mars/Olympus"`},
+		{"bad schedule", map[string]any{"schedule": "nope"}, `node "n": schedule "nope": cron needs 5 fields, got 1`},
 	} {
-		if got := core.MatchFilters(cw, tc.filters, ev, facts); got != tc.want {
-			t.Errorf("MatchFilters(%v) = %v, want %v", tc.filters, got, tc.want)
+		_, err := core.Compile(def(core.NodeSpec{Config: tc.cfg}), registry(t))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
 		}
+	}
+	// Without the kit the keys are not claimed.
+	if _, err := core.Compile(def(core.NodeSpec{Config: map[string]any{"schedule": "0 * * * *"}}), core.NewRegistry()); err == nil {
+		t.Error("schedule compiled without the triggers domain")
 	}
 }

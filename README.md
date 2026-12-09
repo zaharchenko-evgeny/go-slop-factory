@@ -107,7 +107,7 @@ Key architectural rules (enforced by `internal/archtest`):
 
 - **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. The 12 public
   kits (`trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`,
-  `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`) may import `core`, other kits, and
+  `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`, `triggerkit`) may import `core`, other kits, and
   `internal` helpers. Concrete plugins import only `core` and kits — never another concrete plugin.
   `plugins/register.go` is the only package that bundles every built-in plugin.
 - **No vendor config or types in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and
@@ -129,6 +129,7 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects, `kittest`). |
 | `plugins/notifications` | `notify` effect handler with redaction/dedup and the `notifications.channel` slot. |
 | `plugins/logs`, `plugins/redact` | Run-log domain kit (`log.put` handlers in `jsonl`/`air`) and secret redaction for messages, URLs, and logs. |
+| `plugins/triggerkit` | Trigger domain kit: schedule grammar (cron and Air `interval:`), node keys `schedule`/`timezone`/`webhook`, the `webhooks` section, `ParseWebhookEvent`, and the native trigger mapper slot. |
 | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit` | Reusable plugin kits for state dir & flock locks/leases, multi-repo workspaces & hygiene, prompt/MCP/skills runtime, and interactive `ask` IPC server. |
 | `plugins/evalkit`, `plugins/observerkit`, `plugins/executors/common` | Shared kits for evaluation adapters, observers (`otel`/`jsonl`/`decisions`), and executor process helpers (`executors/kittest` for executor conformance). |
 | `plugins/github`, `plugins/youtrack` | Trackers `github-issues` and `youtrack`, VCS `github`, and the `github-vcs` event source. |
@@ -338,7 +339,7 @@ registers one or more providers, slots, or domains:
 | Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
 | Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
 | Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |
-| Air trigger mapper | `air.RegisterTriggerMapper(r, adapter, fn)` | `air.TriggerMapper` |
+| Native trigger mapper | `triggerkit.Register(r, adapter, fn)` | `triggerkit.Mapper` |
 | New domain | `r.RegisterDomain(core.Domain{...})` | Effects, facts, CEL options, hooks, `Extension` |
 
 Rules every plugin must follow:
@@ -553,7 +554,7 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | --- | --- | --- |
 | Execution | Local daemon (`start`) or one-shot (`run`) via `core.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
 | Journal & delivery | Durable `sqlite` journal via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
-| Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Node triggers compiled to Air triggers via `air.TriggerMapperSlot` |
+| Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Node triggers compiled to Air triggers via `triggerkit.MapperSlot` |
 | MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
 | Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
 
@@ -568,9 +569,10 @@ driver already holds the task lock, `Submit` stores the delivery as pending and 
   `core.RegisterEventSource(r, "my-source", factory)`. The `local` daemon starts every registered event
   source alongside tracker polling and passes `surfaces.<name>.extra` as `cfg`. Emit events with stable,
   non-empty `Event.Key` values so `Deliveries` deduplicates retries.
-- **Map triggers for a new tracker or VCS on `air`:** register a mapper into `air.TriggerMapperSlot` with
-  `air.RegisterTriggerMapper(r, "my-adapter", fn)`. When `factory deploy` compiles a node bound to
-  `my-adapter`, `air` calls your mapper to produce Air `EVENT` triggers.
+- **Map triggers for a new tracker or VCS on `air`:** register a mapper with
+  `triggerkit.Register(r, "my-adapter", fn)` under the adapter name of the tracker or VCS. When `factory deploy`
+  compiles a node whose environment uses `my-adapter`, `air` calls your mapper and converts the
+  `triggerkit.Native` triggers it returns to Air `EVENT` triggers.
 - **Expose surface-specific MCP or environment settings:** put surface-scoped keys under
   `mcps.<name>.<surfaceType>` (read with `MCPSpec.DecodeBinding(surfaceType, &dst)`) and
   `environments.<name>.<key>` (read with `EnvironmentSpec.Decode(&dst)`).

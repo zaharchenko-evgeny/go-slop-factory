@@ -19,7 +19,7 @@ const module = "github.com/zaharchenko-evgeny/go-slop-factory"
 var kits = []string{
 	"plugins/trackerkit", "plugins/vcs", "plugins/notifications", "plugins/logs", "plugins/redact",
 	"plugins/executors/common", "plugins/evalkit", "plugins/observerkit",
-	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit",
+	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit", "plugins/triggerkit",
 }
 
 // kittests are test-only conformance packages; non-test code must never import them.

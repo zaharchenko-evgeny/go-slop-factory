@@ -12,15 +12,15 @@ var oversizedFiles = map[string]int{
 	"plugins/github/vcs.go":                 545,
 	"plugins/localgit/localgit.go":          583,
 	"plugins/observers/otel/otel.go":        675,
-	"plugins/surfaces/air/air.go":           609,
-	"plugins/surfaces/air/compile.go":       671,
+	"plugins/surfaces/air/air.go":           608,
+	"plugins/surfaces/air/compile.go":       640,
 	"plugins/surfaces/local/daemon.go":      478,
 	"plugins/surfaces/local/execute.go":     483,
 	"plugins/surfaces/local/local.go":       515,
 	"plugins/trackerkit/domain.go":          510,
 	"plugins/trackerkit/kittest/kittest.go": 472,
 	"plugins/vcs/vcs.go":                    477,
-	"plugins/youtrack/youtrack.go":          701,
+	"plugins/youtrack/youtrack.go":          677,
 }
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.
@@ -36,7 +36,7 @@ var oversizedFuncs = map[string]int{
 	"plugins/journals/kittest/kittest.go:Run":                   178,
 	"plugins/runtimekit/skills.go:MaterializeSkills":            82,
 	"plugins/surfaces/air/air.go:Surface.Apply":                 108,
-	"plugins/surfaces/air/compile.go:Surface.desired":           156,
+	"plugins/surfaces/air/compile.go:Surface.desired":           135,
 	"plugins/surfaces/local/completion.go:driver.completeAgent": 94,
 	"plugins/surfaces/local/drive.go:driver.drive":              163,
 	"plugins/surfaces/local/execute.go:driver.execute":          115,
