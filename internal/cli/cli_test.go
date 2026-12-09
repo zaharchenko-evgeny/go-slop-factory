@@ -903,9 +903,9 @@ func TestPluginsKindAndName(t *testing.T) {
 	if len(surfaces) < 2 || surfaces[0].Name != "air" || surfaces[0].Caps["effects"] == nil || surfaces[0].Caps["trigger_mappers"] == nil {
 		t.Errorf("surfaces json = %+v", surfaces)
 	}
-	// Only mappers for registered trackers/VCS: no gitlab or jira plugin is built in.
-	if got := fmt.Sprint(surfaces[0].Caps["trigger_mappers"]); got != "[github youtrack]" {
-		t.Errorf("air trigger_mappers = %s, want [github youtrack]", got)
+	// Mappers are named by the adapter that registers them: no gitlab or jira plugin is built in.
+	if got := fmt.Sprint(surfaces[0].Caps["trigger_mappers"]); got != "[github github-issues youtrack]" {
+		t.Errorf("air trigger_mappers = %s, want [github github-issues youtrack]", got)
 	}
 
 	text = runApp(t, app, out, "plugins", "executor")
