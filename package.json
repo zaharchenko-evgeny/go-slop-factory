@@ -10,7 +10,7 @@
   },
   "pi": {
     "extensions": ["./pi-extension/index.ts"],
-    "skills": ["./internal/embedded/assets/skills"]
+    "skills": ["./.agents/skills"]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

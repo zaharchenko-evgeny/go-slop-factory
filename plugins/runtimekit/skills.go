@@ -159,6 +159,64 @@ func copyCachedSkill(cacheDir, name string, spec SkillSpec, dst string) error {
 	return copyTree(cached, dst)
 }
 
+func embeddedSkillNames(embeddedFS map[string][]byte) ([]string, map[string]bool) {
+	embedded := map[string]bool{}
+	var names []string
+	for k := range embeddedFS {
+		name, _, _ := strings.Cut(path.Clean(k), "/")
+		if name != "" && name != "." && name != ".." && !embedded[name] {
+			embedded[name] = true
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, embedded
+}
+
+func writeEmbeddedSkill(dst, name string, embeddedFS map[string][]byte) error {
+	for k, b := range embeddedFS {
+		n, rel, _ := strings.Cut(path.Clean(k), "/")
+		if n != name || rel == "" {
+			continue
+		}
+		if strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("embedded skill path %q escapes", k)
+		}
+		out := filepath.Join(dst, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(out, b, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteEmbeddedSkills writes every embedded skill in embeddedFS into destDir/<skill>/.
+func WriteEmbeddedSkills(destDir string, embeddedFS map[string][]byte) error {
+	if len(embeddedFS) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return err
+	}
+	names, _ := embeddedSkillNames(embeddedFS)
+	for _, name := range names {
+		if strings.ContainsAny(name, `/\`) || name == ".." || name == "." {
+			return fmt.Errorf("invalid skill name %q", name)
+		}
+		dst := filepath.Join(destDir, name)
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		if err := writeEmbeddedSkill(dst, name, embeddedFS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MaterializeSkills copies the role's skills into destDir/<skill>/ and returns destDir.
 // embeddedFS maps "<skill>/<relative file>" to contents; embedded skills come first.
 // cacheDir is where pinned external skills (Source without Path) are expected as <cacheDir>/<skill>.
@@ -168,16 +226,7 @@ func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir s
 	if !ok {
 		return "", fmt.Errorf("unknown role %q", roleName)
 	}
-	embedded := map[string]bool{}
-	var embeddedNames []string
-	for k := range embeddedFS {
-		name, _, _ := strings.Cut(path.Clean(k), "/")
-		if name != "" && name != "." && name != ".." && !embedded[name] {
-			embedded[name] = true
-			embeddedNames = append(embeddedNames, name)
-		}
-	}
-	sort.Strings(embeddedNames)
+	embeddedNames, embedded := embeddedSkillNames(embeddedFS)
 	names := dedupe(embeddedNames, d.Defaults.Skills, role.Skills)
 
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
@@ -213,21 +262,8 @@ func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir s
 		if !embedded[name] {
 			return "", fmt.Errorf("skill %q is not defined", name)
 		}
-		for k, b := range embeddedFS {
-			n, rel, _ := strings.Cut(path.Clean(k), "/")
-			if n != name || rel == "" {
-				continue
-			}
-			if strings.HasPrefix(rel, "../") {
-				return "", fmt.Errorf("embedded skill path %q escapes", k)
-			}
-			out := filepath.Join(dst, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(out, b, 0o644); err != nil {
-				return "", err
-			}
+		if err := writeEmbeddedSkill(dst, name, embeddedFS); err != nil {
+			return "", err
 		}
 	}
 	return destDir, nil

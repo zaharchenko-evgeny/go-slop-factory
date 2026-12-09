@@ -92,7 +92,7 @@ func (s *Surface) newDriver(ctx context.Context, def core.Definition, cw *core.C
 	if err != nil {
 		return nil, err
 	}
-	d.embedded, err = runtimekit.EmbeddedSkillFiles()
+	d.embedded, err = runtimekit.NodeEmbeddedSkillFiles()
 	if err != nil {
 		return nil, err
 	}
