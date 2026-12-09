@@ -8,9 +8,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Environment.** A named set of repository checkouts where agents run. `EnvironmentSpec` lists `repos`; at most one repo may have `write: true`. It also names a `tracker`, a `vcs`, a `scope`, and a `network` policy. Other keys belong to the plugin that reads them and are decoded with `EnvironmentSpec.Decode`: `ci` (`plugins/vcs`, exposed as `pr.ci_mode`) and `vm` (the `air` surface).
 
-**Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `core.Workspace` is made by an `Executor` from a `WorkspaceSpec`.
+**Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `runtimekit.Workspace` is made by a `runtimekit.Executor` from a `runtimekit.WorkspaceSpec`.
 
-**Local Lease.** A human reservation on one task's persistent local checkout, stored outside the engine `Journal` under `<state>/<factory>/leases/`. While leased, the local daemon skips automated runs on that task and non-purge `undeploy` preserves the checkout; `task handback` releases the lease.
+**Local Lease.** A human reservation on one task's persistent local checkout, stored outside the engine `core.DeliveryJournal` under `<state>/<factory>/leases/`. While leased, the local daemon skips automated runs on that task and non-purge `undeploy` preserves the checkout; `task handback` releases the lease.
 
 **Stage.** The tracked state of one task, stored as a tracker label or field. `StagesConfig` puts each stage in one of three kinds:
 - **Final.** Terminal. No node runs and nothing moves the task out.
@@ -19,7 +19,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Rule.** A flat `when` + `do` entry in `workflow.yaml` `rules`. It fires on the listed `on` events and applies its effects, with no agent involved. `RawRule` is the authored form and `CompiledRule` the compiled one.
 
-**Node.** An agent step in `workflow.yaml` `nodes`. `NodeSpec` names an `agent`, its environments, its triggers (`on`, `schedule`), a `when` guard, an `output` mode, and `outcomes`. `Compile` turns each node into one start rule and one rule per outcome.
+**Node.** An agent step in `workflow.yaml` `nodes`. `NodeSpec` names an `agent`, its environments, its core triggers (`on`, `after`), `filters`, a `when` guard, and `outcomes`; plugin-claimed node keys (`schedule`/`timezone`/`webhook` from `plugins/triggerkit`, `output`/`results_branch_prefix` from `plugins/vcs`, `min_isolation` from `plugins/executors/common`) live in `NodeSpec.Config` and are decoded via `NodeSpec.Decode`. `Compile` turns each node into start rules (one per trigger, or none when `Manual`) and one rule per outcome.
 
 **Outcome.** A named result an agent reports for a run, such as `done` or `ask`. `OutcomeSpec` lists the effects for that name. An optional `if` / `else` pair picks between two effect lists.
 
@@ -29,7 +29,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Event declaration.** A `core.EventSpec` (`Kind`, `Description`, `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`) that a domain lists in `Domain.Events` (or `Domain.EventsFrom` when only the definition knows the kinds, as for an exec event source). `Kind` may end in `.*` to declare a family. `Compile` rejects an `on:` kind (nodes and rules) that no domain declares, with the closest declared name, and a `filters:` key that no declared event lists. `Pollable` means the kind can be found by probing a task's fresh facts. `Probed` (every probe pass sends it) and `WakesWaiting` (a waiting stage whose wait condition holds is woken with it) imply `Pollable`; they fill `CompiledWorkflow.ProbeKinds` and `WaitWakeEvents`. `Taskless` means the event carries no task and creates new work (a webhook): it is never pollable, so a surface that cannot fire it natively cannot bridge it. `cw.EventOwner(kind)` names the declaring domain (`core.DomainCore` for the kernel's kinds).
 
-**Placement.** The verdict of a surface for one trigger kind of one node or rule in one environment: `core.Placement` with `Verdict` `native` (the surface fires the trigger itself), `bridged` (the surface cannot fire it, but the reconcile pass finds it by probing fresh facts: `factory tick --all` sends `schedule.tick` and `core.BridgedProbes` for the pollable kinds the task's nodes listen to), or `unsupported`. A surface that implements `core.PlacementSurface` answers for triggers; effects are not placed, they run wherever the engine runs. `ValidateAgainstRegistry` turns every `unsupported` placement into an error, and `factory validate` prints the table.
+**Placement.** The verdict of a surface for one trigger kind of one node or rule in one environment: `core.Placement` with `Verdict` `native` (the surface fires the trigger itself), `bridged` (the surface cannot fire it natively, but the reconcile pass finds it by probing fresh facts: `factory tick --all` sends `schedule.tick` and `core.BridgedProbes` for pollable workflow rules; on `air`, node starts are native-only and unmapped node trigger kinds are `unsupported`), or `unsupported`. A surface that implements `core.PlacementSurface` answers for triggers; effects are not placed, they run wherever the engine runs. `ValidateAgainstRegistry` turns every `unsupported` placement into an error, and `factory validate` prints the table.
 
 **Trigger plan.** `CompiledWorkflow.Triggers`: one `core.CompiledTrigger` for every way a node starts (core's `on:` and `after:`, then each domain's `NodeTrigger`) and one for every authored workflow rule (`Node` is `rule:<id>`). It carries the node, suffix, kinds, owning domain (`""` for core), `Data` (the `NodeTrigger.Probe` data: the node's filters for `on:`, the schedule and timezone, the webhook name), the node's filters, the upstream nodes of an `after:`, `Taskless`, the environments and the start rule that carries it (`Manual` for a human node, which has no start rule). `TriggerSites`, `NodeProbeEvents`, `factory begin` and `factory tick` (`NodeTaskless`, `NodeProbeKinds`), the `cron` source and the Air deploy read this plan and never the raw `on`, `after`, `schedule` or `webhook` keys of a node, so every consumer sees the triggers a third-party domain adds. A trigger mapper (`triggerkit.Register`) is keyed by the domain that owns the event kind and optionally by a tracker or VCS adapter, so a plugin that declares a kind registers the mapper that lets a hosting surface subscribe to it.
 
@@ -47,15 +47,15 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Executor.** Prepares a `Workspace` and runs agent commands in it, `runtimekit.Executor`. Its `Caps()` report the isolation it enforces (`host`, `container`, `microvm`), which the `local` surface exposes via `runtimekit.RuntimeSurface.Isolation`. Built-in executors (`worktree`, `docker`, `docker-sandbox`) are verified by `plugins/executors/kittest`.
 
-**Agent (Harness).** In config, `runtimekit.AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `runtimekit.Agent` turns an `AgentRunSpec` into an `AgentCmd`, optionally exposes a repo skill path via `runtimekit.SkillDirProvider`, and optionally marks itself local-only via `runtimekit.LocalOnlyAgent` (`shell`, `command`). Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
+**Agent (Harness).** In config, `runtimekit.AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `runtimekit.Agent` turns a `runtimekit.AgentRunSpec` into a `runtimekit.AgentCmd`, optionally exposes a repo skill path via `runtimekit.SkillDirProvider`, and optionally marks itself local-only via `runtimekit.LocalOnlyAgent` (`shell`, `command`). Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
 
 **Role.** A prompt and its permissions, `runtimekit.RoleSpec`. It names a `prompt` template (default `roles/<name>/role.md`), plus `skills`, `mcps`, `tools`, and role-scoped `env`.
 
 **Skill.** A file package the agent can read, `runtimekit.SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 
-**MCP.** A Model Context Protocol server, `MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).
+**MCP.** A Model Context Protocol server, `runtimekit.MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).
 
-**Tool Bundle.** A reusable set of installed tools, `ToolSpec`: `uv` and `npm` packages, checksum-pinned `bin` downloads, or a `script`. Environments and roles name bundles in `tools`.
+**Tool Bundle.** A reusable set of installed tools, `runtimekit.ToolSpec`: `uv` and `npm` packages, checksum-pinned `bin` downloads, or a `script`. Environments and roles name bundles in `tools`.
 
 **Notification Channel.** A transport that delivers a `notifications.Message`, such as Slack. `notifications.Channel` is the interface. Channels register into the `notifications.channel` slot, and the `notifications` effect handler routes `notify` effects to them. Each channel entry may also carry per-surface binding blocks (`channels.<name>.<surface>`) decoded with `notifications.DecodeBinding` by that surface alone (for example `air` for Air Slack snapshot notifications and outbound webhooks).
 
@@ -79,7 +79,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Observer.** A read-only telemetry plugin, `core.Observer`, configured under `observers:` in `factory.yaml`. Observers receive ticks, effects, stage transitions, and agent runs. They can provide agent trace context through environment variables such as `TRACEPARENT`. The observer kit defines an optional callback for evaluation results. Built-in observers are `otel` (OTLP/HTTP JSON), `jsonl`, and `decisions` (append-only redacted SQLite snapshots).
 
-**Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before each effect unless its domain marks it `AllowWhenHalted`. When halted, the engine returns `core.HaltError` (so `core.IsHalt` works across wrappers). `factory halt`, `factory resume`, and `factory halt --status` delegate to `core.HaltSurface`. Pending deliveries resume without spending retry attempts.
+**Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before each effect unless its domain marks it `AllowWhenHalted`. When halted, the engine returns `core.HaltError` (wrapping `core.ErrHalted`, so `errors.Is(err, core.ErrHalted)` works across wrappers). `factory halt`, `factory resume`, and `factory halt --status` delegate to `core.HaltSurface`. Pending deliveries resume without spending retry attempts.
 
 **Kit.** A shared package under `plugins/` that concrete adapters and hosts may import (while remaining decoupled from other concrete plugins): `trackerkit`, `triggerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`, `observerkit`, `statekit`, `workspacekit`, `runtimekit`, and `askkit`.
 
@@ -95,8 +95,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Run stats.** A pluggable read interface, `core.RunStatsProvider`, that supplies accumulated per-task `AgentRuns`, `FixRounds`, and `CostUSD` into `Engine.ReadFacts` for pure cap enforcement in `Decide`. Built-in adapters are `sqlite` (local) and `air` (Air REST API). Set `settings.limits.fix_nodes` to identify which nodes count toward `fix_rounds`. Set `settings.limits.on_exceeded` to run effects when a cap blocks a start. Scripts can report run usage through the optional `usage` object in `outcome.json` with `input_tokens`, `output_tokens`, `cache_tokens`, and `cost_usd`.
 
-**Replay.** Offline re-evaluation (`factory replay`) of recorded `DecisionRecord` snapshots from the `decisions` observer against a candidate `workflow.yaml`, diffing old versus new effect keys with zero external calls.
+**Replay.** Offline re-evaluation (`factory replay`) of recorded `observerkit.DecisionRecord` snapshots from the `decisions` observer against a candidate `workflow.yaml`, diffing old versus new effect keys with zero external calls.
 
-**Evaluator.** An optional evaluation plugin, `core.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
+**Evaluator.** An optional evaluation plugin, `evalkit.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
 
 **Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed.
