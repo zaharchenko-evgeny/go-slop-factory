@@ -8,6 +8,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
 	evalharbor "github.com/zaharchenko-evgeny/go-slop-factory/plugins/eval/harbor"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
@@ -18,6 +19,7 @@ import (
 	logjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs/jsonl"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/decisions"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 	obsotel "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/otel"
@@ -36,7 +38,7 @@ import (
 // All returns every built-in plugin. Registration order does not matter.
 func All() []core.Plugin {
 	return []core.Plugin{
-		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(),
+		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(), evalkit.Plugin(), observerkit.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), ask.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),

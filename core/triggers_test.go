@@ -90,7 +90,7 @@ func TestTriggerModuleTable(t *testing.T) {
 
 	// B3: NodeProbeEvents makes schedule, webhook, filtered, and after nodes eligible.
 	for _, name := range []string{"hourly", "daily", "hook", "filtered", "chained"} {
-		probes := core.NodeProbeEvents(def, "main", core.TaskRef{}, "", name)
+		probes := core.NodeProbeEvents(cw, "main", core.TaskRef{}, "", name)
 		matched := false
 		for _, p := range probes {
 			for _, ef := range first(core.Decide(cw, facts, p)) {

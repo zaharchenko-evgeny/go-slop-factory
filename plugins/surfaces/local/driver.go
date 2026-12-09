@@ -14,6 +14,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -65,7 +66,7 @@ func (s *Surface) newDriver(ctx context.Context, def core.Definition, cw *core.C
 			d.close(ctx)
 		}
 	}()
-	d.obs, err = core.OpenObserver(ctx, def, s.reg)
+	d.obs, err = observerkit.Open(ctx, def, s.reg)
 	if err != nil {
 		return nil, err
 	}

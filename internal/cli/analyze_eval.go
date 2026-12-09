@@ -45,7 +45,8 @@ func resolveTelemetryPath(def core.Definition, flagPath string) string {
 	if flagPath != "" {
 		return flagPath
 	}
-	for _, obs := range def.Factory.Observers {
+	specs, _ := observerkit.Observers(def.Factory) // a malformed section fails validation, not this lookup
+	for _, obs := range specs {
 		if obs.EffectiveAdapter() == "jsonl" && obs.IsEnabled() {
 			if p, ok := obs.Config["path"].(string); ok && p != "" {
 				return p
@@ -124,7 +125,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 }
 
 func (a *App) resolveEvaluator(ctx context.Context, def core.Definition, name string, force bool) (string, evalkit.EvalConfig, evalkit.Evaluator, error) {
-	configs, err := evalkit.ParseConfigs(def.Factory.Evaluators)
+	configs, err := evalkit.Evaluators(def)
 	if err != nil {
 		return "", evalkit.EvalConfig{}, nil, err
 	}

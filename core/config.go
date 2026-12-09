@@ -30,7 +30,12 @@ func decodeInline(m map[string]any, dst any) error {
 	if len(m) == 0 {
 		return nil
 	}
-	raw, err := yaml.Marshal(m)
+	return decodeValue(m, dst)
+}
+
+// decodeValue round-trips v through YAML into dst, so typed values and raw YAML maps decode alike.
+func decodeValue(v, dst any) error {
+	raw, err := yaml.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
@@ -40,118 +45,40 @@ func decodeInline(m map[string]any, dst any) error {
 	return nil
 }
 
-// EvaluatorConfig configures an optional evaluation plugin in factory.yaml.
-type EvaluatorConfig struct {
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// Decode unmarshals ec.Config into dst via YAML.
-func (ec EvaluatorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
-
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
-	Name      string                    `yaml:"name" json:"name"`
-	Owner     string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface   string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers  map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS       map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs      []LogSpec                 `yaml:"logs,omitempty" json:"logs,omitempty"`
-	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
+	Name     string                    `yaml:"name" json:"name"`
+	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface  string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
+	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	VCS      map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 
-	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
-	Evaluators    map[string]EvaluatorConfig    `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
-	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
-	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
-	Defaults      DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Skills        map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs          map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools         map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Roles         map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Agents        map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
-	Environments  map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
-	Surfaces      map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
-	Executors     map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
-	Webhooks      map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
+	Models       map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
+	Defaults     DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Skills       map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
+	MCPs         map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Tools        map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Roles        map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
+	Agents       map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
+	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
+	Surfaces     map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
+	Executors    map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
+	Webhooks     map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
-// LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
-// Name picks the registered effect handler; every other key of the mapping form is its Config.
-type LogSpec struct {
-	Name   string         `yaml:"name" json:"name"`
-	Config map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
-}
-
-// UnmarshalYAML accepts the shorthand string and the mapping form.
-func (l *LogSpec) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*l = LogSpec{Name: n.Value}
-		return nil
+// Section decodes the top-level factory.yaml key into dst. It reports false when the key is absent.
+func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
+	v, ok := fc.Config[key]
+	if !ok || v == nil {
+		return false, nil
 	}
-	var m map[string]any
-	if err := n.Decode(&m); err != nil {
-		return fmt.Errorf("log sink: want a name or a mapping with a name: %w", err)
+	if err := decodeValue(v, dst); err != nil {
+		return true, fmt.Errorf("factory.yaml %s: %w", key, err)
 	}
-	name, _ := m["name"].(string)
-	if name == "" {
-		return fmt.Errorf("line %d: log sink needs a name", n.Line)
-	}
-	delete(m, "name")
-	*l = LogSpec{Name: name, Config: m}
-	return nil
-}
-
-// ObserverSpec configures one optional telemetry observer:
-// `observers: [otel, jsonl]` or `observers: [{name: otel, adapter: otel, enabled: true, endpoint: ...}]`.
-// Enabled defaults to true when omitted.
-type ObserverSpec struct {
-	Name    string         `yaml:"name" json:"name"`
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Enabled *bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Config  map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
-}
-
-// EffectiveAdapter returns Adapter when set, else Name.
-func (o ObserverSpec) EffectiveAdapter() string {
-	if o.Adapter != "" {
-		return o.Adapter
-	}
-	return o.Name
-}
-
-// IsEnabled reports whether the observer is enabled (true when omitted).
-func (o ObserverSpec) IsEnabled() bool {
-	return o.Enabled == nil || *o.Enabled
-}
-
-// UnmarshalYAML accepts the shorthand string and the mapping form.
-func (o *ObserverSpec) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*o = ObserverSpec{Name: n.Value}
-		return nil
-	}
-	var m map[string]any
-	if err := n.Decode(&m); err != nil {
-		return fmt.Errorf("observer: want a name or a mapping with a name: %w", err)
-	}
-	name, _ := m["name"].(string)
-	if name == "" {
-		return fmt.Errorf("line %d: observer needs a name", n.Line)
-	}
-	adapter, _ := m["adapter"].(string)
-	var enabled *bool
-	if raw, ok := m["enabled"]; ok {
-		b, ok := raw.(bool)
-		if !ok {
-			return fmt.Errorf("line %d: observer %q enabled must be a boolean", n.Line, name)
-		}
-		enabled = &b
-	}
-	delete(m, "name")
-	delete(m, "adapter")
-	delete(m, "enabled")
-	*o = ObserverSpec{Name: name, Adapter: adapter, Enabled: enabled, Config: m}
-	return nil
+	return true, nil
 }
 
 // EnvVarSpec declares a required or optional environment variable/secret.
@@ -327,12 +254,6 @@ type EffectPluginConfig struct {
 	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
-// NotificationsConfig configures the notification plugin and its channel bindings (e.g. slack, email).
-type NotificationsConfig struct {
-	DefaultChannel string                    `yaml:"default_channel,omitempty" json:"default_channel,omitempty"`
-	Channels       map[string]map[string]any `yaml:"channels,omitempty" json:"channels,omitempty"`
-}
-
 // WebhookConfig declares an inbound webhook endpoint.
 type WebhookConfig struct {
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
@@ -432,7 +353,12 @@ type NodeSpec struct {
 	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals n.Config into dst via YAML.
+func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
 
 // OutputMode is what a node does with its changes.
 type OutputMode string

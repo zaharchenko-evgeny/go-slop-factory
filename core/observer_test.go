@@ -2,8 +2,6 @@ package core_test
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -79,47 +77,24 @@ func (s *obsStubTracker) Poll(context.Context, map[string]string, time.Time) ([]
 
 func TestObserverReceivesTickEffectsAndStageTransition(t *testing.T) {
 	def := sampleDefinition(t)
-	enabledFalse := false
-	def.Factory.Observers = []core.ObserverSpec{
-		{Name: "rec", Adapter: "rec"},
-		{Name: "off", Adapter: "rec", Enabled: &enabledFalse},
-	}
 	reg := testRegistry()
 	cw, err := core.Compile(def, reg)
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 
-	var created []*recordingObserver
+	obs := &recordingObserver{name: "rec"}
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	tr := &obsStubTracker{task: core.TaskFacts{
 		ID: "42", Tracker: "lme", Stage: "in-dev", StageSince: now.Add(-15 * time.Minute),
 	}}
 	reg.RegisterTracker("fake-tracker", func(string, core.ProviderConfig) (core.Tracker, error) { return tr, nil })
-	reg.RegisterObserver("rec", func(name string, _ map[string]any) (core.Observer, error) {
-		o := &recordingObserver{name: name}
-		created = append(created, o)
-		return o, nil
-	})
 
-	// NewEngine must not initialize observers automatically.
-	if len(created) != 0 {
-		t.Fatalf("NewEngine should default to NopObserver, initialized %d", len(created))
-	}
-	opened, err := core.OpenObserver(context.Background(), def, reg)
-	if err != nil {
-		t.Fatalf("OpenObserver: %v", err)
-	}
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{Observer: opened, Now: func() time.Time { return now }})
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{Observer: obs, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-
-	if len(created) != 1 || created[0].name != "rec" {
-		t.Fatalf("want only enabled observer initialized, got %d", len(created))
-	}
-	obs := created[0]
 
 	ev := core.Event{
 		Key: "fin-1", Kind: core.EventRunFinished, Environment: "jbeval",
@@ -143,63 +118,11 @@ func TestObserverReceivesTickEffectsAndStageTransition(t *testing.T) {
 	if len(obs.stages) != 1 || obs.stages[0].FromStage != "in-dev" || obs.stages[0].ToStage != "in-review" || obs.stages[0].StageAge != 15*time.Minute {
 		t.Fatalf("unexpected stage transition obs: %+v", obs.stages)
 	}
-	if err := opened.Close(context.Background()); err != nil {
+	if err := core.CloseObserver(context.Background(), obs); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if !obs.closed {
 		t.Fatalf("expected observer Close to be called")
-	}
-}
-
-func TestObserverConfigYAMLAndRegistryValidation(t *testing.T) {
-	dir := t.TempDir()
-	factoryYAML := `
-name: obs-test
-observers:
-  - otel
-  - name: local-jsonl
-    adapter: jsonl
-    enabled: false
-    path: /tmp/t.jsonl
-`
-	workflowYAML := `
-stages:
-  final: [done]
-`
-	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	def, err := core.LoadDefinition(dir)
-	if err != nil {
-		t.Fatalf("LoadDefinition: %v", err)
-	}
-	if len(def.Factory.Observers) != 2 {
-		t.Fatalf("want 2 observers, got %+v", def.Factory.Observers)
-	}
-	if !def.Factory.Observers[0].IsEnabled() || def.Factory.Observers[0].EffectiveAdapter() != "otel" {
-		t.Fatalf("bad first observer: %+v", def.Factory.Observers[0])
-	}
-	if def.Factory.Observers[1].IsEnabled() || def.Factory.Observers[1].EffectiveAdapter() != "jsonl" {
-		t.Fatalf("bad second observer: %+v", def.Factory.Observers[1])
-	}
-
-	reg := core.NewRegistry()
-	cw, err := core.Compile(def, reg)
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
-	}
-	reg.RegisterTracker("sqlite", func(string, core.ProviderConfig) (core.Tracker, error) { return &obsStubTracker{}, nil })
-	errs := core.ValidateAgainstRegistry(cw, reg, "")
-	if len(errs) != 2 {
-		t.Fatalf("want 2 unknown-adapter errors (otel, jsonl), got %v", errs)
-	}
-	reg.RegisterObserver("otel", func(string, map[string]any) (core.Observer, error) { return core.NopObserver{}, nil })
-	reg.RegisterObserver("jsonl", func(string, map[string]any) (core.Observer, error) { return core.NopObserver{}, nil })
-	if errs := core.ValidateAgainstRegistry(cw, reg, ""); len(errs) != 0 {
-		t.Fatalf("unexpected validation errors: %v", errs)
 	}
 }
 

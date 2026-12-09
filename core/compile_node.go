@@ -32,8 +32,13 @@ func (c *compiler) node(name string) error {
 	if err := c.checkNode(n); err != nil {
 		return err
 	}
-	if agent, ok := c.def.Factory.Agents[spec.Agent]; !(ok && agent.Harness == HarnessHuman) {
-		if err := c.startRules(n); err != nil {
+	plan, err := c.nodePlan(name, spec)
+	if err != nil {
+		return err
+	}
+	agent, ok := c.def.Factory.Agents[spec.Agent]
+	if !plan.Manual && !(ok && agent.Harness == HarnessHuman) {
+		if err := c.startRules(n, plan); err != nil {
 			return err
 		}
 	}
@@ -78,53 +83,72 @@ func withWhen(cond, when string) string {
 	return and(cond, when)
 }
 
-// startRules adds the rules that start the node: its triggers, schedule, webhook and `after` edges.
-func (c *compiler) startRules(n nodeCtx) error {
-	node := n.spec
-	startDo := []CompiledEffect{{
-		Kind: EffectRunStart,
-		Args: map[string]any{"node": n.name, "output": string(node.Output)},
-	}}
-	start := func(suffix, what string, on map[string]bool, cond string) error {
-		prg, err := c.expr(cond)
-		if err != nil {
-			return fmt.Errorf("node %q %s: %w", n.name, what, err)
-		}
-		c.addRule(CompiledRule{
-			ID:           fmt.Sprintf("node:%s:start%s", n.name, suffix),
-			Environments: n.envs,
-			On:           on,
-			Filters:      node.Filters,
-			WhenSource:   cond,
-			WhenProg:     prg,
-			Do:           startDo,
-		}, true)
-		return nil
-	}
+// coreTriggers are the triggers core types itself: `on`, `schedule`, `webhook` and `after`.
+func coreTriggers(name string, node NodeSpec) []NodeTrigger {
+	var out []NodeTrigger
 	if len(node.On) > 0 {
-		if err := start("", "when", toSet(node.On), node.When); err != nil {
-			return err
+		probe := map[string]any{}
+		for k, v := range node.Filters {
+			probe[k] = v
 		}
+		out = append(out, NodeTrigger{On: node.On, When: "", Probe: probe})
 	}
 	if node.Schedule != "" {
-		cond := withWhen(fmt.Sprintf(`event.node == %q`, n.name), node.When)
-		if err := start(":schedule", "schedule when", map[string]bool{EventScheduleTick: true}, cond); err != nil {
-			return err
-		}
+		out = append(out, NodeTrigger{Suffix: "schedule", On: []string{EventScheduleTick}, When: fmt.Sprintf(`event.node == %q`, name),
+			Probe: map[string]any{"node": name, "schedule": node.Schedule}})
 	}
 	if node.Webhook != "" {
-		cond := withWhen(fmt.Sprintf("event.webhook == %q", node.Webhook), node.When)
-		if err := start(":webhook", "webhook when", map[string]bool{EventWebhook: true}, cond); err != nil {
-			return err
-		}
+		out = append(out, NodeTrigger{Suffix: "webhook", On: []string{EventWebhook}, When: fmt.Sprintf("event.webhook == %q", node.Webhook),
+			Probe: map[string]any{"webhook": node.Webhook}})
 	}
 	if len(node.After) > 0 {
 		quoted := make([]string, len(node.After))
 		for i, prev := range node.After {
 			quoted[i] = fmt.Sprintf("%q", prev)
 		}
-		cond := withWhen(fmt.Sprintf(`event.node in [%s] && event.outcome != "failed" && event.outcome != "lost"`, strings.Join(quoted, ", ")), node.When)
-		return start(":after", "after when", map[string]bool{EventRunFinished: true}, cond)
+		out = append(out, NodeTrigger{Suffix: "after", On: []string{EventRunFinished},
+			When:  fmt.Sprintf(`event.node in [%s] && event.outcome != "failed" && event.outcome != "lost"`, strings.Join(quoted, ", ")),
+			Probe: map[string]any{"node": node.After[0], "outcome": "done"}})
+	}
+	return out
+}
+
+// startRules adds the rules that start the node: core's triggers, then the domains' triggers.
+func (c *compiler) startRules(n nodeCtx, plan NodePlan) error {
+	node := n.spec
+	args := map[string]any{"node": n.name, "output": string(node.Output)}
+	maps.Copy(args, plan.StartArgs)
+	startDo := []CompiledEffect{{Kind: EffectRunStart, Args: args}}
+	seen := map[string]bool{}
+	for _, t := range append(coreTriggers(n.name, node), plan.Triggers...) {
+		if seen[t.Suffix] {
+			return fmt.Errorf("node %q: start trigger %q declared twice", n.name, t.Suffix)
+		}
+		seen[t.Suffix] = true
+		id := fmt.Sprintf("node:%s:start", n.name)
+		what := "when"
+		if t.Suffix != "" {
+			id += ":" + t.Suffix
+			what = t.Suffix + " when"
+		}
+		cond := node.When
+		if t.When != "" {
+			cond = withWhen(t.When, node.When)
+		}
+		prg, err := c.expr(cond)
+		if err != nil {
+			return fmt.Errorf("node %q %s: %w", n.name, what, err)
+		}
+		c.addRule(CompiledRule{
+			ID:           id,
+			Environments: n.envs,
+			On:           toSet(t.On),
+			Filters:      node.Filters,
+			WhenSource:   cond,
+			WhenProg:     prg,
+			Do:           startDo,
+			Probe:        t.Probe,
+		}, true)
 	}
 	return nil
 }

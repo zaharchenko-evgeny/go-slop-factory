@@ -64,7 +64,7 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if err != nil {
 		return err
 	}
-	eligible := nodeEligible(cw, def, envResolved, ref, facts, *nodeName)
+	eligible := nodeEligible(cw, envResolved, ref, facts, *nodeName)
 	out, err := a.beginReport(eng, cw, def, surfaceOverride, envResolved, *nodeName, facts, eligible)
 	if err != nil {
 		return err
@@ -82,8 +82,8 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 }
 
 // nodeEligible reports whether any trigger of the node, evaluated against fresh facts, starts that node.
-func nodeEligible(cw *core.CompiledWorkflow, def core.Definition, envResolved string, ref core.TaskRef, facts core.Facts, nodeName string) bool {
-	for _, ev := range core.NodeProbeEvents(def, envResolved, ref, facts.Task.Stage, nodeName) {
+func nodeEligible(cw *core.CompiledWorkflow, envResolved string, ref core.TaskRef, facts core.Facts, nodeName string) bool {
+	for _, ev := range core.NodeProbeEvents(cw, envResolved, ref, facts.Task.Stage, nodeName) {
 		effs, _ := core.Decide(cw, facts, ev)
 		for _, ef := range effs {
 			if ef.Kind == core.EffectRunStart && fmt.Sprint(ef.Args["node"]) == nodeName {

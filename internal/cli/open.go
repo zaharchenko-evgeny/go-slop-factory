@@ -10,6 +10,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
@@ -163,7 +164,7 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 			return nil, err
 		}
 	}
-	f.observer, err = core.OpenObserver(ctx, def, a.Reg)
+	f.observer, err = observerkit.Open(ctx, def, a.Reg)
 	if err != nil {
 		return nil, err
 	}

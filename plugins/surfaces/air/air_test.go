@@ -19,6 +19,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -464,10 +465,10 @@ func newEnv(t *testing.T) *env {
 					Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 					Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
 			},
-			Notifications: &core.NotificationsConfig{Channels: map[string]map[string]any{
+			Config: map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{
 				"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
 				"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
-			}},
+			}}},
 			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
 				"project_id":        "p1",
 				"reconcile_cron":    "*/5 * * * *",
@@ -497,6 +498,9 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	e.reg.RegisterEffectHandler("notifications", func(string, map[string]any) (core.EffectHandler, error) { return nopHandler{}, nil })
+	if err := e.reg.Register(sectionPlugin{}); err != nil {
+		t.Fatal(err)
+	}
 	e.reg.RegisterTracker("github-issues", func(name string, pc core.ProviderConfig) (core.Tracker, error) {
 		cfg, err := trackerkit.ParseConfig(pc)
 		if err != nil {
@@ -795,7 +799,12 @@ func TestSlackNotificationPerSnapshot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
-			e.def.Factory.Notifications.Channels["slack"] = ch
+			nc, err := notifications.Of(e.def.Factory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nc.Channels["slack"] = ch
+			e.def.Factory.Config[notifications.Section] = *nc
 			e.apply()
 			want := obj{"type": "SLACK", "config": obj{"channelId": "C1"}}
 			if name == "user" {
@@ -1232,4 +1241,13 @@ func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
 			t.Fatalf("harness %q: expected Plan error naming harness, got %v", h, err)
 		}
 	}
+}
+
+// sectionPlugin claims the notifications section without the real channel validation.
+type sectionPlugin struct{}
+
+func (sectionPlugin) Name() string { return "notifications-section" }
+func (sectionPlugin) Register(r *core.Registry) error {
+	r.RegisterDomain(core.Domain{Name: "notifications-section", Sections: []string{notifications.Section}})
+	return nil
 }

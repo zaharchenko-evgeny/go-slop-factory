@@ -87,7 +87,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine
 	return e, nil
 }
 
-// bindDefinition builds the trackers, log handlers and effect plugins the definition declares.
+// bindDefinition builds the trackers and effect plugins the definition declares.
 func (e *Engine) bindDefinition(cw *CompiledWorkflow, reg *Registry) error {
 	if cw == nil {
 		return nil
@@ -105,16 +105,6 @@ func (e *Engine) bindDefinition(cw *CompiledWorkflow, reg *Registry) error {
 			return fmt.Errorf("init tracker %q: %w", name, err)
 		}
 		e.trackers[name] = tr
-	}
-	for _, l := range fc.Logs {
-		if reg == nil || !reg.HasEffectHandler(l.Name) {
-			continue
-		}
-		h, err := reg.NewEffectHandler(l.Name, l.Config)
-		if err != nil {
-			return fmt.Errorf("init effect handler %q: %w", l.Name, err)
-		}
-		e.registerHandler(h)
 	}
 	for effName, ec := range fc.Effects {
 		adapter := ec.Adapter

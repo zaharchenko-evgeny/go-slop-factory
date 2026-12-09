@@ -107,7 +107,8 @@ func DefaultPath() string {
 
 // ResolvePath returns the configured decisions observer path from def, or DefaultPathFor(def.Factory.Name).
 func ResolvePath(def core.Definition) string {
-	for _, obs := range def.Factory.Observers {
+	specs, _ := observerkit.Observers(def.Factory) // a malformed section fails validation, not this lookup
+	for _, obs := range specs {
 		if obs.EffectiveAdapter() == Name {
 			if p, ok := obs.Config["path"].(string); ok && p != "" {
 				return p

@@ -23,6 +23,8 @@ type CompiledRule struct {
 	WhenSource   string
 	WhenProg     cel.Program
 	Do           []CompiledEffect
+	// Probe is the event data that satisfies a node start rule; NodeProbeEvents reads it.
+	Probe map[string]any
 }
 
 // StageKind is the section of workflow.yaml stages a stage is declared in.

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -231,18 +232,16 @@ func ResolveAskPolicy(def core.Definition, envName, nodeName string) (AskPolicy,
 		}
 	}
 	if len(p.Channels) == 0 {
-		p.Channels = defaultAskChannels(fc)
+		nc, err := notifications.Of(fc)
+		if err != nil {
+			return AskPolicy{}, err
+		}
+		if nc != nil && nc.DefaultChannel != "" {
+			p.Channels = append(p.Channels, nc.DefaultChannel)
+		}
+		p.Channels = append(p.Channels, ChannelTracker)
 	}
 	return p, nil
-}
-
-func defaultAskChannels(fc core.FactoryConfig) []string {
-	var chs []string
-	if fc.Notifications != nil && fc.Notifications.DefaultChannel != "" {
-		chs = append(chs, fc.Notifications.DefaultChannel)
-	}
-	chs = append(chs, ChannelTracker)
-	return chs
 }
 
 // AskCommandExample returns a ready-to-use `factory ask` example command for a role prompt or begin output.

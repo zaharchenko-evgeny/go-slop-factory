@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"time"
 )
@@ -114,40 +113,6 @@ type Observer interface {
 	// (such as TRACEPARENT) to inject into the child agent process.
 	StartRun(ctx context.Context, obs RunStartObservation) (context.Context, map[string]string, func(RunEndObservation))
 	Close(ctx context.Context) error
-}
-
-// OpenObserver constructs and composes every enabled observer declared in def.Factory.Observers.
-// Callers must invoke Close(ctx) when done to flush buffered telemetry.
-func OpenObserver(ctx context.Context, def Definition, reg *Registry) (Observer, error) {
-	observers, err := OpenObservers(ctx, def, reg)
-	if err != nil {
-		return nil, err
-	}
-	return NewMultiObserver(observers...), nil
-}
-
-func OpenObservers(ctx context.Context, def Definition, reg *Registry) ([]Observer, error) {
-	if reg == nil {
-		return nil, nil
-	}
-	var observers []Observer
-	for _, spec := range def.Factory.Observers {
-		if !spec.IsEnabled() {
-			continue
-		}
-		cfg := make(map[string]any, len(spec.Config)+1)
-		maps.Copy(cfg, spec.Config)
-		if _, has := cfg["factory"]; !has && def.Factory.Name != "" {
-			cfg["factory"] = def.Factory.Name
-		}
-		obs, err := reg.NewObserver(spec.Name, spec.EffectiveAdapter(), cfg)
-		if err != nil {
-			_ = CloseObserver(ctx, NewMultiObserver(observers...))
-			return nil, fmt.Errorf("init observer %q (%s): %w", spec.Name, spec.EffectiveAdapter(), err)
-		}
-		observers = append(observers, obs)
-	}
-	return observers, nil
 }
 
 // NopObserver discards all observations.

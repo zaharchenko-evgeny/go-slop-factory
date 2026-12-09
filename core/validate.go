@@ -25,18 +25,12 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 	return errs
 }
 
-// checkProviders reports trackers and observers whose adapter is not registered.
+// checkProviders reports trackers whose adapter is not registered.
 func checkProviders(fc FactoryConfig, reg *Registry) []error {
 	var errs []error
 	for name, tc := range fc.Trackers {
 		if !reg.HasTracker(tc.Adapter) {
 			errs = append(errs, fmt.Errorf("tracker %q: unknown adapter %q", name, tc.Adapter))
-		}
-	}
-	for _, obs := range fc.Observers {
-		adapter := obs.EffectiveAdapter()
-		if !reg.HasObserver(adapter) {
-			errs = append(errs, fmt.Errorf("observer %q: unknown adapter %q", obs.Name, adapter))
 		}
 	}
 	return errs

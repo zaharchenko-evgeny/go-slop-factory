@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -220,7 +221,7 @@ func (a *App) previewOutcome(ctx context.Context, cw *core.CompiledWorkflow, sur
 }
 
 func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfaceOverride, envName string, ref core.TaskRef, rep *core.OutcomeReport, tick *core.TickResult) {
-	obs, err := core.OpenObserver(ctx, def, a.Reg)
+	obs, err := observerkit.Open(ctx, def, a.Reg)
 	if err != nil {
 		return
 	}

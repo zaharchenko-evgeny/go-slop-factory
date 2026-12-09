@@ -202,7 +202,7 @@ func writeEvalReport(path string, report evalkit.EvalReport) error {
 
 // observeEval sends the run to the configured observers. Observer failures do not fail the run.
 func (a *App) observeEval(ctx context.Context, def core.Definition, report evalkit.EvalReport, cmp *evalkit.EvalComparison) {
-	observers, err := core.OpenObservers(ctx, def, a.Reg)
+	observers, err := observerkit.OpenAll(ctx, def, a.Reg)
 	if err != nil {
 		return
 	}

@@ -16,8 +16,10 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -373,7 +375,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, h)
 	}
-	for _, l := range fc.Logs {
+	sinks, err := logs.Sinks(fc)
+	if err != nil {
+		fail("logs", err)
+	}
+	for _, l := range sinks {
 		exercised[core.DocKindEffectHandler+"/"+l.Name] = true
 		cfg := maps.Clone(l.Config)
 		if p, ok := cfg["path"].(string); ok {
@@ -388,7 +394,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, h)
 	}
-	if nc := fc.Notifications; nc != nil {
+	nc, err := notifications.Of(fc)
+	if err != nil {
+		fail("notifications", err)
+	}
+	if nc != nil {
 		exercised[core.DocKindEffectHandler+"/notifications"] = true
 		for key, cfg := range nc.Channels {
 			adapter, _ := cfg["type"].(string)
@@ -401,7 +411,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, h)
 	}
-	for _, obs := range fc.Observers {
+	observers, err := observerkit.Observers(fc)
+	if err != nil {
+		fail("observers", err)
+	}
+	for _, obs := range observers {
 		adapter := obs.EffectiveAdapter()
 		exercised[core.DocKindObserver+"/"+adapter] = true
 		cfg := tempPath(t, obs.Config, "path")
@@ -413,12 +427,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			t.Cleanup(func() { _ = core.CloseObserver(t.Context(), ob) })
 		}
 	}
-	for name, rawEv := range fc.Evaluators {
-		evCfg, err := evalkit.ParseConfig(rawEv)
-		if err != nil {
-			fail("evaluator "+name, err)
-			continue
-		}
+	evaluators, err := evalkit.Evaluators(def)
+	if err != nil {
+		fail("evaluators", err)
+	}
+	for name, evCfg := range evaluators {
 		adapter := cmp.Or(evCfg.Adapter, name)
 		exercised[core.DocKindEvaluator+"/"+adapter] = true
 		ev, err := evalkit.Open(r, name, evCfg)

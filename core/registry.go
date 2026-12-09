@@ -38,6 +38,14 @@ type Domain struct {
 	// Rules are pure flat rules contributed by the domain (e.g. handling domain-owned events).
 	Rules     []RawRule
 	Extension EngineExtensionFactory
+	// Sections are the top-level factory.yaml keys the domain owns. Compile rejects any other key
+	// that core does not type itself.
+	Sections []string
+	// NodeKeys are the workflow node keys the domain owns; read them with NodeSpec.Decode.
+	NodeKeys []string
+	// Node runs once per node at Compile: it validates the node's domain keys and returns the start
+	// triggers, run.start args and manual flag the domain contributes.
+	Node NodeHook
 }
 
 // Provider kinds: the keys of registryState.providers.

@@ -62,6 +62,8 @@ func fence(s string) string { return strings.ReplaceAll(s, "~~~", "```") }
 const factoryGuide = `# factory.yaml
 
 Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <kind> <name>.
+A key core does not type itself must be claimed by a registered domain (notifications, logs,
+observers and evaluators are); an unclaimed key fails Compile.
 
 - name: factory name (required); used for state dirs and surface objects.
 - owner: person or team that owns the factory.
