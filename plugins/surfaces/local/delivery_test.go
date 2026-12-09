@@ -2,6 +2,8 @@ package local_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -88,8 +90,22 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	log := f.logSettles()
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	// slow finishes only after fast's completion failed, so slow's stage.set can never supersede fast.
+	gate := filepath.Join(t.TempDir(), "fast-settled")
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	go func() {
+		for i := 0; i < 600; i++ {
+			log.mu.Lock()
+			settled := len(log.failed) > 0
+			log.mu.Unlock()
+			if settled {
+				_ = os.WriteFile(gate, nil, 0o644)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}}},
 		Nodes: map[string]core.NodeSpec{
