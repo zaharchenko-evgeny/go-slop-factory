@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"maps"
 	"slices"
@@ -323,14 +324,13 @@ func outboundWebhooks(def core.Definition, raw []any) []webhook {
 			}
 		}
 	}
-	if n := def.Factory.Notifications; n != nil {
-		for _, name := range slices.Sorted(maps.Keys(n.Channels)) {
-			ch := n.Channels[name]
-			// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
-			if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
-				if u, _ := ch["url"].(string); u != "" {
-					urls = append(urls, u)
-				}
+	n, _ := notifications.Of(def.Factory) // a malformed section already failed the notifications validate hook
+	for _, name := range n.ChannelNames() {
+		ch := n.Channel(name)
+		// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
+		if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
+			if u, _ := ch["url"].(string); u != "" {
+				urls = append(urls, u)
 			}
 		}
 	}

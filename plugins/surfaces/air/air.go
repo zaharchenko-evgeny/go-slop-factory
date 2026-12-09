@@ -17,6 +17,7 @@ import (
 
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 )
@@ -218,11 +219,8 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 
 // slackNotification is the snapshot notification from notifications.channels.slack, if any.
 func slackNotification(def core.Definition) object {
-	n := def.Factory.Notifications
-	if n == nil {
-		return nil
-	}
-	ch := n.Channels["slack"]
+	n, _ := notifications.Of(def.Factory) // a malformed section already failed the notifications validate hook
+	ch := n.Channel("slack")
 	if id := stringOf(ch["channel_id"]); id != "" {
 		return object{"type": "SLACK", "config": object{"channelId": id}}
 	}

@@ -86,7 +86,12 @@ func (a *App) doctorPlugins(report *DoctorReport, cw *core.CompiledWorkflow, sur
 
 // doctorNotifications checks that every notification channel resolves to a registered adapter.
 func (a *App) doctorNotifications(report *DoctorReport, def core.Definition) {
-	nc := def.Factory.Notifications
+	nc, err := notifications.Of(def.Factory)
+	if err != nil {
+		report.OK = false
+		report.Findings = append(report.Findings, DoctorFinding{Level: "error", Check: "notifications", Message: err.Error(), Fix: "fix the notifications section of factory.yaml"})
+		return
+	}
 	if nc == nil {
 		return
 	}

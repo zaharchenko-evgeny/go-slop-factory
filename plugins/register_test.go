@@ -387,7 +387,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, h)
 	}
-	if nc := fc.Notifications; nc != nil {
+	nc, err := notifications.Of(fc)
+	if err != nil {
+		fail("notifications", err)
+	}
+	if nc != nil {
 		exercised[core.DocKindEffectHandler+"/notifications"] = true
 		for key, cfg := range nc.Channels {
 			adapter, _ := cfg["type"].(string)

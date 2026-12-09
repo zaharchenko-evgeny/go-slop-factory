@@ -96,9 +96,9 @@ func TestAskEffectPostsTrackerAndNotificationAndExposesFacts(t *testing.T) {
 
 	def := core.Definition{
 		Factory: core.FactoryConfig{
-			Name:          "demo",
-			Trackers:      map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
-			Notifications: &core.NotificationsConfig{DefaultChannel: "chat", Channels: map[string]map[string]any{"chat": {}}},
+			Name:     "demo",
+			Trackers: map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
+			Config:   map[string]any{notifications.Section: notifications.Config{DefaultChannel: "chat", Channels: map[string]map[string]any{"chat": {}}}},
 			Effects: map[string]core.EffectPluginConfig{
 				"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
 			},
@@ -172,10 +172,10 @@ func TestAskEffectDedupPerChannelOnRetry(t *testing.T) {
 
 	def := core.Definition{
 		Factory: core.FactoryConfig{
-			Name:          "demo",
-			Trackers:      map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
-			Notifications: &core.NotificationsConfig{DefaultChannel: "chat", Channels: map[string]map[string]any{"chat": {}}},
-			Environments:  map[string]core.EnvironmentSpec{"main": {Tracker: "issues"}},
+			Name:         "demo",
+			Trackers:     map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
+			Config:       map[string]any{notifications.Section: notifications.Config{DefaultChannel: "chat", Channels: map[string]map[string]any{"chat": {}}}},
+			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "issues"}},
 		},
 		Workflow: core.WorkflowConfig{Stages: core.StagesConfig{Final: []string{"done"}}},
 	}
@@ -218,9 +218,9 @@ func TestValidateAskRejectsBadRoleConfig(t *testing.T) {
 
 	def := core.Definition{
 		Factory: core.FactoryConfig{
-			Name:          "demo",
-			Trackers:      map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
-			Notifications: &core.NotificationsConfig{Channels: map[string]map[string]any{"chat": {}}},
+			Name:     "demo",
+			Trackers: map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
+			Config:   map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{"chat": {}}}},
 			Roles: map[string]core.RoleSpec{
 				"dev": {Settings: map[string]any{
 					"ask": map[string]any{

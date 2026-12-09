@@ -72,6 +72,7 @@ func (plugin) Register(r *core.Registry) error {
 	})
 	r.RegisterDomain(core.Domain{
 		Name:      "notifications",
+		Sections:  []string{Section},
 		Effects:   []core.EffectSpec{{Kind: EffectNotify, DefaultTarget: "task", Optional: true}},
 		Validate:  validateNotifications,
 		Extension: newExtension,
@@ -83,16 +84,16 @@ func validateNotifications(cw *core.CompiledWorkflow, reg *core.Registry, _ stri
 	if cw == nil {
 		return nil
 	}
-	nc := cw.Definition.Factory.Notifications
+	nc, err := Of(cw.Definition.Factory)
+	if err != nil {
+		return []error{err}
+	}
 	if nc == nil {
 		return nil
 	}
 	var errs []error
 	for chName, chCfg := range nc.Channels {
-		adapter := chName
-		if t, ok := chCfg["type"].(string); ok && t != "" {
-			adapter = t
-		}
+		adapter := AdapterOf(chName, chCfg)
 		if _, ok := core.LookupSlot[ChannelFactory](reg, ChannelSlot, adapter); !ok {
 			errs = append(errs, fmt.Errorf("notification channel %q uses unknown adapter %q (registered: %v)", chName, adapter, ListChannels(reg)))
 		}
@@ -106,9 +107,9 @@ func validateNotifications(cw *core.CompiledWorkflow, reg *core.Registry, _ stri
 }
 
 func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
-	nc := cw.Definition.Factory.Notifications
-	if nc == nil {
-		return core.Extension{}, nil
+	nc, err := Of(cw.Definition.Factory)
+	if err != nil || nc == nil {
+		return core.Extension{}, err
 	}
 	cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
 	h, err := New("notifications", cfg, reg)

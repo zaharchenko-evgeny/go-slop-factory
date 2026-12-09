@@ -99,3 +99,20 @@ func TestNotificationsPluginRoutesRedactsAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected routing to email channel, got %+v", chEmail.msgs)
 	}
 }
+
+func TestOfDecodesSection(t *testing.T) {
+	fc := core.FactoryConfig{Config: map[string]any{notifications.Section: map[string]any{
+		"default_channel": "chat",
+		"channels":        map[string]any{"chat": map[string]any{"type": "slack"}},
+	}}}
+	nc, err := notifications.Of(fc)
+	if err != nil || nc == nil || nc.DefaultChannel != "chat" || notifications.AdapterOf("chat", nc.Channels["chat"]) != "slack" {
+		t.Fatalf("Of = %+v, %v", nc, err)
+	}
+	if none, err := notifications.Of(core.FactoryConfig{}); none != nil || err != nil {
+		t.Fatalf("absent section = %v, %v", none, err)
+	}
+	if _, err := notifications.Of(core.FactoryConfig{Config: map[string]any{notifications.Section: []any{"x"}}}); err == nil {
+		t.Fatal("want decode error for a list")
+	}
+}

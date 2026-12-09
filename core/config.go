@@ -55,19 +55,18 @@ type FactoryConfig struct {
 	Logs      []LogSpec                 `yaml:"logs,omitempty" json:"logs,omitempty"`
 	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
 
-	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
-	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
-	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
-	Defaults      DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Skills        map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs          map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools         map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Roles         map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Agents        map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
-	Environments  map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
-	Surfaces      map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
-	Executors     map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
-	Webhooks      map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
+	Models       map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
+	Defaults     DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Skills       map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
+	MCPs         map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Tools        map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Roles        map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
+	Agents       map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
+	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
+	Surfaces     map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
+	Executors    map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
+	Webhooks     map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
@@ -334,12 +333,6 @@ func (ec ExecutorConfig) Decode(dst any) error { return decodeInline(ec.Config, 
 type EffectPluginConfig struct {
 	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
 	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// NotificationsConfig configures the notification plugin and its channel bindings (e.g. slack, email).
-type NotificationsConfig struct {
-	DefaultChannel string                    `yaml:"default_channel,omitempty" json:"default_channel,omitempty"`
-	Channels       map[string]map[string]any `yaml:"channels,omitempty" json:"channels,omitempty"`
 }
 
 // WebhookConfig declares an inbound webhook endpoint.

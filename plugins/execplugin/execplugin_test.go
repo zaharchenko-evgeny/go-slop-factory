@@ -126,7 +126,7 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 			Effects: map[string]core.EffectPluginConfig{
 				"ping": {Adapter: "exec", Config: effCfg},
 			},
-			Notifications: &core.NotificationsConfig{
+			Config: map[string]any{notifications.Section: notifications.Config{
 				DefaultChannel: "email",
 				Channels: map[string]map[string]any{
 					"email": func() map[string]any {
@@ -135,7 +135,7 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 						return m
 					}(),
 				},
-			},
+			}},
 			Environments: map[string]core.EnvironmentSpec{
 				"main": {
 					Tracker: "ext",

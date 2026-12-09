@@ -323,8 +323,12 @@ func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error 
 	}
 
 	configuredChannels := map[string]bool{}
-	if def.Factory.Notifications != nil {
-		for ch := range def.Factory.Notifications.Channels {
+	nc, err := notifications.Of(def.Factory)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if nc != nil {
+		for ch := range nc.Channels {
 			configuredChannels[ch] = true
 		}
 	}
