@@ -102,10 +102,6 @@ func LoadDefinition(dir string) (Definition, error) {
 		tc.BaseDir = abs
 		fc.Trackers[name] = tc
 	}
-	for name, vc := range fc.VCS {
-		vc.BaseDir = abs
-		fc.VCS[name] = vc
-	}
 	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
 	if err != nil {
 		return Definition{}, fmt.Errorf("read workflow.yaml: %w", err)
