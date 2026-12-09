@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 )
 
@@ -110,6 +109,9 @@ func (e *Engine) runTick(ctx context.Context, ev Event, runFacts *RunFacts, opts
 	}
 	var out tickApplied
 	res.Applied, out, err = e.applyEffects(ctx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
+	if resumed {
+		res.Effects = withoutDecidedStage(res.Effects)
+	}
 	var pe *PreconditionError
 	if !resumed || !errors.As(err, &pe) {
 		return res, out, err
@@ -147,10 +149,6 @@ func (e *Engine) decide(res *TickResult) {
 // runs in every environment under one key.
 func tickKey(ev Event) string { return ev.Environment + "|" + ev.Key }
 
-// decidedStageArg is the stage.set argument that carries the stage the task was in when the
-// decision was stored. A replay reads fresh facts, so it cannot tell a move from a no-op without it.
-const decidedStageArg = "decided_stage"
-
 // stageMove reports the stage a stage.set moves the task to. It is false for a no-op, which sets the
 // stage the task was decided in: the stored one on a replay, otherwise the stage in facts.
 func stageMove(eff Effect, facts Facts) (to string, moved bool) {
@@ -159,8 +157,8 @@ func stageMove(eff Effect, facts Facts) (to string, moved bool) {
 	}
 	to, _ = eff.Args["value"].(string)
 	from := facts.Task.Stage
-	if decided, ok := eff.Args[decidedStageArg].(string); ok {
-		from = decided
+	if eff.DecidedStage != nil {
+		from = *eff.DecidedStage
 	}
 	return to, to != "" && to != from
 }
@@ -180,12 +178,8 @@ func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickRe
 	stored := make([]Effect, 0, len(res.Effects))
 	for _, eff := range res.Effects {
 		if eff.Kind == EffectStageSet {
-			args := maps.Clone(eff.Args)
-			if args == nil {
-				args = map[string]any{}
-			}
-			args[decidedStageArg] = res.Facts.Task.Stage
-			eff.Args = args
+			decided := res.Facts.Task.Stage
+			eff.DecidedStage = &decided
 		}
 		if eff.Kind == EffectRunStart {
 			if hasMovingStageSet {
@@ -205,4 +199,15 @@ func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickRe
 		return fmt.Errorf("store decision %s: %w", res.Event.Key, err)
 	}
 	return nil
+}
+
+// withoutDecidedStage copies effects without the replay-only DecidedStage, so a reported tick shows
+// the effects as decided. The stored decision keeps its own slice.
+func withoutDecidedStage(effs []Effect) []Effect {
+	out := make([]Effect, len(effs))
+	for i, eff := range effs {
+		eff.DecidedStage = nil
+		out[i] = eff
+	}
+	return out
 }
