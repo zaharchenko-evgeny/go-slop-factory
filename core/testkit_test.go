@@ -84,6 +84,7 @@ func testRegistry() *core.Registry {
 	reg.RegisterDomain(core.Domain{
 		Name:           "test",
 		FactNamespaces: []string{"pr"},
+		Events:         []core.EventSpec{{Kind: "label.added"}, {Kind: "ticket.closed"}, {Kind: "pr.merged"}},
 		NodeKeys:       []string{"output", "results_branch_prefix"},
 		Node: func(_ core.Definition, _ string, node core.NodeSpec) (core.NodePlan, error) {
 			switch node.Config["output"] {

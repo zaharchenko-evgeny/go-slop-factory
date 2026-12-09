@@ -6,6 +6,13 @@ import (
 
 // ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, effects, environments, the surface, and plugin hooks.
 func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName string) []error {
+	_, errs := ValidateWithPlacement(cw, reg, surfaceName)
+	return errs
+}
+
+// ValidateWithPlacement is ValidateAgainstRegistry that also returns the placement of every trigger
+// and effect on the surface (nil when no surface is selected). An unsupported placement is an error.
+func ValidateWithPlacement(cw *CompiledWorkflow, reg *Registry, surfaceName string) ([]Placement, []error) {
 	fc := cw.Definition.Factory
 	errs := checkProviders(fc, reg)
 	pluginKinds, effErrs := checkEffectPlugins(fc, reg)
@@ -14,13 +21,16 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 	if surfaceName == "" {
 		surfaceName = fc.Surface
 	}
+	var placements []Placement
 	if surfaceName != "" {
-		errs = append(errs, checkSurface(cw, reg, surfaceName, pluginKinds)...)
+		var surfErrs []error
+		placements, surfErrs = checkSurface(cw, reg, surfaceName, pluginKinds)
+		errs = append(errs, surfErrs...)
 	}
 	for _, hook := range reg.validateHooks() {
 		errs = append(errs, hook(cw, reg, surfaceName)...)
 	}
-	return errs
+	return placements, errs
 }
 
 // checkProviders reports trackers whose adapter is not registered.
@@ -72,8 +82,8 @@ func checkEnvironments(fc FactoryConfig) []error {
 	return errs
 }
 
-// checkSurface validates the surface config, its journal and run_stats names and the effects it supports.
-func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, pluginKinds map[string]bool) []error {
+// checkSurface validates the surface config, its journal and run_stats names, and places the triggers and effects on it.
+func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, pluginKinds map[string]bool) ([]Placement, []error) {
 	var errs []error
 	sc, ok := cw.Definition.Factory.Surfaces[surfaceName]
 	if !ok {
@@ -90,27 +100,12 @@ func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, plugi
 		errs = append(errs, fmt.Errorf("surface %q: unknown run_stats provider %q", surfaceName, sc.RunStats))
 	}
 	if sc.Type == "" {
-		return errs
+		return nil, errs
 	}
 	surf, err := reg.NewSurface(surfaceName, sc)
 	if err != nil {
-		return append(errs, err)
+		return nil, append(errs, err)
 	}
-	errs = append(errs, checkSupportedEffects(cw, surf, surfaceName, pluginKinds)...)
-	return errs
-}
-
-// checkSupportedEffects reports effect kinds the surface neither supports nor receives from an effect plugin.
-func checkSupportedEffects(cw *CompiledWorkflow, surf Surface, surfaceName string, pluginKinds map[string]bool) []error {
-	supported := toSet(surf.SupportedEffects())
-	if len(supported) == 0 {
-		return nil
-	}
-	var errs []error
-	for kind := range cw.EffectKinds {
-		if !supported[kind] && !pluginKinds[kind] {
-			errs = append(errs, fmt.Errorf("effect %q is not supported on surface %q", kind, surfaceName))
-		}
-	}
-	return errs
+	placements := placeSurface(cw, surf, pluginKinds)
+	return placements, append(errs, placementErrors(placements, surfaceName)...)
 }

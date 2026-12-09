@@ -201,8 +201,7 @@ func TargetRepo(eff core.Effect) string { return eff.Target.Attr("repo") }
 // TargetBranch returns the branch name attached to eff.Target.
 func TargetBranch(eff core.Effect) string { return eff.Target.Attr("branch") }
 
-// Plugin registers the VCS domain kit: "pr" fact namespace, PR effect specs, probe kinds,
-// run.start head token, config validation, and the per-Engine VCS Runtime extension.
+// Plugin registers the VCS domain kit: "pr" facts, PR effect and event specs, probe kinds, run.start head token, validation, per-Engine Runtime.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -217,6 +216,7 @@ func (plugin) Register(r *core.Registry) error {
 		Node:                planNode,
 		FactNamespaces:      []string{FactNamespace},
 		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
+		Events:              events(),
 		RunKey:              runKey,
 		Validate:            validateVCS,
 		Filter:              matchPRFilter,

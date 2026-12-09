@@ -71,6 +71,7 @@ func docRegistry() *Registry {
 	r := NewRegistry()
 	r.RegisterDomain(Domain{
 		Name:                "doc",
+		Events:              []EventSpec{{Kind: "pr.merged"}},
 		Sections:            []string{"logs", "vcs", "models", "defaults", "skills", "mcps", "tools", "roles", "agents", "executors"},
 		NodeKeys:            []string{"output", "results_branch_prefix"},
 		FactNamespaces:      []string{"pr"},

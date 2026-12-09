@@ -45,6 +45,7 @@ func (plugin) Register(r *core.Registry) error {
 	vcs.RegisterAdapter(r, vcsAdapter, func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		return NewVCS(name, cfg)
 	})
+	r.RegisterDomain(core.Domain{Name: "github", Events: events()})
 	triggerkit.Register(r, trackerAdapter, mapTrigger)
 	triggerkit.Register(r, vcsAdapter, mapTrigger)
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)

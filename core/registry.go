@@ -31,6 +31,11 @@ type Domain struct {
 	ProbeKinds []string
 	// WaitWakeEvents are emitted when a waiting stage's wait condition becomes true.
 	WaitWakeEvents []string
+	// Events declares the event kinds the domain emits or derives. Compile rejects an `on:` kind
+	// that no domain declares.
+	Events []EventSpec
+	// EventsFrom declares kinds that only the definition knows, such as those an out-of-process event source lists in its config.
+	EventsFrom func(Definition) []EventSpec
 	// RunKey appends a domain token (e.g. PR head SHA) to run.start natural idempotency keys.
 	RunKey RunKeyFunc
 	// Filter matches the node filter keys the domain owns (e.g. "label", "review_state").

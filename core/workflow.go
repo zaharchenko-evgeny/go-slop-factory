@@ -25,6 +25,9 @@ type CompiledRule struct {
 	Do           []CompiledEffect
 	// Probe is the event data that satisfies a node start rule; NodeProbeEvents reads it.
 	Probe map[string]any
+	// Node names the node a start or outcome rule belongs to; Authored marks a rule written in workflow.yaml.
+	Node     string
+	Authored bool
 }
 
 // StageKind is the section of workflow.yaml stages a stage is declared in.
@@ -59,6 +62,7 @@ type CompiledWorkflow struct {
 	Rules               []CompiledRule
 	EffectKinds         map[string]bool
 	EffectSpecs         map[string]EffectSpec
+	EventSpecs          map[string]EventSpec
 	TargetResolvers     map[string]TargetResolver
 	PreconditionAliases map[string]string
 	FactNamespaces      []string

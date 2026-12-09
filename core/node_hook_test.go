@@ -30,6 +30,7 @@ func seamDef(factoryCfg map[string]any, node core.NodeSpec) core.Definition {
 func seamReg(t *testing.T, domains ...core.Domain) *core.Registry {
 	t.Helper()
 	reg := core.NewRegistry()
+	reg.RegisterDomain(core.Domain{Name: "seam-events", Events: []core.EventSpec{{Kind: "x"}}})
 	for _, d := range domains {
 		err := reg.Register(domainPlugin{d})
 		if err != nil {

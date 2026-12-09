@@ -56,6 +56,7 @@ Secrets reach the program through the inherited environment. Do not write secret
 - An exec effect handler takes precedence for its `kinds`, including built-in kinds.
 - List custom kinds in `kinds` so the compiler accepts them on the surface.
 - Tracker results with no `tracker` field get the tracker name.
+- List the event kinds the source emits in `exec_event_source.events`; a node's `on:` accepts only declared kinds.
 - The event source starts only when `exec_event_source` is set. The first poll asks for events since the surface loop started. `since` advances to the start of the last successful poll, so a failed poll is retried over the same window. Give events stable keys.
 
 ## Example
@@ -93,5 +94,6 @@ surfaces:
     extra:
       exec_event_source:
         command: ./plugins/queue-events
+        events: [queue.message]
         poll_interval: 1m
 ```

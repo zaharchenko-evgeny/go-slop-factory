@@ -53,6 +53,8 @@ func (plugin) Register(r *core.Registry) error {
 		Name:           EffectAsk,
 		Effects:        []core.EffectSpec{{Kind: EffectAsk, DefaultTarget: "task", NaturalKey: naturalKey}},
 		FactNamespaces: []string{EffectAsk},
+		Events: []core.EventSpec{{Kind: EventAskRequested, Description: "an agent asked a person a question",
+			Data: map[string]string{"question": "text", "question_id": "id", "asked_at": "time", "channels": "channels", "slot": "slot", "recipient": "person", "title": "title", "node": "asking node"}}},
 		Rules: []core.RawRule{{
 			ID:   "ask:send",
 			On:   []string{EventAskRequested},

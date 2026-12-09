@@ -70,6 +70,9 @@ func (d Domain) claims() map[string][]string {
 		"precondition alias":   slices.Sorted(maps.Keys(d.PreconditionAliases)),
 		"fact namespace":       d.FactNamespaces,
 	}
+	for _, s := range d.Events {
+		out["event kind"] = append(out["event kind"], s.Kind)
+	}
 	for _, s := range d.Effects {
 		out["effect kind"] = append(out["effect kind"], s.Kind)
 	}
@@ -143,6 +146,7 @@ func (r *Registry) domainRules() []RawRule {
 // bindDomains copies the registered domains' Decide-time contributions into cw.
 func (r *Registry) bindDomains(cw *CompiledWorkflow) {
 	cw.EffectSpecs = r.effectSpecs()
+	cw.EventSpecs = r.eventSpecs(cw.Definition)
 	cw.PreconditionAliases = r.preconditionAliases()
 	cw.FactNamespaces = r.factNamespaces()
 	cw.ProbeKinds = []string{EventStageChanged}
