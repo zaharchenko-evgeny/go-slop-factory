@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -236,5 +237,72 @@ func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 	}
 	if n := succeeded(f.runs(), "script", "T-1"); n != 1 || f.task().Stage != "done" {
 		t.Fatalf("script ran %d times, stage %q: %+v", n, f.task().Stage, f.runs())
+	}
+}
+
+// A run refused because a human took the task lease never started. The run.finished whose tick
+// decided it must stay pending, so a later drive launches the run; it must not settle complete.
+func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
+	f := newFixture(t, devScript)
+	log := f.logSettles()
+	gate := filepath.Join(t.TempDir(), "lease-taken")
+	f.def.Factory.Agents["first"] = core.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; ` + doneScript}}
+	f.def.Factory.Agents["second"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{
+			"in-dev": {Node: "first", Timeout: "1h"}, "in-review": {Node: "second", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{
+			"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "in-review"}}}}},
+			"second": {Agent: "second", On: []string{core.EventStageChanged}, When: `task.stage == "in-review"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
+		},
+	}
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	driven := make(chan error, 1)
+	go func() {
+		_, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
+		driven <- err
+	}()
+	waitFor(t, "first run did not start", func() bool {
+		if _, err := os.Stat(sd.File(statekit.DefaultJournalFile)); err != nil {
+			return false
+		}
+		return len(f.runs()) == 1
+	})
+	ref := f.ref()
+	if _, err := sd.AcquireLease(statekit.Lease{Tracker: ref.Tracker, TaskID: ref.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-driven; err != nil {
+		t.Fatal(err)
+	}
+	runs := f.runs()
+	if len(runs) != 1 {
+		t.Fatalf("the leased task must not start the second run: %+v", runs)
+	}
+	log.mu.Lock()
+	settled := log.completed[core.EffectKey(core.EventRunFinished, string(runs[0].RunID))]
+	log.mu.Unlock()
+	if settled {
+		t.Fatal("run.finished settled complete although the run it decided was refused")
+	}
+
+	if released, err := sd.ReleaseLease(ref.Tracker, ref.ID); !released || err != nil {
+		t.Fatalf("release lease: %v, %v", released, err)
+	}
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.task().Stage != "done" || succeeded(f.runs(), "second", "T-1") != 1 {
+		t.Fatalf("stage %q, runs %+v: the released task must run the second node", f.task().Stage, f.runs())
 	}
 }
