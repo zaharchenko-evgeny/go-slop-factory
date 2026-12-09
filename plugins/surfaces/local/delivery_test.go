@@ -361,3 +361,25 @@ func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 		t.Fatalf("the daemon drove a delivery that another process had settled: %+v", runs)
 	}
 }
+
+// A retried submit of the same event, for instance after a lost reply, succeeds and applies nothing twice.
+func TestSubmitOfAnAcceptedKeyIsIdempotent(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Rules:  []core.RawRule{{ID: "seen", On: []string{core.EventManual}, When: `true`, Do: effects{{"label.set": "seen"}}}},
+	}
+	ctx := context.Background()
+	d := core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}
+	if _, err := f.surf.Submit(ctx, f.def, d); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.surf.Submit(ctx, f.def, d)
+	if err != nil {
+		t.Fatalf("retried Submit = %+v, %v; want success", res, err)
+	}
+	if res.Tick != nil {
+		t.Fatalf("the duplicate must apply nothing, got tick %+v", res.Tick)
+	}
+}

@@ -468,6 +468,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 
 // Submit accepts d durably and applies it under the task lock, or for a taskless d under the state
 // lock. When another driver holds that lock, d stays pending and the daemon's next pass applies it.
+// A key accepted before is a retry: Submit succeeds and applies nothing.
 // Submit launches no agent: when d decided run.start effects it stays pending, and the driver that
 // next takes it resumes the stored decision, skips the applied effects and launches the runs.
 func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
@@ -502,7 +503,7 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 	if fresh, err := dr.dl.Accept(ctx, d); err != nil {
 		return core.SubmitResult{}, err
 	} else if !fresh {
-		return core.SubmitResult{}, fmt.Errorf("event %s was accepted before", ev.Key)
+		return core.SubmitResult{}, nil // a retry of an event accepted before: its first submit owns it
 	}
 	var lock *statekit.Lock
 	if ev.Task.ID != "" {
