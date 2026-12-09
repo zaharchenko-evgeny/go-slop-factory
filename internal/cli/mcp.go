@@ -122,36 +122,12 @@ func handleMCPToolCall(params json.RawMessage, outDir string, statusFn func() (a
 // serveStdioMCP serves a minimal MCP server over newline-delimited JSON-RPC 2.0
 // until r hits EOF or ctx is cancelled.
 func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string, statusFn func() (any, error)) error {
-	type line struct {
-		b   []byte
-		err error
-	}
-	lines := make(chan line)
 	done := make(chan struct{})
 	defer close(done)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			b := append([]byte(nil), sc.Bytes()...)
-			select {
-			case lines <- line{b: b}:
-			case <-done:
-				return
-			}
-		}
-		if err := sc.Err(); err != nil {
-			select {
-			case lines <- line{err: err}:
-			case <-done:
-			}
-		}
-	}()
-
+	lines := readMCPLines(r, done)
 	enc := json.NewEncoder(w)
 	for {
-		var l line
+		var l mcpLine
 		var ok bool
 		select {
 		case <-ctx.Done():
@@ -174,34 +150,68 @@ func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string,
 			}
 			continue
 		}
-		isNotification := len(req.ID) == 0
-		resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
-		switch req.Method {
-		case "initialize":
-			resp.Result = map[string]any{
-				"protocolVersion": "2024-11-05",
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "factory", "version": "1"},
-			}
-		case "ping":
-			resp.Result = map[string]any{}
-		case "tools/list":
-			sorted := append([]map[string]any(nil), mcpTools...)
-			sort.Slice(sorted, func(i, j int) bool { return sorted[i]["name"].(string) < sorted[j]["name"].(string) })
-			resp.Result = map[string]any{"tools": sorted}
-		case "tools/call":
-			resp.Result = handleMCPToolCall(req.Params, outDir, statusFn)
-		default:
-			if isNotification {
-				continue
-			}
-			resp.Error = &mcpRPCError{-32601, "method not found: " + req.Method}
-		}
-		if isNotification {
+		if len(req.ID) == 0 {
+			// A notification gets no reply, but its tool call still runs.
+			mcpReply(req, outDir, statusFn)
 			continue
 		}
-		if err := enc.Encode(resp); err != nil {
+		if err := enc.Encode(mcpReply(req, outDir, statusFn)); err != nil {
 			return err
 		}
 	}
+}
+
+// mcpLine is one input line, or the read error that ended the input.
+type mcpLine struct {
+	b   []byte
+	err error
+}
+
+// readMCPLines reads r line by line in a goroutine. The channel closes at EOF, or when done closes.
+func readMCPLines(r io.Reader, done <-chan struct{}) <-chan mcpLine {
+	lines := make(chan mcpLine)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			b := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lines <- mcpLine{b: b}:
+			case <-done:
+				return
+			}
+		}
+		if err := sc.Err(); err != nil {
+			select {
+			case lines <- mcpLine{err: err}:
+			case <-done:
+			}
+		}
+	}()
+	return lines
+}
+
+// mcpReply answers one request by method name.
+func mcpReply(req mcpRPCRequest, outDir string, statusFn func() (any, error)) mcpRPCResponse {
+	resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
+	switch req.Method {
+	case "initialize":
+		resp.Result = map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "factory", "version": "1"},
+		}
+	case "ping":
+		resp.Result = map[string]any{}
+	case "tools/list":
+		sorted := append([]map[string]any(nil), mcpTools...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i]["name"].(string) < sorted[j]["name"].(string) })
+		resp.Result = map[string]any{"tools": sorted}
+	case "tools/call":
+		resp.Result = handleMCPToolCall(req.Params, outDir, statusFn)
+	default:
+		resp.Error = &mcpRPCError{-32601, "method not found: " + req.Method}
+	}
+	return resp
 }
