@@ -22,11 +22,14 @@ func scopedEngine(t *testing.T, task core.TaskFacts) *core.Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &core.Engine{
-		Workflow: cw,
+	eng, err := core.NewEngine(cw, testRegistry(), core.EngineOptions{
 		Trackers: map[string]core.Tracker{"lme": &stubTracker{name: "lme", task: task}},
 		Now:      time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return eng
 }
 
 func TestResolveEnvironmentPrefersScopedMatch(t *testing.T) {
@@ -61,7 +64,7 @@ func TestResolveEnvironmentPrefersScopedMatch(t *testing.T) {
 
 func TestCanonicalBranchUsesDefaultsPattern(t *testing.T) {
 	eng := scopedEngine(t, core.TaskFacts{})
-	if got := core.CanonicalBranch(eng.Workflow.Definition, "", core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
+	if got := core.CanonicalBranch(eng.Workflow().Definition, "", core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
 		t.Fatalf("CanonicalBranch = %q", got)
 	}
 }

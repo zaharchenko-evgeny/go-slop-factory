@@ -1,6 +1,7 @@
 package trackerkit_test
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -116,6 +117,59 @@ func TestTrackerkitDomainFilterMatchesTrackerKeys(t *testing.T) {
 		ev := core.Event{Data: tc.data}
 		if got := core.MatchFilters(cw, map[string]string{tc.key: tc.want}, ev, facts); got != tc.match {
 			t.Errorf("filter %s=%q with %v = %v, want %v", tc.key, tc.want, tc.data, got, tc.match)
+		}
+	}
+}
+
+func TestParseConfigResolvesRelativePathAgainstBaseDir(t *testing.T) {
+	base := t.TempDir()
+	cfg, err := trackerkit.ParseConfig(core.ProviderConfig{
+		Adapter: "markdown",
+		BaseDir: base,
+		Config:  map[string]any{"path": "tasks"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(base, "tasks"); cfg.Path != want {
+		t.Fatalf("cfg.Path = %q, want %q", cfg.Path, want)
+	}
+	abs := filepath.Join(t.TempDir(), "abs.db")
+	cfgAbs, err := trackerkit.ParseConfig(core.ProviderConfig{
+		Adapter: "sqlite",
+		BaseDir: base,
+		Config:  map[string]any{"path": abs},
+	})
+	if err != nil || cfgAbs.Path != abs {
+		t.Fatalf("abs Path = %q, %v; want %q", cfgAbs.Path, err, abs)
+	}
+}
+
+func TestRequestEventsDecideTrackerEffects(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := reg.Register(trackerkit.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := core.Facts{Task: core.TaskFacts{ID: "T-1", Tracker: "tr"}}
+	for _, tc := range []struct {
+		evKind     string
+		data       map[string]any
+		wantEffect string
+		wantVal    any
+		wantField  any
+	}{
+		{trackerkit.EventFieldSetRequested, map[string]any{"field": "Subsystem", "value": "Harbor"}, trackerkit.EffectFieldSet, "Harbor", "Subsystem"},
+		{trackerkit.EventStageSetRequested, map[string]any{"value": "blocked"}, core.EffectStageSet, "blocked", nil},
+		{trackerkit.EventLabelSetRequested, map[string]any{"value": "factory:local"}, trackerkit.EffectLabelSet, "factory:local", nil},
+		{trackerkit.EventLabelUnsetRequested, map[string]any{"value": "factory:local"}, trackerkit.EffectLabelUnset, "factory:local", nil},
+	} {
+		effs, _ := core.Decide(cw, facts, core.Event{Key: tc.evKind, Kind: tc.evKind, Data: tc.data, Task: core.TaskRef{Tracker: "tr", ID: "T-1"}})
+		if len(effs) != 1 || effs[0].Kind != tc.wantEffect || effs[0].Args["value"] != tc.wantVal || effs[0].Args["field"] != tc.wantField {
+			t.Fatalf("%s -> %+v", tc.evKind, effs)
 		}
 	}
 }

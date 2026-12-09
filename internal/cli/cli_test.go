@@ -73,7 +73,7 @@ roles:
   dev:
     prompt: roles/dev/role.md
 agents:
-  dev: { role: dev, model: cheap, harness: shell }
+  dev: { role: dev, model: cheap, harness: claude }
 environments:
   main:
     tracker: md
@@ -275,7 +275,7 @@ models: { cheap: gpt-6-luna }
 roles:
   dev: { prompt: roles/dev.md }
 agents:
-  dev: { role: dev, model: cheap, harness: shell }
+  dev: { role: dev, model: cheap, harness: claude }
 environments:
   main:
     tracker: md
@@ -540,7 +540,7 @@ roles:
   dev:
     prompt: roles/dev/role.md
 agents:
-  dev: { role: dev, model: cheap, harness: shell }
+  dev: { role: dev, model: cheap, harness: claude }
 environments:
   main:
     tracker: md

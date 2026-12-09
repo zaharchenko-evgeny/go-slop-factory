@@ -6,7 +6,7 @@ Runs `codex exec [--model M] [-c model_reasoning_effort=R] -`. The trailing `-` 
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `codex` to use the Codex CLI. |
 | `model` | string | no | `defaults.model` | Alias in `models`, else passed as-is to `--model`. |
 | `reasoning` | string | no | | Passed as `-c model_reasoning_effort=R`. |

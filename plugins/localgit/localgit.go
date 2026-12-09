@@ -96,10 +96,20 @@ func New(name string, cfg vcs.Config) (*VCS, error) {
 
 func (v *VCS) Name() string { return v.name }
 
+func validateRepoName(repo string) error {
+	if repo == "" {
+		return errors.New("empty repo name")
+	}
+	if repo == "." || repo == ".." || strings.ContainsAny(repo, `/\`) {
+		return fmt.Errorf("invalid repo name %q", repo)
+	}
+	return nil
+}
+
 // gitDir resolves the bare repository for a repo name.
 func (v *VCS) gitDir(repo string) (string, error) {
-	if repo == "" {
-		return "", errors.New("empty repo name")
+	if err := validateRepoName(repo); err != nil {
+		return "", err
 	}
 	p := filepath.Join(v.baseDir, repo+".git")
 	if st, err := os.Stat(p); err == nil && st.IsDir() {
@@ -116,6 +126,9 @@ func (v *VCS) gitDir(repo string) (string, error) {
 func (v *VCS) prPath(repo string) string { return filepath.Join(v.baseDir, repo+".prs.json") }
 
 func (v *VCS) load(repo string) (*prFile, error) {
+	if err := validateRepoName(repo); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(v.prPath(repo))
 	if errors.Is(err, os.ErrNotExist) {
 		return &prFile{Next: 1}, nil
@@ -289,8 +302,9 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*v
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range strings.Fields(names) {
-		if !strings.HasPrefix(n, ".factory/") {
+	for _, n := range strings.Split(names, "\n") {
+		n = strings.TrimSpace(n)
+		if n != "" && !strings.HasPrefix(n, ".factory/") {
 			facts.ProductChanged = true
 			break
 		}

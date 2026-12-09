@@ -108,36 +108,55 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if !ok {
 		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
+	p := &proc{
+		done:   make(chan struct{}),
+		stdout: &common.LimitedBuffer{Max: maxCapture},
+		stderr: &common.LimitedBuffer{Max: maxCapture},
+	}
 	e.mu.Lock()
-	if p := e.procs[ws.RunID]; p != nil {
+	if existing := e.procs[ws.RunID]; existing != nil {
 		select {
-		case <-p.done:
+		case <-existing.done:
 		default:
 			e.mu.Unlock()
 			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
 		}
 	}
+	e.procs[ws.RunID] = p
 	e.mu.Unlock()
+	releaseProc := func() {
+		e.mu.Lock()
+		if e.procs[ws.RunID] == p {
+			delete(e.procs, ws.RunID)
+		}
+		e.mu.Unlock()
+	}
 
 	processLock, err := common.LockAgentProcess(ctx, entry.Spec.StateDir, ws.RunID)
 	if err != nil {
+		releaseProc()
 		return core.RunHandle{}, err
 	}
 	defer processLock.Close()
 	env := e.buildEnv(ws, cmd)
 	bin, err := lookPath(cmd.Binary, env["PATH"])
 	if err != nil {
+		releaseProc()
 		return core.RunHandle{}, err
 	}
 	logFile, err := common.OpenLog(entry.Spec.StateDir, ws.RunID)
 	if err != nil {
+		releaseProc()
 		return core.RunHandle{}, err
 	}
-	p := &proc{done: make(chan struct{}), logFile: logFile,
-		stdout: &common.LimitedBuffer{Max: maxCapture}, stderr: &common.LimitedBuffer{Max: maxCapture}}
+	p.logFile = logFile
 	log := common.NewSafeWriter(logFile)
 	c := exec.Command(bin, cmd.Args...)
-	c.Dir = ws.WorkDir
+	if cmd.WorkDir != "" {
+		c.Dir = cmd.WorkDir
+	} else {
+		c.Dir = ws.WorkDir
+	}
 	c.Env = common.FormatEnv(env)
 	c.Stdout = teeWriter{log, p.stdout}
 	if cmd.Stdout != nil {
@@ -150,6 +169,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		in, err := os.Open(cmd.PromptFile)
 		if err != nil {
 			logFile.Close()
+			releaseProc()
 			return core.RunHandle{}, fmt.Errorf("open prompt file: %w", err)
 		}
 		defer in.Close() // the child has its own descriptor once started
@@ -157,12 +177,13 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	}
 	if err := c.Start(); err != nil {
 		logFile.Close()
+		releaseProc()
 		return core.RunHandle{}, fmt.Errorf("start %s: %w", cmd.Binary, err)
 	}
+	_ = common.WriteAgentPID(entry.Spec.StateDir, ws.RunID, c.Process.Pid)
+	p.mu.Lock()
 	p.cmd, p.started = c, time.Now()
-	e.mu.Lock()
-	e.procs[ws.RunID] = p
-	e.mu.Unlock()
+	p.mu.Unlock()
 
 	var timer *time.Timer
 	if e.cfg.TimeoutSec > 0 {
@@ -181,6 +202,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		p.mu.Lock()
 		p.waitErr, p.exit = err, c.ProcessState.ExitCode()
 		p.mu.Unlock()
+		_ = os.Remove(common.AgentPIDPath(entry.Spec.StateDir, ws.RunID))
 		logFile.Close()
 		close(p.done)
 	}()
@@ -265,7 +287,7 @@ func stateDirOf(e *Executor, id core.RunID) string {
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 	p := e.proc(id)
 	if p == nil {
-		return nil
+		return common.StopAgentProcess(ctx, stateDirOf(e, id), id)
 	}
 	select {
 	case <-p.done:

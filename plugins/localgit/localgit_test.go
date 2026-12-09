@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs/kittest"
 )
 
 type env struct {
@@ -315,5 +316,32 @@ func TestRepoResolvedFromSpecURLAndPlugin(t *testing.T) {
 	}
 	if _, err := New("x", vcs.Config{}); err == nil {
 		t.Fatal("base_dir required")
+	}
+}
+
+func TestLocalGitKittest(t *testing.T) {
+	kittest.Run(t, func(t *testing.T) kittest.Harness {
+		e := newEnv(t)
+		return kittest.Harness{
+			VCS:      e.v,
+			Repo:     e.repo,
+			CommitOn: e.commitOn,
+		}
+	})
+}
+
+func TestValidateRepoNameAndFilenamesWithSpaces(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../escape"} {
+		if _, err := e.v.ReadPR(ctx, core.RepoSpec{Name: bad}, "feat"); err == nil {
+			t.Fatalf("expected error for repo name %q", bad)
+		}
+	}
+	e.commitOn("space-feat", "hello world.txt", "content\n")
+	e.open("space-feat")
+	pr := e.read("space-feat")
+	if pr == nil || !pr.ProductChanged {
+		t.Fatalf("expected ProductChanged for file with spaces, got %+v", pr)
 	}
 }

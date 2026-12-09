@@ -89,12 +89,15 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 		},
 	}
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	eng, err := core.NewEngine(cwV1, reg, core.EngineOptions{Observer: obs, Now: func() time.Time { return now }})
+	eng, err := core.NewEngine(cwV1, reg, core.EngineOptions{
+		Observer: obs,
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      func() time.Time { return now },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-	eng.Trackers["t"] = tr
 
 	ev := core.Event{Key: "ev1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "42"}, At: now}
 
@@ -198,12 +201,14 @@ func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{Observer: obs})
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{
+		Observer: obs,
+		Trackers: map[string]core.Tracker{"t": &stubTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "ready"}}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-	eng.Trackers["t"] = &stubTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "ready"}}
 	if _, err := eng.Tick(context.Background(), core.Event{Key: "e1", Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}}, nil, core.ProcessOpts{}); err != nil {
 		t.Fatal(err)
 	}

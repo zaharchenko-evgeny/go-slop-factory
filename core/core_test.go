@@ -222,11 +222,12 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := &stubTracker{name: "lme", task: core.TaskFacts{ID: "LME-1", Tracker: "lme", Stage: "in-review"}}
-	eng := &core.Engine{
-		Workflow: cw,
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
 		Trackers: map[string]core.Tracker{"lme": st},
-		Handlers: map[string][]core.EffectHandler{},
 		Now:      time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	facts := core.Facts{
 		Task:       st.task,
@@ -279,7 +280,7 @@ func TestLoadDefinitionAddsNoTracker(t *testing.T) {
 	}
 }
 
-func TestLoadDefinitionResolvesRelativeTrackerPaths(t *testing.T) {
+func TestLoadDefinitionSetsBaseDir(t *testing.T) {
 	abs := filepath.Join(t.TempDir(), "abs.db")
 	def := loadFactory(t, `
 name: f
@@ -287,17 +288,23 @@ trackers:
   db: { adapter: sqlite, path: data/tasks.db }
   md: { adapter: markdown, path: tasks }
   fixed: { adapter: sqlite, path: `+abs+` }
-  gh: { adapter: github-issues, path: keep/relative }
+vcs:
+  repo: { adapter: local-git, path: repos }
 `)
 	tr := def.Factory.Trackers
 	if _, ok := tr["local"]; ok {
 		t.Fatal("local fallback must not be added when trackers are configured")
 	}
-	if tr["db"].Config["path"] != filepath.Join(def.Dir, "data", "tasks.db") || tr["md"].Config["path"] != filepath.Join(def.Dir, "tasks") {
-		t.Fatalf("relative paths not resolved: %+v", tr)
+	for k, pc := range tr {
+		if pc.BaseDir != def.Dir {
+			t.Fatalf("tracker %s BaseDir = %q, want %q", k, pc.BaseDir, def.Dir)
+		}
 	}
-	if tr["fixed"].Config["path"] != abs || tr["gh"].Config["path"] != filepath.Join(def.Dir, "keep", "relative") {
-		t.Fatalf("absolute path changed or relative path of any adapter left unresolved: %+v", tr)
+	if tr["db"].Config["path"] != "data/tasks.db" || tr["md"].Config["path"] != "tasks" || tr["fixed"].Config["path"] != abs {
+		t.Fatalf("core mutated tracker config paths: %+v", tr)
+	}
+	if def.Factory.VCS["repo"].BaseDir != def.Dir {
+		t.Fatalf("vcs BaseDir = %q, want %q", def.Factory.VCS["repo"].BaseDir, def.Dir)
 	}
 }
 
@@ -334,7 +341,10 @@ func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng := &core.Engine{Workflow: cw}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
 
 	if got := core.CanonicalBranch(def, "main", task); got != "env/t-42-add-parallel-runs" {
@@ -402,10 +412,12 @@ func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := &statefulTracker{stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "in-dev"}}}
-	eng := &core.Engine{
-		Workflow: cw,
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
 		Trackers: map[string]core.Tracker{"t": tr},
 		Now:      func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	ref := core.TaskRef{Tracker: "t", ID: "T-1"}
 
@@ -643,7 +655,13 @@ func TestOutcomeDataFlowsIntoRunVariablesAndEffects(t *testing.T) {
 	}
 	cw := compile(t, def)
 	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "x"}}
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: time.Now}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ref := core.TaskRef{Tracker: "t", ID: "T-1"}
 
 	apply := func(rep core.OutcomeReport) (*core.TickResult, error) {

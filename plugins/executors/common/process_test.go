@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 )
 
@@ -44,4 +45,28 @@ func TestAgentProcessLockSurvivesParentDescriptorClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.Close()
+}
+
+func TestWriteAndStopAgentProcess(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", "sleep 30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAgentPID(dir, "run-pid", cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	if err := StopAgentProcess(ctx, dir, "run-pid"); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if _, err := os.Stat(AgentPIDPath(dir, "run-pid")); !os.IsNotExist(err) {
+		t.Fatalf("expected agent.pid to be removed, err=%v", err)
+	}
+	if err := StopAgentProcess(ctx, dir, "run-pid"); err != nil {
+		t.Fatalf("missing agent.pid StopAgentProcess error = %v", err)
+	}
 }

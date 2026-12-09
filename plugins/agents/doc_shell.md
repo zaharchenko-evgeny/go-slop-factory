@@ -1,12 +1,12 @@
 # shell harness
 
-Runs `sh -c <settings.command>`. Use it for tests and scripted nodes. The rendered prompt arrives on stdin.
+Runs `sh -c <settings.command>`. Use it for tests and scripted nodes.
 
 ## Config options (`agents.<name>`)
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `shell` to run a shell command instead of an agent. |
 | `model` | string | no | `defaults.model` | Not applied. |
 | `reasoning` | string | no | | Not applied. |

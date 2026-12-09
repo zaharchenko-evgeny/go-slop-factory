@@ -1,13 +1,9 @@
 package evalkit
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"gopkg.in/yaml.v3"
 )
 
 // EvalConfig configures an optional evaluation plugin.
@@ -16,28 +12,37 @@ type EvalConfig struct {
 	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
 	Enabled bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Suite   string         `yaml:"suite,omitempty" json:"suite,omitempty"`
-	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
+	Config  map[string]any `yaml:"-" json:"config,omitempty"`
 }
 
 const Slot = "eval.adapter"
 
 type Factory func(name string, cfg EvalConfig) (Evaluator, error)
 
-func LoadConfig(ctx context.Context, dir string) (map[string]EvalConfig, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+// ParseConfig decodes a core.EvaluatorConfig into a typed evalkit.EvalConfig.
+func ParseConfig(ec core.EvaluatorConfig) (EvalConfig, error) {
+	cfg := EvalConfig{Adapter: ec.Adapter, Config: ec.Config}
+	if err := ec.Decode(&cfg); err != nil {
+		return EvalConfig{}, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "factory.yaml"))
-	if err != nil {
-		return nil, fmt.Errorf("read evaluator configuration: %w", err)
+	cfg.Adapter = ec.Adapter
+	return cfg, nil
+}
+
+// ParseConfigs decodes every entry from FactoryConfig.Evaluators into typed evalkit.EvalConfig values.
+func ParseConfigs(raw map[string]core.EvaluatorConfig) (map[string]EvalConfig, error) {
+	if len(raw) == 0 {
+		return nil, nil
 	}
-	var config struct {
-		Evaluators map[string]EvalConfig `yaml:"evaluators"`
+	out := make(map[string]EvalConfig, len(raw))
+	for name, ec := range raw {
+		cfg, err := ParseConfig(ec)
+		if err != nil {
+			return nil, fmt.Errorf("evaluator %q: %w", name, err)
+		}
+		out[name] = cfg
 	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("parse evaluator configuration: %w", err)
-	}
-	return config.Evaluators, nil
+	return out, nil
 }
 
 func Open(reg *core.Registry, name string, cfg EvalConfig) (Evaluator, error) {

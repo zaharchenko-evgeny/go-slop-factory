@@ -6,7 +6,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `command`. |
 | `model` | string | no | `defaults.model` | Available as `{model}`. |
 | `reasoning` | string | no | | Available as `{reasoning}`. |
@@ -19,11 +19,13 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 | `binary` | string | yes | | Executable to run. |
 | `args` | list | no | empty | Arguments. Each item is a string or a list of strings (an optional group). |
 | `stdin` | bool | no | `false` | Feed the rendered prompt file to the process on stdin. |
+| `env` | map | no | empty | Extra environment variables passed to the process (`FACTORY_*` variables take precedence). |
+| `session_regex` | string | no | empty | Regular expression matched line-by-line against stdout when `track_session` is enabled; first capturing group becomes the resumed session ID. |
 | `mcp_format` | string | no | none | Write the MCP config file in this format: `standard` (servers have no `type` field) or `typed` (each server has `"type": "http"` or `"stdio"`). Without it no file is written and `{mcp_config}` is empty. |
 
 ## Placeholders
 
-`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`).
+`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`), `{work_dir}`, `{task_id}`, `{env}`, `{branch}`.
 
 - An unknown lowercase placeholder such as `{modle}` fails the run. Text like `{"a":1}` is not a placeholder.
 - A plain string argument keeps an empty expansion as an empty argument.

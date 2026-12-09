@@ -19,6 +19,9 @@ const (
 	DocKindAgent               = "agent"
 	DocKindJournal             = "journal"
 	DocKindEffectHandler       = "effect_handler"
+	DocKindObserver            = "observer"
+	DocKindEvaluator           = "evaluator"
+	DocKindRunStats            = "run_stats"
 	DocKindNotificationChannel = "notification_channel"
 	DocKindEventSource         = "event_source"
 )
@@ -112,17 +115,24 @@ var docKindAliases = map[string]string{
 	"journal": DocKindJournal, "journals": DocKindJournal,
 	"effect_handler": DocKindEffectHandler, "effect_handlers": DocKindEffectHandler,
 	"effect": DocKindEffectHandler, "effects": DocKindEffectHandler,
+	"observer": DocKindObserver, "observers": DocKindObserver,
+	"evaluator": DocKindEvaluator, "evaluators": DocKindEvaluator,
+	"eval": DocKindEvaluator, "evals": DocKindEvaluator,
+	"run_stats": DocKindRunStats, "run_stat": DocKindRunStats, "stats": DocKindRunStats,
 	"notification_channel": DocKindNotificationChannel, "notification_channels": DocKindNotificationChannel,
 	"channel": DocKindNotificationChannel, "channels": DocKindNotificationChannel,
 	"event_source": DocKindEventSource, "event_sources": DocKindEventSource,
 	"trigger": DocKindEventSource, "triggers": DocKindEventSource,
 }
 
-// DocKinds lists the canonical ProviderDoc kinds in display order.
-var DocKinds = []string{
+var docKinds = [...]string{
 	DocKindTracker, DocKindVCS, DocKindSurface, DocKindJournal, DocKindExecutor,
-	DocKindAgent, DocKindEffectHandler, DocKindNotificationChannel, DocKindEventSource,
+	DocKindAgent, DocKindEffectHandler, DocKindObserver, DocKindEvaluator, DocKindRunStats,
+	DocKindNotificationChannel, DocKindEventSource,
 }
+
+// DocKinds returns the canonical ProviderDoc kinds in display order.
+func DocKinds() []string { return append([]string(nil), docKinds[:]...) }
 
 // NormalizeDocKind maps singular/plural and hyphen/underscore spellings to a canonical kind.
 func NormalizeDocKind(raw string) (string, error) {
@@ -130,7 +140,7 @@ func NormalizeDocKind(raw string) (string, error) {
 	if k, ok := docKindAliases[key]; ok {
 		return k, nil
 	}
-	return "", fmt.Errorf("unknown kind %q (valid: %s)", raw, strings.Join(DocKinds, ", "))
+	return "", fmt.Errorf("unknown kind %q (valid: %s)", raw, strings.Join(docKinds[:], ", "))
 }
 
 // ExtractFencedYAML returns the bodies of every fenced block opened by "```yaml <tag>" and closed by "```".

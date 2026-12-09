@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
 )
 
 type fakeSBX struct {
@@ -146,8 +147,19 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	if _, err := e.Collect(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	wantExec := []string{"exec", "-w", ws.RepoDirs["app"], "-e", "API_KEY=tok", "-e", "FACTORY_OUT=" + ws.OutDir,
-		"factory-fx-run-1", "sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, "codex", "exec", "-"}
+	envFile := filepath.Join(ws.ConfigDir, "env.sh")
+	envData, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("env.sh missing: %v", err)
+	}
+	if st, err := os.Stat(envFile); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("env.sh mode = %v, err=%v; want 0600", st.Mode(), err)
+	}
+	if wantEnv := "export API_KEY='tok'\nexport FACTORY_OUT='" + ws.OutDir + "'\n"; string(envData) != wantEnv {
+		t.Fatalf("env.sh = %q, want %q", string(envData), wantEnv)
+	}
+	wantExec := []string{"exec", "-w", ws.RepoDirs["app"], "factory-fx-run-1",
+		"sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, "codex", "exec", "-"}
 	if got := f.find("exec"); len(got) != 1 || !reflect.DeepEqual(got[0], wantExec) {
 		t.Fatalf("exec differs\n got: %q\nwant: %q", got, wantExec)
 	}
@@ -431,4 +443,66 @@ network: {mode: allowlist, allow: [github.com]}
 	if !reflect.DeepEqual(e.cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
+}
+
+func TestSandboxKittest(t *testing.T) {
+	kittest.Run(t, func(t *testing.T) kittest.Harness {
+		var mu sync.Mutex
+		gates := map[string]chan struct{}{}
+		gate := func(name string) chan struct{} {
+			mu.Lock()
+			defer mu.Unlock()
+			ch := gates[name]
+			if ch == nil {
+				ch = make(chan struct{})
+				gates[name] = ch
+			}
+			return ch
+		}
+		f := &fakeSBX{}
+		e := newExec(t, Config{}, f)
+		f.setFn(func(ctx context.Context, args []string) (Result, error) {
+			switch args[0] {
+			case "exec":
+				if args[len(args)-1] == "sleep" {
+					name := args[len(args)-2]
+					select {
+					case <-gate(name):
+						return Result{}, nil
+					case <-ctx.Done():
+						return Result{}, ctx.Err()
+					}
+				}
+			case "ls":
+				var lines []string
+				for _, id := range e.book.IDs() {
+					lines = append(lines, e.sandboxName(id))
+				}
+				return Result{Stdout: strings.Join(lines, "\n")}, nil
+			}
+			return Result{}, nil
+		})
+		return kittest.Harness{
+			Executor: e,
+			Spec:     func(id core.RunID) core.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
+			RunCmd:   func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "true"} },
+			LongCmd:  func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "sleep"} },
+			ReleaseLong: func(id core.RunID) {
+				name := e.sandboxName(id)
+				mu.Lock()
+				if ch := gates[name]; ch == nil {
+					ch = make(chan struct{})
+					close(ch)
+					gates[name] = ch
+				} else {
+					select {
+					case <-ch:
+					default:
+						close(ch)
+					}
+				}
+				mu.Unlock()
+			},
+		}
+	})
 }

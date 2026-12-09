@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -91,5 +92,29 @@ func TestRunSetRejectsBusyNodeAndCloseDrainsAll(t *testing.T) {
 	rs.Close()
 	if tornDown.Load() != 2 || rs.Active() != 0 {
 		t.Fatalf("tornDown=%d active=%d, want 2 and 0", tornDown.Load(), rs.Active())
+	}
+}
+
+func TestRunSetCloseWithCancelledParentPreservesNonCancellationCause(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	var sawCause atomic.Value
+
+	rs := newRunSet(parent, func(ctx context.Context, _ core.RunID, _ string, _ core.TaskRef, _ core.Effect, _ core.Facts) (*core.Delivery, error) {
+		close(started)
+		<-ctx.Done()
+		sawCause.Store(context.Cause(ctx))
+		return nil, ctx.Err()
+	})
+	if !rs.Launch("main", core.TaskRef{ID: "T-1"}, startEff("a"), core.Facts{Task: core.TaskFacts{Stage: "in-dev"}}) {
+		t.Fatal("launch failed")
+	}
+	<-started
+	cancelParent()
+	rs.Close()
+
+	cause, _ := sawCause.Load().(error)
+	if cause == nil || errors.Is(cause, errRunCancelled) {
+		t.Fatalf("cause = %v, want non-errRunCancelled shutdown cause", cause)
 	}
 }

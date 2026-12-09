@@ -1,6 +1,6 @@
-// Package workspace prepares multi-repo run workspaces from shared bare mirrors:
+// Package workspacekit prepares multi-repo run workspaces from shared bare mirrors:
 // one writable worktree plus read-only siblings, side by side under one root.
-package workspace
+package workspacekit
 
 import (
 	"bytes"
@@ -19,19 +19,19 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 const markerFile = ".workspace.json" // lives in RootDir, outside every repo dir
 
 // Manager creates and removes run workspaces.
 type Manager struct {
-	state        *state.StateDir
+	state        *statekit.StateDir
 	worktreeRoot string
 }
 
 // New returns a Manager; an empty worktreeRoot falls back to <state>/worktrees.
-func New(stateDir *state.StateDir, worktreeRoot string) *Manager {
+func New(stateDir *statekit.StateDir, worktreeRoot string) *Manager {
 	return &Manager{state: stateDir, worktreeRoot: stateDir.WorktreeRoot(worktreeRoot)}
 }
 
@@ -161,6 +161,9 @@ type marker struct {
 
 // Prepare builds (or returns the existing) workspace for spec.RunID.
 func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core.Workspace, err error) {
+	if m == nil || m.state == nil {
+		return ws, errors.New("workspace manager is nil")
+	}
 	if spec.FactoryName == "" || spec.RunID == "" {
 		return ws, errors.New("workspace spec needs factory name and run id")
 	}
@@ -356,10 +359,13 @@ func (m *Manager) VerifyHygiene(ctx context.Context, ws core.Workspace) error {
 
 // Teardown detaches every worktree from its mirror and deletes ws.RootDir.
 func (m *Manager) Teardown(ctx context.Context, ws core.Workspace) error {
-	if ws.RootDir == "" {
+	if m == nil || ws.RootDir == "" {
 		return nil
 	}
-	entries, _ := os.ReadDir(ws.RootDir)
+	entries, err := os.ReadDir(ws.RootDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read workspace %s: %w", ws.RootDir, err)
+	}
 	for _, e := range entries {
 		dir := filepath.Join(ws.RootDir, e.Name())
 		if !e.IsDir() {
@@ -378,7 +384,7 @@ func (m *Manager) Teardown(ctx context.Context, ws core.Workspace) error {
 		unlock()
 	}
 	if err := os.RemoveAll(ws.RootDir); err != nil {
-		return err
+		return fmt.Errorf("remove workspace %s: %w", ws.RootDir, err)
 	}
 	// Drop the now-empty <factory> dir if nobody else uses it.
 	_ = os.Remove(filepath.Dir(ws.RootDir))

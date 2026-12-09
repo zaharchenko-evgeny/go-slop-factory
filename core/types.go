@@ -127,7 +127,7 @@ func (r *OutcomeReport) UnmarshalJSON(b []byte) error {
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
+		return fmt.Errorf("decode outcome fields: %w", err)
 	}
 	out := OutcomeReport{Usage: fields.Usage}
 	if v, ok := raw["node"].(string); ok {

@@ -1,8 +1,9 @@
-// Package state manages the out-of-checkout state directory of one factory:
-// owner marker, daemon lock, SQLite journal and per-run directories.
-package state
+// Package statekit manages the out-of-checkout state directory of one factory:
+// owner marker, daemon lock, halt sentinel, human leases, and per-run directories.
+package statekit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,16 +13,22 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+// DefaultJournalFile is the default SQLite journal filename inside a StateDir.
+const DefaultJournalFile = "journal.sqlite"
+
 // OwnerID identifies who may use a factory's state directory: the git origin URL
 // of the definition directory (stable across checkouts), else the directory path.
 func OwnerID(defDir string) string {
-	cmd := exec.Command("git", "-C", defDir, "remote", "get-url", "origin")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", defDir, "remote", "get-url", "origin")
 	if out, err := cmd.Output(); err == nil {
 		if u := strings.TrimSpace(string(out)); u != "" {
 			return u
@@ -66,10 +73,14 @@ func NewStateDir(name string) (*StateDir, error) {
 // NewStateDirAt builds a StateDir at an explicit root (used by tools and tests).
 func NewStateDirAt(root, name string) *StateDir { return &StateDir{root: root, name: name} }
 
-func (s *StateDir) Name() string           { return s.name }
-func (s *StateDir) Root() string           { return s.root }
-func (s *StateDir) JournalPath() string    { return filepath.Join(s.root, "journal.sqlite") }
-func (s *StateDir) TelemetryPath() string  { return filepath.Join(s.root, "telemetry.jsonl") }
+func (s *StateDir) Name() string { return s.name }
+func (s *StateDir) Root() string { return s.root }
+func (s *StateDir) File(elem ...string) string {
+	parts := make([]string, 0, 1+len(elem))
+	parts = append(parts, s.root)
+	parts = append(parts, elem...)
+	return filepath.Join(parts...)
+}
 func (s *StateDir) OwnerPath() string      { return filepath.Join(s.root, "owner") }
 func (s *StateDir) LockPath() string       { return filepath.Join(s.root, "lock") }
 func (s *StateDir) MirrorsDir() string     { return filepath.Join(s.root, "mirrors") }
@@ -77,7 +88,6 @@ func (s *StateDir) SkillsCacheDir() string { return filepath.Join(s.root, "skill
 func (s *StateDir) ToolsDir() string       { return filepath.Join(s.root, "tools") }
 func (s *StateDir) LogsDir() string        { return filepath.Join(s.root, "logs") }
 func (s *StateDir) HaltPath() string       { return filepath.Join(s.root, "halt.json") }
-func (s *StateDir) DecisionsPath() string  { return filepath.Join(s.root, "decisions.sqlite") }
 
 // WriteHalt atomically persists the kill-switch marker via temp file and rename.
 func (s *StateDir) WriteHalt(st core.HaltState) error {
@@ -211,7 +221,10 @@ func (s *StateDir) ReadOwner() (string, error) {
 }
 
 // Lock is an exclusive daemon lock on the state directory.
-type Lock struct{ f *os.File }
+type Lock struct {
+	mu sync.Mutex
+	f  *os.File
+}
 
 // ErrLocked is returned when another process holds the lock.
 var ErrLocked = errors.New("state directory is locked by another process")
@@ -276,9 +289,14 @@ func flock(path string) (*Lock, int, error) {
 	return &Lock{f: f}, 0, nil
 }
 
-// Release clears the PID and drops the lock. Safe to call twice.
+// Release clears the PID and drops the lock. Safe to call twice or concurrently.
 func (l *Lock) Release() error {
-	if l == nil || l.f == nil {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
 		return nil
 	}
 	f := l.f
@@ -288,7 +306,10 @@ func (l *Lock) Release() error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("release lock: %w", err)
+	}
+	return nil
 }
 
 // ReadLockPID returns the PID of the live lock holder; ok is false when no process holds the lock.

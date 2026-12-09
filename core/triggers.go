@@ -7,8 +7,13 @@ import (
 	"time"
 )
 
-// Schedule is a parsed node schedule: either a 5-field UNIX cron expression or an
-// "interval: <minute> <hour> <day>" line, evaluated in Location.
+// ScheduleParserSlot is the Registry slot for plugin-provided schedule grammars (e.g. Air interval syntax).
+const ScheduleParserSlot = "schedule.parser"
+
+// ScheduleParser parses custom schedule expressions when matched, returning (nil, nil) if expr belongs to another grammar.
+type ScheduleParser func(expr string, loc *time.Location) (*Schedule, error)
+
+// Schedule is a parsed node schedule (5-field UNIX cron or plugin-provided grammar) evaluated in Location.
 type Schedule struct {
 	Expr     string
 	Location *time.Location
@@ -17,15 +22,21 @@ type Schedule struct {
 	minute, hour, dom, month, dow uint64
 	domStar, dowStar              bool
 
-	// Interval form: every n units (0=minute, 1=hour, 2=day) at the fixed fields before it.
-	interval      bool
-	unit, n       int
-	atMin, atHour int
+	// Optional custom Next implementation provided by a ScheduleParser plugin.
+	nextFn func(time.Time) time.Time
 }
 
-// ParseSchedule parses a 5-field UNIX cron or an "interval: <minute> <hour> <day>" expression
-// in the named IANA timezone (UTC when empty).
-func ParseSchedule(expr, timezone string) (*Schedule, error) {
+// NewSchedule constructs a Schedule backed by a custom Next evaluator in loc (UTC when nil).
+func NewSchedule(expr string, loc *time.Location, next func(time.Time) time.Time) *Schedule {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return &Schedule{Expr: strings.TrimSpace(expr), Location: loc, nextFn: next}
+}
+
+// ParseSchedule parses a 5-field UNIX cron expression or any schedule grammar registered in reg
+// under ScheduleParserSlot, in the named IANA timezone (UTC when empty).
+func ParseSchedule(reg *Registry, expr, timezone string) (*Schedule, error) {
 	loc := time.UTC
 	if timezone != "" {
 		l, err := time.LoadLocation(timezone)
@@ -34,54 +45,30 @@ func ParseSchedule(expr, timezone string) (*Schedule, error) {
 		}
 		loc = l
 	}
-	s := &Schedule{Expr: strings.TrimSpace(expr), Location: loc}
-	var err error
-	if rest, ok := strings.CutPrefix(s.Expr, "interval:"); ok {
-		err = s.parseInterval(strings.Fields(rest))
-	} else {
-		err = s.parseCron(strings.Fields(s.Expr))
+	trimmed := strings.TrimSpace(expr)
+	if reg != nil {
+		for _, name := range ListSlot(reg, ScheduleParserSlot) {
+			parser, ok := LookupSlot[ScheduleParser](reg, ScheduleParserSlot, name)
+			if !ok || parser == nil {
+				continue
+			}
+			s, err := parser(trimmed, loc)
+			if err != nil {
+				return nil, fmt.Errorf("schedule %q: %w", expr, err)
+			}
+			if s != nil {
+				if s.Location == nil {
+					s.Location = loc
+				}
+				return s, nil
+			}
+		}
 	}
-	if err != nil {
+	s := &Schedule{Expr: trimmed, Location: loc}
+	if err := s.parseCron(strings.Fields(s.Expr)); err != nil {
 		return nil, fmt.Errorf("schedule %q: %w", expr, err)
 	}
 	return s, nil
-}
-
-// parseInterval parses "<minute> <hour> <day>": exactly one field is */n (n >= 1),
-// earlier fields are concrete integers, and later fields are *.
-func (s *Schedule) parseInterval(f []string) error {
-	if len(f) != 3 {
-		return fmt.Errorf("interval needs 3 fields (minute hour day), got %d", len(f))
-	}
-	s.interval, s.unit = true, -1
-	limits := []int{59, 23}
-	fixed := []*int{&s.atMin, &s.atHour}
-	for i, v := range f {
-		switch {
-		case s.unit >= 0:
-			if v != "*" {
-				return fmt.Errorf("interval field %d must be * after the */n field, got %q", i+1, v)
-			}
-		case strings.HasPrefix(v, "*/"):
-			n, err := strconv.Atoi(v[2:])
-			if err != nil || n < 1 {
-				return fmt.Errorf("interval step %q must be */n with n >= 1", v)
-			}
-			s.unit, s.n = i, n
-		case i < 2:
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 || n > limits[i] {
-				return fmt.Errorf("interval field %d must be an integer 0-%d before the */n field, got %q", i+1, limits[i], v)
-			}
-			*fixed[i] = n
-		default:
-			return fmt.Errorf("interval needs one */n field, got %q", strings.Join(f, " "))
-		}
-	}
-	if s.unit < 0 {
-		return fmt.Errorf("interval needs one */n field, got %q", strings.Join(f, " "))
-	}
-	return nil
 }
 
 func (s *Schedule) parseCron(f []string) error {
@@ -166,58 +153,33 @@ func parseCronField(spec string, minV, maxV int, sunday7 bool) (uint64, error) {
 
 // Next returns the first firing time strictly after t, in s.Location (zero time if impossible).
 func (s *Schedule) Next(after time.Time) time.Time {
-	t := after.In(s.Location).Truncate(time.Minute).Add(time.Minute)
-	if s.interval {
-		return s.nextInterval(t)
+	if s == nil {
+		return time.Time{}
 	}
-	return s.nextCron(t)
+	loc := s.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	if s.nextFn != nil {
+		return s.nextFn(after.In(loc))
+	}
+	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
+	return s.nextCronAt(t, loc)
 }
 
-func (s *Schedule) nextInterval(t time.Time) time.Time {
-	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, s.Location)
-	switch s.unit {
-	case 0: // every n minutes
-		mins := int(t.Sub(epoch) / time.Minute)
-		if rem := mins % s.n; rem != 0 {
-			mins += s.n - rem
-		}
-		return epoch.Add(time.Duration(mins) * time.Minute)
-	case 1: // every n hours at s.atMin
-		cand := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), s.atMin, 0, 0, s.Location)
-		if cand.Before(t) {
-			cand = cand.Add(time.Hour)
-		}
-		hours := int(cand.Sub(epoch) / time.Hour)
-		if rem := hours % s.n; rem != 0 {
-			cand = cand.Add(time.Duration(s.n-rem) * time.Hour)
-		}
-		return time.Date(cand.Year(), cand.Month(), cand.Day(), cand.Hour(), s.atMin, 0, 0, s.Location)
-	default: // every n days at s.atHour:s.atMin
-		cand := time.Date(t.Year(), t.Month(), t.Day(), s.atHour, s.atMin, 0, 0, s.Location)
-		if cand.Before(t) {
-			cand = cand.AddDate(0, 0, 1)
-		}
-		days := int(cand.Sub(epoch) / (24 * time.Hour))
-		if rem := days % s.n; rem != 0 {
-			cand = cand.AddDate(0, 0, s.n-rem)
-		}
-		return time.Date(cand.Year(), cand.Month(), cand.Day(), s.atHour, s.atMin, 0, 0, s.Location)
-	}
-}
-
-func (s *Schedule) nextCron(t time.Time) time.Time {
+func (s *Schedule) nextCronAt(t time.Time, loc *time.Location) time.Time {
 	limit := t.AddDate(5, 0, 0)
 	for t.Before(limit) {
 		if s.month&(1<<uint(t.Month())) == 0 {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, s.Location)
+			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
 			continue
 		}
 		if !s.matchDay(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, s.Location)
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
 			continue
 		}
 		if s.hour&(1<<uint(t.Hour())) == 0 {
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, s.Location)
+			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
 			continue
 		}
 		if s.minute&(1<<uint(t.Minute())) == 0 {

@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
 )
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -346,5 +348,63 @@ network: {mode: allowlist, allow: [github.com]}
 		Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}
 	if !reflect.DeepEqual(e.cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
+	}
+}
+
+func TestWorktreeKittest(t *testing.T) {
+	kittest.Run(t, func(t *testing.T) kittest.Harness {
+		e := mustNew(t, Config{})
+		var mu sync.Mutex
+		outDirs := map[core.RunID]string{}
+		return kittest.Harness{
+			Executor: e,
+			Spec: func(id core.RunID) core.WorkspaceSpec {
+				sp := newSpec(t, string(id))
+				mu.Lock()
+				outDirs[id] = sp.OutDir
+				mu.Unlock()
+				return sp
+			},
+			RunCmd: func(core.Workspace) core.AgentCmd { return shell("true", nil) },
+			LongCmd: func(ws core.Workspace) core.AgentCmd {
+				return shell(`while [ ! -f "$FACTORY_OUT/go" ]; do sleep 0.02; done`, map[string]string{"FACTORY_OUT": ws.OutDir})
+			},
+			ReleaseLong: func(id core.RunID) {
+				mu.Lock()
+				dir := outDirs[id]
+				mu.Unlock()
+				_ = os.WriteFile(filepath.Join(dir, "go"), []byte("1"), 0o644)
+			},
+		}
+	})
+}
+
+func TestWorktreeCmdWorkDirOverrideAndStopByPIDFile(t *testing.T) {
+	ctx := context.Background()
+	e := mustNew(t, Config{})
+	sp := newSpec(t, "wd-1")
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(ws.RootDir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := shell("pwd -P", nil)
+	cmd.WorkDir = sub
+	if _, err := e.Start(ctx, ws, cmd); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Collect(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realSub, _ := filepath.EvalSymlinks(sub)
+	if strings.TrimSpace(out.Stdout) != realSub {
+		t.Fatalf("pwd = %q, want %q", strings.TrimSpace(out.Stdout), realSub)
+	}
+	if err := e.Teardown(ctx, ws.RunID); err != nil {
+		t.Fatal(err)
 	}
 }

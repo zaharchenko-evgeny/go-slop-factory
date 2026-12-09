@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +146,7 @@ func (e *Executor) createArgs(entry common.Entry, ws core.Workspace) []string {
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
 		suffix := ""
-		if m.ReadOnly || m.Path == ws.SkillsDir || m.Path == ws.ConfigDir {
+		if m.ReadOnly {
 			suffix = ":ro"
 		}
 		args = append(args, m.Path+suffix)
@@ -168,13 +169,54 @@ func sortPrimary(m []common.RepoMount, primary string) {
 	}
 }
 
+// writeEnvFile writes explicit env vars and secrets into a 0600 shell file inside ws.ConfigDir so
+// secret values do not appear in sbx exec CLI flags. Without ConfigDir, plain env uses -e and secrets error.
+func (e *Executor) writeEnvFile(ws core.Workspace, cmd core.AgentCmd) (envFile string, envFlags []string, err error) {
+	vars := common.ExplicitEnv(e.cfg.Config, cmd, e.getenv)
+	if ws.ConfigDir == "" {
+		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, core.AgentCmd{}, e.getenv)) > 0 {
+			return "", nil, errors.New("secrets need a config dir")
+		}
+		return "", common.FormatEnv(vars), nil
+	}
+	if len(vars) == 0 {
+		return "", nil, nil
+	}
+	var b strings.Builder
+	for _, kv := range common.FormatEnv(vars) {
+		k, v, _ := strings.Cut(kv, "=")
+		quoted := "'" + strings.ReplaceAll(v, "'", `'"'"'`) + "'"
+		fmt.Fprintf(&b, "export %s=%s\n", k, quoted)
+	}
+	p := filepath.Join(ws.ConfigDir, "env.sh")
+	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
+		return "", nil, fmt.Errorf("write sandbox env.sh: %w", err)
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		return "", nil, fmt.Errorf("write sandbox env.sh: %w", err)
+	}
+	return p, nil, nil
+}
+
 // execArgs builds `sbx exec` for the agent command.
-func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd) []string {
-	args := []string{"exec", "-w", ws.WorkDir}
-	for _, kv := range common.FormatEnv(common.ExplicitEnv(e.cfg.Config, cmd, e.getenv)) {
+func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd, envFile string, envFlags []string) []string {
+	workDir := cmd.WorkDir
+	if workDir == "" {
+		workDir = ws.WorkDir
+	}
+	args := []string{"exec", "-w", workDir}
+	for _, kv := range envFlags {
 		args = append(args, "-e", kv)
 	}
 	args = append(args, e.sandboxName(ws.RunID))
+	if envFile != "" {
+		if cmd.PromptFile != "" {
+			out := append(args, "sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
+			return append(out, cmd.Args...)
+		}
+		out := append(args, "sh", "-c", `e="$1"; shift; . "$e" && exec "$@"`, "sh", envFile, cmd.Binary)
+		return append(out, cmd.Args...)
+	}
 	return append(args, common.WrapPrompt(cmd)...)
 }
 
@@ -183,35 +225,49 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if !ok {
 		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r := &execRun{cancel: cancel, done: make(chan struct{})}
 	e.mu.Lock()
-	if r := e.runs[ws.RunID]; r != nil {
+	if prev := e.runs[ws.RunID]; prev != nil {
 		select {
-		case <-r.done:
+		case <-prev.done:
 		default:
 			e.mu.Unlock()
+			cancel()
 			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
 		}
 	}
+	e.runs[ws.RunID] = r
 	e.mu.Unlock()
+	releaseRun := func() {
+		cancel()
+		e.mu.Lock()
+		if e.runs[ws.RunID] == r {
+			delete(e.runs, ws.RunID)
+		}
+		e.mu.Unlock()
+	}
 
+	envFile, envFlags, err := e.writeEnvFile(ws, cmd)
+	if err != nil {
+		releaseRun()
+		return core.RunHandle{}, err
+	}
 	name := e.sandboxName(ws.RunID)
 	if _, err := e.sbx(ctx, e.createArgs(entry, ws)...); err != nil {
+		releaseRun()
 		return core.RunHandle{}, err
 	}
 	if p := common.NetworkMode(entry.Spec, e.cfg.Config); p.Mode == "allowlist" && len(p.Allow) > 0 {
 		if _, err := e.sbx(ctx, "policy", "allow", "network", "--sandbox", name, strings.Join(p.Allow, ",")); err != nil {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
+			releaseRun()
 			return core.RunHandle{}, err
 		}
 	}
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	r := &execRun{cancel: cancel, done: make(chan struct{})}
-	e.mu.Lock()
-	e.runs[ws.RunID] = r
-	e.mu.Unlock()
-	args := e.execArgs(ws, cmd)
+	args := e.execArgs(ws, cmd, envFile, envFlags)
 	go func() {
 		defer close(r.done)
 		defer cancel()
@@ -227,7 +283,9 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		r.timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
 		r.mu.Unlock()
 		if r.timedOut {
-			_, _ = e.sbx(context.Background(), "stop", name)
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, _ = e.sbx(stopCtx, "stop", name)
+			stopCancel()
 		}
 	}()
 	return core.RunHandle{RunID: ws.RunID, ExternalID: name, StartedAt: time.Now()}, nil

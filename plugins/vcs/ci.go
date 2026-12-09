@@ -1,6 +1,10 @@
 package vcs
 
-import "github.com/zaharchenko-evgeny/go-slop-factory/core"
+import (
+	"fmt"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
 
 // CI modes of an environment, exposed to rules as pr.ci_mode.
 const (
@@ -27,7 +31,12 @@ func CIMode(env core.EnvironmentSpec) (string, error) {
 	}
 	switch {
 	case cfg.CI.Mode != "":
-		return cfg.CI.Mode, nil
+		switch cfg.CI.Mode {
+		case CIModeChecks, CIModeWorkflow, CIModeNone:
+			return cfg.CI.Mode, nil
+		default:
+			return "", fmt.Errorf("unknown ci mode %q (want %s, %s, or %s)", cfg.CI.Mode, CIModeChecks, CIModeWorkflow, CIModeNone)
+		}
 	case len(cfg.CI.Checks) > 0:
 		return CIModeChecks, nil
 	case cfg.CI.Workflow != "":

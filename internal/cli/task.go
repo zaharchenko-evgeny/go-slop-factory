@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -182,7 +182,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if err != nil {
 		return err
 	}
-	tr, ok := f.Engine.Trackers[trName]
+	tr, ok := f.Engine.Tracker(trName)
 	if !ok {
 		return fmt.Errorf("unknown tracker %q", trName)
 	}
@@ -300,21 +300,34 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 	if err != nil {
 		return err
 	}
-	tr := f.Engine.Trackers[ref.Tracker]
+	tr, _ := f.Engine.Tracker(ref.Tracker)
 	facts, err := tr.ReadTask(ctx, ref)
 	if err != nil {
 		return err
 	}
+	surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
+	if err != nil {
+		return err
+	}
+	nonce := fmt.Sprint(time.Now().UTC().UnixNano())
 	envSpec := f.Def.Factory.Environments[envResolved]
-	for k, v := range envSpec.Scope {
+	scopeKeys := make([]string, 0, len(envSpec.Scope))
+	for k := range envSpec.Scope {
+		scopeKeys = append(scopeKeys, k)
+	}
+	sort.Strings(scopeKeys)
+	for _, k := range scopeKeys {
+		v := envSpec.Scope[k]
 		if facts.Fields[k] != v {
-			eff := core.Effect{
-				Key:    core.EffectKey("attach.field", ref.Tracker, ref.ID, k, v),
-				Kind:   trackerkit.EffectFieldSet,
-				Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
-				Args:   map[string]any{"field": k, "value": v},
+			ev := core.Event{
+				Key:         core.EffectKey("attach.field", ref.Tracker, ref.ID, k, v, nonce),
+				Kind:        trackerkit.EventFieldSetRequested,
+				Environment: envResolved,
+				Task:        ref,
+				At:          time.Now().UTC(),
+				Data:        map[string]any{"field": k, "value": v},
 			}
-			if err := tr.Apply(ctx, eff); err != nil {
+			if _, err := surf.Submit(ctx, f.Def, core.Delivery{Event: ev}); err != nil {
 				return fmt.Errorf("apply scope %s=%s: %w", k, v, err)
 			}
 		}
@@ -324,13 +337,15 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 		wantStage = defaultEntryStage(f.Def.Workflow)
 	}
 	if wantStage != "" && facts.Stage != wantStage {
-		eff := core.Effect{
-			Key:    core.EffectKey("attach.stage", ref.Tracker, ref.ID, wantStage),
-			Kind:   core.EffectStageSet,
-			Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
-			Args:   map[string]any{"value": wantStage},
+		ev := core.Event{
+			Key:         core.EffectKey("attach.stage", ref.Tracker, ref.ID, wantStage, nonce),
+			Kind:        trackerkit.EventStageSetRequested,
+			Environment: envResolved,
+			Task:        ref,
+			At:          time.Now().UTC(),
+			Data:        map[string]any{"value": wantStage},
 		}
-		if err := tr.Apply(ctx, eff); err != nil {
+		if _, err := surf.Submit(ctx, f.Def, core.Delivery{Event: ev}); err != nil {
 			return fmt.Errorf("set stage %q: %w", wantStage, err)
 		}
 	}
@@ -406,7 +421,7 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	view := TaskShowView{TaskDetail: detail}
 	envSpec := f.Def.Factory.Environments[envResolved]
 	if writeRepo, ok := envSpec.WriteRepo(); ok {
-		view.Branch = core.CanonicalBranch(f.Engine.Workflow.Definition, envResolved, detail.Task)
+		view.Branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, detail.Task)
 		if f.StateDir != nil {
 			if lease, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok && lease.WorkDir != "" {
 				view.WorkDir = lease.WorkDir
@@ -513,13 +528,13 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 
 	branch := ""
 	if _, hasWrite := envSpec.WriteRepo(); hasWrite {
-		branch = core.CanonicalBranch(f.Engine.Workflow.Definition, envResolved, facts.Task)
+		branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
 	}
 	ws, err := f.Workspaces.PrepareLocal(ctx, f.Def.Factory.Name, envSpec, ref.ID, branch)
 	if err != nil {
 		return err
 	}
-	lease, err := f.StateDir.AcquireLease(state.Lease{
+	lease, err := f.StateDir.AcquireLease(statekit.Lease{
 		Factory:     f.Def.Factory.Name,
 		Environment: envResolved,
 		Tracker:     ref.Tracker,
@@ -532,13 +547,15 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 	if err != nil {
 		return fmt.Errorf("acquire local lease: %w", err)
 	}
-	if tr := f.Engine.Trackers[ref.Tracker]; tr != nil {
-		_ = tr.Apply(ctx, core.Effect{
-			Key:    core.EffectKey("local.lease.set", ref.Tracker, ref.ID),
-			Kind:   trackerkit.EffectLabelSet,
-			Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
-			Args:   map[string]any{"value": localLeaseLabel},
-		})
+	if surf, _, err := a.resolveSurface(f.Def, surfaceOverride); err == nil {
+		_, _ = surf.Submit(ctx, f.Def, core.Delivery{Event: core.Event{
+			Key:         core.EffectKey("local.lease.set", ref.Tracker, ref.ID, lease.LeaseID),
+			Kind:        trackerkit.EventLabelSetRequested,
+			Environment: envResolved,
+			Task:        ref,
+			At:          time.Now().UTC(),
+			Data:        map[string]any{"value": localLeaseLabel},
+		}})
 	}
 	nodeName, outcomes := probeEligibleNode(f.Workflow, envResolved, ref, facts)
 	out := LocalCheckout{
@@ -610,7 +627,7 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	res := HandbackResult{}
 
 	// Prefer paths recorded on the active lease so handback works even if --surface changed.
-	var lease state.Lease
+	var lease statekit.Lease
 	hasLease := false
 	if f.StateDir != nil {
 		if l, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok {
@@ -658,7 +675,7 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 		}
 		branch := lease.Branch
 		if branch == "" {
-			branch = core.CanonicalBranch(f.Engine.Workflow.Definition, envResolved, facts.Task)
+			branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
 		}
 		sha, err := f.Workspaces.PushLocal(ctx, ws, branch)
 		if err != nil {
@@ -682,13 +699,19 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 		}
 		res.Released = released
 	}
-	if tr := f.Engine.Trackers[ref.Tracker]; tr != nil {
-		_ = tr.Apply(ctx, core.Effect{
-			Key:    core.EffectKey("local.lease.unset", ref.Tracker, ref.ID),
-			Kind:   trackerkit.EffectLabelUnset,
-			Target: core.Ref{Kind: "task", Tracker: ref.Tracker, ID: ref.ID},
-			Args:   map[string]any{"value": localLeaseLabel},
-		})
+	if surf, _, err := a.resolveSurface(f.Def, surfaceOverride); err == nil {
+		nonce := lease.LeaseID
+		if nonce == "" {
+			nonce = fmt.Sprint(time.Now().UTC().UnixNano())
+		}
+		_, _ = surf.Submit(ctx, f.Def, core.Delivery{Event: core.Event{
+			Key:         core.EffectKey("local.lease.unset", ref.Tracker, ref.ID, nonce),
+			Kind:        trackerkit.EventLabelUnsetRequested,
+			Environment: envResolved,
+			Task:        ref,
+			At:          time.Now().UTC(),
+			Data:        map[string]any{"value": localLeaseLabel},
+		}})
 	}
 
 	if *outcome != "" {

@@ -190,6 +190,8 @@ func TestWorkflowRequestsStatsForCELAndEffectReferences(t *testing.T) {
 		want bool
 	}{
 		{name: "plain task guard", when: `task.id != ""`},
+		{name: "string literal containing run", when: `task.title == "run this"`},
+		{name: "shadowed comprehension var named run", when: `["a"].exists(run, run == "a")`},
 		{name: "dynamic run access", when: `run["agent_runs"] < 2`, want: true},
 		{name: "effect argument", do: []map[string]any{{effCommentPut: "$run.cost_usd"}}, want: true},
 		{name: "precondition", do: []map[string]any{{effCommentPut: map[string]any{"expect": map[string]any{"run.fix_rounds": 2}}}}, want: true},

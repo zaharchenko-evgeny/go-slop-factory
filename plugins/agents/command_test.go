@@ -66,6 +66,9 @@ func TestCommandRejectsBadSettings(t *testing.T) {
 		{"missing binary", map[string]any{"args": []any{"x"}}, "settings.binary is required"},
 		{"unknown placeholder", map[string]any{"binary": "b", "args": []any{[]any{"--m", "{modle}"}}}, "unknown placeholder {modle}"},
 		{"bad arg type", map[string]any{"binary": "b", "args": []any{3}}, "settings.args[0]"},
+		{"args not list", map[string]any{"binary": "b", "args": "--bad"}, "settings.args"},
+		{"bad env type", map[string]any{"binary": "b", "env": "FOO=bar"}, "settings.env"},
+		{"bad session regex", map[string]any{"binary": "b", "session_regex": "("}, "settings.session_regex"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,5 +111,38 @@ func TestCommandWritesMCPConfigWhenFormatSet(t *testing.T) {
 	cmd, err = command{}.BuildCommand(spec)
 	if err != nil || cmd.ConfigFile != "" || len(cmd.Args) != 0 {
 		t.Fatalf("without mcp_format: %+v, %v", cmd, err)
+	}
+}
+
+func TestCommandEnvPlaceholdersAndSessionRegex(t *testing.T) {
+	spec := commandSpec(t, map[string]any{
+		"binary":        "mycli",
+		"env":           map[string]any{"CUSTOM_FLAG": "yes", "FACTORY_NODE": "ignored"},
+		"session_regex": `session=([a-z0-9-]+)`,
+		"args":          []any{"--work={work_dir}", "--task={task_id}", "--env={env}", "--branch={branch}"},
+		"resume_args":   []any{"--resume={session_id}"},
+	})
+	spec.TrackSession = true
+	spec.Env["FACTORY_TASK_ID"] = "T-42"
+	spec.Env["FACTORY_ENV"] = "main"
+	spec.Env["FACTORY_BRANCH"] = "feat/t-42"
+	cmd, err := command{}.BuildCommand(spec)
+	if err != nil {
+		t.Fatalf("BuildCommand: %v", err)
+	}
+	wantArgs := []string{"--work=/tmp/work", "--task=T-42", "--env=main", "--branch=feat/t-42"}
+	if !slices.Equal(cmd.Args, wantArgs) {
+		t.Fatalf("Args = %v, want %v", cmd.Args, wantArgs)
+	}
+	if cmd.Env["CUSTOM_FLAG"] != "yes" || cmd.Env["FACTORY_NODE"] != "implement" {
+		t.Fatalf("Env = %v", cmd.Env)
+	}
+	if cmd.SessionFromLine == nil || cmd.SessionFromLine([]byte("session=abc-123\n")) != "abc-123" {
+		t.Fatal("SessionFromLine did not extract regex capture")
+	}
+	spec.ResumeSessionID = "abc-123"
+	resumed, err := command{}.BuildCommand(spec)
+	if err != nil || !slices.Equal(resumed.Args, []string{"--resume=abc-123"}) {
+		t.Fatalf("resumed = %+v, %v", resumed, err)
 	}
 }

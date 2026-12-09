@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -117,7 +117,7 @@ func TestAskEffectPostsTrackerAndNotificationAndExposesFacts(t *testing.T) {
 	defer eng.Close()
 
 	// Explicit effects.ask must not result in a duplicate ask handler.
-	if got := len(eng.Handlers[ask.EffectAsk]); got != 1 {
+	if got := len(eng.Handlers(ask.EffectAsk)); got != 1 {
 		t.Fatalf("ask handler count = %d, want 1", got)
 	}
 
@@ -144,7 +144,7 @@ func TestAskEffectPostsTrackerAndNotificationAndExposesFacts(t *testing.T) {
 	if len(tr.comments) != 1 {
 		t.Fatalf("tracker comments = %d, want 1", len(tr.comments))
 	}
-	m, ok := runtime.ParseAskMarker(tr.comments[0].Body)
+	m, ok := askkit.ParseAskMarker(tr.comments[0].Body)
 	if !ok || m.ID != "q-1" || m.Node != "implement" {
 		t.Fatalf("marker=%+v ok=%v", m, ok)
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // readGate holds the first ReadTask of task id, across every tracker built on it, until release is closed.
@@ -92,7 +92,7 @@ func TestSlowTrackerReadForOneTaskDoesNotStallAnother(t *testing.T) {
 	f.writeTask("T-1", "Slow", "todo")
 	g := &readGate{id: "T-1", blocked: make(chan struct{}), release: make(chan struct{})}
 	f.reg.RegisterTracker("blocking", func(name string, pc core.ProviderConfig) (core.Tracker, error) {
-		inner, err := f.reg.NewTracker(name, core.ProviderConfig{Adapter: "markdown", Config: pc.Config})
+		inner, err := f.reg.NewTracker(name, core.ProviderConfig{Adapter: "markdown", BaseDir: pc.BaseDir, Config: pc.Config})
 		return &blockingTracker{Tracker: inner, g: g}, err
 	})
 	f.def.Factory.Trackers["tasks"] = core.ProviderConfig{Adapter: "blocking", Config: map[string]any{"path": f.tasksDir}}
@@ -123,7 +123,7 @@ func TestSlowTrackerReadForOneTaskDoesNotStallAnother(t *testing.T) {
 
 func TestTaskLockedByAnotherDriver(t *testing.T) {
 	f := newFixture(t, devScript)
-	sd, err := state.NewStateDir(f.def.Factory.Name)
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestTaskLockedByAnotherDriver(t *testing.T) {
 	defer lock.Release()
 
 	_, err = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
-	if !errors.Is(err, state.ErrTaskLocked) || !strings.Contains(err.Error(), "pid "+strconv.Itoa(os.Getpid())) {
+	if !errors.Is(err, statekit.ErrTaskLocked) || !strings.Contains(err.Error(), "pid "+strconv.Itoa(os.Getpid())) {
 		t.Fatalf("RunTask on a locked task: %v", err)
 	}
 	if st := f.task().Stage; st != "in-dev" || len(f.runs()) != 0 || f.pr() != nil {
@@ -161,8 +161,8 @@ func TestDaemonStartKeepsRunsOfTasksLockedByAnotherDriver(t *testing.T) {
 	if err := f.surf.Apply(ctx, f.def, core.Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		t.Fatal(err)
 	}

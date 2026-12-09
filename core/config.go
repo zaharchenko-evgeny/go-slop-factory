@@ -20,6 +20,7 @@ type Definition struct {
 type ProviderConfig struct {
 	Adapter string         `yaml:"adapter" json:"adapter"`
 	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
+	BaseDir string         `yaml:"-" json:"-"`
 }
 
 // Decode unmarshals pc.Config into dst via YAML so plugin config structs use standard yaml tags.
@@ -31,10 +32,22 @@ func decodeInline(m map[string]any, dst any) error {
 	}
 	raw, err := yaml.Marshal(m)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode config: %w", err)
 	}
-	return yaml.Unmarshal(raw, dst)
+	if err := yaml.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("decode config: %w", err)
+	}
+	return nil
 }
+
+// EvaluatorConfig configures an optional evaluation plugin in factory.yaml.
+type EvaluatorConfig struct {
+	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
+}
+
+// Decode unmarshals ec.Config into dst via YAML.
+func (ec EvaluatorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
 
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
@@ -48,6 +61,7 @@ type FactoryConfig struct {
 	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
 
 	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
+	Evaluators    map[string]EvaluatorConfig    `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
 	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
 	Defaults      DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
@@ -60,7 +74,6 @@ type FactoryConfig struct {
 	Surfaces      map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
 	Executors     map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
 	Webhooks      map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
-	Targets       map[string]map[string]any     `yaml:"targets,omitempty" json:"targets,omitempty"`
 }
 
 // LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
@@ -194,9 +207,12 @@ func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
 	}
 	raw, err := yaml.Marshal(v)
 	if err != nil {
-		return true, err
+		return true, fmt.Errorf("encode mcp binding %q: %w", key, err)
 	}
-	return true, yaml.Unmarshal(raw, dst)
+	if err := yaml.Unmarshal(raw, dst); err != nil {
+		return true, fmt.Errorf("decode mcp binding %q: %w", key, err)
+	}
+	return true, nil
 }
 
 // BinToolSpec declares a checksum-pinned downloadable binary tool.
@@ -209,12 +225,15 @@ type BinToolSpec struct {
 }
 
 // ToolSpec declares a reusable custom tool bundle.
+// Package-manager keys live in Config and are decoded by the host runtime kit.
 type ToolSpec struct {
-	UV     []string      `yaml:"uv,omitempty" json:"uv,omitempty"`
-	NPM    []string      `yaml:"npm,omitempty" json:"npm,omitempty"`
-	Bin    []BinToolSpec `yaml:"bin,omitempty" json:"bin,omitempty"`
-	Script string        `yaml:"script,omitempty" json:"script,omitempty"`
+	Bin    []BinToolSpec  `yaml:"bin,omitempty" json:"bin,omitempty"`
+	Script string         `yaml:"script,omitempty" json:"script,omitempty"`
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals t.Config into dst via YAML.
+func (t ToolSpec) Decode(dst any) error { return decodeInline(t.Config, dst) }
 
 // RoleSpec defines a role's prompt template, skills, MCPs, tools, and role-scoped env/secrets.
 type RoleSpec struct {
@@ -380,7 +399,6 @@ type LimitsConfig struct {
 	FixRounds           int              `yaml:"fix_rounds,omitempty" json:"fix_rounds,omitempty"`
 	MaxCostUSDPerTicket float64          `yaml:"max_cost_usd_per_ticket,omitempty" json:"max_cost_usd_per_ticket,omitempty"`
 	RunTimeoutMinutes   int              `yaml:"run_timeout_minutes,omitempty" json:"run_timeout_minutes,omitempty"`
-	StaleHours          int              `yaml:"stale_hours,omitempty" json:"stale_hours,omitempty"`
 	PromptLines         map[string]int   `yaml:"prompt_lines,omitempty" json:"prompt_lines,omitempty"`
 }
 
@@ -411,7 +429,6 @@ type NodeSpec struct {
 	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
 	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
 	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
-	OutputDescription   string                 `yaml:"output_description,omitempty" json:"output_description,omitempty"`
 	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
 	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`

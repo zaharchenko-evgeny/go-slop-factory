@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -17,10 +18,11 @@ import (
 // ServerHandlers holds the Go implementations exposed by an external plugin binary via Serve.
 // Populate whichever seams your plugin implements.
 type ServerHandlers struct {
-	Tracker core.Tracker
-	VCS     vcs.VCS
-	Effect  core.EffectHandler
-	Channel notifications.Channel
+	Tracker     core.Tracker
+	VCS         vcs.VCS
+	Effect      core.EffectHandler
+	Channel     notifications.Channel
+	EventSource func(ctx context.Context, since time.Time) ([]core.Event, error)
 }
 
 type incomingRequest struct {
@@ -52,7 +54,14 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, h ServerHandlers) erro
 		res, err := dispatch(ctx, h, req.Method, req.Params)
 		resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 		if err != nil {
-			resp.Error = &rpcError{Code: -32000, Message: err.Error()}
+			code := -32000
+			var data json.RawMessage
+			var pe *core.PreconditionError
+			if errors.As(err, &pe) {
+				code = rpcErrPrecondition
+				data, _ = json.Marshal(pe)
+			}
+			resp.Error = &rpcError{Code: code, Message: err.Error(), Data: data}
 		} else {
 			raw, merr := json.Marshal(res)
 			if merr != nil {
@@ -130,6 +139,34 @@ func dispatch(ctx context.Context, h ServerHandlers, method string, raw json.Raw
 			return nil, err
 		}
 		return h.Tracker.Poll(ctx, p.Scope, p.Since)
+
+	case "tracker.create_task":
+		if h.Tracker == nil {
+			return nil, fmt.Errorf("tracker seam not implemented")
+		}
+		tc, ok := h.Tracker.(core.TaskCreator)
+		if !ok {
+			return nil, fmt.Errorf("tracker does not support create_task")
+		}
+		var p struct {
+			Spec core.NewTaskSpec `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return tc.CreateTask(ctx, p.Spec)
+
+	case "event_source.poll":
+		if h.EventSource == nil {
+			return nil, fmt.Errorf("event_source seam not implemented")
+		}
+		var p struct {
+			Since time.Time `json:"since"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return h.EventSource(ctx, p.Since)
 
 	case "vcs.read_pr":
 		if h.VCS == nil {

@@ -72,8 +72,15 @@ func mergeEngine(t *testing.T, when string, do []map[string]any, labels ...strin
 	tr := &labelTracker{stubTracker: stubTracker{name: "t", task: task}, count: map[string]int{}}
 	head := "h1"
 	mh := &mergeHandler{fail: 1}
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, FactProviders: []core.FactProvider{headFacts{&head}}, Now: testNow}
-	eng.RegisterHandler(mh)
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers:      map[string]core.Tracker{"t": tr},
+		FactProviders: []core.FactProvider{headFacts{&head}},
+		Handlers:      []core.EffectHandler{mh},
+		Now:           testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return eng, tr, mh, &head
 }
 
@@ -175,7 +182,13 @@ func TestOneDeliveryInTwoEnvironmentsKeepsTwoDecisions(t *testing.T) {
 		},
 	})
 	tr := &labelTracker{stubTracker: stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, count: map[string]int{}}
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	q := core.NewDeliveries(newMemJournal())
 	for _, env := range []string{"a", "b"} {
 		dl := manualDelivery("hook")
@@ -202,8 +215,14 @@ func TestResumedRunStartExpectsItsStage(t *testing.T) {
 	})
 	tr := &labelTracker{stubTracker: stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, count: map[string]int{}}
 	mh := &mergeHandler{fail: 1}
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}
-	eng.RegisterHandler(mh)
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Handlers: []core.EffectHandler{mh},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	j := newMemJournal()
 	q := core.NewDeliveries(j)
 	dl := manualDelivery("ev")
@@ -244,5 +263,63 @@ func TestRetiredDeliveryDropsItsDecisions(t *testing.T) {
 	}
 	if len(j.decisions) != 0 {
 		t.Fatalf("decisions left after retirement: %v", j.decisions)
+	}
+}
+
+func TestReplayAfterMovingStageSetOmitsOldRunStartAndReplaysFollowUps(t *testing.T) {
+	ctx := context.Background()
+	cw := compile(t, core.Definition{
+		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}}},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{
+				Final:   []string{"done"},
+				Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "dev", Timeout: "1h"}},
+			},
+			Rules: []core.RawRule{
+				{ID: "move", On: []string{core.EventManual}, When: `task.stage == "open"`, Do: []map[string]any{{"stage.set": "in-dev"}}},
+			},
+			Nodes: map[string]core.NodeSpec{
+				"old": {Agent: "a", On: []string{core.EventManual}, When: `task.stage == "open"`},
+				"dev": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`},
+			},
+		},
+	})
+	tr := &statefulTracker{stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}}
+	mh := &mergeHandler{}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Handlers: []core.EffectHandler{mh},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := newMemJournal()
+	q := core.NewDeliveries(j)
+	dl := manualDelivery("ev-move")
+	if fresh, err := q.Accept(ctx, dl); !fresh || err != nil {
+		t.Fatal(fresh, err)
+	}
+
+	// Simulate attempt 1 applying stage.set ("open" -> "in-dev") and crashing before completing,
+	// with StopOnStageChange so derived stage.changed was not drained yet.
+	pr1, err := q.Process(ctx, eng, dl, core.ProcessOpts{StopOnStageChange: true, Runs: &recordingRuns{}})
+	if err != nil || !pr1.StageChanged || pr1.NewStage != "in-dev" || len(pr1.Starts) != 0 {
+		t.Fatalf("attempt 1: pr=%+v err=%v", pr1, err)
+	}
+	for _, eff := range j.only(t) {
+		if eff.Kind == core.EffectRunStart {
+			t.Fatalf("stored decision must omit run.start from moving tick, got %+v", j.only(t))
+		}
+	}
+
+	// Replay: stage.set hits ledger, stageMoved is still detected, derived stage.changed starts "dev" (never "old").
+	runs := &recordingRuns{}
+	pr2, err := q.Process(ctx, eng, dl, core.ProcessOpts{Runs: runs})
+	if err != nil {
+		t.Fatalf("replay err = %v", err)
+	}
+	if !pr2.StageChanged || pr2.NewStage != "in-dev" || len(runs.started) != 1 || runs.started[0].Args["node"] != "dev" {
+		t.Fatalf("replay: pr=%+v started=%+v, want 1 start of node dev", pr2, runs.started)
 	}
 }

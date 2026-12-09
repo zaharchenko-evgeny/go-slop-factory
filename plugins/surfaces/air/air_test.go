@@ -468,12 +468,13 @@ func newEnv(t *testing.T) *env {
 				"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
 				"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
 			}},
-			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{"project_id": "p1", "extra": map[string]any{"base_url": srv.URL}}}},
-			Targets: map[string]map[string]any{"air": {
+			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
+				"project_id":        "p1",
 				"reconcile_cron":    "*/5 * * * *",
 				"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
 				"environments":      map[string]any{"main": map[string]any{"exposedPorts": []any{8080}, "agentImage": "img:1"}},
-			}},
+				"extra":             map[string]any{"base_url": srv.URL},
+			}}},
 		},
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"in-review": {Wait: "false"}},
@@ -482,7 +483,8 @@ func newEnv(t *testing.T) *env {
 				Do: []map[string]any{{"label.set": "seen"}}}},
 			Nodes: map[string]core.NodeSpec{
 				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Schedule: "0 * * * *", Timezone: "Europe/Berlin",
-					When: "task.stage == 'todo'", Output: "push-to-new-branch", ResultsBranchPrefix: "factory/", OutputDescription: "A branch with the change"},
+					When: "task.stage == 'todo'", Output: "push-to-new-branch", ResultsBranchPrefix: "factory/",
+					Settings: map[string]any{"output_description": "A branch with the change"}},
 				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Output: "read-only", Filters: map[string]string{"is_pr_draft": "false"}},
 				"triage": {Agent: "human", On: []string{trackerkit.EventLabelAdded}, Filters: map[string]string{"label": "needs-human"}},
 			},
@@ -520,6 +522,7 @@ func (e *env) newSurface() *air.Surface {
 
 func (e *env) apply() {
 	e.t.Helper()
+	e.surf = e.newSurface()
 	if err := e.surf.Apply(context.Background(), e.def, core.Plan{}); err != nil {
 		e.t.Fatal(err)
 	}
@@ -814,7 +817,7 @@ func TestHumanExecutorOnlyWhenEnabled(t *testing.T) {
 	if e.fake.auto("fx/triage@main") != nil {
 		t.Fatal("human nodes are skipped unless targets.air.human_automations is true")
 	}
-	e.def.Factory.Targets["air"]["human_automations"] = true
+	e.def.Factory.Surfaces["air"].Config["human_automations"] = true
 	e.apply()
 	tri := e.fake.auto("fx/triage@main")
 	if tri == nil || tri["executor"] != "HUMAN" || tri["agentAndModel"] != nil {
@@ -952,7 +955,7 @@ func TestRemoveDeletesOnlyOwnResources(t *testing.T) {
 
 func TestBotsReconcile(t *testing.T) {
 	e := newEnv(t)
-	e.def.Factory.Targets["air"]["bots"] = map[string]any{"helper": map[string]any{"prompt": "help"}}
+	e.def.Factory.Surfaces["air"].Config["bots"] = map[string]any{"helper": map[string]any{"prompt": "help"}}
 	e.apply()
 	bot := func() obj {
 		for _, b := range e.fake.bots {
@@ -963,12 +966,12 @@ func TestBotsReconcile(t *testing.T) {
 	if b := bot(); b == nil || b["name"] != "fx/helper" || b["projectId"] != "p1" || b["prompt"] != "help" {
 		t.Fatalf("bot = %v", b)
 	}
-	e.def.Factory.Targets["air"]["bots"] = map[string]any{"helper": map[string]any{"prompt": "help more"}}
+	e.def.Factory.Surfaces["air"].Config["bots"] = map[string]any{"helper": map[string]any{"prompt": "help more"}}
 	e.apply()
 	if b := bot(); b["prompt"] != "help more" || e.fake.count("PUT "+autoBase+"/bots/") != 1 {
 		t.Fatalf("bot = %v", b)
 	}
-	e.def.Factory.Targets["air"]["bots"] = map[string]any{}
+	e.def.Factory.Surfaces["air"].Config["bots"] = map[string]any{}
 	e.apply()
 	if len(e.fake.bots) != 0 {
 		t.Fatalf("bots = %v", e.fake.bots)
@@ -1058,7 +1061,7 @@ func TestPlanRejectsInvalidDefinition(t *testing.T) {
 			d.Factory.Environments = map[string]core.EnvironmentSpec{"main": {Tracker: "nope"}}
 		},
 		"unknown Air field": func(d *core.Definition) {
-			d.Factory.Targets = map[string]map[string]any{"air": {"environments": map[string]any{"main": map[string]any{"portz": 1}}}}
+			d.Factory.Surfaces = map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{"project_id": "p1", "environments": map[string]any{"main": map[string]any{"portz": 1}}}}}
 		},
 		"has no Air equivalent": func(d *core.Definition) {
 			env := d.Factory.Environments["main"]
@@ -1072,9 +1075,13 @@ func TestPlanRejectsInvalidDefinition(t *testing.T) {
 		},
 	} {
 		bad := e.def
-		bad.Factory.Targets = core.CloneMap(e.def.Factory.Targets)
+		bad.Factory.Surfaces = core.CloneMap(e.def.Factory.Surfaces)
 		mutate(&bad)
-		if _, err := e.surf.Plan(ctx, bad); err == nil || !strings.Contains(err.Error(), name) {
+		surf, err := air.New("air", bad.Factory.Surfaces["air"], e.reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := surf.Plan(ctx, bad); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
@@ -1221,6 +1228,18 @@ func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 	if reviewAuto != nil {
 		if rp, _ := reviewAuto["prompt"].(string); strings.Contains(rp, " ask ") {
 			t.Fatalf("review automation prompt should not include ask command:\n%s", rp)
+		}
+	}
+}
+
+func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
+	for _, h := range []string{"shell", "command"} {
+		e := newEnv(t)
+		a := e.def.Factory.Agents["dev"]
+		a.Harness = h
+		e.def.Factory.Agents["dev"] = a
+		if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), h) {
+			t.Fatalf("harness %q: expected Plan error naming harness, got %v", h, err)
 		}
 	}
 }

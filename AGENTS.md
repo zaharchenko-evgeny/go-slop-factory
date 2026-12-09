@@ -11,36 +11,39 @@ go build ./... && go vet ./... && go test -race -count=1 ./...
 gofmt -l .
 ```
 
-`internal/archtest` fails when an import breaks a layering rule below, when core code names a vendor, or when a package has an `init` function. Fix the code. Do not relax the test without a decision from the owner.
+`internal/archtest` fails when an import breaks a layering rule below, when non-test code imports a `kittest` package, when core code names a vendor, when a package has an `init` function, or when unguarded package-level mutable state is added. Fix the code. Do not relax the test without a decision from the owner.
 
 ## Layers
 
 | Layer | Packages | May import |
 |---|---|---|
 | Core | `core` | The standard library, `cel-go`, `yaml.v3`. Nothing else from this module. |
-| Kits | `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
+| Kits | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit`, `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
+| Conformance suites (`kittest`) | `plugins/trackerkit/kittest`, `plugins/vcs/kittest`, `plugins/executors/kittest`, `plugins/journals/kittest` | Test-only; non-test code must never import them. |
 | Concrete plugins | Every other package under `plugins/` | Core and kits. Never another concrete plugin. |
-| Bundle | `plugins` (`register.go`) | Everything under `plugins/`. It is the only package that names every built-in plugin. |
-| Hosts | `internal/cli`, `internal/ui`, `factorycmd`, `cmd/factory` | Core, kits, the bundle. Never a concrete plugin. |
+| Bundle | `plugins` (`register.go`) | Everything under `plugins/` (except `kittest`). It is the only package that names every built-in plugin. |
+| Hosts | `internal/cli`, `internal/ui`, `internal/embedded`, `internal/state`, `internal/analyze`, `internal/archtest`, `factorycmd`, `cmd/factory` | Core, kits, the bundle, `internal/*`. Never a concrete plugin. |
 
 ## Core holds no plugin details
 
-1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, and the interfaces that plugins implement.
+1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, `EffectDispatcher`, and the interfaces that plugins implement.
 2. Core owns three effect kinds: `stage.set`, `run.start`, and `run.cancel`. Every other effect kind belongs to a domain kit.
 3. Core does not name a tracker, a code host, an agent CLI, a container tool, or a hosting platform. If you need such a name in core, the code belongs in a plugin. `TestCoreNamesNoVendor` in `internal/archtest` enforces this rule, and its `coreVendorDebt` list is empty. Do not add an entry.
 4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and `EnvironmentSpec` carry an opaque map that the plugin reads with `Decode`. Add a config key to the struct of the plugin that reads it, not to `core/config.go`. `EnvironmentSpec` types only the keys that core or several packages read (`tracker`, `vcs`, `scope`, `repos`, `roles`, `tools`, `network`, `setup`, `settings`). The air surface decodes `vm` and the VCS kit decodes `ci`.
 5. Load a definition in a host with `plugins.LoadDefinition`. It adds the default `local` tracker that core does not know. `core.LoadDefinition` adds no default.
 6. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
+7. Hosts and core discover plugin capabilities through typed interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.ExecutorSurface`, `core.SkillDirProvider`, `core.TaskCreator`, `core.UsageParser`, `core.HaltError`), never by hardcoding surface, agent, or plugin names.
 
 ## How to extend
 
 1. To add a domain, which means effect kinds, facts, CEL functions, or reconcile logic, register one `core.Domain` value. Do not add a registration method to `Registry`.
-2. To add a provider, use the existing typed registration (`RegisterTracker`, `RegisterSurface`, `RegisterExecutor`, `RegisterAgent`, `RegisterEffectHandler`, `RegisterJournal`) or a slot (`ProvideSlot`).
-3. A duplicate or empty name makes `Registry.Register` fail. Do not work around the failure. Rename the provider.
+2. To add a provider, use the existing typed registration (`RegisterTracker`, `RegisterSurface`, `RegisterExecutor`, `RegisterAgent`, `RegisterEffectHandler`, `RegisterJournal`) or a slot (`ProvideSlot`), and register documentation with `core.RegisterProviderDoc` (checked by `plugins.TestEveryRegisteredProviderHasValidDocAndExamples`).
+3. A duplicate or empty name makes `Registry.Register` fail atomically without leaving partial registrations. Do not work around the failure; rename the provider.
 4. Plugin registration must not depend on order. `plugins.TestRegistrationOrderDoesNotMatter` checks this rule.
-5. To add an agent CLI, write YAML for the `command` harness. Write a Go harness only when the CLI needs logic that settings cannot express.
-6. To ship extra compiled plugins, call `factorycmd.Main(extra...)` from your own `main` package. Do not edit `internal/cli`.
-7. Add a new seam only when two implementations exist. One implementation is a guess about the future.
+5. To add an agent CLI or scripted step, write YAML for the `command` harness (supporting `session_regex`, `env`, `stdin`, `{work_dir}`/`{task_id}`/`{env}`/`{branch}` placeholders, nested optional arg lists, and roleless scripted agents). Write a Go harness only when the CLI needs logic that settings cannot express.
+6. To add an out-of-process tracker, VCS, effect handler, notification channel, or event source in any language, implement the stdio JSON-RPC 2.0 protocol for `plugins/execplugin` (`adapter: exec`, returning `-32001` for optimistic precondition failures).
+7. To ship extra compiled plugins, call `factorycmd.Main(extra...)` from your own `main` package. Do not edit `internal/cli`.
+8. Add a new seam only when two implementations exist. One implementation is a guess about the future.
 
 ## Delivery guarantee
 
@@ -56,6 +59,8 @@ gofmt -l .
 8. An effect handler must tolerate a repeat of the same effect. A crash between the apply and the ledger write repeats one effect.
 9. A command that applies effects hands its event to `Surface.Submit`. The commands `factory outcome --apply`, `factory trigger` in local mode, `factory tick`, and `factory task handback --outcome` do this. Do not build an engine in a command to apply effects.
 10. The `local` surface refuses a journal whose `Durable` method reports false, such as `none`. A new journal that stores data must pass `plugins/journals/kittest`.
+11. Agent run completions (`RunCompletion`) are persisted in SQLite (`ClaimRunCompletion`, `UpdateRunCompletion`, `ClearRunCompletion`, `ListPendingCompletions`) alongside `run.finished` deliveries — do not create separate checkpoint files on disk.
+12. On `local`, each wave of `run.finished` deliveries settles as soon as all runs launched by its tick finish or are superseded (`waveTracker`), and graceful shutdown preserves parent-context cancellation so recoverable active runs (`RunRecovery`) stay resumable.
 
 ## Concurrency
 
@@ -63,16 +68,17 @@ gofmt -l .
 2. `Surface.Submit` applies a task event only while it holds the lock of that task, and a taskless event only while it holds the state lock. When another driver holds the lock, the event stays pending and the daemon applies it on its next pass. `Submit` starts no agent. Do not add a path that applies effects without the lock.
 3. Adapters must be safe for concurrent use by several goroutines. This rule covers `core.Tracker`, `core.EffectHandler`, `core.TargetEffectHandler`, `core.FactProvider`, `vcs.VCS`, and `notifications.Channel`.
 4. An adapter guards its own shared state. Do not add a lock around the engine.
-5. `Engine` is read-only after `NewEngine`. Pass per-call dependencies through `ProcessOpts`. Do not add mutable fields to `Engine`.
-6. Call `Engine.Close` when you discard an engine. It closes adapters that hold processes or connections.
+5. `Engine` is read-only after `NewEngine`. Pass per-call dependencies through `ProcessOpts`. Do not add mutable fields to `Engine`. `CompiledWorkflow.NeedsRunStats` inspects CEL AST identifiers so stats providers load only when needed.
+6. Parallel writable nodes in the same wave on `local` automatically disambiguate colliding branch names via `core.DisambiguateNodeBranch` so concurrent worktrees never race over one branch ref.
+7. Call `Engine.Close` when you discard an engine. It closes adapters that hold processes or connections.
 
 ## Go rules
 
 1. Pass `context.Context` as the first parameter of every function that does I/O.
 2. Wrap errors with `%w` and name the operation that failed.
 3. Do not write an `init` function. A plugin registers in its `Register` method.
-4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/surfaces/local` maps a state directory to the cancel function of the daemon loop in this process.
+4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/surfaces/local` (`plugins/surfaces/local/daemon.go`) maps a state directory to the cancel function of the daemon loop in this process.
 5. Keep `Decide` and `Compile` free of I/O.
-6. Test behavior through the interface that callers use. A new tracker adapter must pass `plugins/trackerkit/kittest`. The `markdown` and `sqlite` trackers pass it today. The `github`, `youtrack`, and `exec` trackers do not run it yet.
+6. Test behavior through the interface that callers use. Every adapter must pass its kit conformance suite: `plugins/trackerkit/kittest` (`markdown`, `sqlite`, `github`, `youtrack`, `exec`), `plugins/vcs/kittest` (`localgit`, `github`, `exec`), `plugins/executors/kittest` (`worktree`, `docker`, `sandbox`), and `plugins/journals/kittest` (`sqlite`).
 7. When you change an API, move every caller and delete the old API in the same change. Do not leave a compatibility layer.
 8. Write a comment only for what a reader cannot get from the code.

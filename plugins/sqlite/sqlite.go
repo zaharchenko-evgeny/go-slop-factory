@@ -47,6 +47,8 @@ func (plugin) Register(r *core.Registry) error {
 		}
 		return openJournal(cfg.Path)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindRunStats, Name: adapter,
+		Summary: "Reads cumulative task usage and spend from the local SQLite journal", ConfigPath: "factory.yaml: surfaces.<name>.run_stats", Doc: runStatsDoc})
 	return nil
 }
 
@@ -55,6 +57,8 @@ var (
 	trackerDoc string
 	//go:embed doc_journal.md
 	journalDoc string
+	//go:embed doc_run_stats.md
+	runStatsDoc string
 )
 
 // New opens (creating if needed) the database at cfg.Path.

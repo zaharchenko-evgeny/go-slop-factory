@@ -17,6 +17,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit/kittest"
 )
 
 type yLink struct{ typ, dir, other string }
@@ -245,6 +246,10 @@ func (f *fakeYT) applyFields(i *yIssue, cfs []map[string]any) {
 
 func (f *fakeYT) update(w http.ResponseWriter, r *http.Request) {
 	i := f.issues[r.PathValue("id")]
+	if i == nil {
+		js(w, 404, map[string]string{"error": "Not Found"})
+		return
+	}
 	var b struct {
 		CustomFields []map[string]any `json:"customFields"`
 	}
@@ -272,6 +277,10 @@ func (f *fakeYT) create(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeYT) addTag(w http.ResponseWriter, r *http.Request) {
 	i := f.issues[r.PathValue("id")]
+	if i == nil {
+		js(w, 404, map[string]string{"error": "Not Found"})
+		return
+	}
 	var b map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	i.Tags = append(i.Tags, b["id"])
@@ -281,6 +290,10 @@ func (f *fakeYT) addTag(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeYT) delTag(w http.ResponseWriter, r *http.Request) {
 	i := f.issues[r.PathValue("id")]
+	if i == nil {
+		js(w, 404, map[string]string{"error": "Not Found"})
+		return
+	}
 	for k, id := range i.Tags {
 		if id == r.PathValue("tag") {
 			i.Tags = append(i.Tags[:k], i.Tags[k+1:]...)
@@ -292,6 +305,10 @@ func (f *fakeYT) delTag(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeYT) comment(w http.ResponseWriter, r *http.Request) {
 	i := f.issues[r.PathValue("id")]
+	if i == nil {
+		js(w, 404, map[string]string{"error": "Not Found"})
+		return
+	}
 	var b map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	i.Comments = append(i.Comments, yComment{ID: fmt.Sprintf("c%d", len(i.Comments)+1), Text: b["text"], Created: f.clock, Login: "factory"})
@@ -617,4 +634,64 @@ func TestCreateTaskSetsFieldsStageTagAndMirroredState(t *testing.T) {
 	if refs, err := tr.ListActive(ctx, nil); err != nil || len(refs) != 1 || refs[0] != ref {
 		t.Fatalf("active = %v err %v", refs, err)
 	}
+}
+
+func TestYouTrackKittest(t *testing.T) {
+	opts := kittest.Options{
+		TrackerName:       "yt",
+		TaskID:            "PRJ-1",
+		SecondTaskID:      "PRJ-2",
+		NoHistory:         true,
+		IgnoreExtraLabels: true,
+		MarkerInBody:      true,
+		GeneratedIDs:      true,
+		Now:               func() time.Time { return time.Now().UTC() },
+	}
+	kittest.RunWithOptions(t, opts, func(t *testing.T) kittest.Harness {
+		f, tr := newFake(t, map[string]any{"inherit_fields": []string{"Subsystem"}})
+		f.mu.Lock()
+		f.clock = time.Now().UTC().UnixMilli()
+		f.mu.Unlock()
+		return kittest.Harness{
+			Tracker: tr,
+			Put: func(tk *trackerkit.Task) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.clock += 1000
+				if suf, ok := strings.CutPrefix(tk.ID, "PRJ-"); ok {
+					if n, err := strconv.Atoi(suf); err == nil && n > f.n {
+						f.n = n
+					}
+				}
+				var tags []string
+				if tk.Stage != "" {
+					tags = append(tags, f.tagID("stage:"+tk.Stage))
+				}
+				for _, l := range tk.Labels {
+					tags = append(tags, f.tagID(l))
+				}
+				fields := map[string]string{}
+				for k, v := range tk.Fields {
+					fields[k] = v
+				}
+				f.issues[tk.ID] = &yIssue{ID: tk.ID, Summary: tk.Title, Desc: tk.Body, Fields: fields, Tags: tags, Updated: f.clock}
+			},
+			Edit: func(id string, fn func(*trackerkit.Task)) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.clock += 1000
+				is := f.issues[id]
+				tk := &trackerkit.Task{ID: id, Title: is.Summary, Body: is.Desc}
+				for _, c := range is.Comments {
+					tk.Comments = append(tk.Comments, trackerkit.Comment{ID: c.ID, Author: c.Login, Body: c.Text, CreatedAt: ms(c.Created)})
+				}
+				oldLen := len(tk.Comments)
+				fn(tk)
+				for _, c := range tk.Comments[oldLen:] {
+					is.Comments = append(is.Comments, yComment{ID: c.ID, Text: c.Body, Created: f.clock, Login: c.Author})
+				}
+				is.Updated = f.clock
+			},
+		}
+	})
 }

@@ -25,6 +25,9 @@ const Type = "air"
 //go:embed doc.md
 var doc string
 
+//go:embed doc_run_stats.md
+var runStatsDoc string
+
 type plugin struct{}
 
 // Plugin registers the "air" surface and the built-in trigger mappers.
@@ -44,6 +47,11 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterRunStats(Type, func(name string, cfg core.RunStatsConfig) (core.RunStatsProvider, error) {
 		return NewRunStats(name, cfg)
 	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindRunStats, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>.run_stats",
+		Summary: "Queries task run counts and spend from the Air Cloud usage REST API", Doc: runStatsDoc,
+	})
+	core.ProvideSlot(r, core.ScheduleParserSlot, Type, core.ScheduleParser(parseIntervalSchedule))
 	registerBuiltinMappers(r)
 	return nil
 }
@@ -63,8 +71,13 @@ func docCaps(r *core.Registry) map[string]any {
 // Config is the Air surface's surfaces.<name> block.
 type Config struct {
 	core.SurfaceConfig `yaml:"-"`
-	ProjectID          string         `yaml:"project_id,omitempty"`
-	Extra              map[string]any `yaml:"extra,omitempty"`
+	ProjectID          string                    `yaml:"project_id,omitempty"`
+	ReconcileCron      string                    `yaml:"reconcile_cron,omitempty"`
+	HumanAutomations   bool                      `yaml:"human_automations,omitempty"`
+	OutboundWebhooks   []any                     `yaml:"outbound_webhooks,omitempty"`
+	Environments       map[string]map[string]any `yaml:"environments,omitempty"`
+	Bots               map[string]map[string]any `yaml:"bots,omitempty"`
+	Extra              map[string]any            `yaml:"extra,omitempty"`
 }
 
 // Surface implements core.Surface on JetBrains Air.
@@ -76,7 +89,10 @@ type Surface struct {
 	getenv func(string) string
 }
 
-var _ core.Surface = (*Surface)(nil)
+var (
+	_ core.Surface        = (*Surface)(nil)
+	_ core.JournalSurface = (*Surface)(nil)
+)
 
 // New builds an Air surface. extra.base_url (or AIR_API_URL) overrides https://api.jetbrains.cloud;
 // extra.token_env and extra.<backend|automations|gateway>_token_env name the token variables.
@@ -92,6 +108,9 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 }
 
 func (s *Surface) Name() string { return s.name }
+
+// DefaultJournal reports that Air keeps no local journal.
+func (s *Surface) DefaultJournal() string { return "none" }
 
 func (s *Surface) extra(k string) string { v, _ := s.cfg.Extra[k].(string); return v }
 
@@ -333,8 +352,9 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		return err
 	}
 	defer eng.Close()
-	for _, n := range sortedKeys(eng.Trackers) {
-		if err := eng.Trackers[n].EnsureStages(ctx, stageNames(cw)); err != nil {
+	for _, n := range eng.TrackerNames() {
+		tr, _ := eng.Tracker(n)
+		if err := tr.EnsureStages(ctx, stageNames(cw)); err != nil {
 			return fmt.Errorf("ensure stages on tracker %q: %w", n, err)
 		}
 	}
@@ -359,9 +379,8 @@ func (s *Surface) applyBots(ctx context.Context, c *client, want, have map[strin
 	return nil
 }
 
-func botsConfigured(def core.Definition) bool {
-	_, ok := def.Factory.Targets[Type]["bots"].(map[string]any)
-	return ok
+func (s *Surface) botsConfigured() bool {
+	return len(s.cfg.Bots) > 0
 }
 
 func (s *Surface) setPaused(ctx context.Context, def core.Definition, paused bool) error {
@@ -399,7 +418,7 @@ func (s *Surface) Stop(ctx context.Context, def core.Definition, _ bool) error {
 // ours, so purge changes nothing.
 func (s *Surface) Remove(ctx context.Context, def core.Definition, _ bool) error {
 	c := s.newClient()
-	cur, err := s.current(ctx, c, def, botsConfigured(def))
+	cur, err := s.current(ctx, c, def, s.botsConfigured())
 	if err != nil {
 		return err
 	}
@@ -482,7 +501,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer closeEngine()
-	cw := eng.Workflow
+	cw := eng.Workflow()
 	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
 	if err != nil {
 		return nil, err

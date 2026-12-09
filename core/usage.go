@@ -86,48 +86,40 @@ func limitEffects(wf *CompiledWorkflow, facts Facts, ev Event, kind, reason stri
 	return effects
 }
 
-// NeedsRunStats reports whether the workflow uses cumulative usage. Detecting any
-// authored reference to run also covers dynamic access such as run[field].
+// NeedsRunStats reports whether the workflow uses cumulative usage.
 func (wf *CompiledWorkflow) NeedsRunStats() bool {
+	if wf == nil {
+		return false
+	}
 	return wf.needsRunStats
 }
 
-func (wf *CompiledWorkflow) usesRunStats() bool {
-	config := wf.Definition.Workflow
-	if config.Settings.Limits.HasUsageCaps() {
+func (wf *CompiledWorkflow) usesRunStats(celUsesRun bool) bool {
+	if wf.Definition.Workflow.Settings.Limits.HasUsageCaps() || celUsesRun {
 		return true
 	}
-	for _, stage := range wf.Stages {
-		if strings.Contains(stage.WaitSource, "run") || strings.Contains(stage.EvidenceSource, "run") {
+	effectUsesRun := func(eff CompiledEffect) bool {
+		if hasRunReference(eff.Args) || hasRunReference(eff.Expect) {
 			return true
 		}
-	}
-	for _, rule := range config.Rules {
-		if strings.Contains(rule.When, "run") {
-			return true
-		}
-	}
-	for _, node := range config.Nodes {
-		if strings.Contains(node.When, "run") {
-			return true
-		}
-		for _, outcome := range node.Outcomes {
-			if strings.Contains(outcome.If, "run") {
+		for path := range eff.Expect {
+			if path == "run" || strings.HasPrefix(path, "run.") ||
+				strings.HasPrefix(wf.PreconditionAliases[path], "run.") {
 				return true
 			}
 		}
+		return false
 	}
 	for _, rule := range wf.Rules {
 		for _, eff := range rule.Do {
-			if hasRunReference(eff.Args) || hasRunReference(eff.Expect) {
+			if effectUsesRun(eff) {
 				return true
 			}
-			for path := range eff.Expect {
-				if path == "run" || strings.HasPrefix(path, "run.") ||
-					strings.HasPrefix(wf.PreconditionAliases[path], "run.") {
-					return true
-				}
-			}
+		}
+	}
+	for _, eff := range wf.limitEffects {
+		if effectUsesRun(eff) {
+			return true
 		}
 	}
 	return false

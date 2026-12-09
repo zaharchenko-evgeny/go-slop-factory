@@ -24,11 +24,12 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -110,9 +111,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	case "stop":
 		return a.cmdStop(ctx, *dir, *surfaceOverride, subArgs)
 	case "halt":
-		return a.cmdHalt(*dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdHalt(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
 	case "resume":
-		return a.cmdResume(*dir, *surfaceOverride, *jsonOut)
+		return a.cmdResume(ctx, *dir, *surfaceOverride, *jsonOut)
 	case "status":
 		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
 	case "overview":
@@ -228,18 +229,46 @@ func (a *App) cmdInit(dir string, args []string) error {
 	return nil
 }
 
+func (a *App) skillAgents() map[string]string {
+	dirs := map[string]string{}
+	for _, name := range a.Reg.ListAgents() {
+		ag, ok := a.Reg.Agent(name)
+		if !ok {
+			continue
+		}
+		if sdp, ok := ag.(core.SkillDirProvider); ok && sdp.SkillDir() != "" {
+			dirs[name] = sdp.SkillDir()
+		}
+	}
+	return dirs
+}
+
 func (a *App) cmdSkills(dir string, args []string) error {
+	skillDirs := a.skillAgents()
+	supported := make([]string, 0, len(skillDirs))
+	for name := range skillDirs {
+		supported = append(supported, name)
+	}
+	sort.Strings(supported)
 	if len(args) == 0 || args[0] != "install" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory skills install --agent <claude|codex|pi|junie> [--dir path]")}
+		return &ExitError{Code: 2, Err: fmt.Errorf("usage: factory skills install --agent <%s> [--dir path]", strings.Join(supported, "|"))}
+	}
+	defaultAgent := ""
+	if len(supported) > 0 {
+		defaultAgent = supported[0]
 	}
 	fs := flag.NewFlagSet("skills install", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	agentName := fs.String("agent", "claude", "target agent harness")
+	agentName := fs.String("agent", defaultAgent, "target agent harness")
 	dest := fs.String("dir", dir, "target directory")
 	if err := fs.Parse(args[1:]); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	written, err := embedded.InstallSkills(*agentName, *dest)
+	relDir, ok := skillDirs[*agentName]
+	if !ok {
+		return fmt.Errorf("install skills: unsupported agent %q (want one of %s)", *agentName, strings.Join(supported, ", "))
+	}
+	written, err := embedded.InstallSkillsTo(relDir, *dest)
 	if err != nil {
 		return err
 	}
@@ -383,15 +412,20 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	return nil
 }
 
-func requireLocalSurface(def core.Definition, surfaceOverride, cmd string) error {
-	name, sc := resolveSurfaceConfig(def, surfaceOverride)
-	if sc.Type != "" && sc.Type != "local" {
-		return fmt.Errorf("%s only applies to local surfaces (surface %q has type %q); use 'factory stop' to pause remote automations", cmd, name, sc.Type)
+func (a *App) resolveHaltSurface(def core.Definition, surfaceOverride, cmd string) (core.HaltSurface, string, error) {
+	surf, name, err := a.resolveSurface(def, surfaceOverride)
+	if err != nil {
+		return nil, name, err
 	}
-	return nil
+	hs, ok := surf.(core.HaltSurface)
+	if !ok {
+		_, sc := resolveSurfaceConfig(def, surfaceOverride)
+		return nil, name, fmt.Errorf("%s only applies to local-halt surfaces (surface %q has type %q); use 'factory stop' to pause remote automations", cmd, name, sc.Type)
+	}
+	return hs, name, nil
 }
 
-func (a *App) cmdHalt(dir, surfaceOverride string, args []string, jsonOut bool) error {
+func (a *App) cmdHalt(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("halt", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	reason := fs.String("reason", "", "reason for activating kill switch")
@@ -403,18 +437,11 @@ func (a *App) cmdHalt(dir, surfaceOverride string, args []string, jsonOut bool) 
 	if err != nil {
 		return err
 	}
-	if err := requireLocalSurface(def, surfaceOverride, "halt"); err != nil {
-		return err
-	}
-	sd, err := state.NewStateDir(def.Factory.Name)
+	hs, _, err := a.resolveHaltSurface(def, surfaceOverride, "halt")
 	if err != nil {
 		return err
 	}
-	st := core.HaltState{Halted: true, Reason: *reason, By: *by}
-	if err := sd.WriteHalt(st); err != nil {
-		return err
-	}
-	st, err = sd.ReadHalt()
+	st, err := hs.Halt(ctx, def, core.HaltState{Halted: true, Reason: *reason, By: *by})
 	if err != nil {
 		return err
 	}
@@ -425,19 +452,16 @@ func (a *App) cmdHalt(dir, surfaceOverride string, args []string, jsonOut bool) 
 	return nil
 }
 
-func (a *App) cmdResume(dir, surfaceOverride string, jsonOut bool) error {
+func (a *App) cmdResume(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
 	}
-	if err := requireLocalSurface(def, surfaceOverride, "resume"); err != nil {
-		return err
-	}
-	sd, err := state.NewStateDir(def.Factory.Name)
+	hs, _, err := a.resolveHaltSurface(def, surfaceOverride, "resume")
 	if err != nil {
 		return err
 	}
-	if err := sd.ClearHalt(); err != nil {
+	if err := hs.Resume(ctx, def); err != nil {
 		return err
 	}
 	if jsonOut {
@@ -509,7 +533,7 @@ func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOu
 	if err != nil {
 		return err
 	}
-	if sd, serr := state.NewStateDir(def.Factory.Name); serr == nil {
+	if sd, serr := statekit.NewStateDir(def.Factory.Name); serr == nil {
 		if hs, herr := sd.ReadHalt(); herr != nil {
 			st.Detail = strings.TrimSpace(st.Detail + " halted=error(" + herr.Error() + ")")
 		} else if hs.Halted {
@@ -600,9 +624,11 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	if *local {
 		*baseURL = ""
 	}
-	// An Air factory has no local loop to receive the event, so silently evaluating locally would mislead.
-	if _, sc := resolveSurfaceConfig(def, surfaceOverride); sc.Type == "air" && *baseURL == "" && !*local {
-		return &ExitError{Code: 2, Err: errors.New("air surface requires --url (or pass --local to evaluate against the local engine)")}
+	// Non-executor (remote) surfaces have no local daemon loop to receive the event.
+	if surf, surfName, err := a.resolveSurface(def, surfaceOverride); err == nil {
+		if _, isExec := surf.(core.ExecutorSurface); !isExec && *baseURL == "" && !*local {
+			return &ExitError{Code: 2, Err: fmt.Errorf("surface %q requires --url (or pass --local to evaluate against the local engine)", surfName)}
+		}
 	}
 	if *baseURL != "" {
 		keyEnv := *tokenEnv
@@ -806,6 +832,7 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if err != nil {
 		return err
 	}
+	cliDesc := formatNodeDescription(desc)
 	out := map[string]any{
 		"eligible":     eligible,
 		"node":         *nodeName,
@@ -814,16 +841,16 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 		"launch_stage": facts.Task.Stage,
 		"output":       desc.Output,
 		"settings":     core.NodeSettings(def, envResolved, *nodeName),
-		"outcomes":     desc.Outcomes,
+		"outcomes":     cliDesc.Outcomes,
 		"task":         facts.Task,
 		"pr":           vcs.PRFromFacts(facts),
 		"env":          facts.Env,
 	}
-	if askPol, err := runtime.ResolveAskPolicy(def, envResolved, *nodeName); err == nil && askPol.Enabled {
-		out["ask"] = runtime.AskPromptData(askPol, surfaceOverride)
+	if askPol, err := askkit.ResolveAskPolicy(def, envResolved, *nodeName); err == nil && askPol.Enabled {
+		out["ask"] = askkit.AskPromptData(askPol, surfaceOverride)
 	}
 	if eligible {
-		if err := runtime.WriteRunContext(def.Dir, runtime.RunContext{
+		if err := runtimekit.WriteRunContext(def.Dir, runtimekit.RunContext{
 			Dir:         def.Dir,
 			Surface:     surfaceOverride,
 			Env:         envResolved,
@@ -880,16 +907,17 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
+	cliDesc := formatNodeDescription(desc)
 	if jsonOut {
-		return writeJSON(a.Stdout, desc)
+		return writeJSON(a.Stdout, cliDesc)
 	}
 	fmt.Fprintf(a.Stdout, "node=%s agent=%s output=%s envs=%s\n",
-		desc.Node, desc.Agent, desc.Output, strings.Join(desc.Environments, ","))
-	if desc.When != "" {
-		fmt.Fprintf(a.Stdout, "when: %s\n", desc.When)
+		cliDesc.Node, cliDesc.Agent, cliDesc.Output, strings.Join(cliDesc.Environments, ","))
+	if cliDesc.When != "" {
+		fmt.Fprintf(a.Stdout, "when: %s\n", cliDesc.When)
 	}
 	fmt.Fprintln(a.Stdout, "outcomes:")
-	for _, o := range desc.Outcomes {
+	for _, o := range cliDesc.Outcomes {
 		guard := ""
 		if o.If != "" {
 			guard = fmt.Sprintf(" (if: %s", o.If)
@@ -1022,7 +1050,7 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 
 	shouldApply := *applyNow || (*outDir == "" && *taskArg != "")
 	if *outDir != "" {
-		if err := runtime.WriteOutcome(*outDir, rep); err != nil {
+		if err := runtimekit.WriteOutcome(*outDir, rep); err != nil {
 			return err
 		}
 		if !shouldApply {
@@ -1250,7 +1278,7 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 
 // reconcileProbes holds one reconcile tick for every active task of every environment.
 func reconcileProbes(ctx context.Context, eng *core.Engine) ([][]core.Event, error) {
-	envs := eng.Workflow.Definition.Factory.Environments
+	envs := eng.Workflow().Definition.Factory.Environments
 	names := make([]string, 0, len(envs))
 	for n := range envs {
 		names = append(names, n)
@@ -1259,7 +1287,7 @@ func reconcileProbes(ctx context.Context, eng *core.Engine) ([][]core.Event, err
 	now := eng.Now()
 	var out [][]core.Event
 	for _, envName := range names {
-		tr, ok := eng.Trackers[envs[envName].Tracker]
+		tr, ok := eng.Tracker(envs[envName].Tracker)
 		if !ok {
 			continue
 		}
@@ -1307,8 +1335,8 @@ func nodeProbes(ctx context.Context, def core.Definition, eng *core.Engine, node
 		sort.Strings(envs)
 		for _, n := range envs {
 			spec, ok := def.Factory.Environments[n]
-			tr := eng.Trackers[spec.Tracker]
-			if !ok || tr == nil {
+			tr, hasTr := eng.Tracker(spec.Tracker)
+			if !ok || !hasTr {
 				return nil, &ExitError{Code: 2, Err: fmt.Errorf("node %q: environment %q has no usable tracker", nodeName, n)}
 			}
 			refs, err := tr.ListActive(ctx, spec.Scope)
@@ -1329,7 +1357,7 @@ func nodeProbes(ctx context.Context, def core.Definition, eng *core.Engine, node
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, core.ProbeEvents(eng.Workflow, t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...))
+		out = append(out, core.ProbeEvents(eng.Workflow(), t.env, t.ref, facts.Task.Stage, "node:"+nodeName, kinds...))
 	}
 	return out, nil
 }
@@ -1348,20 +1376,18 @@ func (a *App) cmdMCP(ctx context.Context, args []string) error {
 			"out":    *outDir,
 		}, nil
 	}
-	return runtime.ServeStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, statusFn)
+	return serveStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, statusFn)
 }
 
-// openJournal opens the journal plugin the factory's surface declares (default "sqlite") when its
-// storage already exists; the UI never creates one.
-func (a *App) openJournal(def core.Definition, sd *state.StateDir) (core.Journal, error) {
-	if _, err := os.Stat(sd.JournalPath()); err != nil {
+// openJournal opens the journal plugin the factory's surface declares when its
+// storage already exists; the UI and read commands never create one.
+func (a *App) openJournal(def core.Definition, sd *statekit.StateDir) (core.Journal, error) {
+	surf, _, err := a.resolveSurface(def, "")
+	if err != nil {
 		return nil, err
 	}
-	kind := def.Factory.Surfaces[def.Factory.Surface].Journal
-	if kind == "" {
-		kind = "sqlite"
-	}
-	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath()})
+	_, sc := resolveSurfaceConfig(def, "")
+	return a.openExistingJournal(surf, sc, nil, sd)
 }
 
 func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
@@ -1387,7 +1413,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	}
 	defer eng.Close()
 	opts := ui.Options{Engine: eng}
-	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
+	if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
 		opts.StateDir = sd
 		if j, err := a.openJournal(def, sd); err == nil {
 			defer j.Close()
@@ -1395,10 +1421,10 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 		}
 	}
 	if *all {
-		if base, err := state.BaseDir(); err == nil {
+		if base, err := statekit.BaseDir(); err == nil {
 			opts.FactoriesBaseDir = base
 			opts.JournalOpener = func(name string) (core.Journal, error) {
-				return a.openJournal(def, state.NewStateDirAt(filepath.Join(base, name), name))
+				return a.openJournal(def, statekit.NewStateDirAt(filepath.Join(base, name), name))
 			}
 		}
 	}

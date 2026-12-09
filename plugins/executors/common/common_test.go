@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 func git(t *testing.T, dir string, args ...string) {
@@ -40,7 +40,7 @@ func TestConcurrentPrepareSharesMirrorLock(t *testing.T) {
 	git(t, seed, "push", "origin", "HEAD:main")
 
 	stateDir := filepath.Join(base, "state")
-	if err := state.NewStateDirAt(stateDir, "f").Init("owner"); err != nil {
+	if err := statekit.NewStateDirAt(stateDir, "f").Init("owner"); err != nil {
 		t.Fatal(err)
 	}
 	const n = 6

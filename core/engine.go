@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +28,9 @@ type TickResult struct {
 	Effects []Effect    `json:"effects"`
 	Applied int         `json:"applied"`
 	DryRun  bool        `json:"dry_run"`
+
+	appliedEffects []Effect
+	ledgeredKeys   map[string]bool
 }
 
 // ProcessOpts configures one Engine.Tick or Engine.ProcessEvent call.
@@ -49,141 +54,243 @@ type ProcessResult struct {
 	NewStage     string      `json:"new_stage,omitempty"`
 }
 
-// EngineBinder is optionally implemented by effect handlers or domain extensions that need
-// references to the assembled Engine (trackers, other handlers) once NewEngine finishes wiring.
-type EngineBinder interface {
-	BindEngine(e *Engine)
+const maxSubEffectDepth = 4
+
+// EffectDispatcher allows composite effect handlers to invoke registered sub-effects inside the
+// active Engine tick context with halt, precondition, observer, and ledger enforcement.
+type EffectDispatcher interface {
+	DispatchEffect(ctx context.Context, eff Effect) error
+	HasHandler(kind string) bool
+	FactoryOwner() string
+	Now() time.Time
+}
+
+type dispatcherContextKey struct{}
+
+// WithEffectDispatcher returns a child context carrying d.
+func WithEffectDispatcher(ctx context.Context, d EffectDispatcher) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, dispatcherContextKey{}, d)
+}
+
+// EffectDispatcherFrom returns the EffectDispatcher attached to ctx, or nil.
+func EffectDispatcherFrom(ctx context.Context) EffectDispatcher {
+	if ctx == nil {
+		return nil
+	}
+	d, _ := ctx.Value(dispatcherContextKey{}).(EffectDispatcher)
+	return d
+}
+
+type engineDispatcher struct {
+	eng     *Engine
+	envName string
+	facts   Facts
+	opts    ProcessOpts
+	root    string
+	depth   int
+}
+
+func (d *engineDispatcher) DispatchEffect(ctx context.Context, eff Effect) error {
+	if d.depth >= maxSubEffectDepth {
+		return fmt.Errorf("sub-effect recursion depth %d exceeded dispatching %s", maxSubEffectDepth, eff.Kind)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	child := &engineDispatcher{
+		eng:     d.eng,
+		envName: d.envName,
+		facts:   d.facts,
+		opts:    d.opts,
+		root:    d.root,
+		depth:   d.depth + 1,
+	}
+	childCtx := WithEffectDispatcher(ctx, child)
+	_, _, _, _, err := d.eng.applyEffects(childCtx, d.envName, d.facts, []Effect{eff}, d.opts, d.root, false)
+	return err
+}
+
+func (d *engineDispatcher) HasHandler(kind string) bool {
+	return len(d.eng.Handlers(kind)) > 0
+}
+
+func (d *engineDispatcher) FactoryOwner() string {
+	return d.eng.factoryOwner()
+}
+
+func (d *engineDispatcher) Now() time.Time {
+	return d.eng.Now()
 }
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.
-// After NewEngine and any Register call, an Engine only reads its fields: concurrent ProcessEvent,
-// Tick, ReadFacts and ResolveEnvironment calls are safe, and per-call dependencies go in ProcessOpts.
+// An Engine is immutable after NewEngine constructs it: concurrent ProcessEvent, Tick, ReadFacts,
+// and ResolveEnvironment calls are safe, and per-call dependencies go in ProcessOpts.
 type Engine struct {
-	Workflow       *CompiledWorkflow
-	Trackers       map[string]Tracker
-	Handlers       map[string][]EffectHandler       // keyed by effect kind; every handler of a kind runs
-	TargetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
-	FactProviders  []FactProvider
+	workflow       *CompiledWorkflow
+	trackers       map[string]Tracker
+	handlers       map[string][]EffectHandler       // keyed by effect kind; every handler of a kind runs
+	targetHandlers map[string][]TargetEffectHandler // keyed by target kind (e.g. "pr")
+	factProviders  []FactProvider
 	observerSink   Observer
 	runStats       RunStatsProvider
 	readHalt       func(context.Context) (HaltState, error)
 	extensions     map[string]any
-	Now            func() time.Time
+	now            func() time.Time
 }
 
 type EngineOptions struct {
-	Observer  Observer
-	RunStats  RunStatsProvider
-	CheckHalt func(context.Context) (HaltState, error)
-	Now       func() time.Time
+	Observer       Observer
+	RunStats       RunStatsProvider
+	CheckHalt      func(context.Context) (HaltState, error)
+	Now            func() time.Time
+	Trackers       map[string]Tracker
+	Handlers       []EffectHandler
+	TargetHandlers []TargetEffectHandler
+	FactProviders  []FactProvider
+	Extensions     map[string]Extension
 }
 
-// NewEngine constructs an Engine from a CompiledWorkflow and Registry.
+// NewEngine constructs an immutable Engine from cw, reg, and opts.
 func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
 	e := &Engine{
-		Workflow:       cw,
-		Trackers:       map[string]Tracker{},
-		Handlers:       map[string][]EffectHandler{},
-		TargetHandlers: map[string][]TargetEffectHandler{},
+		workflow:       cw,
+		trackers:       map[string]Tracker{},
+		handlers:       map[string][]EffectHandler{},
+		targetHandlers: map[string][]TargetEffectHandler{},
 		observerSink:   opts.Observer,
 		runStats:       opts.RunStats,
 		readHalt:       opts.CheckHalt,
 		extensions:     map[string]any{},
-		Now:            opts.Now,
+		now:            opts.Now,
 	}
 	fail := func(err error) (*Engine, error) {
 		_ = e.Close() // the adapters built so far may hold processes or connections
 		return nil, err
 	}
-	for name, tc := range cw.Definition.Factory.Trackers {
-		tr, err := reg.NewTracker(name, tc)
-		if err != nil {
-			return fail(fmt.Errorf("init tracker %q: %w", name, err))
+	maps.Copy(e.trackers, opts.Trackers)
+	if cw != nil {
+		for name, tc := range cw.Definition.Factory.Trackers {
+			if _, provided := e.trackers[name]; provided {
+				continue
+			}
+			if reg == nil {
+				return fail(fmt.Errorf("init tracker %q: registry is nil", name))
+			}
+			tr, err := reg.NewTracker(name, tc)
+			if err != nil {
+				return fail(fmt.Errorf("init tracker %q: %w", name, err))
+			}
+			e.trackers[name] = tr
 		}
-		e.Trackers[name] = tr
-	}
-	bind := func(name string, cfg map[string]any) error {
-		if !reg.HasEffectHandler(name) {
+		bind := func(name string, cfg map[string]any) error {
+			if reg == nil || !reg.HasEffectHandler(name) {
+				return nil
+			}
+			h, err := reg.NewEffectHandler(name, cfg)
+			if err != nil {
+				return fmt.Errorf("init effect handler %q: %w", name, err)
+			}
+			e.registerHandler(h)
 			return nil
 		}
-		h, err := reg.NewEffectHandler(name, cfg)
-		if err != nil {
-			return fmt.Errorf("init effect handler %q: %w", name, err)
+		for _, l := range cw.Definition.Factory.Logs {
+			if err := bind(l.Name, l.Config); err != nil {
+				return fail(err)
+			}
 		}
-		e.RegisterHandler(h)
-		return nil
+		for effName, ec := range cw.Definition.Factory.Effects {
+			adapter := ec.Adapter
+			if adapter == "" {
+				adapter = effName
+			}
+			if reg == nil || !reg.HasEffectHandler(adapter) {
+				return fail(fmt.Errorf("effect plugin %q: unknown adapter %q", effName, adapter))
+			}
+			h, err := reg.NewEffectHandler(adapter, ec.Config)
+			if err != nil {
+				return fail(fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err))
+			}
+			e.registerHandler(h)
+		}
 	}
-	for _, l := range cw.Definition.Factory.Logs {
-		if err := bind(l.Name, l.Config); err != nil {
-			return fail(err)
+	if reg != nil {
+		for _, d := range reg.sortedDomains() {
+			if d.Extension == nil {
+				continue
+			}
+			ext, err := d.Extension(cw, reg)
+			if err != nil {
+				return fail(fmt.Errorf("init extension %q: %w", d.Name, err))
+			}
+			e.registerExtension(d.Name, ext)
 		}
 	}
-	for effName, ec := range cw.Definition.Factory.Effects {
-		adapter := ec.Adapter
-		if adapter == "" {
-			adapter = effName
-		}
-		if !reg.HasEffectHandler(adapter) {
-			return fail(fmt.Errorf("effect plugin %q: unknown adapter %q", effName, adapter))
-		}
-		h, err := reg.NewEffectHandler(adapter, ec.Config)
-		if err != nil {
-			return fail(fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err))
-		}
-		e.RegisterHandler(h)
+	for _, h := range opts.Handlers {
+		e.registerHandler(h)
 	}
-	for _, d := range reg.sortedDomains() {
-		if d.Extension == nil {
-			continue
-		}
-		ext, err := d.Extension(cw, reg)
-		if err != nil {
-			return fail(fmt.Errorf("init extension %q: %w", d.Name, err))
-		}
-		e.RegisterExtension(d.Name, ext)
+	for _, th := range opts.TargetHandlers {
+		e.registerTargetHandler(th)
 	}
-	e.bindEngineAware()
+	for _, fp := range opts.FactProviders {
+		if fp != nil {
+			e.factProviders = append(e.factProviders, fp)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(opts.Extensions)) {
+		e.registerExtension(name, opts.Extensions[name])
+	}
 	return e, nil
 }
 
-func (e *Engine) bindEngineAware() {
-	seen := map[any]bool{}
-	bind := func(v any) {
-		b, ok := v.(EngineBinder)
-		if !ok {
-			return
-		}
-		if reflect.TypeOf(v).Comparable() {
-			if seen[v] {
-				return
-			}
-			seen[v] = true
-		}
-		b.BindEngine(e)
+// Workflow returns the compiled workflow backing e.
+func (e *Engine) Workflow() *CompiledWorkflow {
+	if e == nil {
+		return nil
 	}
-	for _, hs := range e.Handlers {
-		for _, h := range hs {
-			bind(h)
-		}
-	}
-	for _, hs := range e.TargetHandlers {
-		for _, h := range hs {
-			bind(h)
-		}
-	}
-	for _, fp := range e.FactProviders {
-		bind(fp)
-	}
-	for _, v := range e.extensions {
-		bind(v)
-	}
+	return e.workflow
 }
 
-// RegisterExtension attaches a typed domain runtime Extension to e.
-func (e *Engine) RegisterExtension(name string, ext Extension) {
+// Tracker returns the registered tracker adapter for name.
+func (e *Engine) Tracker(name string) (Tracker, bool) {
+	if e == nil {
+		return nil, false
+	}
+	tr, ok := e.trackers[name]
+	return tr, ok
+}
+
+// TrackerNames returns the sorted names of all trackers bound to e.
+func (e *Engine) TrackerNames() []string {
+	if e == nil {
+		return nil
+	}
+	return keysOf(e.trackers)
+}
+
+// Handlers returns a copy of the effect handlers registered for kind.
+func (e *Engine) Handlers(kind string) []EffectHandler {
+	if e == nil {
+		return nil
+	}
+	return slices.Clone(e.handlers[kind])
+}
+
+// Now returns the engine clock reading, falling back to time.Now.
+func (e *Engine) Now() time.Time {
+	if e == nil || e.now == nil {
+		return time.Now()
+	}
+	return e.now()
+}
+
+// registerExtension attaches a typed domain runtime Extension to e.
+func (e *Engine) registerExtension(name string, ext Extension) {
 	if ext.Value != nil {
 		if e.extensions == nil {
 			e.extensions = map[string]any{}
@@ -191,13 +298,13 @@ func (e *Engine) RegisterExtension(name string, ext Extension) {
 		e.extensions[name] = ext.Value
 	}
 	if ext.Facts != nil {
-		e.FactProviders = append(e.FactProviders, ext.Facts)
+		e.factProviders = append(e.factProviders, ext.Facts)
 	}
 	if ext.Effects != nil {
-		e.RegisterHandler(ext.Effects)
+		e.registerHandler(ext.Effects)
 	}
 	if ext.Target != nil {
-		e.RegisterTargetHandler(ext.Target)
+		e.registerTargetHandler(ext.Target)
 	}
 }
 
@@ -217,6 +324,9 @@ func EngineExtension[T any](e *Engine, name string) (T, bool) {
 
 // Close closes every tracker, handler, fact provider and extension value that implements io.Closer.
 func (e *Engine) Close() error {
+	if e == nil {
+		return nil
+	}
 	var errs []error
 	seen := map[any]bool{}
 	closeOne := func(v any) {
@@ -232,20 +342,20 @@ func (e *Engine) Close() error {
 		}
 		errs = append(errs, c.Close())
 	}
-	for _, tr := range e.Trackers {
+	for _, tr := range e.trackers {
 		closeOne(tr)
 	}
-	for _, hs := range e.Handlers {
+	for _, hs := range e.handlers {
 		for _, h := range hs {
 			closeOne(h)
 		}
 	}
-	for _, hs := range e.TargetHandlers {
+	for _, hs := range e.targetHandlers {
 		for _, h := range hs {
 			closeOne(h)
 		}
 	}
-	for _, fp := range e.FactProviders {
+	for _, fp := range e.factProviders {
 		closeOne(fp)
 	}
 	for _, v := range e.extensions {
@@ -262,34 +372,41 @@ func (e *Engine) observer() Observer {
 }
 
 func (e *Engine) factoryName() string {
-	if e == nil || e.Workflow == nil {
+	if e == nil || e.workflow == nil {
 		return ""
 	}
-	return e.Workflow.Definition.Factory.Name
+	return e.workflow.Definition.Factory.Name
 }
 
-// RegisterHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
-func (e *Engine) RegisterHandler(h EffectHandler) {
+func (e *Engine) factoryOwner() string {
+	if e == nil || e.workflow == nil {
+		return ""
+	}
+	return e.workflow.Definition.Factory.Owner
+}
+
+// registerHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
+func (e *Engine) registerHandler(h EffectHandler) {
 	if h == nil {
 		return
 	}
-	if e.Handlers == nil {
-		e.Handlers = map[string][]EffectHandler{}
+	if e.handlers == nil {
+		e.handlers = map[string][]EffectHandler{}
 	}
 	for _, kind := range h.Kinds() {
-		e.Handlers[kind] = append(e.Handlers[kind], h)
+		e.handlers[kind] = append(e.handlers[kind], h)
 	}
 }
 
-// RegisterTargetHandler binds a TargetEffectHandler for its TargetKind (e.g. "pr").
-func (e *Engine) RegisterTargetHandler(h TargetEffectHandler) {
+// registerTargetHandler binds a TargetEffectHandler for its TargetKind (e.g. "pr").
+func (e *Engine) registerTargetHandler(h TargetEffectHandler) {
 	if h == nil || h.TargetKind() == "" {
 		return
 	}
-	if e.TargetHandlers == nil {
-		e.TargetHandlers = map[string][]TargetEffectHandler{}
+	if e.targetHandlers == nil {
+		e.targetHandlers = map[string][]TargetEffectHandler{}
 	}
-	e.TargetHandlers[h.TargetKind()] = append(e.TargetHandlers[h.TargetKind()], h)
+	e.targetHandlers[h.TargetKind()] = append(e.targetHandlers[h.TargetKind()], h)
 }
 
 // ReadFacts gathers fresh TaskFacts, EnvFacts, and all plugin FactProvider namespaces for one (environment, task).
@@ -299,7 +416,11 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		Namespaces: map[string]any{},
 		Extras:     map[string]any{},
 	}
-	envSpec, hasEnv := e.Workflow.Definition.Factory.Environments[envName]
+	var envSpec EnvironmentSpec
+	var hasEnv bool
+	if e.workflow != nil {
+		envSpec, hasEnv = e.workflow.Definition.Factory.Environments[envName]
+	}
 	if hasEnv {
 		facts.Env.Name = envName
 		if wr, ok := envSpec.WriteRepo(); ok {
@@ -311,7 +432,7 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	}
 
 	if ref.ID != "" {
-		tr, ok := e.Trackers[ref.Tracker]
+		tr, ok := e.trackers[ref.Tracker]
 		if !ok {
 			return Facts{}, fmt.Errorf("tracker %q not configured", ref.Tracker)
 		}
@@ -323,7 +444,7 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	}
 
 	if hasEnv {
-		for _, fp := range e.FactProviders {
+		for _, fp := range e.factProviders {
 			val, err := fp.Read(ctx, envName, envSpec, ref, facts)
 			if err != nil {
 				return Facts{}, fmt.Errorf("read facts %s: %w", fp.Namespace(), err)
@@ -334,12 +455,12 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 		}
 	}
 
-	if e.runStats != nil && facts.Task.ID != "" {
+	if e.runStats != nil && facts.Task.ID != "" && e.workflow != nil {
 		taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 		if taskRef.Tracker == "" {
 			taskRef.Tracker = ref.Tracker
 		}
-		usage, err := e.runStats.TaskUsage(ctx, envName, taskRef, e.Workflow.Definition.Workflow.Settings.Limits.FixNodes)
+		usage, err := e.runStats.TaskUsage(ctx, envName, taskRef, e.workflow.Definition.Workflow.Settings.Limits.FixNodes)
 		if err != nil {
 			return Facts{}, fmt.Errorf("read run stats for %s: %w", taskRef, err)
 		}
@@ -358,14 +479,15 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 
 // Tick executes one read -> decide -> apply cycle. With opts.DryRun no effects are applied.
 func (e *Engine) Tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*TickResult, error) {
-	return e.tick(ctx, ev, runFacts, opts, ev.Key)
+	res, _, err := e.tick(ctx, ev, runFacts, opts, ev.Key, false)
+	return res, err
 }
 
 // tick is Tick with the ledger scoped by root, the key of the event that started the chain.
 // With a ledger, the first decision of the tick is stored and a replay resumes it, so an effect
 // that turned its own rule's guard false cannot drop the effects after it. A stored effect whose
 // precondition no longer holds makes the decision stale: the tick is decided again, once.
-func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string) (*TickResult, error) {
+func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string, deferStarts bool) (*TickResult, []Effect, error) {
 	started := e.Now()
 	if ev.At.IsZero() {
 		ev.At = started
@@ -383,7 +505,7 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 	if tickCtx == nil {
 		tickCtx = ctx
 	}
-	finish := func(res *TickResult, err error) (*TickResult, error) {
+	finish := func(res *TickResult, starts []Effect, err error) (*TickResult, []Effect, error) {
 		if res != nil {
 			obs.Stage = res.Facts.Task.Stage
 			if res.Facts.Task.ID != "" {
@@ -404,57 +526,63 @@ func (e *Engine) tick(ctx context.Context, ev Event, runFacts *RunFacts, opts Pr
 			obs.Err = err.Error()
 		}
 		endTick(obs)
-		return res, err
+		return res, starts, err
 	}
 
 	facts, err := e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
-		return finish(nil, err)
+		return finish(nil, nil, err)
 	}
 	res := &TickResult{Event: ev, Facts: facts, DryRun: opts.DryRun}
 	durable := opts.Ledger != nil && !opts.DryRun
 	resumed := false
 	if durable {
 		if res.Effects, resumed, err = opts.Ledger.Decision(tickCtx, root, tickKey(ev)); err != nil {
-			return finish(nil, fmt.Errorf("read decision %s: %w", ev.Key, err))
+			return finish(nil, nil, fmt.Errorf("read decision %s: %w", ev.Key, err))
 		}
 	}
 	if !resumed {
 		e.decide(res)
 		if opts.DryRun || len(res.Effects) == 0 {
-			return finish(res, nil)
+			return finish(res, nil, nil)
 		}
 		if durable {
 			if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil {
-				return finish(res, err)
+				return finish(res, nil, err)
 			}
 		}
 	}
 
-	res.Applied, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root)
+	var starts []Effect
+	var ledgeredKeys map[string]bool
+	res.Applied, res.appliedEffects, starts, ledgeredKeys, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
+	res.ledgeredKeys = ledgeredKeys
 	var pe *PreconditionError
 	if !resumed || !errors.As(err, &pe) {
-		return finish(res, err)
+		return finish(res, starts, err)
 	}
 	res.Applied = 0
+	res.appliedEffects = nil
+	res.ledgeredKeys = nil
 	if res.Facts, err = e.ReadFacts(tickCtx, ev.Environment, ev.Task, runFacts); err != nil {
-		return finish(res, err)
+		return finish(res, nil, err)
 	}
 	e.decide(res)
 	if err := storeDecision(tickCtx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
-		return finish(res, err)
+		return finish(res, nil, err)
 	}
-	res.Applied, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root)
-	return finish(res, err)
+	res.Applied, res.appliedEffects, starts, ledgeredKeys, err = e.applyEffects(tickCtx, ev.Environment, res.Facts, res.Effects, opts, root, deferStarts)
+	res.ledgeredKeys = ledgeredKeys
+	return finish(res, starts, err)
 }
 
 // decide sets the effects and traces of res from its event and facts.
 func (e *Engine) decide(res *TickResult) {
 	ev := res.Event
 	if ev.Kind == EventScheduleTick && ev.Task.ID != "" {
-		res.Effects, res.Traces = ReconcileDecide(e.Workflow, res.Facts, ev.Environment, ev.At)
+		res.Effects, res.Traces = ReconcileDecide(e.workflow, res.Facts, ev.Environment, ev.At)
 	} else {
-		res.Effects, res.Traces = Decide(e.Workflow, res.Facts, ev)
+		res.Effects, res.Traces = Decide(e.workflow, res.Facts, ev)
 	}
 }
 
@@ -462,21 +590,36 @@ func (e *Engine) decide(res *TickResult) {
 // runs in every environment under one key.
 func tickKey(ev Event) string { return ev.Environment + "|" + ev.Key }
 
-// storeDecision stores the effects of res. A task's run.start gets the stage it was decided in as
-// a precondition: it has none of its own, and a replay must not launch it once the task left that
-// stage, also when an earlier stage.set of the same decision moved it.
+// storeDecision stores the effects of res. A tick with a moving stage.set omits run.start effects
+// from the stored decision so replay never starts a run in a stage the task already exited.
+// Otherwise a task's run.start gets the stage it was decided in as a precondition.
 func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickResult) error {
-	for i, eff := range res.Effects {
-		if eff.Kind != EffectRunStart || res.Facts.Task.ID == "" || eff.Expect["stage"] != nil {
-			continue
+	hasMovingStageSet := false
+	for _, eff := range res.Effects {
+		if eff.Kind == EffectStageSet {
+			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && toStage != res.Facts.Task.Stage {
+				hasMovingStageSet = true
+				break
+			}
 		}
-		expect := map[string]any{"stage": res.Facts.Task.Stage}
-		for k, v := range eff.Expect {
-			expect[k] = v
-		}
-		res.Effects[i].Expect = expect
 	}
-	if err := l.StoreDecision(ctx, root, tickKey(res.Event), res.Effects); err != nil {
+	stored := make([]Effect, 0, len(res.Effects))
+	for _, eff := range res.Effects {
+		if eff.Kind == EffectRunStart {
+			if hasMovingStageSet {
+				continue
+			}
+			if res.Facts.Task.ID != "" && eff.Expect["stage"] == nil {
+				expect := map[string]any{"stage": res.Facts.Task.Stage}
+				for k, v := range eff.Expect {
+					expect[k] = v
+				}
+				eff.Expect = expect
+			}
+		}
+		stored = append(stored, eff)
+	}
+	if err := l.StoreDecision(ctx, root, tickKey(res.Event), stored); err != nil {
 		return fmt.Errorf("store decision %s: %w", res.Event.Key, err)
 	}
 	return nil
@@ -484,18 +627,34 @@ func storeDecision(ctx context.Context, l EffectLedger, root string, res *TickRe
 
 // ApplyEffects validates Expect preconditions and applies effects in order (commit-last effects last).
 func (e *Engine) ApplyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, runs RunControl) (int, error) {
-	return e.applyEffects(ctx, envName, facts, effects, ProcessOpts{Runs: runs}, "")
+	applied, _, _, _, err := e.applyEffects(ctx, envName, facts, effects, ProcessOpts{Runs: runs}, "", false)
+	return applied, err
 }
 
-// applyEffects counts a ledger hit as applied, so follow-up events still derive from it on replay.
-// The ledger is read before preconditions because an applied effect's Expect no longer holds.
-// run.start bypasses the ledger: applying it only hands the start to the surface, which may not
-// launch it before a crash, so a replay hands it over again. ClaimRun starts each run.start key
-// once and keeps one active run per task and node.
-func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string) (int, error) {
+// applyEffects runs in two passes: Pass 1 applies every non-run.start effect (and reads/updates the
+// ledger); Pass 2 applies run.start effects only if Pass 1 did not move the task's stage, ensuring
+// a failing or stage-moving tick never launches a run.
+func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, effects []Effect, opts ProcessOpts, root string, deferStarts bool) (applied int, appliedEffects []Effect, starts []Effect, ledgeredKeys map[string]bool, err error) {
 	taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	applied := 0
-	for _, eff := range effects {
+	if _, isEngDisp := EffectDispatcherFrom(ctx).(*engineDispatcher); isEngDisp || EffectDispatcherFrom(ctx) == nil {
+		depth := 0
+		if d, ok := EffectDispatcherFrom(ctx).(*engineDispatcher); ok {
+			depth = d.depth
+		}
+		ctx = WithEffectDispatcher(ctx, &engineDispatcher{
+			eng:     e,
+			envName: envName,
+			facts:   facts,
+			opts:    opts,
+			root:    root,
+			depth:   depth,
+		})
+	}
+	ledgeredKeys = map[string]bool{}
+	stageMoved := false
+	hasLedgeredStageSet := false
+
+	applySingle := func(eff Effect, collectStart bool) (fromLedger bool, runStartSkipped bool, ferr error) {
 		effStart := e.Now()
 		effObs := EffectObservation{
 			Factory:     e.factoryName(),
@@ -508,42 +667,51 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 		}
 		ledgered := opts.Ledger != nil && eff.Kind != EffectRunStart
 		if ledgered {
-			done, err := opts.Ledger.EffectApplied(ctx, root, eff.Key)
-			if err != nil {
-				return applied, fmt.Errorf("read effect ledger %s: %w", eff.Key, err)
+			done, lerr := opts.Ledger.EffectApplied(ctx, root, eff.Key)
+			if lerr != nil {
+				return false, false, fmt.Errorf("read effect ledger %s: %w", eff.Key, lerr)
 			}
 			if done {
-				applied++
-				continue
+				return true, false, nil
 			}
 		}
-		if e.Workflow == nil || !e.Workflow.EffectSpecs[eff.Kind].AllowWhenHalted {
+		if e.workflow == nil || !e.workflow.EffectSpecs[eff.Kind].AllowWhenHalted {
 			if haltErr := CheckHalt(ctx, e.readHalt, eff.Key); haltErr != nil {
 				effObs.Status = "halted"
 				effObs.Duration = e.Now().Sub(effStart)
 				effObs.Err = haltErr.Error()
 				e.observer().ObserveEffect(ctx, effObs)
-				return applied, haltErr
+				return false, false, haltErr
 			}
 		}
-		if err := checkPreconditions(e.Workflow, eff, facts); err != nil {
+		if perr := checkPreconditions(e.workflow, eff, facts); perr != nil {
+			if eff.Kind == EffectRunStart && hasLedgeredStageSet {
+				return false, true, nil
+			}
 			effObs.Status = "precondition_failed"
 			effObs.Duration = e.Now().Sub(effStart)
-			effObs.Err = err.Error()
+			effObs.Err = perr.Error()
 			e.observer().ObserveEffect(ctx, effObs)
-			return applied, err
+			return false, false, perr
 		}
-		if err := e.applyOne(ctx, envName, facts, eff, opts.Runs); err != nil {
+		var aerr error
+		if eff.Kind == EffectRunStart && collectStart && opts.Runs == nil {
+			// ProcessEvent collects run.start into ProcessResult.Starts when no RunControl is configured.
+			aerr = nil
+		} else {
+			aerr = e.applyOne(ctx, envName, facts, eff, opts.Runs)
+		}
+		if aerr != nil {
 			var preErr *PreconditionError
-			if errors.As(err, &preErr) {
+			if errors.As(aerr, &preErr) {
 				effObs.Status = "precondition_failed"
 			} else {
 				effObs.Status = "error"
 			}
 			effObs.Duration = e.Now().Sub(effStart)
-			effObs.Err = err.Error()
+			effObs.Err = aerr.Error()
 			e.observer().ObserveEffect(ctx, effObs)
-			return applied, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, err)
+			return false, false, fmt.Errorf("apply effect %s (%s): %w", eff.Kind, eff.Key, aerr)
 		}
 		effEnd := e.Now()
 		effObs.Status = "applied"
@@ -567,13 +735,56 @@ func (e *Engine) applyEffects(ctx context.Context, envName string, facts Facts, 
 			}
 		}
 		if ledgered {
-			if err := opts.Ledger.MarkEffectApplied(ctx, root, eff.Key); err != nil {
-				return applied + 1, fmt.Errorf("mark effect applied %s: %w", eff.Key, err)
+			if merr := opts.Ledger.MarkEffectApplied(ctx, root, eff.Key); merr != nil {
+				return false, false, fmt.Errorf("mark effect applied %s: %w", eff.Key, merr)
 			}
 		}
-		applied++
+		return false, false, nil
 	}
-	return applied, nil
+
+	// Pass 1: apply all non-run.start effects.
+	for _, eff := range effects {
+		if eff.Kind == EffectRunStart {
+			continue
+		}
+		fromLedger, _, aerr := applySingle(eff, deferStarts)
+		if aerr != nil {
+			return applied, appliedEffects, starts, ledgeredKeys, aerr
+		}
+		if fromLedger {
+			ledgeredKeys[eff.Key] = true
+		}
+		appliedEffects = append(appliedEffects, eff)
+		applied++
+		if eff.Kind == EffectStageSet {
+			if toStage, ok := eff.Args["value"].(string); ok && toStage != "" && (fromLedger || toStage != facts.Task.Stage) {
+				stageMoved = true
+				if fromLedger {
+					hasLedgeredStageSet = true
+				}
+			}
+		}
+	}
+
+	// Pass 2: apply run.start effects only if Pass 1 did not move the task's stage.
+	if !stageMoved {
+		for _, eff := range effects {
+			if eff.Kind != EffectRunStart {
+				continue
+			}
+			_, skipped, aerr := applySingle(eff, deferStarts)
+			if aerr != nil {
+				return applied, appliedEffects, starts, ledgeredKeys, aerr
+			}
+			if skipped {
+				continue
+			}
+			appliedEffects = append(appliedEffects, eff)
+			starts = append(starts, eff)
+			applied++
+		}
+	}
+	return applied, appliedEffects, starts, ledgeredKeys, nil
 }
 
 func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff Effect, runs RunControl) error {
@@ -590,7 +801,7 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 		return runs.CancelRun(ctx, eff, facts)
 	}
 	// Kind-specific EffectHandlers take precedence.
-	if hs := e.Handlers[eff.Kind]; len(hs) > 0 {
+	if hs := e.handlers[eff.Kind]; len(hs) > 0 {
 		for _, h := range hs {
 			if err := h.Apply(ctx, eff); err != nil {
 				return fmt.Errorf("handler %s: %w", h.Name(), err)
@@ -599,11 +810,11 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 		return nil
 	}
 	// Optional effects (e.g. log.put, notify) are no-ops when no handler is configured.
-	if e.Workflow != nil && e.Workflow.EffectSpecs[eff.Kind].Optional {
+	if e.workflow != nil && e.workflow.EffectSpecs[eff.Kind].Optional {
 		return nil
 	}
 	// Target-kind handlers (e.g. "pr" -> VCS runtime).
-	if ths := e.TargetHandlers[eff.Target.Kind]; len(ths) > 0 {
+	if ths := e.targetHandlers[eff.Target.Kind]; len(ths) > 0 {
 		if eff.Target.Env == "" {
 			eff.Target.Env = envName
 		}
@@ -616,7 +827,7 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 	}
 	// Default task effects route to the task's Tracker.
 	if eff.Target.Kind == "" || eff.Target.Kind == "task" {
-		tr, ok := e.Trackers[eff.Target.Tracker]
+		tr, ok := e.trackers[eff.Target.Tracker]
 		if !ok {
 			return fmt.Errorf("no tracker %q for effect %s", eff.Target.Tracker, eff.Kind)
 		}
@@ -652,11 +863,9 @@ const maxEventChain = 20
 
 // ProcessEvent runs ev and drains follow-up domain events derived from applied effects.
 // It merges all ticks into one TickResult and collects run.start effects for the settled stage.
-// A tick's run.start effects reach opts.Runs only after the whole tick applied and did not move
-// the stage, so a later stage.set or a failing effect of the same tick launches no run.
+// A tick's run.start effects run only after all non-run.start effects in that tick succeeded and did
+// not move the task's stage.
 func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
-	runs := opts.Runs
-	opts.Runs = deferredStarts{inner: runs}
 	root := ev.Key
 
 	out := &ProcessResult{}
@@ -668,6 +877,8 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 			cp := *r
 			cp.Traces = append([]RuleTrace(nil), r.Traces...)
 			cp.Effects = append([]Effect(nil), r.Effects...)
+			cp.appliedEffects = nil
+			cp.ledgeredKeys = nil
 			out.Tick = &cp
 			return
 		}
@@ -677,7 +888,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		out.Tick.Applied += r.Applied
 	}
 
-	res, err := e.tick(ctx, ev, runFacts, opts, root)
+	res, starts, err := e.tick(ctx, ev, runFacts, opts, root, true)
 	mergeTick(res)
 	if err != nil {
 		return out, err
@@ -694,55 +905,41 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 	var queue []Event
 	seenSig := map[string]bool{}
 
-	recordApplied := func(envName string, r *TickResult) error {
+	recordApplied := func(envName string, r *TickResult, tickStarts []Effect) {
 		if r.Applied == 0 {
-			return nil
+			return
 		}
-		applied := r.Effects[:r.Applied]
+		applied := r.appliedEffects
 		stageMoved := false
-		var starts []Effect
 		for _, ef := range applied {
-			switch ef.Kind {
-			case EffectStageSet:
-				if newStage, ok := ef.Args["value"].(string); ok && newStage != r.Facts.Task.Stage {
-					stageMoved = true
-					out.StageChanged = true
-					out.NewStage = newStage
-				}
-			case EffectRunStart:
-				starts = append(starts, ef)
+			if ef.Kind != EffectStageSet {
+				continue
+			}
+			if newStage, ok := ef.Args["value"].(string); ok && newStage != "" && (r.ledgeredKeys[ef.Key] || newStage != r.Facts.Task.Stage) {
+				stageMoved = true
+				out.StageChanged = true
+				out.NewStage = newStage
 			}
 		}
 		if stageMoved {
-			// Discard starts emitted in the stage the task just left; derived stage.changed decides the new stage.
 			out.Starts = nil
-		} else {
-			for _, ef := range starts {
-				if runs != nil {
-					if err := runs.StartRun(ctx, ef, r.Facts); err != nil {
-						return fmt.Errorf("apply effect %s (%s): %w", ef.Kind, ef.Key, err)
-					}
-				}
-				out.Starts = append(out.Starts, ef)
-			}
+		} else if len(tickStarts) > 0 {
+			out.Starts = append(out.Starts, tickStarts...)
 		}
 		sig := effectSignature(applied)
 		if seenSig[sig] {
-			return nil
+			return
 		}
 		seenSig[sig] = true
-		for _, dev := range DerivedEvents(e.Workflow, envName, task, applied, e.Now()) {
+		for _, dev := range DerivedEvents(e.workflow, envName, task, applied, e.Now()) {
 			if opts.StopOnStageChange && stageMoved && dev.Kind == EventStageChanged {
 				continue
 			}
 			queue = append(queue, dev)
 		}
-		return nil
 	}
 
-	if err := recordApplied(ev.Environment, res); err != nil {
-		return out, err
-	}
+	recordApplied(ev.Environment, res, starts)
 
 	steps := 1
 	for len(queue) > 0 {
@@ -751,7 +948,7 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		}
 		next := queue[0]
 		queue = queue[1:]
-		r, err := e.tick(ctx, next, nil, opts, root)
+		r, tickStarts, err := e.tick(ctx, next, nil, opts, root, true)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			mergeTick(r)
 		}
@@ -765,26 +962,9 @@ func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts,
 		if r.Facts.Task.ID != "" {
 			task = TaskRef{Tracker: r.Facts.Task.Tracker, ID: r.Facts.Task.ID}
 		}
-		if err := recordApplied(next.Environment, r); err != nil {
-			return out, err
-		}
+		recordApplied(next.Environment, r, tickStarts)
 	}
 	return out, nil
-}
-
-// deferredStarts lets applyEffects check and count run.start without launching it: ProcessEvent
-// reads the applied run.start effects back from the tick and hands them to inner itself.
-type deferredStarts struct {
-	inner RunControl
-}
-
-func (deferredStarts) StartRun(context.Context, Effect, Facts) error { return nil }
-
-func (c deferredStarts) CancelRun(ctx context.Context, eff Effect, facts Facts) error {
-	if c.inner == nil {
-		return errors.New("no run control configured for run.cancel")
-	}
-	return c.inner.CancelRun(ctx, eff, facts)
 }
 
 func effectSignature(effs []Effect) string {

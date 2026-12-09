@@ -13,10 +13,10 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 func writeAnalyzeEvalFactory(t *testing.T, harborEnabled bool, harborBin string) (string, string) {
@@ -334,7 +334,7 @@ func TestCLIEvalExportReadsTrackerBodyNotRunNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sd, err := state.NewStateDir("obs-cli-test")
+	sd, err := statekit.NewStateDir("obs-cli-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestCLIEvalExportReadsTrackerBodyNotRunNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := app.Reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	j, err := app.Reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		t.Fatal(err)
 	}

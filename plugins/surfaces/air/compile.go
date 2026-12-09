@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -280,13 +280,13 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 	if vars := s.variables(def, envName); len(vars) > 0 {
 		body["variables"] = vars
 	}
-	envsCfg, _ := def.Factory.Targets[Type]["environments"].(map[string]any)
-	extra, _ := envsCfg[envName].(map[string]any)
-	for _, k := range sortedKeys(extra) {
-		if !envPassthrough[k] {
-			return nil, fmt.Errorf("targets.air.environments.%s: unknown Air field %q", envName, k)
+	if extra := s.cfg.Environments[envName]; len(extra) > 0 {
+		for _, k := range sortedKeys(extra) {
+			if !envPassthrough[k] {
+				return nil, fmt.Errorf("surfaces.%s.environments.%s: unknown Air field %q", s.name, envName, k)
+			}
+			body[k] = extra[k]
 		}
-		body[k] = extra[k]
 	}
 	return toObject(body), nil
 }
@@ -317,9 +317,8 @@ func mcpConnectors(def core.Definition, role string) ([]string, error) {
 	return out, nil
 }
 
-func outboundWebhooks(def core.Definition) []webhook {
+func outboundWebhooks(def core.Definition, raw []any) []webhook {
 	var urls []string
-	raw, _ := def.Factory.Targets[Type]["outbound_webhooks"].([]any)
 	for _, w := range raw {
 		switch v := w.(type) {
 		case string:
@@ -363,9 +362,9 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 	} else {
 		b.WriteString("3. Do the work the begin output describes.\n")
 	}
-	if askPol, err := runtime.ResolveAskPolicy(def, envName, nodeName); err == nil && askPol.Enabled {
+	if askPol, err := askkit.ResolveAskPolicy(def, envName, nodeName); err == nil && askPol.Enabled {
 		fmt.Fprintf(&b, "   If you need a person's decision, run `%s` (omit `--wait` to notify without waiting). If waiting times out (exit 124), finish with outcome `%s`.\n",
-			runtime.AskCommandExample(askPol, surface), askPol.FallbackOutcome)
+			askkit.AskCommandExample(askPol, surface), askPol.FallbackOutcome)
 	}
 	fmt.Fprintf(&b, "4. Finish with `factory --surface %s outcome <outcome> --apply --task <task id> --node %s`", surface, nodeName)
 	if len(outcomes) > 0 {
@@ -383,7 +382,6 @@ func reconcilePrompt(def core.Definition, surface string) string {
 func (s *Surface) desired(def core.Definition) (desired, error) {
 	fc := def.Factory
 	prefix := fc.Name + "/"
-	target := fc.Targets[Type]
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
 	all := map[string]*autoSpec{}
 
@@ -414,14 +412,17 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		repos[envName] = r
 	}
 
-	humanOn, _ := target["human_automations"].(bool)
-	hooks := outboundWebhooks(def)
+	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
 	for _, nodeName := range sortedKeys(def.Workflow.Nodes) {
 		node := def.Workflow.Nodes[nodeName]
 		agent := fc.Agents[node.Agent]
+		harnessName := firstNonEmpty(agent.Harness, fc.Defaults.Harness)
+		if agent.Harness != core.HarnessHuman && (harnessName == "shell" || harnessName == "command") {
+			return d, fmt.Errorf("node %q uses harness %q which is not supported on Air surface %q", nodeName, harnessName, s.name)
+		}
 		executor := "AGENT"
 		if agent.Harness == core.HarnessHuman {
-			if !humanOn {
+			if !s.cfg.HumanAutomations {
 				continue
 			}
 			executor = "HUMAN"
@@ -430,6 +431,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		if err != nil {
 			return d, err
 		}
+		outDesc, _ := node.Settings["output_description"].(string)
 		for _, envName := range nodeEnvs(def, node) {
 			r := repos[envName]
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
@@ -437,7 +439,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(node.Output), ResultsBranchPrefix: node.ResultsBranchPrefix},
 				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node),
 					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: executor,
-					OutputDescription: node.OutputDescription, MCPConnectors: connectors, OutboundWebhooks: hooks}}
+					OutputDescription: outDesc, MCPConnectors: connectors, OutboundWebhooks: hooks}}
 			if executor == "AGENT" {
 				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
 					AgentID: firstNonEmpty(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
@@ -460,7 +462,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				a.triggers = append(a.triggers, trigs...)
 			}
 			if node.Schedule != "" {
-				t, err := scheduled(node.Schedule, node.Timezone)
+				t, err := scheduled(s.reg, node.Schedule, node.Timezone)
 				if err != nil {
 					return d, fmt.Errorf("node %q: %w", nodeName, err)
 				}
@@ -477,10 +479,10 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 	}
 
 	if envs := sortedKeys(fc.Environments); len(envs) > 0 {
-		cron := firstNonEmpty(stringOf(target["reconcile_cron"]), "*/15 * * * *")
-		t, err := scheduled(cron, "UTC")
+		cron := firstNonEmpty(s.cfg.ReconcileCron, "*/15 * * * *")
+		t, err := scheduled(s.reg, cron, "UTC")
 		if err != nil {
-			return d, fmt.Errorf("targets.air.reconcile_cron: %w", err)
+			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
 		}
 		r := repos[envs[0]]
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
@@ -516,13 +518,13 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 	}
 	d.order = upstreamsFirst(d.autos)
 
-	if bots, ok := target["bots"].(map[string]any); ok {
+	if s.cfg.Bots != nil {
 		if s.cfg.ProjectID == "" {
-			return d, fmt.Errorf("targets.air.bots needs the surface project_id")
+			return d, fmt.Errorf("surfaces.%s.bots needs the surface project_id", s.name)
 		}
 		d.bots = map[string]object{}
-		for _, n := range sortedKeys(bots) {
-			spec, _ := bots[n].(map[string]any)
+		for _, n := range sortedKeys(s.cfg.Bots) {
+			spec := s.cfg.Bots[n]
 			body := toObject(spec)
 			if body == nil {
 				body = object{}

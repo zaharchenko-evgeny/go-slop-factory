@@ -14,6 +14,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 )
 
 //go:embed doc.md
@@ -74,8 +75,8 @@ func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
 	}
 	body, err := json.Marshal(payload{
 		Recipient: msg.Recipient,
-		Title:     msg.Title,
-		Text:      msg.Text,
+		Title:     redact.String(msg.Title),
+		Text:      redact.String(msg.Text),
 	})
 	if err != nil {
 		return fmt.Errorf("encode slack payload: %w", err)
@@ -87,12 +88,13 @@ func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post slack webhook: %w", err)
+		return fmt.Errorf("post slack webhook %s: %s", redact.URL(targetURL), redact.String(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("slack webhook returned %s: %s", resp.Status, bytes.TrimSpace(b))
+		return fmt.Errorf("slack webhook %s returned %s: %s", redact.URL(targetURL), resp.Status, redact.String(string(bytes.TrimSpace(b))))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }

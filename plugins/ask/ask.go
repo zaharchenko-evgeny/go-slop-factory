@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -26,10 +26,10 @@ var docMD string
 const EffectAsk = "ask"
 
 // EventAskRequested is the wake event submitted by `factory ask` to trigger EffectAsk.
-const EventAskRequested = "ask.requested"
+const EventAskRequested = askkit.EventAskRequested
 
 // ChannelTracker routes the question to the task's configured core.Tracker as a comment.
-const ChannelTracker = runtime.ChannelTracker
+const ChannelTracker = askkit.ChannelTracker
 
 // Plugin registers the "ask" effect handler, domain rule, facts provider, and config validator.
 func Plugin() core.Plugin { return plugin{} }
@@ -113,25 +113,24 @@ func newExtension(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, 
 	return ext, nil
 }
 
+const maxDedupEntries = 4096
+
 // Handler applies EffectAsk by posting to the task's tracker and/or notification channels.
 // It is safe for concurrent use by several goroutines.
 type Handler struct {
 	name     string
-	defaults runtime.AskPolicy
+	defaults askkit.AskPolicy
 
-	mu   sync.Mutex
-	eng  *core.Engine
-	sent map[string]bool
+	mu        sync.Mutex
+	sent      map[string]bool
+	sentOrder []string
 }
 
-var (
-	_ core.EffectHandler = (*Handler)(nil)
-	_ core.EngineBinder  = (*Handler)(nil)
-)
+var _ core.EffectHandler = (*Handler)(nil)
 
 // New builds an ask Handler with defaults parsed from cfg.
 func New(name string, cfg map[string]any) (*Handler, error) {
-	pol, err := runtime.ParseAskPolicy(cfg, runtime.DefaultAskPolicy())
+	pol, err := askkit.ParseAskPolicy(cfg, askkit.DefaultAskPolicy())
 	if err != nil {
 		return nil, fmt.Errorf("ask: %w", err)
 	}
@@ -145,19 +144,6 @@ func New(name string, cfg map[string]any) (*Handler, error) {
 func (h *Handler) Name() string    { return h.name }
 func (h *Handler) Kinds() []string { return []string{EffectAsk} }
 
-// BindEngine attaches the assembled Engine after all trackers and handlers are registered.
-func (h *Handler) BindEngine(e *core.Engine) {
-	h.mu.Lock()
-	h.eng = e
-	h.mu.Unlock()
-}
-
-func (h *Handler) engine() *core.Engine {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.eng
-}
-
 func (h *Handler) reserve(key string) bool {
 	if key == "" {
 		return true
@@ -167,7 +153,18 @@ func (h *Handler) reserve(key string) bool {
 	if h.sent[key] {
 		return false
 	}
+	for len(h.sent) >= maxDedupEntries && len(h.sentOrder) > 0 {
+		oldest := h.sentOrder[0]
+		h.sentOrder = h.sentOrder[1:]
+		delete(h.sent, oldest)
+	}
+	if len(h.sentOrder) == 0 {
+		h.sentOrder = nil
+	} else if cap(h.sentOrder) > 2*maxDedupEntries && len(h.sentOrder) <= maxDedupEntries {
+		h.sentOrder = slices.Clone(h.sentOrder)
+	}
 	h.sent[key] = true
+	h.sentOrder = append(h.sentOrder, key)
 	return true
 }
 
@@ -180,12 +177,12 @@ func (h *Handler) release(key string) {
 	h.mu.Unlock()
 }
 
-// Apply sends the question to each target channel ("tracker" posts a marked comment on the
-// task's Tracker; every other channel routes through the engine's notifications handler).
+// Apply sends the question to each target channel ("tracker" posts a marked comment via the
+// task's Tracker; every other channel routes through the notifications handler).
 func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
-	eng := h.engine()
-	if eng == nil {
-		return fmt.Errorf("ask: handler is not bound to an engine")
+	disp := core.EffectDispatcherFrom(ctx)
+	if disp == nil {
+		return fmt.Errorf("ask: missing effect dispatcher in context")
 	}
 	question := redact.String(trackerkit.Str(eff.Args["question"]))
 	if question == "" {
@@ -205,15 +202,15 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 	}
 	askedAt := trackerkit.Str(eff.Args["asked_at"])
 	if askedAt == "" {
-		askedAt = eng.Now().UTC().Format(time.RFC3339)
+		askedAt = disp.Now().UTC().Format(time.RFC3339)
 	}
 	node := trackerkit.Str(eff.Args["node"])
-	title := redact.String(firstNonEmpty(trackerkit.Str(eff.Args["title"]), h.defaults.Title, runtime.DefaultAskTitle))
+	title := redact.String(firstNonEmpty(trackerkit.Str(eff.Args["title"]), h.defaults.Title, askkit.DefaultAskTitle))
 	recipient := firstNonEmpty(
 		trackerkit.Str(eff.Args["recipient"]),
 		h.defaults.Recipient,
 		trackerkit.Str(eff.Args["task_assignee"]),
-		factoryOwner(eng),
+		disp.FactoryOwner(),
 	)
 	taskTitle := trackerkit.Str(eff.Args["task_title"])
 	taskURL := trackerkit.Str(eff.Args["task_url"])
@@ -228,11 +225,11 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 		}
 		var err error
 		if ch == ChannelTracker {
-			err = h.sendTracker(ctx, eng, eff, runtime.AskMarker{
+			err = h.sendTracker(ctx, disp, eff, askkit.AskMarker{
 				ID: qid, At: askedAt, Channels: channels, Node: node,
 			}, question)
 		} else {
-			err = h.sendNotification(ctx, eng, eff, ch, recipient, title, formatNotifyText(eff.Target.ID, taskTitle, taskURL, question), qid)
+			err = h.sendNotification(ctx, disp, eff, ch, recipient, title, formatNotifyText(eff.Target.ID, taskTitle, taskURL, question), qid)
 		}
 		if err != nil {
 			h.release(dedupKey)
@@ -242,27 +239,22 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 	return nil
 }
 
-func (h *Handler) sendTracker(ctx context.Context, eng *core.Engine, eff core.Effect, marker runtime.AskMarker, question string) error {
-	tr, ok := eng.Trackers[eff.Target.Tracker]
-	if !ok {
-		return fmt.Errorf("ask: tracker %q is not configured", eff.Target.Tracker)
-	}
-	body := runtime.FormatAskComment(marker, question)
+func (h *Handler) sendTracker(ctx context.Context, disp core.EffectDispatcher, eff core.Effect, marker askkit.AskMarker, question string) error {
+	body := askkit.FormatAskComment(marker, question)
 	commentEff := core.Effect{
 		Key:    core.EffectKey(trackerkit.EffectCommentPut, eff.Target.Tracker, eff.Target.ID, marker.ID),
 		Kind:   trackerkit.EffectCommentPut,
 		Target: eff.Target,
 		Args:   map[string]any{"body": body},
 	}
-	if err := tr.Apply(ctx, commentEff); err != nil {
+	if err := disp.DispatchEffect(ctx, commentEff); err != nil {
 		return fmt.Errorf("ask: post tracker comment on %s/%s: %w", eff.Target.Tracker, eff.Target.ID, err)
 	}
 	return nil
 }
 
-func (h *Handler) sendNotification(ctx context.Context, eng *core.Engine, eff core.Effect, ch, recipient, title, text, qid string) error {
-	hs := eng.Handlers[notifications.EffectNotify]
-	if len(hs) == 0 {
+func (h *Handler) sendNotification(ctx context.Context, disp core.EffectDispatcher, eff core.Effect, ch, recipient, title, text, qid string) error {
+	if !disp.HasHandler(notifications.EffectNotify) {
 		return fmt.Errorf("ask: notification channel %q requires notifications to be configured", ch)
 	}
 	notifyEff := core.Effect{
@@ -276,10 +268,8 @@ func (h *Handler) sendNotification(ctx context.Context, eng *core.Engine, eff co
 			"text":      text,
 		},
 	}
-	for _, nh := range hs {
-		if err := nh.Apply(ctx, notifyEff); err != nil {
-			return fmt.Errorf("ask: notify via %q: %w", ch, err)
-		}
+	if err := disp.DispatchEffect(ctx, notifyEff); err != nil {
+		return fmt.Errorf("ask: notify via %q: %w", ch, err)
 	}
 	return nil
 }
@@ -312,25 +302,18 @@ func formatNotifyText(taskID, taskTitle, taskURL, question string) string {
 func parseChannelsArg(raw any) []string {
 	switch v := raw.(type) {
 	case string:
-		return runtime.ParseChannels(v)
+		return askkit.ParseChannels(v)
 	case []string:
-		return runtime.ParseChannels(strings.Join(v, ","))
+		return askkit.ParseChannels(strings.Join(v, ","))
 	case []any:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
 			parts = append(parts, fmt.Sprint(item))
 		}
-		return runtime.ParseChannels(strings.Join(parts, ","))
+		return askkit.ParseChannels(strings.Join(parts, ","))
 	default:
 		return nil
 	}
-}
-
-func factoryOwner(eng *core.Engine) string {
-	if eng == nil || eng.Workflow == nil {
-		return ""
-	}
-	return eng.Workflow.Definition.Factory.Owner
 }
 
 func firstNonEmpty(ss ...string) string {
@@ -349,7 +332,7 @@ func (factProvider) Name() string      { return EffectAsk }
 func (factProvider) Namespace() string { return EffectAsk }
 
 func (factProvider) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ core.TaskRef, current core.Facts) (any, error) {
-	m, ok := runtime.LatestAskMarker(trackerkit.Comments(current.Task))
+	m, ok := askkit.LatestAskMarker(trackerkit.Comments(current.Task))
 	chs := m.Channels
 	if chs == nil {
 		chs = []string{}
@@ -366,11 +349,11 @@ func (factProvider) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ 
 func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 	def := cw.Definition
 	var errs []error
-	if _, err := runtime.ResolveFactoryAskPolicy(def); err != nil {
+	if _, err := askkit.ResolveFactoryAskPolicy(def); err != nil {
 		errs = append(errs, err)
 	}
 	for roleName := range def.Factory.Roles {
-		if _, err := runtime.ResolveRoleAskPolicy(def, roleName); err != nil {
+		if _, err := askkit.ResolveRoleAskPolicy(def, roleName); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -389,7 +372,7 @@ func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error 
 		}
 		seenPolicyErr := map[string]bool{}
 		for _, envName := range envs {
-			pol, err := runtime.ResolveAskPolicy(def, envName, nodeName)
+			pol, err := askkit.ResolveAskPolicy(def, envName, nodeName)
 			if err != nil {
 				if !seenPolicyErr[err.Error()] {
 					seenPolicyErr[err.Error()] = true
@@ -413,7 +396,7 @@ func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error 
 				}
 			}
 			if pol.WaitTimeout > 0 && !slices.Contains(pol.Channels, ChannelTracker) {
-				msg := fmt.Sprintf("node %q: ask wait_timeout %s requires %q in ask channels", nodeName, runtime.FormatDuration(pol.WaitTimeout), ChannelTracker)
+				msg := fmt.Sprintf("node %q: ask wait_timeout %s requires %q in ask channels", nodeName, askkit.FormatDuration(pol.WaitTimeout), ChannelTracker)
 				if !seenPolicyErr[msg] {
 					seenPolicyErr[msg] = true
 					errs = append(errs, fmt.Errorf("%s", msg))

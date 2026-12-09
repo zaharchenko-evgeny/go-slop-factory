@@ -10,23 +10,27 @@ import (
 var _ core.UsageParser = harness{}
 var _ core.UsageParser = command{}
 
+func parseRunUsage(out core.RunOutput, checkStderr bool) (core.RunUsage, bool) {
+	if !out.Usage.IsZero() {
+		return out.Usage, true
+	}
+	if u, ok := parseUsageText(out.Stdout); ok {
+		return u, true
+	}
+	if checkStderr {
+		return parseUsageText(out.Stderr)
+	}
+	return core.RunUsage{}, false
+}
+
 func (command) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
-	return parseUsageText(out.Stdout)
+	return parseRunUsage(out, true)
 }
 
 // ParseUsage extracts token counts and dollar spend from JSON or JSONL CLI output.
 // A final summary envelope (type == "result") wins over streamed turn events so usage is not double-counted.
 func (h harness) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
-	if !out.Usage.IsZero() {
-		return out.Usage, true
-	}
-	if h.name == "shell" {
-		return parseUsageText(out.Stdout)
-	}
-	if u, ok := parseUsageText(out.Stdout); ok {
-		return u, true
-	}
-	return parseUsageText(out.Stderr)
+	return parseRunUsage(out, h.name != "shell")
 }
 
 func parseUsageText(text string) (core.RunUsage, bool) {

@@ -3,6 +3,7 @@ package trackerkit
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,9 +18,13 @@ import (
 
 // Tracker-owned event kinds.
 const (
-	EventLabelAdded   = "label.added"
-	EventTicketClosed = "ticket.closed"
-	EventHumanComment = "comment.by_person"
+	EventLabelAdded          = "label.added"
+	EventTicketClosed        = "ticket.closed"
+	EventHumanComment        = "comment.by_person"
+	EventFieldSetRequested   = "tracker.field_set"
+	EventStageSetRequested   = "tracker.stage_set"
+	EventLabelSetRequested   = "tracker.label_set"
+	EventLabelUnsetRequested = "tracker.label_unset"
 )
 
 // Tracker-owned effect kinds.
@@ -51,13 +56,17 @@ type Config struct {
 	Extra        map[string]any    `yaml:"extra,omitempty" json:"extra,omitempty"`
 }
 
-// ParseConfig decodes a core.ProviderConfig into a typed trackerkit.Config.
+// ParseConfig decodes a core.ProviderConfig into a typed trackerkit.Config and resolves
+// relative Path values against pc.BaseDir.
 func ParseConfig(pc core.ProviderConfig) (Config, error) {
 	cfg := Config{Adapter: pc.Adapter}
 	if err := pc.Decode(&cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.Adapter = pc.Adapter
+	if cfg.Path != "" && pc.BaseDir != "" && !filepath.IsAbs(cfg.Path) {
+		cfg.Path = filepath.Join(pc.BaseDir, cfg.Path)
+	}
 	return cfg, nil
 }
 
@@ -241,8 +250,34 @@ func (plugin) Register(r *core.Registry) error {
 		CELVars:        labelsVar,
 		CELOptions:     celOptions,
 		Effects:        effectSpecs(),
+		Rules:          requestRules(),
 	})
 	return nil
+}
+
+func requestRules() []core.RawRule {
+	return []core.RawRule{
+		{
+			ID: "trackerkit:request.field_set",
+			On: []string{EventFieldSetRequested},
+			Do: []map[string]any{{EffectFieldSet: map[string]any{"field": "$event.field", "value": "$event.value"}}},
+		},
+		{
+			ID: "trackerkit:request.stage_set",
+			On: []string{EventStageSetRequested},
+			Do: []map[string]any{{core.EffectStageSet: map[string]any{"value": "$event.value"}}},
+		},
+		{
+			ID: "trackerkit:request.label_set",
+			On: []string{EventLabelSetRequested},
+			Do: []map[string]any{{EffectLabelSet: map[string]any{"value": "$event.value"}}},
+		},
+		{
+			ID: "trackerkit:request.label_unset",
+			On: []string{EventLabelUnsetRequested},
+			Do: []map[string]any{{EffectLabelUnset: map[string]any{"value": "$event.value"}}},
+		},
+	}
 }
 
 // matchTrackerFilter handles the tracker node filter keys. A value in the event wins over task facts.

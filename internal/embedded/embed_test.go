@@ -78,9 +78,9 @@ func TestFactorySetupSkillCoversDiscoveryPlanAndUI(t *testing.T) {
 
 func TestInstallSkillsWritesAllSkills(t *testing.T) {
 	dest := t.TempDir()
-	paths, err := InstallSkills("claude", dest)
+	paths, err := InstallSkillsTo(".claude/skills", dest)
 	if err != nil {
-		t.Fatalf("InstallSkills: %v", err)
+		t.Fatalf("InstallSkillsTo: %v", err)
 	}
 	if len(paths) != len(wantSkills) {
 		t.Fatalf("wrote %d files, want %d: %v", len(paths), len(wantSkills), paths)
@@ -101,15 +101,17 @@ func TestInstallSkillsWritesAllSkills(t *testing.T) {
 	}
 
 	// A second install overwrites in place and reports the same paths.
-	again, err := InstallSkills("claude", dest)
+	again, err := InstallSkillsTo(".claude/skills", dest)
 	if err != nil || !slices.Equal(again, paths) {
 		t.Fatalf("reinstall = %v, %v; want %v", again, err, paths)
 	}
 }
 
-func TestInstallSkillsRejectsUnknownAgent(t *testing.T) {
-	if _, err := InstallSkills("shell", t.TempDir()); err == nil {
-		t.Fatal("InstallSkills(shell) succeeded, want error")
+func TestInstallSkillsRejectsInvalidDir(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "../escape", "/abs/path"} {
+		if _, err := InstallSkillsTo(bad, t.TempDir()); err == nil {
+			t.Fatalf("InstallSkillsTo(%q) succeeded, want error", bad)
+		}
 	}
 }
 

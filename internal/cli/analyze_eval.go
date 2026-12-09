@@ -15,11 +15,11 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/analyze"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 func parseWindowDuration(s string) (time.Duration, error) {
@@ -53,8 +53,8 @@ func resolveTelemetryPath(def core.Definition, flagPath string) string {
 		}
 	}
 	if def.Factory.Name != "" {
-		if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
-			return sd.TelemetryPath()
+		if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
+			return sd.File(observerkit.DefaultTelemetryFile)
 		}
 	}
 	dir := os.Getenv("FACTORY_STATE")
@@ -86,7 +86,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 	}
 
 	var runs []core.RunRecord
-	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
+	if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
 		if j, err := a.openJournal(def, sd); err == nil {
 			defer j.Close()
 			if list, err := j.ListRuns(ctx, *limit); err == nil {
@@ -124,7 +124,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 }
 
 func (a *App) resolveEvaluator(ctx context.Context, def core.Definition, name string, force bool) (string, evalkit.EvalConfig, evalkit.Evaluator, error) {
-	configs, err := evalkit.LoadConfig(ctx, def.Dir)
+	configs, err := evalkit.ParseConfigs(def.Factory.Evaluators)
 	if err != nil {
 		return "", evalkit.EvalConfig{}, nil, err
 	}
@@ -233,7 +233,7 @@ func (a *App) cmdEvalExport(ctx context.Context, dir string, args []string, json
 }
 
 func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, minFixRounds, limit int) ([]evalkit.EvalTaskSpec, error) {
-	sd, err := state.NewStateDir(def.Factory.Name)
+	sd, err := statekit.NewStateDir(def.Factory.Name)
 	if err != nil {
 		return nil, err
 	}

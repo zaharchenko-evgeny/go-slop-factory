@@ -48,7 +48,6 @@ settings:
       - comment.upsert: { slot: limit, body: "$extras.limit.reason" }
       - stage.set: blocked
     run_timeout_minutes: 30
-    stale_hours: 2
     prompt_lines: { role: 160, lessons: 150, agents_md: 150 }
 
 rules:

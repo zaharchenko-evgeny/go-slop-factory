@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
-
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 )
 
 // devStartKey is the run.start key the dev node of the fixture's task is decided with.
@@ -34,8 +33,8 @@ func (f *fixture) journal() core.Journal {
 	if err := f.surf.Apply(context.Background(), f.def, core.Plan{}); err != nil {
 		f.t.Fatal(err)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -159,7 +158,7 @@ esac
 	waitFor(t, "agent did not save its session and create an uncommitted file", func() bool {
 		for _, run := range f.runs() {
 			if run.Node == "dev" && run.Recovery != nil && run.Recovery.SessionID != "" {
-				sd, _ := state.NewStateDir(f.def.Factory.Name)
+				sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 				if _, err := os.Stat(filepath.Join(sd.RunOutDir(string(run.RunID)), "ready")); err == nil {
 					before = run
 					return true
@@ -263,8 +262,8 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	}
 	stop()
 	runs := f.runs()
-	if len(runs) != 1 || !runs[0].Active() || runs[0].Recovery == nil ||
-		runs[0].Recovery.Completion == nil || !runs[0].Recovery.Completion.Publish {
+	if len(runs) != 1 || !runs[0].Active() || runs[0].Completion == nil ||
+		!strings.Contains(string(runs[0].Completion.PublishData), `"publish":true`) {
 		t.Fatalf("interrupted publication = %+v", runs)
 	}
 	originalRun := runs[0].RunID
@@ -508,12 +507,12 @@ func TestPublicationResumesAfterBranchPush(t *testing.T) {
 	}
 	id := runs[0].RunID
 	fail.Store(false)
-	sd, err := state.NewStateDir(f.def.Factory.Name)
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ref := f.ref()
-	if _, err := sd.AcquireLease(state.Lease{Tracker: ref.Tracker, TaskID: ref.ID}); err != nil {
+	if _, err := sd.AcquireLease(statekit.Lease{Tracker: ref.Tracker, TaskID: ref.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.surf.RunTask(ctx, f.def, ref, core.RunOpts{Step: true}); err != nil {

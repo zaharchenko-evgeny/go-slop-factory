@@ -15,10 +15,16 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-const defaultTimeout = 30 * time.Second
+const (
+	defaultTimeout     = 30 * time.Second
+	rpcErrPrecondition = -32001
+)
 
 type rpcRequest struct {
 	JSONRPC string `json:"jsonrpc"`
@@ -28,8 +34,9 @@ type rpcRequest struct {
 }
 
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 type rpcResponse struct {
@@ -73,8 +80,26 @@ func NewClient(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg}, nil
 }
 
+// newPipeClient constructs a Client backed by an existing pipe/stream pair (used in tests).
+func newPipeClient(r io.Reader, w io.WriteCloser) *Client {
+	pipeCloser, _ := r.(io.Closer)
+	if pipeCloser == nil {
+		pipeCloser = io.NopCloser(r)
+	}
+	return &Client{
+		cfg:        Config{Command: "pipe", Timeout: defaultTimeout},
+		stdin:      w,
+		stdout:     bufio.NewReaderSize(r, 64*1024),
+		stdoutPipe: pipeCloser,
+		stderr:     &cappedBuffer{max: 4096},
+	}
+}
+
 // Call invokes one JSON-RPC method on the subprocess and decodes result into out (if non-nil).
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("execplugin %s (%s): %w", c.cfg.Command, method, err)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -119,7 +144,7 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		// Unblock the I/O goroutine and let it finish before resetLocked waits on the process,
 		// because exec.Cmd.Wait must not run while a read of its stdout is in flight.
 		_ = stdin.Close()
-		_ = c.cmd.Process.Kill()
+		c.killLocked()
 		_ = stdoutPipe.Close()
 		<-done
 		stderrMsg := c.stderr.String()
@@ -150,6 +175,13 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		return fmt.Errorf("execplugin %s (%s): mismatched response id %d (want %d)", c.cfg.Command, method, resp.ID, reqID)
 	}
 	if resp.Error != nil {
+		if resp.Error.Code == rpcErrPrecondition {
+			var pe core.PreconditionError
+			if len(resp.Error.Data) > 0 && json.Unmarshal(resp.Error.Data, &pe) == nil {
+				return &pe
+			}
+			return &core.PreconditionError{EffectKey: resp.Error.Message}
+		}
 		return fmt.Errorf("execplugin %s (%s): rpc error %d: %s", c.cfg.Command, method, resp.Error.Code, resp.Error.Message)
 	}
 	if out != nil && len(resp.Result) > 0 && string(resp.Result) != "null" {
@@ -169,10 +201,11 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) ensureStartedLocked() error {
-	if c.cmd != nil {
+	if c.cmd != nil || (c.stdin != nil && c.stdout != nil) {
 		return nil
 	}
 	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if c.cfg.Dir != "" {
 		cmd.Dir = c.cfg.Dir
 	}
@@ -201,15 +234,20 @@ func (c *Client) ensureStartedLocked() error {
 	return nil
 }
 
+func (c *Client) killLocked() {
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+		_ = c.cmd.Process.Kill()
+	}
+}
+
 func (c *Client) resetLocked() {
 	if c.stdin != nil {
 		_ = c.stdin.Close()
 		c.stdin = nil
 	}
 	if c.cmd != nil {
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
-		}
+		c.killLocked()
 		_ = c.cmd.Wait()
 		c.cmd = nil
 	}

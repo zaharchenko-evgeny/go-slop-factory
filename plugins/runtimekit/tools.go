@@ -1,4 +1,4 @@
-package runtime
+package runtimekit
 
 import (
 	"archive/tar"
@@ -24,6 +24,11 @@ import (
 type namedTool struct {
 	Name string        `json:"name"`
 	Spec core.ToolSpec `json:"spec"`
+}
+
+type packageToolSpec struct {
+	UV  []string `yaml:"uv" json:"uv"`
+	NPM []string `yaml:"npm" json:"npm"`
 }
 
 // resolveTools returns the ordered, deduped tools of defaults + environment + role.
@@ -86,12 +91,16 @@ func EnsureHostTools(ctx context.Context, def core.Definition, envName, roleName
 		return nil
 	}
 	for _, t := range resolveTools(def, envName, roleName) {
-		for _, pkg := range t.Spec.UV {
+		var pkgs packageToolSpec
+		if err := t.Spec.Decode(&pkgs); err != nil {
+			return "", fmt.Errorf("tool %q: %w", t.Name, err)
+		}
+		for _, pkg := range pkgs.UV {
 			if err := run(root, "uv", "tool", "install", pkg); err != nil {
 				return "", err
 			}
 		}
-		for _, pkg := range t.Spec.NPM {
+		for _, pkg := range pkgs.NPM {
 			if err := run(root, "npm", "install", "-g", "--prefix", root, pkg); err != nil {
 				return "", err
 			}

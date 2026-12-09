@@ -40,6 +40,18 @@ func (journal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
 func (journal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
 	return nil
 }
+func (journal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
+	return true, nil
+}
+func (journal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
+	return nil
+}
+func (journal) ClearRunCompletion(context.Context, core.RunID) error {
+	return nil
+}
+func (journal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
+	return []core.RunRecord{}, nil
+}
 func (journal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
 	return core.RunRecord{}, core.ErrNotFound
 }

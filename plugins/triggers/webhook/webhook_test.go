@@ -40,14 +40,29 @@ func send(t *testing.T, h http.Handler, method, path, auth, body string) *httpte
 	return rec
 }
 
-func handler(rec *recorder) http.Handler {
+func handler(t *testing.T, rec *recorder) http.Handler {
+	t.Helper()
 	env := map[string]string{"DEPLOY_KEY": "s3cret"}
-	return NewHandler(testDef(), func(k string) string { return env[k] }, rec.emit)
+	h, err := NewHandler(testDef(), func(k string) string { return env[k] }, rec.emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestDuplicateWebhookPathRejected(t *testing.T) {
+	def := core.Definition{Factory: core.FactoryConfig{Webhooks: map[string]core.WebhookConfig{
+		"a": {Path: "/hooks/shared"},
+		"b": {Path: "hooks/shared"},
+	}}}
+	if _, err := NewHandler(def, nil, func(core.Event) {}); err == nil || !strings.Contains(err.Error(), "collides") {
+		t.Fatalf("expected duplicate path collision error, got %v", err)
+	}
 }
 
 func TestAcceptedWebhookEmitsEvent(t *testing.T) {
 	rec := &recorder{}
-	resp := send(t, handler(rec), http.MethodPost, "/events/deploy", "ApiKey s3cret",
+	resp := send(t, handler(t, rec), http.MethodPost, "/events/deploy", "ApiKey s3cret",
 		`{"task_id":"SF-12","tracker":"youtrack","environment":"prod","extra":{"n":1}}`)
 	if resp.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", resp.Code, resp.Body)
@@ -75,7 +90,7 @@ func TestAcceptedWebhookEmitsEvent(t *testing.T) {
 
 func TestCustomPathAndEmptyBody(t *testing.T) {
 	rec := &recorder{}
-	h := handler(rec)
+	h := handler(t, rec)
 	if resp := send(t, h, http.MethodPost, "/hooks/open", "", ""); resp.Code != http.StatusAccepted {
 		t.Fatalf("custom path status %d: %s", resp.Code, resp.Body)
 	}
@@ -89,7 +104,7 @@ func TestCustomPathAndEmptyBody(t *testing.T) {
 
 func TestRejectedRequestsEmitNothing(t *testing.T) {
 	rec := &recorder{}
-	h := handler(rec)
+	h := handler(t, rec)
 	for _, c := range []struct {
 		name, method, path, auth, body string
 		want                           int

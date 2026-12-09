@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -32,7 +32,7 @@ const snapshotMarker = "<!--SNAPSHOT-->"
 type Options struct {
 	Engine           *core.Engine
 	Journal          core.Journal                                   // optional: nil in read-only tracker mode
-	StateDir         *state.StateDir                                // optional: enables run logs and the "current" factory marker
+	StateDir         *statekit.StateDir                             // optional: enables run logs and the "current" factory marker
 	FactoriesBaseDir string                                         // optional: enables the --all overview
 	JournalOpener    func(factoryName string) (core.Journal, error) // opens a factory's journal for --all; nil hides run counts
 	Now              func() time.Time
@@ -272,7 +272,7 @@ func indexHTML() ([]byte, error) { return staticFS.ReadFile("static/index.html")
 
 // ---- collectors ----
 
-func (s *Server) def() core.Definition { return s.opts.Engine.Workflow.Definition }
+func (s *Server) def() core.Definition { return s.opts.Engine.Workflow().Definition }
 
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
@@ -295,7 +295,7 @@ func (s *Server) factoryInfo(ctx context.Context) (FactoryInfo, error) {
 		return FactoryInfo{}, errors.New("no engine configured")
 	}
 	def := s.def()
-	cw := s.opts.Engine.Workflow
+	cw := s.opts.Engine.Workflow()
 	info := FactoryInfo{
 		Name: def.Factory.Name, Surface: def.Factory.Surface, Owner: def.Factory.Owner,
 		Environments: []EnvInfo{}, Stages: []StageInfo{},
@@ -373,14 +373,14 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 	if s.opts.Engine == nil {
 		return TasksInfo{}, errors.New("no engine configured")
 	}
-	cw, def := s.opts.Engine.Workflow, s.def()
+	cw, def := s.opts.Engine.Workflow(), s.def()
 	now := s.now()
 	out := TasksInfo{Stages: []StageGroup{}, Errors: []string{}}
 	groups := map[string]*StageGroup{}
 	seen := map[string]bool{}
 	for _, envName := range sortedKeys(def.Factory.Environments) {
 		env := def.Factory.Environments[envName]
-		tr, ok := s.opts.Engine.Trackers[env.Tracker]
+		tr, ok := s.opts.Engine.Tracker(env.Tracker)
 		if !ok {
 			continue
 		}
@@ -436,7 +436,7 @@ func (s *Server) readFacts(ctx context.Context, env string, ref core.TaskRef) (c
 	if err == nil {
 		return facts, nil
 	}
-	tr, ok := s.opts.Engine.Trackers[ref.Tracker]
+	tr, ok := s.opts.Engine.Tracker(ref.Tracker)
 	if !ok {
 		return core.Facts{}, err
 	}
@@ -472,7 +472,7 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 	if s.opts.Engine == nil {
 		return TaskDetail{}, errors.New("no engine configured")
 	}
-	if _, ok := s.opts.Engine.Trackers[tracker]; !ok {
+	if _, ok := s.opts.Engine.Tracker(tracker); !ok {
 		return TaskDetail{}, fmt.Errorf("unknown tracker %q", tracker)
 	}
 	// No matching environment still shows the task; the facts just carry no environment.
@@ -531,12 +531,12 @@ func (s *Server) factories(ctx context.Context) ([]FactoryEntry, error) {
 	if s.opts.FactoriesBaseDir == "" {
 		return out, nil
 	}
-	names, err := state.ListFactories(s.opts.FactoriesBaseDir)
+	names, err := statekit.ListFactories(s.opts.FactoriesBaseDir)
 	if err != nil {
 		return out, err
 	}
 	for _, name := range names {
-		sd := state.NewStateDirAt(filepath.Join(s.opts.FactoriesBaseDir, name), name)
+		sd := statekit.NewStateDirAt(filepath.Join(s.opts.FactoriesBaseDir, name), name)
 		e := FactoryEntry{Name: name}
 		e.Owner, _ = sd.ReadOwner()
 		e.Current = s.opts.StateDir != nil && s.opts.StateDir.Root() == sd.Root()

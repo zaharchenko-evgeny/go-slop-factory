@@ -17,7 +17,7 @@ import (
 func TestClientCallTimeoutRestartsHungPlugin(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "eff.txt")
 	cfg := helperConfig(t, record)
-	cfg["timeout"] = "200ms"
+	cfg["timeout"] = "500ms"
 	cfg["kinds"] = []string{"custom.hang", "custom.ping"}
 	h, err := execplugin.NewEffectHandler("hang", cfg)
 	if err != nil {

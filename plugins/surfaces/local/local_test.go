@@ -16,12 +16,12 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -263,11 +263,11 @@ func (f *fixture) pr() *vcs.PRFacts {
 
 func (f *fixture) runs() []core.RunRecord {
 	f.t.Helper()
-	sd, err := state.NewStateDir(f.def.Factory.Name)
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func (f *fixture) appGit(args ...string) string {
 }
 
 func (f *fixture) worktreeLeftovers() []string {
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 	entries, _ := os.ReadDir(filepath.Join(sd.WorktreeRoot(""), f.def.Factory.Name))
 	var names []string
 	for _, e := range entries {
@@ -396,7 +396,7 @@ func TestDryRunMutatesNothing(t *testing.T) {
 	if task := f.task(); task.Stage != "in-dev" {
 		t.Fatalf("stage = %q", task.Stage)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 	if _, err := os.Stat(sd.Root()); !os.IsNotExist(err) {
 		t.Fatalf("dry run created the state dir: %v", err)
 	}
@@ -416,9 +416,9 @@ func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 	}
 
 	// The journal is lost while the factory is idle.
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if err := os.Remove(sd.JournalPath() + suffix); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(sd.File(statekit.DefaultJournalFile) + suffix); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 	}
@@ -474,8 +474,8 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 	if err := f.surf.Apply(ctx, f.def, core.Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,8 +525,8 @@ func TestDurableRunFinishedIsReplayedAfterRestart(t *testing.T) {
 	if err := f.surf.Apply(ctx, f.def, core.Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +669,7 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	if plan.Surface != "local" || kinds["state-dir"] != "create" || kinds["journal"] != "create" || kinds["tracker-stages"] != "update" {
 		t.Fatalf("plan = %+v", plan)
 	}
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 	if _, err := os.Stat(sd.Root()); !os.IsNotExist(err) {
 		t.Fatal("Plan must not write anything")
 	}
@@ -679,7 +679,7 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	if owner, err := sd.ReadOwner(); err != nil || owner != f.def.Dir {
 		t.Fatalf("owner = %q, %v", owner, err)
 	}
-	if _, err := os.Stat(sd.JournalPath()); err != nil {
+	if _, err := os.Stat(sd.File(statekit.DefaultJournalFile)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
@@ -708,7 +708,7 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	if err := f.surf.Remove(ctx, f.def, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(sd.JournalPath()); err != nil {
+	if _, err := os.Stat(sd.File(statekit.DefaultJournalFile)); err != nil {
 		t.Fatalf("journal must survive Remove: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(sd.RunDir("x"), "..")); !os.IsNotExist(err) {
@@ -766,6 +766,18 @@ func (m *memJournal) UpdateRun(context.Context, core.RunID, core.RunUpdate) erro
 }
 func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
 	return nil
+}
+func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
+	return true, nil
+}
+func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
+	return nil
+}
+func (m *memJournal) ClearRunCompletion(context.Context, core.RunID) error {
+	return nil
+}
+func (m *memJournal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
+	return nil, nil
 }
 func (m *memJournal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
 	return core.RunRecord{}, core.ErrNotFound
@@ -925,11 +937,11 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		t.Fatalf("observer closed %d times", rec.closed)
 	}
 
-	sd, err := state.NewStateDir(f.def.Factory.Name)
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1017,7 @@ func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
 	f.writeTask("T-1", "Add main", "done") // keep the daemon idle
 	t.Setenv(helperDaemonEnv, "run")
 	ctx := context.Background()
-	sd, _ := state.NewStateDir(f.def.Factory.Name)
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
 	t.Cleanup(func() {
 		if pid, ok := sd.ReadLockPID(); ok && pid != os.Getpid() {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -1276,7 +1288,7 @@ func TestQueuedRunHonorsHumanLeaseAcquiredWhileWaiting(t *testing.T) {
 	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
 		t.Fatal(err)
 	}
-	sd, err := state.NewStateDir(f.def.Factory.Name)
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		t.Fatal(err)
 	}

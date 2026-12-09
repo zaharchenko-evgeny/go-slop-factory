@@ -7,10 +7,10 @@ import (
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
 // openedFactory is the canonical loaded handle for one factory directory + effective surface,
@@ -21,8 +21,8 @@ type openedFactory struct {
 	SurfaceName string
 	SurfaceCfg  core.SurfaceConfig
 	Engine      *core.Engine
-	StateDir    *state.StateDir
-	Workspaces  *workspace.Manager
+	StateDir    *statekit.StateDir
+	Workspaces  *workspacekit.Manager
 	Journal     core.Journal
 	observer    core.Observer
 	statsCloser io.Closer
@@ -115,24 +115,25 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 			f.Close(ctx)
 		}
 	}()
-	if sd, err := state.NewStateDir(def.Factory.Name); err == nil {
+	var surf core.Surface
+	if a.Reg.HasSurface(surfCfg.Type) {
+		surf, err = a.Reg.NewSurface(surfName, surfCfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
 		f.StateDir = sd
-		f.Workspaces = workspace.New(sd, keys.WorktreeRoot)
-		if j, err := a.openExistingJournal(surfCfg, keys.Extra, sd); err == nil {
+		f.Workspaces = workspacekit.New(sd, keys.WorktreeRoot)
+		if j, err := a.openExistingJournal(surf, surfCfg, keys.Extra, sd); err == nil {
 			f.Journal = j
 		}
 	}
 	var stats core.RunStatsProvider
-	if a.Reg.HasSurface(surfCfg.Type) {
-		surf, err := a.Reg.NewSurface(surfName, surfCfg)
+	if provider, ok := surf.(core.RunStatsSurface); ok {
+		stats, f.statsCloser, err = provider.OpenRunStats(ctx, cw, f.Journal)
 		if err != nil {
 			return nil, err
-		}
-		if provider, ok := surf.(core.RunStatsSurface); ok {
-			stats, f.statsCloser, err = provider.OpenRunStats(ctx, cw, f.Journal)
-			if err != nil {
-				return nil, err
-			}
 		}
 	}
 	f.observer, err = core.OpenObserver(ctx, def, a.Reg)
@@ -146,20 +147,19 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 	return f, nil
 }
 
-func (a *App) openExistingJournal(surfCfg core.SurfaceConfig, extra map[string]any, sd *state.StateDir) (core.Journal, error) {
+func (a *App) openExistingJournal(surf core.Surface, surfCfg core.SurfaceConfig, extra map[string]any, sd *statekit.StateDir) (core.Journal, error) {
 	kind := surfCfg.Journal
 	if kind == "" {
-		if surfCfg.Type == "air" {
-			kind = "none"
-		} else {
-			kind = "sqlite"
+		if js, ok := surf.(core.JournalSurface); ok {
+			kind = js.DefaultJournal()
 		}
 	}
-	if kind == "none" {
+	if kind == "" || kind == "none" {
 		return nil, os.ErrNotExist
 	}
-	if _, err := os.Stat(sd.JournalPath()); err != nil {
+	p := sd.File(statekit.DefaultJournalFile)
+	if _, err := os.Stat(p); err != nil {
 		return nil, err
 	}
-	return a.Reg.NewJournal(kind, core.JournalConfig{Path: sd.JournalPath(), Extra: extra})
+	return a.Reg.NewJournal(kind, core.JournalConfig{Path: p, Extra: extra})
 }

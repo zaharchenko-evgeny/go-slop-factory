@@ -1,0 +1,188 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+)
+
+type mcpRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type mcpRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type mcpRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *mcpRPCError    `json:"error,omitempty"`
+}
+
+var mcpTools = []map[string]any{
+	{
+		"name":        "factory_outcome",
+		"description": "Report the final outcome of this run. Writes outcome.json.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"node":      map[string]any{"type": "string"},
+				"outcome":   map[string]any{"type": "string"},
+				"note":      map[string]any{"type": "string"},
+				"summary":   map[string]any{"type": "string"},
+				"reason":    map[string]any{"type": "string"},
+				"verdict":   map[string]any{"type": "string"},
+				"questions": map[string]any{"type": "string"},
+				"message":   map[string]any{"type": "string"},
+			},
+			"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
+			"required":             []string{"outcome"},
+		},
+	},
+	{
+		"name":        "factory_status",
+		"description": "Return the current factory status for this run.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+	},
+}
+
+func mcpToolText(text string, isErr bool) map[string]any {
+	return map[string]any{
+		"content": []map[string]any{{"type": "text", "text": text}},
+		"isError": isErr,
+	}
+}
+
+func handleMCPToolCall(params json.RawMessage, outDir string, statusFn func() (any, error)) map[string]any {
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return mcpToolText("invalid params: "+err.Error(), true)
+	}
+	switch p.Name {
+	case "factory_outcome":
+		var rep core.OutcomeReport
+		if err := json.Unmarshal(p.Arguments, &rep); err != nil {
+			return mcpToolText("invalid arguments: "+err.Error(), true)
+		}
+		if err := runtimekit.WriteOutcome(outDir, rep); err != nil {
+			return mcpToolText(err.Error(), true)
+		}
+		return mcpToolText("outcome recorded: "+rep.Outcome, false)
+	case "factory_status":
+		if statusFn == nil {
+			return mcpToolText("status unavailable", true)
+		}
+		v, err := statusFn()
+		if err != nil {
+			return mcpToolText(err.Error(), true)
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return mcpToolText(err.Error(), true)
+		}
+		return mcpToolText(string(b), false)
+	}
+	return mcpToolText("unknown tool "+p.Name, true)
+}
+
+// serveStdioMCP serves a minimal MCP server over newline-delimited JSON-RPC 2.0
+// until r hits EOF or ctx is cancelled.
+func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, outDir string, statusFn func() (any, error)) error {
+	type line struct {
+		b   []byte
+		err error
+	}
+	lines := make(chan line)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			b := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lines <- line{b: b}:
+			case <-done:
+				return
+			}
+		}
+		if err := sc.Err(); err != nil {
+			select {
+			case lines <- line{err: err}:
+			case <-done:
+			}
+		}
+	}()
+
+	enc := json.NewEncoder(w)
+	for {
+		var l line
+		var ok bool
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case l, ok = <-lines:
+			if !ok {
+				return nil
+			}
+		}
+		if l.err != nil {
+			return l.err
+		}
+		if len(strings.TrimSpace(string(l.b))) == 0 {
+			continue
+		}
+		var req mcpRPCRequest
+		if err := json.Unmarshal(l.b, &req); err != nil {
+			if err := enc.Encode(mcpRPCResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &mcpRPCError{-32700, "parse error"}}); err != nil {
+				return err
+			}
+			continue
+		}
+		isNotification := len(req.ID) == 0
+		resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
+		switch req.Method {
+		case "initialize":
+			resp.Result = map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "factory", "version": "1"},
+			}
+		case "ping":
+			resp.Result = map[string]any{}
+		case "tools/list":
+			sorted := append([]map[string]any(nil), mcpTools...)
+			sort.Slice(sorted, func(i, j int) bool { return sorted[i]["name"].(string) < sorted[j]["name"].(string) })
+			resp.Result = map[string]any{"tools": sorted}
+		case "tools/call":
+			resp.Result = handleMCPToolCall(req.Params, outDir, statusFn)
+		default:
+			if isNotification {
+				continue
+			}
+			resp.Error = &mcpRPCError{-32601, "method not found: " + req.Method}
+		}
+		if isNotification {
+			continue
+		}
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	}
+}

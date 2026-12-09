@@ -323,12 +323,12 @@ func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.
 }
 
 func (t *Tracker) patch(ctx context.Context, id string, body map[string]any) error {
-	_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/%s", id), body, nil)
+	_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/%s", url.PathEscape(id)), body, nil)
 	return err
 }
 
 func (t *Tracker) postComment(ctx context.Context, id, body string) error {
-	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/comments", id), map[string]string{"body": body}, nil)
+	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/comments", url.PathEscape(id)), map[string]string{"body": body}, nil)
 	return err
 }
 
@@ -420,7 +420,7 @@ func (t *Tracker) replaceLabel(ctx context.Context, id, label string) error {
 }
 
 func (t *Tracker) deleteLabel(ctx context.Context, id, label string) error {
-	_, err := t.c.Do(ctx, http.MethodDelete, t.path("/issues/%s/labels/%s", id, url.PathEscape(label)), nil, nil)
+	_, err := t.c.Do(ctx, http.MethodDelete, t.path("/issues/%s/labels/%s", url.PathEscape(id), url.PathEscape(label)), nil, nil)
 	var he *trackerkit.HTTPError
 	if errors.As(err, &he) && he.Status == http.StatusNotFound {
 		return nil
@@ -432,7 +432,7 @@ func (t *Tracker) addLabel(ctx context.Context, id, label string) error {
 	if err := t.createLabel(ctx, label); err != nil {
 		return err
 	}
-	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/labels", id), map[string]any{"labels": []string{label}}, nil)
+	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/labels", url.PathEscape(id)), map[string]any{"labels": []string{label}}, nil)
 	return err
 }
 
@@ -546,7 +546,16 @@ func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Ef
 	if err != nil {
 		return err
 	}
+	existingTitles := map[string]bool{}
+	for _, m := range childRe.FindAllStringSubmatch(pi.Body, -1) {
+		if ch, err := t.issue(ctx, m[2]); err == nil && ch.Title != "" {
+			existingTitles[ch.Title] = true
+		}
+	}
 	for _, s := range specs {
+		if s.Title != "" && existingTitles[s.Title] {
+			continue
+		}
 		labels := append([]string(nil), s.Labels...)
 		for k, v := range s.Fields {
 			labels = append(labels, k+":"+v)
@@ -560,6 +569,9 @@ func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Ef
 		n, err := t.createIssue(ctx, s.Title, strings.TrimLeft(body, "\n"), labels)
 		if err != nil {
 			return err
+		}
+		if s.Title != "" {
+			existingTitles[s.Title] = true
 		}
 		if err := t.appendBody(ctx, parent, fmt.Sprintf("- [ ] #%d", n)); err != nil {
 			return err

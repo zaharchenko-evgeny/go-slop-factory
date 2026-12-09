@@ -5,21 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
-type runCompletionRecord struct {
-	State       core.RunState
-	Outcome     string
-	Note        string
-	Usage       core.RunUsage
-	Delivery    *core.Delivery
-	Publication *runPublication
+func hasFinalCompletion(c *core.RunCompletion) bool {
+	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
 }
 
 func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, meta core.RunMeta, facts core.Facts, out *core.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
@@ -29,7 +22,10 @@ func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, me
 	if out != nil {
 		result.ExitCode, result.Usage = out.ExitCode, out.Usage
 	}
-	var delivery *core.Delivery
+	var (
+		delivery *core.Delivery
+		repCopy  core.OutcomeReport
+	)
 	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
 		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
 	} else {
@@ -41,6 +37,7 @@ func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, me
 			rep = out.Outcome
 		}
 		rep.Node = meta.Node
+		repCopy = *rep
 		result.Outcome, result.Note = rep.Outcome, runNote(rep.Note, rep.Data)
 		delivery = &core.Delivery{
 			Event: core.Event{
@@ -59,99 +56,75 @@ func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, me
 		}
 	}()
 
-	record := runCompletionRecord{State: result.State, Outcome: result.Outcome, Note: result.Note, Usage: result.Usage, Delivery: delivery, Publication: publication}
-	created, err := d.checkpointCompletion(bg, runID, record)
+	var pubData json.RawMessage
+	if publication != nil {
+		raw, merr := json.Marshal(savedAgentCompletion{
+			Publish:     true,
+			Outcome:     repCopy,
+			Publication: publication,
+		})
+		if merr != nil {
+			return runID, nil, fmt.Errorf("encode publication for %s: %w", runID, merr)
+		}
+		pubData = raw
+	}
+	record := core.RunCompletion{
+		State:       result.State,
+		Outcome:     result.Outcome,
+		Note:        result.Note,
+		Usage:       result.Usage,
+		PublishData: pubData,
+	}
+	if delivery != nil {
+		record.Delivery = *delivery
+	}
+
+	claimed, err := d.j.ClaimRunCompletion(bg, runID, record)
 	if err != nil {
-		return runID, nil, err
+		return runID, nil, fmt.Errorf("claim run completion %s: %w", runID, err)
 	}
-	if !created {
-		// A cancellation from outside this drive may have claimed completion.
-		record, err = d.readCompletion(bg, runID)
-		if err != nil {
-			return runID, nil, err
+	run := meta.Record()
+	if !claimed {
+		cur, gerr := d.j.GetRun(bg, runID)
+		if gerr != nil {
+			return runID, nil, fmt.Errorf("read claimed completion %s: %w", runID, gerr)
 		}
-		result.State, result.Outcome, result.Note = record.State, record.Outcome, record.Note
-		if record.State == core.RunStateCancelled {
-			result.Err = context.Canceled
+		run = cur
+		if cur.Active() && cur.Completion != nil && !hasFinalCompletion(cur.Completion) {
+			// Replace execute()'s pre-publish checkpoint with the complete record.
+			if uerr := d.j.UpdateRunCompletion(bg, runID, record); uerr != nil {
+				return runID, nil, fmt.Errorf("update run completion %s: %w", runID, uerr)
+			}
+		} else if cur.Completion != nil {
+			record = *cur.Completion
+			result.State, result.Outcome, result.Note = record.State, record.Outcome, record.Note
+			if record.State == core.RunStateCancelled {
+				result.Err = context.Canceled
+			}
 		}
 	}
-	fin, err := d.finalizeRun(runCtx, meta.Record(), record)
+	fin, err := d.finalizeRun(runCtx, run, record)
 	if err != nil {
 		return runID, nil, err
 	}
 	return runID, fin, nil
 }
 
-func (d *driver) completionPath(id core.RunID) string {
-	return filepath.Join(d.sd.Root(), "run-completions", string(id)+".json")
-}
-
-func (d *driver) checkpointCompletion(ctx context.Context, id core.RunID, record runCompletionRecord) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	path := d.completionPath(id)
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, fmt.Errorf("create run completion directory: %w", err)
-	}
-	f, err := os.CreateTemp(dir, ".completion-*")
-	if err != nil {
-		return false, fmt.Errorf("create checkpoint for %s: %w", id, err)
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(record)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return false, fmt.Errorf("write completion checkpoint for %s: %w", id, err)
-	}
-	// Only the first terminal intent wins, even when cancellation is requested
-	// by a different driver that cannot take the target's task lock.
-	if err := os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
-		return false, nil
-	} else if err != nil {
-		return false, fmt.Errorf("install completion checkpoint for %s: %w", id, err)
-	}
-	folder, err := os.Open(dir)
-	if err != nil {
-		return false, fmt.Errorf("open completion directory: %w", err)
-	}
-	if err := errors.Join(folder.Sync(), folder.Close()); err != nil {
-		return false, fmt.Errorf("sync completion directory: %w", err)
-	}
-	return true, nil
-}
-
-func (d *driver) readCompletion(ctx context.Context, id core.RunID) (runCompletionRecord, error) {
-	var record runCompletionRecord
-	if err := ctx.Err(); err != nil {
-		return record, err
-	}
-	data, err := os.ReadFile(d.completionPath(id))
-	if err != nil {
-		return record, fmt.Errorf("read completion for %s: %w", id, err)
-	}
-	if err := json.Unmarshal(data, &record); err != nil {
-		return record, fmt.Errorf("decode completion for %s: %w", id, err)
-	}
-	return record, nil
-}
-
 func (d *driver) checkpointBeforeLaunch(ctx context.Context, id core.RunID) error {
-	_, err := d.readCompletion(ctx, id)
-	if errors.Is(err, os.ErrNotExist) {
+	run, err := d.j.GetRun(ctx, id)
+	if errors.Is(err, core.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("check completion for %s: %w", id, err)
 	}
-	return context.Canceled
+	if hasFinalCompletion(run.Completion) {
+		return context.Canceled
+	}
+	return nil
 }
 
-// A cancellation from another process can be recorded by an executor that
-// does not own the running process. The owner observes it while collecting.
+// A cancellation from another process can be recorded in the journal while collecting.
 func (d *driver) watchRunCancellation(ctx context.Context, id core.RunID, cancel context.CancelFunc) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -160,7 +133,8 @@ func (d *driver) watchRunCancellation(ctx context.Context, id core.RunID, cancel
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := os.Stat(d.completionPath(id)); err == nil {
+			run, err := d.j.GetRun(ctx, id)
+			if err == nil && (!run.Active() || (run.Completion != nil && run.Completion.State == core.RunStateCancelled)) {
 				cancel()
 				return
 			}
@@ -168,9 +142,9 @@ func (d *driver) watchRunCancellation(ctx context.Context, id core.RunID, cancel
 	}
 }
 
-// finalizeRun leaves the checkpoint in place until the journal and cleanup both succeed.
-// It returns a delivery only if this invocation owns the claim on it.
-func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record runCompletionRecord) (*core.Delivery, error) {
+// finalizeRun persists usage, publication, delivery acceptance, and terminal run status before
+// removing executor/workspace artifacts. Returns the claimed delivery when this call owns it.
+func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record core.RunCompletion) (*core.Delivery, error) {
 	bookkeeping := context.WithoutCancel(ctx)
 	var claimed bool
 	if run.Active() {
@@ -179,12 +153,21 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record run
 				return nil, fmt.Errorf("stop run %s: %w", run.RunID, err)
 			}
 		}
-		if record.State == core.RunStateSucceeded && record.Publication != nil {
-			publishCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := d.publish(publishCtx, run, *record.Publication)
-			cancel()
-			if err != nil {
-				return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+		if record.State == core.RunStateSucceeded && len(record.PublishData) > 0 {
+			var payload savedAgentCompletion
+			if err := json.Unmarshal(record.PublishData, &payload); err != nil {
+				return nil, fmt.Errorf("decode publication for %s: %w", run.RunID, err)
+			}
+			if payload.Publication != nil && payload.Publication.VCS != "" {
+				publishCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				err := d.publish(publishCtx, run, *payload.Publication)
+				cancel()
+				if err != nil {
+					record.PublishAttempts++
+					record.LastPublishErr = err.Error()
+					_ = d.j.UpdateRunCompletion(bookkeeping, run.RunID, record)
+					return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+				}
 			}
 		}
 		if usage, ok := d.j.(core.UsageRecorder); ok && !record.Usage.IsZero() {
@@ -192,11 +175,11 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record run
 				return nil, fmt.Errorf("record usage for run %s: %w", run.RunID, err)
 			}
 		}
-		if fin := record.Delivery; fin != nil {
+		if record.Delivery.Event.Key != "" {
 			var err error
-			claimed, err = d.dl.Accept(bookkeeping, *fin)
+			claimed, err = d.dl.Accept(bookkeeping, record.Delivery)
 			if err != nil {
-				return nil, fmt.Errorf("accept %s for %s: %w", fin.Event.Kind, run.RunID, err)
+				return nil, fmt.Errorf("accept %s for %s: %w", record.Delivery.Event.Kind, run.RunID, err)
 			}
 		}
 		if err := d.j.FinishRun(bookkeeping, run.RunID, record.State, record.Outcome, record.Note); err != nil {
@@ -206,11 +189,12 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record run
 			return nil, fmt.Errorf("finish run %s: %w", run.RunID, err)
 		}
 	}
-	if err := d.cleanupCompletedRun(bookkeeping, run.RunID); err != nil {
+	if err := d.cleanupCompletedRun(bookkeeping, run); err != nil {
 		d.s.logf("cleanup run %s: %v", run.RunID, err)
 	}
 	if claimed {
-		return record.Delivery, nil
+		dl := record.Delivery
+		return &dl, nil
 	}
 	return nil, nil
 }
@@ -218,23 +202,28 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record run
 func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core.TaskRef) error {
 	if run.TaskID == "" || run.Tracker != current.Tracker || run.TaskID != current.ID {
 		lock, err := d.lockRun(ctx, run)
-		if errors.Is(err, state.ErrTaskLocked) {
-			record := runCompletionRecord{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
-			created, err := d.checkpointCompletion(ctx, run.RunID, record)
+		if errors.Is(err, statekit.ErrTaskLocked) {
+			record := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+			claimed, err := d.j.ClaimRunCompletion(ctx, run.RunID, record)
 			if err != nil {
 				return err
 			}
-			if !created {
-				record, err = d.readCompletion(ctx, run.RunID)
-				if errors.Is(err, os.ErrNotExist) {
-					return nil // the owning driver finished and cleaned up
+			if !claimed {
+				cur, gerr := d.j.GetRun(ctx, run.RunID)
+				if errors.Is(gerr, core.ErrNotFound) || (gerr == nil && !cur.Active()) {
+					return nil
 				}
-				if err != nil || record.State != core.RunStateCancelled {
-					return err
+				if gerr != nil {
+					return gerr
+				}
+				if cur.Completion != nil && !hasFinalCompletion(cur.Completion) {
+					if uerr := d.j.UpdateRunCompletion(ctx, run.RunID, record); uerr != nil {
+						return uerr
+					}
+				} else if cur.Completion != nil && cur.Completion.State != core.RunStateCancelled {
+					return nil
 				}
 			}
-			// The driver holding the lock finalizes this run. A local executor
-			// may be able to interrupt it immediately.
 			return d.ex.Stop(ctx, run.RunID)
 		}
 		if err != nil {
@@ -246,23 +235,37 @@ func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core
 			return err
 		}
 	}
-	record := runCompletionRecord{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
-	created, err := d.checkpointCompletion(ctx, run.RunID, record)
-	if err != nil || !created {
+	record := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+	claimed, err := d.j.ClaimRunCompletion(ctx, run.RunID, record)
+	if err != nil {
 		return err
+	}
+	if !claimed {
+		cur, gerr := d.j.GetRun(ctx, run.RunID)
+		if gerr != nil || !cur.Active() {
+			return gerr
+		}
+		if cur.Completion == nil || hasFinalCompletion(cur.Completion) {
+			return nil
+		}
+		if uerr := d.j.UpdateRunCompletion(ctx, run.RunID, record); uerr != nil {
+			return uerr
+		}
 	}
 	return d.recoverCompletion(ctx, run.RunID)
 }
 
-func (d *driver) cleanupCompletedRun(ctx context.Context, id core.RunID) error {
-	if err := d.ex.Teardown(ctx, id); err != nil {
+func (d *driver) cleanupCompletedRun(ctx context.Context, run core.RunRecord) error {
+	if err := d.ex.Teardown(ctx, run.RunID); err != nil {
 		return fmt.Errorf("tear down execution: %w", err)
 	}
-	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)}); err != nil {
+	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
-	if err := os.Remove(d.completionPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove completion checkpoint: %w", err)
+	if run.Completion != nil {
+		if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
+			return fmt.Errorf("clear run completion: %w", err)
+		}
 	}
 	return nil
 }
@@ -273,15 +276,15 @@ func (d *driver) recoverCompletion(ctx context.Context, id core.RunID) error {
 	if err != nil {
 		return fmt.Errorf("read run %s: %w", id, err)
 	}
-	record, err := d.readCompletion(ctx, id)
-	if errors.Is(err, os.ErrNotExist) {
+	if !hasFinalCompletion(run.Completion) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if run.Active() && record.Publication != nil && d.sd.IsTaskLeased(run.Tracker, run.TaskID) {
-		return nil
+	record := *run.Completion
+	if run.Active() && len(record.PublishData) > 0 && d.sd.IsTaskLeased(run.Tracker, run.TaskID) {
+		var payload savedAgentCompletion
+		if json.Unmarshal(record.PublishData, &payload) == nil && payload.Publication != nil && payload.Publication.VCS != "" {
+			return nil
+		}
 	}
 	if run.Active() && d.ex.Caps().RestoreWorkspace {
 		if err := d.previousAgentExited(ctx, id); err != nil {
@@ -296,30 +299,19 @@ func (d *driver) recoverCompletion(ctx context.Context, id core.RunID) error {
 }
 
 func (d *driver) recoverCompletions(ctx context.Context, task *core.TaskRef) error {
-	dir := filepath.Dir(d.completionPath(""))
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	runs, err := d.j.ListPendingCompletions(ctx)
 	if err != nil {
-		return fmt.Errorf("list run completions: %w", err)
+		return fmt.Errorf("list pending completions: %w", err)
 	}
 	var result error
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || filepath.Ext(name) != ".json" {
-			continue
-		}
-		id := core.RunID(name[:len(name)-len(".json")])
-		run, err := d.j.GetRun(ctx, id)
-		if err != nil {
-			d.s.logf("read run for checkpoint %s: %v", id, err)
+	for _, run := range runs {
+		if !hasFinalCompletion(run.Completion) {
 			continue
 		}
 		if task == nil {
 			d.recoverLockedRun(ctx, run)
 		} else if run.Tracker == task.Tracker && run.TaskID == task.ID {
-			if err := d.recoverCompletion(ctx, id); err != nil {
+			if err := d.recoverCompletion(ctx, run.RunID); err != nil {
 				result = errors.Join(result, err)
 			}
 		}
@@ -327,7 +319,7 @@ func (d *driver) recoverCompletions(ctx context.Context, task *core.TaskRef) err
 	return result
 }
 
-func (d *driver) lockRun(ctx context.Context, run core.RunRecord) (*state.Lock, error) {
+func (d *driver) lockRun(ctx context.Context, run core.RunRecord) (*statekit.Lock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -339,7 +331,7 @@ func (d *driver) lockRun(ctx context.Context, run core.RunRecord) (*state.Lock, 
 
 func (d *driver) recoverLockedRun(ctx context.Context, run core.RunRecord) {
 	lock, err := d.lockRun(ctx, run)
-	if errors.Is(err, state.ErrTaskLocked) {
+	if errors.Is(err, statekit.ErrTaskLocked) {
 		return
 	}
 	if err != nil {
@@ -372,7 +364,7 @@ func (d *driver) completionReady(ctx context.Context, dl core.Delivery) (bool, e
 	return !run.Active(), nil
 }
 
-// Manual drives can encounter an accepted legacy completion without a file checkpoint.
+// Manual drives can encounter an accepted completion whose active claim has not finalized yet.
 // The task lock is held, so finish the matching claim before applying the delivery.
 func (d *driver) recoverAcceptedCompletion(ctx context.Context, ref core.TaskRef, dl core.Delivery) (bool, error) {
 	ready, err := d.completionReady(ctx, dl)
@@ -384,8 +376,8 @@ func (d *driver) recoverAcceptedCompletion(ctx context.Context, ref core.TaskRef
 	if err != nil || run.Tracker != ref.Tracker || run.TaskID != ref.ID {
 		return false, err
 	}
-	if _, err := d.readCompletion(ctx, id); !errors.Is(err, os.ErrNotExist) {
-		return false, err
+	if hasFinalCompletion(run.Completion) {
+		return false, nil
 	}
 	if dl.Event.Kind == core.EventRunFinished {
 		err := d.recoverRun(ctx, run, map[string]core.Delivery{dl.Event.Key: dl}, "")

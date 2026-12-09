@@ -30,9 +30,9 @@ func (a *App) pluginCategories() []pluginCategory {
 		{"executors", core.DocKindExecutor, a.Reg.ListExecutors},
 		{"agents", core.DocKindAgent, a.Reg.ListAgents},
 		{"effect_handlers", core.DocKindEffectHandler, a.Reg.ListEffectHandlers},
-		{"observers", "", a.Reg.ListObservers},
-		{"evaluators", "", func() []string { return core.ListSlot(a.Reg, evalkit.Slot) }},
-		{"run_stats", "", a.Reg.ListRunStats},
+		{"observers", core.DocKindObserver, a.Reg.ListObservers},
+		{"evaluators", core.DocKindEvaluator, func() []string { return core.ListSlot(a.Reg, evalkit.Slot) }},
+		{"run_stats", core.DocKindRunStats, a.Reg.ListRunStats},
 		{"notification_channels", core.DocKindNotificationChannel, func() []string { return notifications.ListChannels(a.Reg) }},
 		{"event_sources", core.DocKindEventSource, func() []string { return core.ListEventSources(a.Reg) }},
 	}
@@ -58,7 +58,7 @@ func (a *App) cmdPlugins(args []string, jsonOut bool) error {
 		return a.pluginsIndex(jsonOut)
 	case isHelpArg(args[0]):
 		fmt.Fprintf(a.Stdout, "usage: factory plugins [--json] [<kind> [name] | core [topic]]\n\nkinds: %s\ncore topics: %s\n",
-			strings.Join(core.DocKinds, ", "), strings.Join(core.CoreTopicNames(), ", "))
+			strings.Join(core.DocKinds(), ", "), strings.Join(core.CoreTopicNames(), ", "))
 		return nil
 	case args[0] == "core":
 		return a.pluginsCore(args[1:], jsonOut)
@@ -148,7 +148,7 @@ func (a *App) pluginsIndex(jsonOut bool) error {
 			fmt.Fprintln(a.Stdout, strings.TrimRight(fmt.Sprintf("  %-*s  %s", width, n, summaries[n]), " "))
 		}
 	}
-	fmt.Fprintf(a.Stdout, "\nMore: factory plugins <kind> [name]   (kinds: %s)\n", strings.Join(core.DocKinds, ", "))
+	fmt.Fprintf(a.Stdout, "\nMore: factory plugins <kind> [name]   (kinds: %s)\n", strings.Join(core.DocKinds(), ", "))
 	fmt.Fprintf(a.Stdout, "      factory plugins core <%s>\n", strings.Join(core.CoreTopicNames(), "|"))
 	return nil
 }

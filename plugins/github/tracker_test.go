@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit/kittest"
 )
 
 // fakeGH is a small stateful GitHub Issues API.
@@ -200,6 +201,10 @@ func (f *fakeGH) getIssue(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGH) patchIssue(w http.ResponseWriter, r *http.Request) {
 	i := f.issue(r)
+	if i == nil {
+		writeJSON(w, 404, map[string]string{"message": "Not Found"})
+		return
+	}
 	var b map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	if v, ok := b["state"].(string); ok {
@@ -220,6 +225,10 @@ func (f *fakeGH) patchIssue(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
 	i := f.issue(r)
+	if i == nil {
+		writeJSON(w, 404, map[string]string{"message": "Not Found"})
+		return
+	}
 	var b struct{ Labels []string }
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	for _, l := range b.Labels {
@@ -233,6 +242,10 @@ func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGH) putLabels(w http.ResponseWriter, r *http.Request) {
 	i := f.issue(r)
+	if i == nil {
+		writeJSON(w, 404, map[string]string{"message": "Not Found"})
+		return
+	}
 	var b struct{ Labels []string }
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	i.Labels = b.Labels
@@ -242,6 +255,10 @@ func (f *fakeGH) putLabels(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGH) delLabel(w http.ResponseWriter, r *http.Request) {
 	i := f.issue(r)
+	if i == nil {
+		writeJSON(w, 404, map[string]string{"message": "Not Found"})
+		return
+	}
 	name := r.PathValue("name")
 	for k, l := range i.Labels {
 		if l == name {
@@ -592,5 +609,82 @@ func TestCreateTaskOpensIssueWithStageAndFieldLabels(t *testing.T) {
 	}
 	if refs, _ := tr.ListActive(ctx, map[string]string{"Subsystem": "Harbor"}); len(refs) != 1 || refs[0].ID != "1" {
 		t.Fatalf("active = %v", refs)
+	}
+}
+
+func TestTrackerKittest(t *testing.T) {
+	opts := kittest.Options{
+		TrackerName:       "gh",
+		TaskID:            "1",
+		SecondTaskID:      "2",
+		NoHistory:         true,
+		NoStateMirror:     true,
+		IgnoreExtraLabels: true,
+		MarkerInBody:      true,
+		GeneratedIDs:      true,
+		Now:               func() time.Time { return time.Now().UTC() },
+	}
+	kittest.RunWithOptions(t, opts, func(t *testing.T) kittest.Harness {
+		f, tr := newFake(t)
+		f.mu.Lock()
+		f.now = time.Now().UTC()
+		f.mu.Unlock()
+		return kittest.Harness{
+			Tracker: tr,
+			Put: func(tk *trackerkit.Task) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.now = f.now.Add(time.Second)
+				n, _ := strconv.Atoi(tk.ID)
+				if n <= 0 {
+					n = f.nextNum + 1
+				}
+				if n > f.nextNum {
+					f.nextNum = n
+				}
+				var labels []string
+				if tk.Stage != "" {
+					labels = append(labels, "stage:"+tk.Stage)
+				}
+				for k, v := range tk.Fields {
+					labels = append(labels, k+":"+v)
+				}
+				labels = append(labels, tk.Labels...)
+				f.issues[n] = &fIssue{Number: n, Title: tk.Title, Body: tk.Body, State: "open", Labels: labels, UpdatedAt: f.now}
+			},
+			Edit: func(id string, fn func(*trackerkit.Task)) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.now = f.now.Add(time.Second)
+				n, _ := strconv.Atoi(id)
+				is := f.issues[n]
+				tk := &trackerkit.Task{ID: id, Title: is.Title, Body: is.Body}
+				for _, c := range f.comments[n] {
+					tk.Comments = append(tk.Comments, trackerkit.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User, Body: c.Body, CreatedAt: c.CreatedAt})
+				}
+				oldLen := len(tk.Comments)
+				fn(tk)
+				for _, c := range tk.Comments[oldLen:] {
+					f.addComment(n, c.Author, "User", c.Body)
+				}
+				is.UpdatedAt = f.now
+			},
+		}
+	})
+}
+
+func TestCreateChildrenIsIdempotentAndEscapesIDs(t *testing.T) {
+	f, tr := newFake(t)
+	f.add("Parent", "body", "stage:todo", "Subsystem:Harbor")
+	args := map[string]any{"children": []any{map[string]any{"title": "Part A", "body": "a"}}}
+	ctx := context.Background()
+	if err := tr.Apply(ctx, eff(trackerkit.EffectIssueCreate, 1, args)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Apply(ctx, eff(trackerkit.EffectIssueCreate, 1, args)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.issues) != 2 {
+		t.Fatalf("duplicate child created on retry: issues=%d", len(f.issues))
 	}
 }

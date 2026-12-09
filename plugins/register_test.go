@@ -128,6 +128,9 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 		core.DocKindExecutor:            r.ListExecutors(),
 		core.DocKindSurface:             r.ListSurfaces(),
 		core.DocKindEffectHandler:       r.ListEffectHandlers(),
+		core.DocKindObserver:            r.ListObservers(),
+		core.DocKindEvaluator:           core.ListSlot(r, evalkit.Slot),
+		core.DocKindRunStats:            r.ListRunStats(),
 		core.DocKindNotificationChannel: notifications.ListChannels(r),
 		core.DocKindEventSource:         core.ListEventSources(r),
 	}
@@ -296,6 +299,25 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			}
 			closeLater(t, j)
 		}
+		if cfg.RunStats != "" {
+			exercised[core.DocKindRunStats+"/"+cfg.RunStats] = true
+			extra, _ := cfg.Config["extra"].(map[string]any)
+			extra = maps.Clone(extra)
+			if pid, ok := cfg.Config["project_id"].(string); ok && pid != "" {
+				if extra == nil {
+					extra = map[string]any{}
+				}
+				extra["project_id"] = pid
+			}
+			rs, err := r.NewRunStats(cfg.RunStats, core.RunStatsConfig{
+				Path:  filepath.Join(t.TempDir(), "run_stats.db"),
+				Extra: extra,
+			})
+			if err != nil {
+				fail("run_stats "+cfg.RunStats, err)
+			}
+			closeLater(t, rs)
+		}
 	}
 	if fc.Surface != "" {
 		if _, ok := fc.Surfaces[fc.Surface]; !ok && !r.HasSurface(fc.Surface) {
@@ -377,6 +399,32 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			fail("notifications", err)
 		}
 		closeLater(t, h)
+	}
+	for _, obs := range fc.Observers {
+		adapter := obs.EffectiveAdapter()
+		exercised[core.DocKindObserver+"/"+adapter] = true
+		cfg := tempPath(t, obs.Config, "path")
+		ob, err := r.NewObserver(obs.Name, adapter, cfg)
+		if err != nil {
+			fail("observer "+obs.Name, err)
+		}
+		if ob != nil {
+			t.Cleanup(func() { _ = core.CloseObserver(t.Context(), ob) })
+		}
+	}
+	for name, rawEv := range fc.Evaluators {
+		evCfg, err := evalkit.ParseConfig(rawEv)
+		if err != nil {
+			fail("evaluator "+name, err)
+			continue
+		}
+		adapter := cmp.Or(evCfg.Adapter, name)
+		exercised[core.DocKindEvaluator+"/"+adapter] = true
+		ev, err := evalkit.Open(r, name, evCfg)
+		if err != nil {
+			fail("evaluator "+name, err)
+		}
+		closeLater(t, ev)
 	}
 	constructEventSources(t, r, label, def, exercised)
 }

@@ -6,7 +6,7 @@ Runs `junie --task=<rendered prompt>`. The prompt text goes in the argument, not
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `junie` to use the Junie CLI. |
 | `model` | string | no | `defaults.model` | Not applied. The adapter has no model flag. |
 | `reasoning` | string | no | | Not applied. |
@@ -27,7 +27,6 @@ Runs `junie --task=<rendered prompt>`. The prompt text goes in the argument, not
 
 - An empty rendered prompt fails the run.
 - `model` and `reasoning` are ignored.
-- Role MCP servers are written to `<run config dir>/mcp-config.json`, but no flag passes that file to junie.
 - The whole prompt is a command-line argument, so it shows in the host process list.
 
 ## Example

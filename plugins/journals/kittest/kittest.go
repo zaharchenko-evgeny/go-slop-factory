@@ -3,6 +3,7 @@ package kittest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -323,6 +324,51 @@ func Run(t *testing.T, open Open) {
 			t.Fatalf("counts = %+v, %v", c, err)
 		}
 	})
+
+	t.Run("run completions persist and update cleanly", func(t *testing.T) {
+		j, p := fresh(t)
+		rec := core.RunRecord{RunID: "rc-1", Tracker: "t", TaskID: "1", Node: "dev", State: core.RunStateRunning}
+		if ok, err := j.ClaimRun(ctx, rec); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		comp := core.RunCompletion{
+			State:       core.RunStateSucceeded,
+			Outcome:     "done",
+			Note:        "ok",
+			PublishData: json.RawMessage(`{"branch":"b1"}`),
+			Delivery:    core.Delivery{Event: core.Event{Key: "fin:rc-1", Kind: core.EventRunFinished, Task: core.TaskRef{Tracker: "t", ID: "1"}}},
+		}
+		if ok, err := j.ClaimRunCompletion(ctx, "rc-1", comp); !ok || err != nil {
+			t.Fatalf("ClaimRunCompletion: ok=%v err=%v", ok, err)
+		}
+		if ok, err := j.ClaimRunCompletion(ctx, "rc-1", comp); ok || err != nil {
+			t.Fatalf("duplicate ClaimRunCompletion must be refused: ok=%v err=%v", ok, err)
+		}
+		if ok, err := j.ClaimRunCompletion(ctx, "missing", comp); ok || !errors.Is(err, core.ErrNotFound) {
+			t.Fatalf("missing ClaimRunCompletion = %v, %v", ok, err)
+		}
+		comp.PublishAttempts = 2
+		comp.LastPublishErr = "push rejected"
+		if err := j.UpdateRunCompletion(ctx, "rc-1", comp); err != nil {
+			t.Fatal(err)
+		}
+		j = reopen(t, j, p)
+		pending, err := j.ListPendingCompletions(ctx)
+		if err != nil || len(pending) != 1 || pending[0].Completion == nil ||
+			pending[0].Completion.PublishAttempts != 2 || pending[0].Completion.LastPublishErr != "push rejected" ||
+			string(pending[0].Completion.PublishData) != `{"branch":"b1"}` {
+			t.Fatalf("pending completions = %+v, %v", pending, err)
+		}
+		if err := j.ClearRunCompletion(ctx, "rc-1"); err != nil {
+			t.Fatal(err)
+		}
+		if pending, err := j.ListPendingCompletions(ctx); err != nil || len(pending) != 0 {
+			t.Fatalf("after clear: pending=%+v err=%v", pending, err)
+		}
+		if err := j.UpdateRunCompletion(ctx, "rc-1", comp); !errors.Is(err, core.ErrNotFound) {
+			t.Fatalf("update after clear = %v, want ErrNotFound", err)
+		}
+	})
 }
 
 // stageTracker applies stage.set to its one task and fails the first merge.
@@ -374,7 +420,13 @@ func replayAfterReopen(t *testing.T, open Open) {
 		t.Fatal(err)
 	}
 	tr := &stageTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "approved"}, failMerges: 1, count: map[string]int{}}
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: time.Now}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	dl := delivery("ev")
 	dl.Event.Environment = "main"
 

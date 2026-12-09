@@ -44,11 +44,8 @@ func TestDescribeNodeExtractsOutcomesEffectsAndInputs(t *testing.T) {
 	if ch.Name != "changes" || len(ch.Effects) != 3 {
 		t.Fatalf("unexpected changes outcome: %+v", ch)
 	}
-	if len(ch.Inputs) != 2 || ch.Inputs[0].Flag != "--reason" || ch.Inputs[1].Flag != "--summary" {
-		t.Fatalf("expected --reason and --summary inputs, got %+v", ch.Inputs)
-	}
-	if !strings.Contains(ch.ExampleCmd, "factory outcome changes --reason <reason> --summary <summary>") {
-		t.Fatalf("unexpected example cmd: %q", ch.ExampleCmd)
+	if len(ch.Inputs) != 2 || ch.Inputs[0].Field != "reason" || ch.Inputs[1].Field != "summary" {
+		t.Fatalf("expected reason and summary inputs, got %+v", ch.Inputs)
 	}
 
 	if err := core.ValidateOutcome(cw, "review", "approve"); err != nil {

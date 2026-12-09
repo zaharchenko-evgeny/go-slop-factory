@@ -3,6 +3,7 @@ package obsjsonl
 
 import (
 	"context"
+	_ "embed"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,9 +11,9 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // Plugin registers the "jsonl" observer adapter.
@@ -22,8 +23,18 @@ type plugin struct{}
 
 func (plugin) Name() string { return "observer-jsonl" }
 
+//go:embed doc.md
+var docMD string
+
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterObserver("jsonl", New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindObserver,
+		Name:       "jsonl",
+		ConfigPath: "factory.yaml: observers",
+		Summary:    "Appends redacted telemetry records to a local JSON Lines file.",
+		Doc:        docMD,
+	})
 	return nil
 }
 
@@ -31,8 +42,8 @@ func (plugin) Register(r *core.Registry) error {
 // otherwise falling back to DefaultPath.
 func DefaultPathFor(factoryName string) string {
 	if factoryName != "" {
-		if sd, err := state.NewStateDir(factoryName); err == nil {
-			return sd.TelemetryPath()
+		if sd, err := statekit.NewStateDir(factoryName); err == nil {
+			return sd.File(observerkit.DefaultTelemetryFile)
 		}
 	}
 	return DefaultPath()

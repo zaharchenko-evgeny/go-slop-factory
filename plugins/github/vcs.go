@@ -418,16 +418,22 @@ func (v *VCS) mirrorStage(ctx context.Context, repo string, pr *ghPR, stage stri
 		return err
 	}
 	want := v.labelPrefix + stage
-	labels := []string{}
+	alreadySet := false
 	for _, l := range is.Labels {
 		if l.Name == want {
-			return nil
-		}
-		if !strings.HasPrefix(l.Name, v.labelPrefix) {
-			labels = append(labels, l.Name)
+			alreadySet = true
+		} else if strings.HasPrefix(l.Name, v.labelPrefix) {
+			_, err := v.c.Do(ctx, http.MethodDelete, path+"/labels/"+url.PathEscape(l.Name), nil, nil)
+			var he *trackerkit.HTTPError
+			if err != nil && (!errors.As(err, &he) || he.Status != http.StatusNotFound) {
+				return err
+			}
 		}
 	}
-	_, err := v.c.Do(ctx, http.MethodPut, path+"/labels", map[string]any{"labels": append(labels, want)}, nil)
+	if alreadySet {
+		return nil
+	}
+	_, err := v.c.Do(ctx, http.MethodPost, path+"/labels", map[string]any{"labels": []string{want}}, nil)
 	return err
 }
 

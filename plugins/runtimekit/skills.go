@@ -1,4 +1,4 @@
-package runtime
+package runtimekit
 
 import (
 	"crypto/sha256"

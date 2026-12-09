@@ -5,6 +5,7 @@ package harbor
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +36,18 @@ type plugin struct{}
 
 func (plugin) Name() string { return "eval-harbor" }
 
+//go:embed doc.md
+var docMD string
+
 func (plugin) Register(r *core.Registry) error {
 	core.ProvideSlot[evalkit.Factory](r, evalkit.Slot, "harbor", New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindEvaluator,
+		Name:       "harbor",
+		ConfigPath: "factory.yaml: evaluators.<name>",
+		Summary:    "Exports factory tasks into Harbor suites and compares baseline and candidate runs.",
+		Doc:        docMD,
+	})
 	return nil
 }
 

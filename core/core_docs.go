@@ -16,7 +16,7 @@ type CoreTopic struct {
 }
 
 var coreTopics = []CoreTopic{
-	{Topic: "factory", Summary: "factory.yaml: trackers, vcs, roles, agents, environments, surfaces, executors, logs, effects"},
+	{Topic: "factory", Summary: "factory.yaml: trackers, vcs, roles, agents, environments, surfaces, executors, logs, observers, evaluators, effects"},
 	{Topic: "workflow", Summary: "workflow.yaml: stages, settings.limits, nodes, outcomes, output modes, rules, CEL variables"},
 	{Topic: "effects", Summary: "engine effect kinds plus effect kinds registered by plugins"},
 	{Topic: "events", Summary: "engine event kinds plus registered event sources"},
@@ -67,34 +67,32 @@ Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <ki
 - engine: optional engine version pin.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
-- trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; trackerkit
-  adapters take url, project, repo, path, token_env, label_prefix, done_state, state_mirror,
-  state_rules, scoped_prefixes, extra.
-- vcs: map name -> {adapter, <adapter config>}. adapter picks the VCS plugin; vcs adapters take
-  url, token_env, base_dir, extra.
+- trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
+  factory plugins tracker <type> for each adapter's config keys.
+- vcs: map name -> {adapter, <adapter config>}. adapter picks the VCS plugin; see
+  factory plugins vcs <type> for each adapter's config keys.
 - models: map alias -> concrete model id; agents and defaults may use an alias.
 - defaults: {model, harness, env, mcps, skills, tools, settings} inherited by every role and agent.
 - skills: map name -> {source, path, sha256}; local path or pinned external source.
 - mcps: map name -> {local: {command, args, env, url, headers}, read_only, <surface type>: <binding>}.
   Agent harnesses start the local server; a surface reads the binding named after its type.
-- tools: map name -> {uv, npm, bin: [{name, version, url, member, sha256}], script}.
+- tools: map name -> {bin: [{name, version, url, member, sha256}], script, <installer config>}.
 - roles: map name -> {description, prompt, skills, mcps, tools, env, settings}.
 - agents: map name -> {role, model, harness, reasoning, settings}; harness "human" never auto-starts.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
   tools, network: {mode, allow}, setup, settings, <plugin keys>}. At most one repo has write: true.
-  Plugins read the other keys: ci: {mode, workflow, checks} sets pr.ci_mode (checks, workflow or
-  none); a surface may read more (factory plugins surface <type>).
-- surfaces: map name -> {type, journal, <surface config>}. type picks the surface plugin; journal
-  picks the journal plugin (the surface's default when empty). The surface plugin reads the other
-  keys: factory plugins surface <type>.
+  Surface and domain plugins decode their own extra environment keys (factory plugins surface <type>).
+- surfaces: map name -> {type, journal, run_stats, <surface config>}. type picks the surface
+  plugin; journal picks the journal plugin and run_stats picks the run-stats provider (surface
+  defaults when empty). The surface plugin reads the other keys: factory plugins surface <type>.
 - executors: map name -> {type, <executor config>}. type picks the executor plugin, which reads
   the other keys: factory plugins executor <type>.
 - notifications: {default_channel, channels: map name -> channel config}.
-- logs: list of log sinks, either a name ("jsonl") or {name: jsonl, <config keys>}.
-- observers: list of telemetry observers, either a name ("otel") or {name, adapter, enabled, <config keys>}.
+- logs: list of log sinks, either a name ("sink-a") or {name: sink-a, <config keys>}.
+- observers: list of telemetry observers, either a name ("obs-a") or {name, adapter, enabled, <config keys>}.
 - effects: map handler name -> {adapter, <config keys>} for custom effect handlers.
+- evaluators: map name -> {adapter, <config keys>} for optional evaluation suites.
 - webhooks: map name -> {description, api_key_env, path}; nodes start on them with webhook: <name>.
-- targets: free-form per-target maps for surface-specific overrides.
 
 ~~~yaml factory
 name: demo
@@ -102,16 +100,16 @@ owner: platform-team
 surface: local
 trackers:
   tasks:
-    adapter: markdown
+    adapter: my-tracker
     path: tasks
 vcs:
-  git:
-    adapter: local-git
+  code:
+    adapter: my-vcs
 models:
-  smart: claude-sonnet
+  smart: model-a
 defaults:
   model: smart
-  harness: claude
+  harness: my-agent
 roles:
   developer:
     prompt: roles/developer.md
@@ -121,7 +119,7 @@ agents:
 environments:
   main:
     tracker: tasks
-    vcs: git
+    vcs: code
     repos:
       - name: app
         url: .
@@ -132,8 +130,8 @@ surfaces:
     executor: host
 executors:
   host:
-    type: worktree
-logs: [jsonl]
+    type: my-executor
+logs: [audit-log]
 ~~~
 `
 
@@ -151,7 +149,7 @@ Every stage a task can be in must be declared exactly once:
 
 ## settings
 - environments: default environments for nodes that name none.
-- limits: {agent_runs_per_ticket, fix_rounds, fix_nodes, max_cost_usd_per_ticket, on_exceeded, run_timeout_minutes, stale_hours, prompt_lines}.
+- limits: {agent_runs_per_ticket, fix_rounds, fix_nodes, max_cost_usd_per_ticket, on_exceeded, run_timeout_minutes, prompt_lines}.
   List nodes counted by fix_rounds in fix_nodes. on_exceeded is an optional effect list with $extras.limit.kind and $extras.limit.reason available.
 - extra: free-form settings.
 
@@ -163,7 +161,7 @@ Map name -> agent node:
   starts it on that webhook; after: [node] starts it when those nodes finish.
 - filters, when: extra start conditions; when is CEL.
 - output: read-only | create-pr | push-to-source | push-to-new-branch | as-instructed
-  (+ output_description, results_branch_prefix). create-pr needs the environment's branch_pattern.
+  (+ results_branch_prefix). create-pr needs the environment's branch_pattern.
 - min_isolation: host | container | microvm; checked against the surface executor caps.
 - settings: node settings merged over environment settings.
 - outcomes: map outcome -> {if: CEL, else: <other outcome>, do: [effects]}. The agent reports
@@ -219,7 +217,7 @@ rules:
 // celCoreDocs documents the CEL names newCELEnv declares without a registry.
 var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
-	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs."},
+	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs, cost_usd."},
 	{"env", "name, write_repo, plus surface data."},
 	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},

@@ -6,7 +6,7 @@ Runs `pi -p [--model M] [--thinking R] [--mcp-config <run config dir>/mcp-config
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `pi` to use the Pi coding agent. |
 | `model` | string | no | `defaults.model` | Alias in `models`, else passed as-is to `--model`. |
 | `reasoning` | string | no | | Passed as-is to `--thinking`. |

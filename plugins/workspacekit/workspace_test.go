@@ -1,4 +1,4 @@
-package workspace
+package workspacekit
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -43,7 +43,7 @@ func makeRemote(t *testing.T, name string) string {
 
 func fixture(t *testing.T) (*Manager, core.WorkspaceSpec, map[string]string) {
 	t.Helper()
-	sd := state.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
+	sd := statekit.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
 	if err := sd.Init("owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestReadOnlyEnvironmentWorkDir(t *testing.T) {
 // mirror lock file alone must serialize their Prepare and Teardown against the same mirror.
 func TestSeparateManagersPrepareAndTeardownSameMirror(t *testing.T) {
 	ctx := context.Background()
-	sd := state.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
+	sd := statekit.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
 	if err := sd.Init("owner"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package workspace
+package workspacekit
 
 import (
 	"context"

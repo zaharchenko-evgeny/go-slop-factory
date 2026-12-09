@@ -72,4 +72,14 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 			t.Fatal("expected false for plain text output")
 		}
 	})
+
+	t.Run("command honors existing usage and stderr", func(t *testing.T) {
+		p := getParser("command")
+		if u, ok := p.ParseUsage(core.RunOutput{Usage: core.RunUsage{InputTokens: 12, CostUSD: 0.01}}); !ok || u.InputTokens != 12 {
+			t.Fatalf("existing usage: ok=%v u=%+v", ok, u)
+		}
+		if u, ok := p.ParseUsage(core.RunOutput{Stderr: `{"type":"result","total_cost_usd":0.15,"usage":{"input_tokens":50,"output_tokens":10}}`}); !ok || u.InputTokens != 50 || math.Abs(u.CostUSD-0.15) > 1e-9 {
+			t.Fatalf("stderr usage: ok=%v u=%+v", ok, u)
+		}
+	})
 }

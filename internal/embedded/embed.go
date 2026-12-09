@@ -12,55 +12,28 @@ import (
 	"sort"
 	"strings"
 	"text/template"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 //go:embed all:assets
 var assets embed.FS
 
-const (
-	skillsRoot    = "assets/skills"
-	templatesRoot = "assets/templates"
-)
-
-// agentSkillDirs maps each harness to the project directory that holds its skills.
-var agentSkillDirs = map[string]string{
-	"claude": ".claude/skills",
-	"codex":  ".codex/skills",
-	"pi":     ".pi/skills",
-	"junie":  ".junie/skills",
-}
+const templatesRoot = "assets/templates"
 
 // SkillFiles returns every embedded skill file keyed by its path under the skills root,
 // for example "factory-setup/SKILL.md".
 func SkillFiles() (map[string][]byte, error) {
-	out := map[string][]byte{}
-	err := fs.WalkDir(assets, skillsRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		data, err := assets.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		out[strings.TrimPrefix(p, skillsRoot+"/")] = data
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read embedded skills: %w", err)
-	}
-	return out, nil
+	return runtimekit.EmbeddedSkillFiles()
 }
 
-// InstallSkills writes the embedded skills into destDir/<agent skills dir>, for example
-// destDir/.claude/skills/factory-setup/SKILL.md for agent "claude". It overwrites existing
-// copies and returns the written paths in sorted order.
-func InstallSkills(agent, destDir string) ([]string, error) {
-	dir, ok := agentSkillDirs[agent]
-	if !ok {
-		return nil, fmt.Errorf("install skills: unsupported agent %q (want one of %s)", agent, strings.Join(sortedKeys(agentSkillDirs), ", "))
+// InstallSkillsTo writes the embedded skills into destDir/<relDir>, for example
+// destDir/.claude/skills/factory-setup/SKILL.md. It rejects empty, absolute, or escaping
+// relative paths, overwrites existing copies, and returns the written paths in sorted order.
+func InstallSkillsTo(relDir, destDir string) ([]string, error) {
+	cleaned := filepath.Clean(relDir)
+	if relDir == "" || cleaned == "." || cleaned == ".." || filepath.IsAbs(relDir) || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("install skills: invalid skill dir %q", relDir)
 	}
 	files, err := SkillFiles()
 	if err != nil {
@@ -69,7 +42,7 @@ func InstallSkills(agent, destDir string) ([]string, error) {
 	rels := sortedKeys(files)
 	written := make([]string, 0, len(rels))
 	for _, rel := range rels {
-		p := filepath.Join(destDir, dir, filepath.FromSlash(rel))
+		p := filepath.Join(destDir, cleaned, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return written, fmt.Errorf("create skill dir: %w", err)
 		}

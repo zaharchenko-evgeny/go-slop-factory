@@ -1,8 +1,9 @@
-package runtime
+package askkit
 
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -93,22 +94,6 @@ func TestAskMarkerAndHumanRepliesAfter(t *testing.T) {
 	}
 }
 
-func TestRunContextRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("FACTORY_OUT", dir)
-	want := RunContext{Dir: dir, Surface: "air", Env: "engine", Task: "42", Tracker: "issues", Node: "implement", LaunchStage: "in-dev"}
-	if err := WriteRunContext(dir, want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ReadRunContext(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
 func TestAskSocketRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -131,5 +116,24 @@ func TestAskSocketRoundTrip(t *testing.T) {
 	}
 	if _, err := SendViaAskSocket(ctx, sock, core.Event{Key: "fail"}); err == nil {
 		t.Fatal("expected error from ask socket")
+	}
+}
+
+func TestStartAskServerCleanupDoesNotLeakGoroutine(t *testing.T) {
+	before := runtime.NumGoroutine()
+	_, cleanup, err := StartAskServer(context.Background(), t.TempDir(), func(_ context.Context, _ core.Event) (int, error) {
+		return 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	// Allow Go scheduler a moment to reap exited goroutines.
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > before {
+		t.Fatalf("goroutine count leaked: before=%d after=%d", before, got)
 	}
 }

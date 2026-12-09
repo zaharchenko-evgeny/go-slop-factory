@@ -14,9 +14,9 @@ import (
 	"sync"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
 // Config holds the executors.<name> keys every built-in executor reads. Each executor's own
@@ -43,12 +43,12 @@ type Book struct {
 
 // ManagerFor returns a workspace manager for a (state dir, worktree root) pair. Managers keep no
 // state; mirror lock files exclude each other across managers and processes.
-func ManagerFor(stateDir, worktreeRoot string) *workspace.Manager {
-	return workspace.New(state.NewStateDirAt(stateDir, ""), worktreeRoot)
+func ManagerFor(stateDir, worktreeRoot string) *workspacekit.Manager {
+	return workspacekit.New(statekit.NewStateDirAt(stateDir, ""), worktreeRoot)
 }
 
 // Manager returns the workspace manager that serves spec.
-func Manager(spec core.WorkspaceSpec) *workspace.Manager {
+func Manager(spec core.WorkspaceSpec) *workspacekit.Manager {
 	return ManagerFor(spec.StateDir, spec.WorkDirRoot)
 }
 
@@ -127,7 +127,7 @@ func ReadOutcome(outDir string) (*core.OutcomeReport, error) {
 	if outDir == "" {
 		return nil, nil
 	}
-	r, err := runtime.ReadOutcome(outDir)
+	r, err := runtimekit.ReadOutcome(outDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -278,7 +278,7 @@ func Mounts(ws core.Workspace) []RepoMount {
 	}
 	for _, p := range []string{ws.OutDir, ws.SkillsDir, ws.ConfigDir} {
 		if p != "" {
-			out = append(out, RepoMount{Path: p})
+			out = append(out, RepoMount{Path: p, ReadOnly: p == ws.SkillsDir || p == ws.ConfigDir})
 		}
 	}
 	return out
@@ -286,7 +286,7 @@ func Mounts(ws core.Workspace) []RepoMount {
 
 // MirrorsDir is where git object stores of the worktrees live; containers need it for git to work.
 func MirrorsDir(spec core.WorkspaceSpec) string {
-	return state.NewStateDirAt(spec.StateDir, spec.FactoryName).MirrorsDir()
+	return statekit.NewStateDirAt(spec.StateDir, spec.FactoryName).MirrorsDir()
 }
 
 // WrapPrompt builds the command line that feeds promptFile to the agent's stdin without a pipe:

@@ -64,8 +64,12 @@ func TestBuildCommandPerHarness(t *testing.T) {
 			if !slices.Equal(cmd.Args, tt.wantArgs) {
 				t.Errorf("Args = %v, want %v", cmd.Args, tt.wantArgs)
 			}
-			if cmd.WorkDir != "/tmp/work" || cmd.PromptFile != "/tmp/prompt.md" {
-				t.Errorf("WorkDir/PromptFile = %q/%q", cmd.WorkDir, cmd.PromptFile)
+			wantPrompt := "/tmp/prompt.md"
+			if tt.agent.Name() == "junie" || tt.agent.Name() == "shell" {
+				wantPrompt = ""
+			}
+			if cmd.WorkDir != "/tmp/work" || cmd.PromptFile != wantPrompt {
+				t.Errorf("WorkDir/PromptFile = %q/%q (want prompt %q)", cmd.WorkDir, cmd.PromptFile, wantPrompt)
 			}
 			if cmd.ConfigFile != "" {
 				t.Errorf("ConfigFile = %q, want empty without MCPs", cmd.ConfigFile)

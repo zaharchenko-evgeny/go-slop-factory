@@ -193,7 +193,11 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 	}
 
 	// Verify tracker state mutated inside persistent child process.
-	tf, err := eng.Trackers["ext"].ReadTask(context.Background(), core.TaskRef{Tracker: "ext", ID: "EXT-1"})
+	trExt, ok := eng.Tracker("ext")
+	if !ok {
+		t.Fatal("missing tracker ext")
+	}
+	tf, err := trExt.ReadTask(context.Background(), core.TaskRef{Tracker: "ext", ID: "EXT-1"})
 	if err != nil || tf.Stage != "done" {
 		t.Fatalf("expected stage done from external tracker, got %+v (err=%v)", tf, err)
 	}

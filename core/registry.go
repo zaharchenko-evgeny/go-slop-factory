@@ -67,54 +67,125 @@ type Registry struct {
 
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
-	return &Registry{
-		plugins:   map[string]Plugin{},
-		trackers:  map[string]TrackerFactory{},
-		surfaces:  map[string]SurfaceFactory{},
-		execs:     map[string]ExecutorFactory{},
-		agents:    map[string]Agent{},
-		effects:   map[string]EffectHandlerFactory{},
-		journals:  map[string]JournalFactory{},
-		observers: map[string]ObserverFactory{},
-		runStats:  map[string]RunStatsFactory{},
-		slots:     map[string]map[string]any{},
-		domains:   map[string]Domain{},
+	r := &Registry{}
+	r.initLocked()
+	return r
+}
+
+func (r *Registry) initLocked() {
+	if r.plugins == nil {
+		r.plugins = map[string]Plugin{}
+	}
+	if r.trackers == nil {
+		r.trackers = map[string]TrackerFactory{}
+	}
+	if r.surfaces == nil {
+		r.surfaces = map[string]SurfaceFactory{}
+	}
+	if r.execs == nil {
+		r.execs = map[string]ExecutorFactory{}
+	}
+	if r.agents == nil {
+		r.agents = map[string]Agent{}
+	}
+	if r.effects == nil {
+		r.effects = map[string]EffectHandlerFactory{}
+	}
+	if r.journals == nil {
+		r.journals = map[string]JournalFactory{}
+	}
+	if r.observers == nil {
+		r.observers = map[string]ObserverFactory{}
+	}
+	if r.runStats == nil {
+		r.runStats = map[string]RunStatsFactory{}
+	}
+	if r.slots == nil {
+		r.slots = map[string]map[string]any{}
+	}
+	if r.domains == nil {
+		r.domains = map[string]Domain{}
 	}
 }
 
+func (r *Registry) snapshotLocked() (plugins map[string]Plugin, trackers map[string]TrackerFactory, surfaces map[string]SurfaceFactory, execs map[string]ExecutorFactory, agents map[string]Agent, effects map[string]EffectHandlerFactory, journals map[string]JournalFactory, observers map[string]ObserverFactory, runStats map[string]RunStatsFactory, slots map[string]map[string]any, domains map[string]Domain) {
+	slots = make(map[string]map[string]any, len(r.slots))
+	for k, v := range r.slots {
+		slots[k] = maps.Clone(v)
+	}
+	return maps.Clone(r.plugins),
+		maps.Clone(r.trackers),
+		maps.Clone(r.surfaces),
+		maps.Clone(r.execs),
+		maps.Clone(r.agents),
+		maps.Clone(r.effects),
+		maps.Clone(r.journals),
+		maps.Clone(r.observers),
+		maps.Clone(r.runStats),
+		slots,
+		maps.Clone(r.domains)
+}
+
 // Register installs a Plugin by invoking its Register method. It fails when the plugin name is
-// taken, when the plugin's Register fails, or when the plugin registered a duplicate or empty name.
-func (r *Registry) Register(p Plugin) error {
+// empty or taken, when the plugin's Register fails, or when the plugin registered a duplicate or
+// empty name. On any failure or panic, nothing from p remains in r.
+func (r *Registry) Register(p Plugin) (retErr error) {
 	if p == nil {
-		return fmt.Errorf("plugin is nil")
+		return errors.New("plugin is nil")
+	}
+	name := p.Name()
+	if name == "" {
+		return errors.New("plugin name is empty")
 	}
 	r.regMu.Lock()
 	defer r.regMu.Unlock()
-	name := p.Name()
+
 	r.mu.Lock()
+	r.initLocked()
 	if _, exists := r.plugins[name]; exists {
 		r.mu.Unlock()
 		return fmt.Errorf("plugin %q already registered", name)
 	}
+	plugins, trackers, surfaces, execs, agents, effects, journals, observers, runStats, slots, domains := r.snapshotLocked()
 	r.plugins[name] = p
 	r.registering, r.conflicts = true, nil
 	r.mu.Unlock()
 
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		r.mu.Lock()
+		r.plugins = plugins
+		r.trackers = trackers
+		r.surfaces = surfaces
+		r.execs = execs
+		r.agents = agents
+		r.effects = effects
+		r.journals = journals
+		r.observers = observers
+		r.runStats = runStats
+		r.slots = slots
+		r.domains = domains
+		r.registering, r.conflicts = false, nil
+		r.mu.Unlock()
+	}()
+
 	err := p.Register(r)
 
 	r.mu.Lock()
-	conflicts := r.conflicts
+	conflicts := append([]string(nil), r.conflicts...)
 	r.registering, r.conflicts = false, nil
+	r.mu.Unlock()
+
 	if err == nil && len(conflicts) > 0 {
 		err = errors.New(strings.Join(conflicts, "; "))
 	}
 	if err != nil {
-		delete(r.plugins, name)
-	}
-	r.mu.Unlock()
-	if err != nil {
 		return fmt.Errorf("register plugin %q: %w", name, err)
 	}
+	committed = true
 	return nil
 }
 
@@ -145,6 +216,7 @@ func put[V any](r *Registry, m map[string]V, what, name string, v V) {
 func ProvideSlot[T any](r *Registry, slot, name string, provider T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	if slot == "" {
 		r.conflict("slot with empty name")
 		return
@@ -173,30 +245,39 @@ func ListSlot(r *Registry, slot string) []string {
 func (r *Registry) RegisterTracker(adapter string, fn TrackerFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.trackers, "tracker", adapter, fn)
 }
 
 func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.surfaces, "surface", kind, fn)
 }
 
 func (r *Registry) RegisterExecutor(kind string, fn ExecutorFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.execs, "executor", kind, fn)
 }
 
 func (r *Registry) RegisterAgent(a Agent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
+	if a == nil {
+		r.conflict("agent is nil")
+		return
+	}
 	put(r, r.agents, "agent", a.Name(), a)
 }
 
 func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.effects, "effect handler", name, fn)
 }
 
@@ -204,6 +285,7 @@ func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
 func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.journals, "journal", name, fn)
 }
 
@@ -211,6 +293,7 @@ func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
 func (r *Registry) RegisterObserver(adapter string, fn ObserverFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.observers, "observer", adapter, fn)
 }
 
@@ -218,6 +301,7 @@ func (r *Registry) RegisterObserver(adapter string, fn ObserverFactory) {
 func (r *Registry) RegisterRunStats(adapter string, fn RunStatsFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	put(r, r.runStats, "run_stats", adapter, fn)
 }
 
@@ -227,6 +311,7 @@ func (r *Registry) RegisterRunStats(adapter string, fn RunStatsFactory) {
 func (r *Registry) RegisterDomain(d Domain) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.initLocked()
 	if d.Name == "" {
 		r.conflict("domain with empty name")
 		return

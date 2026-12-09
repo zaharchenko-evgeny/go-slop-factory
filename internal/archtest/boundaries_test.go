@@ -15,10 +15,19 @@ import (
 
 const module = "github.com/zaharchenko-evgeny/go-slop-factory"
 
-// kits are the shared plugin packages that adapters and surfaces may import.
+// kits are the shared plugin packages that adapters, surfaces, and hosts may import.
 var kits = []string{
 	"plugins/trackerkit", "plugins/vcs", "plugins/notifications", "plugins/logs", "plugins/redact",
 	"plugins/executors/common", "plugins/evalkit", "plugins/observerkit",
+	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit",
+}
+
+// kittests are test-only conformance packages; non-test code must never import them.
+var kittests = []string{
+	"plugins/trackerkit/kittest",
+	"plugins/journals/kittest",
+	"plugins/vcs/kittest",
+	"plugins/executors/kittest",
 }
 
 // coreDeps are the only third-party modules core may import.
@@ -66,18 +75,22 @@ func imports(t *testing.T) map[string][]string {
 func under(pkg, dir string) bool { return pkg == dir || strings.HasPrefix(pkg, dir+"/") }
 
 func isKit(pkg string) bool {
-	return slices.ContainsFunc(kits, func(k string) bool { return under(pkg, k) })
+	return slices.Contains(kits, pkg)
 }
 
-// isAdapter reports whether pkg is a concrete plugin: under plugins/, not a kit, not the bundle.
+func isKittest(pkg string) bool {
+	return slices.Contains(kittests, pkg)
+}
+
+// isAdapter reports whether pkg is a concrete plugin: under plugins/, not a kit, not a kittest, not the bundle.
 func isAdapter(pkg string) bool {
-	return strings.HasPrefix(pkg, "plugins/") && !isKit(pkg)
+	return strings.HasPrefix(pkg, "plugins/") && !isKit(pkg) && !isKittest(pkg)
 }
 
 // sameAdapter reports whether a and b are one concrete plugin: the same package, or a package and its subpackage.
 func sameAdapter(a, b string) bool { return under(a, b) || under(b, a) }
 
-// isHost reports whether pkg assembles the application: it may import the plugins bundle but no concrete plugin.
+// isHost reports whether pkg assembles the application: it may import the plugins bundle and internal/*, but no concrete plugin.
 func isHost(pkg string) bool {
 	return under(pkg, "internal") || under(pkg, "factorycmd") || under(pkg, "cmd")
 }
@@ -87,27 +100,33 @@ func TestImportBoundaries(t *testing.T) {
 		for _, imp := range imps {
 			local, inModule := strings.CutPrefix(imp, module+"/")
 			switch {
-			case pkg == "core" && inModule:
-				t.Errorf("core imports %s: core must not import any other package of this module", local)
-			case pkg == "core" && strings.Contains(imp, ".") &&
+			case under(pkg, "core") && inModule:
+				t.Errorf("%s imports %s: core must not import any other package of this module", pkg, local)
+			case under(pkg, "core") && strings.Contains(imp, ".") &&
 				!slices.ContainsFunc(coreDeps, func(d string) bool { return strings.HasPrefix(imp, d) }):
-				t.Errorf("core imports %s: core's third-party imports are limited to %v", imp, coreDeps)
+				t.Errorf("%s imports %s: core's third-party imports are limited to %v", pkg, imp, coreDeps)
 			case !inModule:
+			case isKittest(local):
+				t.Errorf("%s imports %s: non-test code must not import a kittest package", pkg, local)
+			case !isHost(pkg) && under(local, "internal"):
+				t.Errorf("%s imports %s: non-host packages must not import internal/* (use a public plugin kit)", pkg, local)
+			case strings.HasPrefix(pkg, "plugins/") && (local == "plugins" || under(local, "factorycmd") || under(local, "cmd")):
+				t.Errorf("%s imports %s: plugins/* must not import the plugins bundle or hosts", pkg, local)
+			case pkg == "plugins" && (under(local, "factorycmd") || under(local, "cmd")):
+				t.Errorf("%s imports %s: plugins bundle must not import hosts", pkg, local)
 			case isKit(pkg) && isAdapter(local):
 				t.Errorf("%s imports %s: a kit must not import a concrete plugin", pkg, local)
 			case isAdapter(pkg) && isAdapter(local) && !sameAdapter(pkg, local):
 				t.Errorf("%s imports %s: a plugin must not import another concrete plugin", pkg, local)
 			case isHost(pkg) && isAdapter(local):
 				t.Errorf("%s imports %s: hosts reach plugins only through core, a kit, or the plugins bundle", pkg, local)
-			case (under(pkg, "plugins") || under(pkg, "core")) && (under(local, "internal/cli") || under(local, "internal/ui") || under(local, "cmd")):
-				t.Errorf("%s imports %s: plugins and core must not import the CLI or UI", pkg, local)
 			}
 		}
 	}
 }
 
 // vendorName matches the name of a concrete tool or platform that only a plugin may know.
-var vendorName = regexp.MustCompile(`(?i)docker|github|youtrack|slack|claude|codex|junie|sqlite|\bair\b`)
+var vendorName = regexp.MustCompile(`(?i)docker|github|gitlab|youtrack|jira|linear|slack|claude|codex|junie|\bpi\b|sqlite|\bair\b|harbor|otel|prometheus|anthropic|openai|jetbrains|worktree|sandbox|markdown|jsonl|\bgit\b|\buv\b|\bnpm\b`)
 
 // coreVendorDebt lists the vendor names still in core code. Remove an entry when you remove the name. Do not add one.
 var coreVendorDebt = map[string]bool{}
@@ -116,7 +135,7 @@ var coreVendorDebt = map[string]bool{}
 func TestCoreNamesNoVendor(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, "../../core", func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go") && fi.Name() != "core_docs.go"
+		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +208,7 @@ func TestNoInitFunctions(t *testing.T) {
 }
 
 // mutableStateException is the one package-level sync value AGENTS.md allows: the daemon loop registry.
-const mutableStateException = "plugins/surfaces/local/local.go: active"
+const mutableStateException = "plugins/surfaces/local/daemon.go: active"
 
 // TestNoPackageMutableState enforces Go rule 4: no package-level sync.Mutex, sync.RWMutex or sync.Map.
 func TestNoPackageMutableState(t *testing.T) {

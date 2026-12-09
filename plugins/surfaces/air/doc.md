@@ -8,7 +8,12 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `air`. |
-| `project_id` | string | no | | Air project for env-configs, automations and bots. Required when `targets.air.bots` is set. |
+| `project_id` | string | no | | Air project for env-configs, automations and bots. Required when `bots` is set. |
+| `reconcile_cron` | string | no | `*/15 * * * *` | Schedule expression for the generated reconcile automation. |
+| `human_automations` | bool | no | false | When true, human nodes deploy as `HUMAN` Air automations. |
+| `outbound_webhooks` | list | no | | Outbound webhook URLs attached to generated automations. |
+| `environments` | map | no | | Per-environment Air env-config overrides (e.g. `agentImage`, `exposedPorts`). |
+| `bots` | map | no | | Air bot definitions managed under this factory. |
 | `journal` | string | no | `none` | Journal plugin. The surface stores nothing by default. |
 | `extra.base_url` | string | no | `AIR_API_URL`, then `https://api.jetbrains.cloud` | Air API host. |
 | `extra.token_env` | string | no | `AIR_API_TOKEN` | Variable with the unified token, used when a per-service token is unset. |

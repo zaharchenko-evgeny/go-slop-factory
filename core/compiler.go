@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
+	celast "cel.dev/cel-go/common/ast"
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,8 +79,9 @@ type CompiledWorkflow struct {
 // RunKeyFunc contributes an optional domain-specific token (e.g. PR head SHA) to run.start idempotency keys.
 type RunKeyFunc func(facts Facts) string
 
-// LoadDefinition reads factory.yaml and workflow.yaml from dir and resolves relative tracker paths
-// against dir. It adds no tracker: the host supplies the default for a definition without one.
+// LoadDefinition reads factory.yaml and workflow.yaml from dir and records BaseDir
+// on provider configs so plugins can resolve their own relative paths. It adds no tracker:
+// the host supplies the default for a definition without one.
 func LoadDefinition(dir string) (Definition, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -96,13 +99,12 @@ func LoadDefinition(dir string) (Definition, error) {
 		return Definition{}, fmt.Errorf("factory.yaml: name is required")
 	}
 	for name, tc := range fc.Trackers {
-		if p, ok := tc.Config["path"].(string); ok && p != "" && !filepath.IsAbs(p) {
-			if tc.Config == nil {
-				tc.Config = map[string]any{}
-			}
-			tc.Config["path"] = filepath.Join(abs, p)
-			fc.Trackers[name] = tc
-		}
+		tc.BaseDir = abs
+		fc.Trackers[name] = tc
+	}
+	for name, vc := range fc.VCS {
+		vc.BaseDir = abs
+		fc.VCS[name] = vc
 	}
 	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
 	if err != nil {
@@ -134,22 +136,88 @@ func newCELEnv(reg *Registry) (*cel.Env, error) {
 	return cel.NewEnv(opts...)
 }
 
-func compileCEL(celEnv *cel.Env, expr string) (cel.Program, error) {
+func compileCEL(celEnv *cel.Env, expr string) (cel.Program, bool, error) {
 	if strings.TrimSpace(expr) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	ast, iss := celEnv.Compile(expr)
 	if iss != nil && iss.Err() != nil {
-		return nil, fmt.Errorf("compile CEL %q: %w", expr, iss.Err())
+		return nil, false, fmt.Errorf("compile CEL %q: %w", expr, iss.Err())
 	}
 	if ast.OutputType() != cel.BoolType && ast.OutputType() != cel.DynType {
-		return nil, fmt.Errorf("CEL %q must return bool, got %s", expr, ast.OutputType())
+		return nil, false, fmt.Errorf("CEL %q must return bool, got %s", expr, ast.OutputType())
 	}
 	prg, err := celEnv.Program(ast)
 	if err != nil {
-		return nil, fmt.Errorf("build CEL program %q: %w", expr, err)
+		return nil, false, fmt.Errorf("build CEL program %q: %w", expr, err)
 	}
-	return prg, nil
+	return prg, exprUsesIdent(ast.NativeRep().Expr(), "run", nil), nil
+}
+
+func exprUsesIdent(e celast.Expr, name string, shadowed map[string]bool) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind() {
+	case celast.IdentKind:
+		ident := e.AsIdent()
+		return ident == name && !shadowed[ident]
+	case celast.SelectKind:
+		return exprUsesIdent(e.AsSelect().Operand(), name, shadowed)
+	case celast.CallKind:
+		call := e.AsCall()
+		if call.IsMemberFunction() && exprUsesIdent(call.Target(), name, shadowed) {
+			return true
+		}
+		for _, arg := range call.Args() {
+			if exprUsesIdent(arg, name, shadowed) {
+				return true
+			}
+		}
+	case celast.ListKind:
+		for _, el := range e.AsList().Elements() {
+			if exprUsesIdent(el, name, shadowed) {
+				return true
+			}
+		}
+	case celast.MapKind:
+		for _, entry := range e.AsMap().Entries() {
+			me := entry.AsMapEntry()
+			if exprUsesIdent(me.Key(), name, shadowed) || exprUsesIdent(me.Value(), name, shadowed) {
+				return true
+			}
+		}
+	case celast.StructKind:
+		for _, entry := range e.AsStruct().Fields() {
+			if exprUsesIdent(entry.AsStructField().Value(), name, shadowed) {
+				return true
+			}
+		}
+	case celast.ComprehensionKind:
+		comp := e.AsComprehension()
+		if exprUsesIdent(comp.IterRange(), name, shadowed) || exprUsesIdent(comp.AccuInit(), name, shadowed) {
+			return true
+		}
+		inner := maps.Clone(shadowed)
+		if inner == nil {
+			inner = map[string]bool{}
+		}
+		if v := comp.IterVar(); v != "" {
+			inner[v] = true
+		}
+		if comp.HasIterVar2() {
+			if v := comp.IterVar2(); v != "" {
+				inner[v] = true
+			}
+		}
+		if v := comp.AccuVar(); v != "" {
+			inner[v] = true
+		}
+		return exprUsesIdent(comp.LoopCondition(), name, inner) ||
+			exprUsesIdent(comp.LoopStep(), name, inner) ||
+			exprUsesIdent(comp.Result(), name, inner)
+	}
+	return false
 }
 
 // Compile validates a Definition and expands stages, rules, and nodes into a CompiledWorkflow.
@@ -188,6 +256,18 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		reg.bindDomains(cw)
 	}
 
+	celUsesRun := false
+	compileExpr := func(expr string) (cel.Program, error) {
+		prg, usesRun, err := compileCEL(celEnv, expr)
+		if err != nil {
+			return nil, err
+		}
+		if usesRun {
+			celUsesRun = true
+		}
+		return prg, nil
+	}
+
 	// 1. Validate stages (R7: every stage is final, waiting, or working).
 	for _, s := range def.Workflow.Stages.Final {
 		if _, dup := cw.Stages[s]; dup {
@@ -202,7 +282,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if strings.TrimSpace(spec.Wait) == "" {
 			return nil, fmt.Errorf("waiting stage %q requires a wait CEL condition", name)
 		}
-		prg, err := compileCEL(celEnv, spec.Wait)
+		prg, err := compileExpr(spec.Wait)
 		if err != nil {
 			return nil, fmt.Errorf("waiting stage %q: %w", name, err)
 		}
@@ -219,7 +299,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("working stage %q: %w", name, err)
 		}
-		evPrg, err := compileCEL(celEnv, spec.Evidence)
+		evPrg, err := compileExpr(spec.Evidence)
 		if err != nil {
 			return nil, fmt.Errorf("working stage %q evidence: %w", name, err)
 		}
@@ -236,6 +316,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 
 	// 2. Compile top-level flat rules and domain-contributed rules.
 	rawRules := append([]RawRule(nil), def.Workflow.Rules...)
+	authoredRules := len(rawRules)
 	if reg != nil {
 		rawRules = append(rawRules, reg.domainRules()...)
 	}
@@ -247,7 +328,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if len(rr.On) == 0 {
 			return nil, fmt.Errorf("rule %q requires at least one 'on' event", id)
 		}
-		prg, err := compileCEL(celEnv, rr.When)
+		prg, err := compileExpr(rr.When)
 		if err != nil {
 			return nil, fmt.Errorf("rule %q: %w", id, err)
 		}
@@ -255,8 +336,10 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("rule %q: %w", id, err)
 		}
-		for _, ef := range effects {
-			cw.EffectKinds[ef.Kind] = true
+		if i < authoredRules {
+			for _, ef := range effects {
+				cw.EffectKinds[ef.Kind] = true
+			}
 		}
 		cw.Rules = append(cw.Rules, CompiledRule{
 			ID:           id,
@@ -291,7 +374,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 			return nil, fmt.Errorf("node %q: invalid min_isolation %q: want host, container or microvm", nodeName, node.MinIsolation)
 		}
 		if node.Schedule != "" {
-			if _, err := ParseSchedule(node.Schedule, node.Timezone); err != nil {
+			if _, err := ParseSchedule(reg, node.Schedule, node.Timezone); err != nil {
 				return nil, fmt.Errorf("node %q: %w", nodeName, err)
 			}
 		} else if node.Timezone != "" {
@@ -325,7 +408,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		isHuman := hasAgent && agentSpec.Harness == HarnessHuman
 		if !isHuman {
 			if len(node.On) > 0 {
-				prg, err := compileCEL(celEnv, node.When)
+				prg, err := compileExpr(node.When)
 				if err != nil {
 					return nil, fmt.Errorf("node %q when: %w", nodeName, err)
 				}
@@ -345,7 +428,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 				if strings.TrimSpace(node.When) != "" {
 					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
 				}
-				prg, err := compileCEL(celEnv, cond)
+				prg, err := compileExpr(cond)
 				if err != nil {
 					return nil, fmt.Errorf("node %q schedule when: %w", nodeName, err)
 				}
@@ -365,7 +448,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 				if strings.TrimSpace(node.When) != "" {
 					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
 				}
-				prg, err := compileCEL(celEnv, cond)
+				prg, err := compileExpr(cond)
 				if err != nil {
 					return nil, fmt.Errorf("node %q webhook when: %w", nodeName, err)
 				}
@@ -389,7 +472,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 				if strings.TrimSpace(node.When) != "" {
 					cond = fmt.Sprintf("(%s) && (%s)", cond, node.When)
 				}
-				prg, err := compileCEL(celEnv, cond)
+				prg, err := compileExpr(cond)
 				if err != nil {
 					return nil, fmt.Errorf("node %q after when: %w", nodeName, err)
 				}
@@ -421,7 +504,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 			baseCond := fmt.Sprintf(`event.node == %q && event.outcome == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, nodeName, outcomeName)
 			if spec.If != "" {
 				cond := fmt.Sprintf("(%s) && (%s)", baseCond, spec.If)
-				prg, err := compileCEL(celEnv, cond)
+				prg, err := compileExpr(cond)
 				if err != nil {
 					return nil, fmt.Errorf("node %q outcome %q if: %w", nodeName, outcomeName, err)
 				}
@@ -446,7 +529,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 						return nil, fmt.Errorf("node %q outcome %q else references unknown outcome %q", nodeName, outcomeName, spec.Else)
 					}
 					elseCond := fmt.Sprintf("(%s) && !(%s)", baseCond, spec.If)
-					elsePrg, err := compileCEL(celEnv, elseCond)
+					elsePrg, err := compileExpr(elseCond)
 					if err != nil {
 						return nil, fmt.Errorf("node %q outcome %q else: %w", nodeName, outcomeName, err)
 					}
@@ -467,7 +550,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 					})
 				}
 			} else {
-				prg, err := compileCEL(celEnv, baseCond)
+				prg, err := compileExpr(baseCond)
 				if err != nil {
 					return nil, fmt.Errorf("node %q outcome %q: %w", nodeName, outcomeName, err)
 				}
@@ -506,7 +589,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 		cw.EffectKinds[eff.Kind] = true
 	}
-	cw.needsRunStats = cw.usesRunStats()
+	cw.needsRunStats = cw.usesRunStats(celUsesRun)
 	return cw, nil
 }
 

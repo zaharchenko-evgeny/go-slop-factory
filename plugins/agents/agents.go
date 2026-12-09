@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // Plugin registers the built-in agent harnesses: claude, codex, pi, junie, the shell test harness and the settings-driven command harness.
@@ -54,9 +54,11 @@ var (
 type harness struct {
 	name      string
 	binary    string
+	skillDir  string
+	stdin     bool
 	session   func(core.AgentRunSpec) (string, func([]byte) string)
 	args      func(spec core.AgentRunSpec) ([]string, error)
-	mcpFormat string                     // runtime.MCPFormat*; empty when the harness writes no MCP config
+	mcpFormat string                     // runtimekit.MCPFormat*; empty when the harness writes no MCP config
 	mcpFlag   func(path string) []string // nil when the CLI has no MCP config flag
 	summary   string                     // one-line ProviderDoc summary
 	doc       string                     // embedded ProviderDoc Markdown
@@ -64,9 +66,11 @@ type harness struct {
 
 var (
 	claude = harness{
-		name:    "claude",
-		binary:  "claude",
-		session: assignedSession,
+		name:     "claude",
+		binary:   "claude",
+		skillDir: ".claude/skills",
+		stdin:    true,
+		session:  assignedSession,
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			// Claude Code has no reasoning flag in this adapter; --effort is passed when set.
 			args := []string{"-p"}
@@ -77,15 +81,17 @@ var (
 			}
 			return appendFlag(args, "--session-id", s.SessionID), nil
 		},
-		mcpFormat: runtime.MCPFormatTyped,
+		mcpFormat: runtimekit.MCPFormatTyped,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
 		summary:   "Claude Code CLI (claude -p) with --model, --effort and --mcp-config",
 		doc:       docClaude,
 	}
 
 	codex = harness{
-		name:   "codex",
-		binary: "codex",
+		name:     "codex",
+		binary:   "codex",
+		skillDir: ".codex/skills",
+		stdin:    true,
 		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
 				return s.ResumeSessionID, nil
@@ -109,15 +115,17 @@ var (
 			}
 			return append(args, "-"), nil // "-" reads the prompt from stdin
 		},
-		mcpFormat: runtime.MCPFormatStandard,
+		mcpFormat: runtimekit.MCPFormatStandard,
 		summary:   "Codex CLI (codex exec) with --model and model_reasoning_effort",
 		doc:       docCodex,
 	}
 
 	pi = harness{
-		name:    "pi",
-		binary:  "pi",
-		session: assignedSession,
+		name:     "pi",
+		binary:   "pi",
+		skillDir: ".pi/skills",
+		stdin:    true,
+		session:  assignedSession,
 		args: func(s core.AgentRunSpec) ([]string, error) {
 			args := []string{"-p"}
 			args = appendFlag(args, "--model", s.Model)
@@ -127,15 +135,16 @@ var (
 			}
 			return appendFlag(args, "--session-id", s.SessionID), nil
 		},
-		mcpFormat: runtime.MCPFormatStandard,
+		mcpFormat: runtimekit.MCPFormatStandard,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
 		summary:   "Pi coding agent (pi -p) with --model, --thinking and --mcp-config",
 		doc:       docPi,
 	}
 
 	junie = harness{
-		name:   "junie",
-		binary: "junie",
+		name:     "junie",
+		binary:   "junie",
+		skillDir: ".junie/skills",
 		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
 				return s.ResumeSessionID, nil
@@ -156,9 +165,8 @@ var (
 			}
 			return args, nil
 		},
-		mcpFormat: runtime.MCPFormatStandard,
-		summary:   "Junie CLI (junie --task); model and reasoning are not applied",
-		doc:       docJunie,
+		summary: "Junie CLI (junie --task); model and reasoning are not applied",
+		doc:     docJunie,
 	}
 
 	shell = harness{
@@ -179,6 +187,9 @@ var (
 // Name returns the harness name used in factory.yaml agent harness fields.
 func (h harness) Name() string { return h.name }
 
+// SkillDir returns the project-relative directory where embedded factory skills belong for this harness.
+func (h harness) SkillDir() string { return h.skillDir }
+
 // BuildCommand assembles the command, env, and config files for one run.
 func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	var sessionFromLine func([]byte) string
@@ -195,7 +206,9 @@ func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		SessionFromLine: sessionFromLine,
 		Env:             runEnv(spec),
 		WorkDir:         spec.WorkDir,
-		PromptFile:      spec.PromptFile,
+	}
+	if h.stdin {
+		cmd.PromptFile = spec.PromptFile
 	}
 	if len(spec.MCPs) > 0 && h.mcpFormat != "" {
 		path, err := writeMCPConfig(spec, h.mcpFormat)
@@ -234,7 +247,7 @@ func writeMCPConfig(spec core.AgentRunSpec, format string) (string, error) {
 	if spec.ConfigDir == "" {
 		return "", errors.New("MCP servers require ConfigDir")
 	}
-	return runtime.WriteHarnessMCPConfig(format, spec.MCPs, spec.ConfigDir)
+	return runtimekit.WriteHarnessMCPConfig(format, spec.MCPs, spec.ConfigDir)
 }
 
 func assignedSession(spec core.AgentRunSpec) (string, func([]byte) string) {

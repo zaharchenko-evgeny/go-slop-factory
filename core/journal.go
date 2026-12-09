@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -26,6 +27,7 @@ type RunRecord struct {
 	State       RunState
 	ExternalID  string
 	Recovery    *RunRecovery
+	Completion  *RunCompletion
 	StartedAt   time.Time
 	FinishedAt  time.Time // zero while active
 	Outcome     string
@@ -40,17 +42,21 @@ func (r RunRecord) Active() bool {
 
 // RunRecovery is the checkpoint for reopening a run's original workspace.
 type RunRecovery struct {
-	SessionID      string
-	Branch         string
-	DefinitionHash string
-	Completion     *AgentCompletion
+	SessionID      string `json:"session_id,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	DefinitionHash string `json:"definition_hash,omitempty"`
 }
 
-// AgentCompletion records successful agent output before publication begins.
-type AgentCompletion struct {
-	Publish bool
-	Outcome OutcomeReport
-	Usage   RunUsage
+// RunCompletion records durable output of a finished run before publication completes.
+type RunCompletion struct {
+	State           RunState        `json:"state"`
+	Outcome         string          `json:"outcome,omitempty"`
+	Note            string          `json:"note,omitempty"`
+	Usage           RunUsage        `json:"usage,omitempty"`
+	Delivery        Delivery        `json:"delivery"`
+	PublishData     json.RawMessage `json:"publish_data,omitempty"`
+	PublishAttempts int             `json:"publish_attempts,omitempty"`
+	LastPublishErr  string          `json:"last_publish_err,omitempty"`
 }
 
 type RunUpdate struct {
@@ -89,20 +95,6 @@ func ResolveRunIdentity(def Definition, surfaceHarness, nodeName string) RunIden
 		Model:   def.Factory.ResolveModel(ag.Model),
 		Harness: harness,
 	}
-}
-
-// NodeFixRounds returns how many retries of node have occurred for (tracker, taskID) beyond the first run.
-func NodeFixRounds(runs []RunRecord, tracker, taskID, node string) int {
-	sameNode := 0
-	for _, r := range runs {
-		if r.Tracker == tracker && r.TaskID == taskID && r.Node == node {
-			sameNode++
-		}
-	}
-	if sameNode <= 1 {
-		return 0
-	}
-	return sameNode - 1
 }
 
 // TaskFixRounds sums per-node retry counts (runs beyond the first per node) for finished runs of one task.
@@ -154,6 +146,14 @@ type Journal interface {
 	ClaimRun(ctx context.Context, rec RunRecord) (bool, error)
 	UpdateRun(ctx context.Context, id RunID, update RunUpdate) error
 	FinishRun(ctx context.Context, id RunID, st RunState, outcome, note string) error
+	// ClaimRunCompletion persists a pending completion if the run is still active and has none.
+	ClaimRunCompletion(ctx context.Context, id RunID, c RunCompletion) (bool, error)
+	// UpdateRunCompletion replaces an already-claimed completion for id.
+	UpdateRunCompletion(ctx context.Context, id RunID, c RunCompletion) error
+	// ClearRunCompletion deletes any pending completion for id.
+	ClearRunCompletion(ctx context.Context, id RunID) error
+	// ListPendingCompletions returns runs that hold an unfinished RunCompletion, oldest first.
+	ListPendingCompletions(ctx context.Context) ([]RunRecord, error)
 	// GetRun returns the run or ErrNotFound.
 	GetRun(ctx context.Context, id RunID) (RunRecord, error)
 	// ListRuns returns the most recent runs first; limit <= 0 means 100.

@@ -76,7 +76,11 @@ func (s *Server) Run(ctx context.Context, emit func(core.Event)) error {
 	if s.logf != nil {
 		s.logf("webhook listening on http://%s", ln.Addr().String())
 	}
-	srv := &http.Server{Handler: NewHandler(s.def, s.getenv, emit), ReadHeaderTimeout: 10 * time.Second}
+	h, err := NewHandler(s.def, s.getenv, emit)
+	if err != nil {
+		return fmt.Errorf("webhook routes: %w", err)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
@@ -92,16 +96,27 @@ func (s *Server) Run(ctx context.Context, emit func(core.Event)) error {
 	return nil
 }
 
-// NewHandler serves POST /events/{name} (or WebhookConfig.Path) for every webhook in def.
-// emit is called from request goroutines and must be safe for concurrent use.
-func NewHandler(def core.Definition, getenv func(string) string, emit func(core.Event)) http.Handler {
+func buildRoutes(def core.Definition) (map[string]string, error) {
 	routes := map[string]string{}
 	for name, cfg := range def.Factory.Webhooks {
 		path := "/events/" + name
 		if cfg.Path != "" {
 			path = "/" + strings.TrimPrefix(cfg.Path, "/")
 		}
+		if prev, dup := routes[path]; dup {
+			return nil, fmt.Errorf("webhook %q path %q collides with %q", name, path, prev)
+		}
 		routes[path] = name
+	}
+	return routes, nil
+}
+
+// NewHandler serves POST /events/{name} (or WebhookConfig.Path) for every webhook in def.
+// emit is called from request goroutines and must be safe for concurrent use.
+func NewHandler(def core.Definition, getenv func(string) string, emit func(core.Event)) (http.Handler, error) {
+	routes, err := buildRoutes(def)
+	if err != nil {
+		return nil, err
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := routes[r.URL.Path]
@@ -149,7 +164,7 @@ func NewHandler(def core.Definition, getenv func(string) string, emit func(core.
 		ev := core.ParseWebhookEvent(name, payload, key, now)
 		emit(ev)
 		reply(w, http.StatusAccepted, map[string]any{"status": "accepted", "webhook": name, "event_key": ev.Key})
-	})
+	}), nil
 }
 
 func reply(w http.ResponseWriter, status int, body map[string]any) {

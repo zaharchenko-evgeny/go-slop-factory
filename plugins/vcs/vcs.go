@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -50,11 +51,12 @@ type Config struct {
 	TokenEnv string         `yaml:"token_env,omitempty" json:"token_env,omitempty"`
 	BaseDir  string         `yaml:"base_dir,omitempty" json:"base_dir,omitempty"`
 	Extra    map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
+	Raw      map[string]any `yaml:"-" json:"-"`
 }
 
 // ParseConfig decodes a core.ProviderConfig into a typed vcs.Config.
 func ParseConfig(pc core.ProviderConfig) (Config, error) {
-	cfg := Config{Adapter: pc.Adapter}
+	cfg := Config{Adapter: pc.Adapter, Raw: maps.Clone(pc.Config)}
 	if err := pc.Decode(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -408,9 +410,16 @@ func newRuntime(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, 
 		cw:       cw,
 		adapters: map[string]VCS{},
 	}
-	for name, pc := range cw.Definition.Factory.VCS {
+	names := make([]string, 0, len(cw.Definition.Factory.VCS))
+	for name := range cw.Definition.Factory.VCS {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pc := cw.Definition.Factory.VCS[name]
 		v, err := NewAdapter(reg, name, pc)
 		if err != nil {
+			_ = rt.Close()
 			return core.Extension{}, fmt.Errorf("init vcs %q: %w", name, err)
 		}
 		rt.adapters[name] = v

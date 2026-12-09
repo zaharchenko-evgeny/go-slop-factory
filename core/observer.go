@@ -258,6 +258,12 @@ func (m *MultiObserver) Close(ctx context.Context) error {
 
 // CloseObserver gives buffered telemetry a bounded flush, even after the caller was cancelled.
 func CloseObserver(ctx context.Context, observer Observer) error {
+	if observer == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return observer.Close(closeCtx)

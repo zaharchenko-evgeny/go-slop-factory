@@ -5,8 +5,10 @@ package decisions
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,9 +16,9 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // Name is the registered observer adapter name.
@@ -50,8 +52,18 @@ type plugin struct{}
 
 func (plugin) Name() string { return "observer-decisions" }
 
+//go:embed doc.md
+var docMD string
+
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterObserver(Name, New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindObserver,
+		Name:       Name,
+		ConfigPath: "factory.yaml: observers",
+		Summary:    "Records redacted live TickResult snapshots in SQLite for queries and offline replay.",
+		Doc:        docMD,
+	})
 	core.ProvideSlot[observerkit.DecisionStoreOpener](r, observerkit.DecisionStoreSlot, Name, func(ctx context.Context, def core.Definition, path string) (observerkit.DecisionReader, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -68,6 +80,7 @@ func (plugin) Register(r *core.Registry) error {
 type Store struct {
 	name string
 	db   *sql.DB
+	logf func(string, ...any)
 }
 
 var _ core.Observer = (*Store)(nil)
@@ -76,8 +89,8 @@ var _ core.Observer = (*Store)(nil)
 // otherwise falling back to DefaultPath.
 func DefaultPathFor(factoryName string) string {
 	if factoryName != "" {
-		if sd, err := state.NewStateDir(factoryName); err == nil {
-			return sd.DecisionsPath()
+		if sd, err := statekit.NewStateDir(factoryName); err == nil {
+			return sd.File("decisions.sqlite")
 		}
 	}
 	return DefaultPath()
@@ -141,7 +154,7 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init decisions store %s: %w", path, err)
 	}
-	return &Store{name: Name, db: db}, nil
+	return &Store{name: Name, db: db, logf: log.Printf}, nil
 }
 
 func (s *Store) Name() string { return s.name }
@@ -176,10 +189,18 @@ func (s *Store) recordTick(ctx context.Context, obs core.TickObservation) {
 	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
+		if s.logf != nil {
+			s.logf("decisions: encode tick %s: %v", obs.EventKey, err)
+		}
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	safe := redact.String(string(raw))
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO decisions
+	if _, err := s.db.ExecContext(writeCtx, `INSERT INTO decisions
 		(at, factory, environment, tracker, task_id, event_kind, event_key, stage, matched, effects, applied, duration_ns, error, payload_json)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		at.UTC().Format(time.RFC3339Nano),
@@ -196,7 +217,9 @@ func (s *Store) recordTick(ctx context.Context, obs core.TickObservation) {
 		obs.Duration.Nanoseconds(),
 		redact.String(obs.Err),
 		safe,
-	)
+	); err != nil && s.logf != nil {
+		s.logf("decisions: write tick %s: %v", obs.EventKey, err)
+	}
 }
 
 func (s *Store) ObserveEffect(context.Context, core.EffectObservation)                   {}

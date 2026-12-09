@@ -45,7 +45,11 @@ func (plugin) Register(r *core.Registry) error {
 		Doc:     docMD,
 	})
 	vcs.RegisterAdapter(r, adapterName, func(name string, cfg vcs.Config) (vcs.VCS, error) {
-		return NewVCS(name, cfg.Extra)
+		extra := cfg.Extra
+		if len(extra) == 0 {
+			extra = cfg.Raw
+		}
+		return NewVCS(name, extra)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindVCS, Name: adapterName, ConfigPath: "factory.yaml: vcs.<name>",
@@ -172,6 +176,9 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	if out.Tracker == "" {
 		out.Tracker = t.name
 	}
+	if out.Fields == nil {
+		out.Fields = map[string]string{}
+	}
 	// Preserve backward compatibility with external tracker binaries returning flat legacy fields.
 	if len(out.Data) == 0 && (raw.Body != "" || raw.State != "" || len(raw.Labels) > 0 || raw.Assignee != "" ||
 		raw.BlockersClosed != nil || raw.ChildrenClosed != nil || len(raw.Comments) > 0 ||
@@ -220,7 +227,28 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.Time) ([]core.Event, error) {
 	var out []core.Event
 	err := t.client.Call(ctx, "tracker.poll", map[string]any{"scope": scope, "since": since}, &out)
+	for i := range out {
+		if out[i].Task.Tracker == "" && out[i].Task.ID != "" {
+			out[i].Task.Tracker = t.name
+		}
+	}
 	return out, err
+}
+
+var _ core.TaskCreator = (*Tracker)(nil)
+
+func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
+	if spec.Title == "" {
+		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
+	}
+	var ref core.TaskRef
+	if err := t.client.Call(ctx, "tracker.create_task", map[string]any{"spec": spec}, &ref); err != nil {
+		return core.TaskRef{}, err
+	}
+	if ref.Tracker == "" {
+		ref.Tracker = t.name
+	}
+	return ref, nil
 }
 
 // --- VCS adapter ---

@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func TestTriggerModuleTable(t *testing.T) {
 			Stages: core.StagesConfig{Final: []string{"done"}},
 			Nodes: map[string]core.NodeSpec{
 				"hourly":   {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
-				"daily":    {Agent: "bot", Schedule: "interval: 30 */6 *", Timezone: "Europe/Berlin", Output: "read-only"},
+				"daily":    {Agent: "bot", Schedule: "30 */6 * * *", Timezone: "Europe/Berlin", Output: "read-only"},
 				"hook":     {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/hook"},
 				"filtered": {Agent: "bot", On: []string{"pr.reviewed"}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Output: "read-only"},
 				"chained":  {Agent: "bot", After: []string{"hourly"}, Output: "read-only"},
@@ -112,8 +113,25 @@ func TestTriggerModuleTable(t *testing.T) {
 		t.Fatal("B4: expected Compile error for invalid interval:30m schedule")
 	}
 
+	// B8: custom ScheduleParserSlot is consulted when registered.
+	reg := core.NewRegistry()
+	core.ProvideSlot(reg, core.ScheduleParserSlot, "custom", core.ScheduleParser(func(expr string, loc *time.Location) (*core.Schedule, error) {
+		if !strings.HasPrefix(expr, "every:") {
+			return nil, nil
+		}
+		return core.NewSchedule(expr, loc, func(after time.Time) time.Time { return after.Add(time.Minute) }), nil
+	}))
+	s, err := core.ParseSchedule(reg, "every:1m", "UTC")
+	if err != nil {
+		t.Fatalf("ParseSchedule slot: %v", err)
+	}
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !s.Next(t0).Equal(t0.Add(time.Minute)) {
+		t.Fatalf("slot Next = %v", s.Next(t0))
+	}
+
 	// B7: RunBranch and RunBranchForRun honor push-to-new-branch results_branch_prefix.
-	eng, err := core.NewEngine(cw, core.NewRegistry(), core.EngineOptions{})
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

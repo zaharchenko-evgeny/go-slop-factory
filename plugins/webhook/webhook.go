@@ -48,6 +48,10 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "Applies webhook.post effects by POSTing redacted JSON.",
 		Doc:     docEffectMD,
 	})
+	r.RegisterDomain(core.Domain{
+		Name:    "webhook",
+		Effects: []core.EffectSpec{{Kind: EffectPost, DefaultTarget: "task"}},
+	})
 	return nil
 }
 
@@ -104,6 +108,7 @@ func (p poster) post(ctx context.Context, url string, body any) error {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("webhook %s returned %s: %s", redact.URL(url), resp.Status, redact.String(string(bytes.TrimSpace(b))))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 
@@ -161,27 +166,5 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 		}
 		payload = rest
 	}
-	return h.post(ctx, url, redactValue(payload))
-}
-
-// redactValue masks secrets in every string inside v, keeping its JSON shape.
-func redactValue(v any) any {
-	switch t := v.(type) {
-	case string:
-		return redact.String(t)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, x := range t {
-			out[k] = redactValue(x)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, x := range t {
-			out[i] = redactValue(x)
-		}
-		return out
-	default:
-		return v
-	}
+	return h.post(ctx, url, redact.Value(payload))
 }

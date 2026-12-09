@@ -238,3 +238,61 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestParseConfigCopiesRawAndNewRuntimeClosesOpenedOnFailure(t *testing.T) {
+	pc := core.ProviderConfig{
+		Adapter: "exec",
+		Config:  map[string]any{"command": "my-vcs", "custom_flag": true},
+	}
+	cfg, err := vcs.ParseConfig(pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Adapter != "exec" || cfg.Raw["command"] != "my-vcs" || cfg.Raw["custom_flag"] != true {
+		t.Fatalf("cfg.Raw = %v", cfg.Raw)
+	}
+	pc.Config["custom_flag"] = false
+	if cfg.Raw["custom_flag"] != true {
+		t.Fatal("ParseConfig must clone Raw so mutations to ProviderConfig.Config do not leak")
+	}
+
+	reg := core.NewRegistry()
+	if err := reg.Register(vcs.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	vcs.RegisterAdapter(reg, "closable", func(name string, _ vcs.Config) (vcs.VCS, error) {
+		return &closableFakeVCS{fakeVCS: fakeVCS{name: name}, onClose: func() { closed = true }}, nil
+	})
+	vcs.RegisterAdapter(reg, "failing", func(string, vcs.Config) (vcs.VCS, error) {
+		return nil, context.DeadlineExceeded
+	})
+	cw, err := core.Compile(core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "f",
+			VCS: map[string]core.ProviderConfig{
+				"a_ok":   {Adapter: "closable"},
+				"b_fail": {Adapter: "failing"},
+			},
+		},
+	}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewEngine(cw, reg, core.EngineOptions{}); err == nil {
+		t.Fatal("expected NewEngine error when b_fail fails")
+	}
+	if !closed {
+		t.Fatal("expected already-initialized VCS adapter to be closed when subsequent adapter fails")
+	}
+}
+
+type closableFakeVCS struct {
+	fakeVCS
+	onClose func()
+}
+
+func (c *closableFakeVCS) Close() error {
+	c.onClose()
+	return nil
+}

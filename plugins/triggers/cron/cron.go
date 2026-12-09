@@ -27,11 +27,14 @@ func (plugin) Name() string { return "trigger-cron" }
 
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "cron", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
-		src, err := NewSource(def)
+		src, err := NewSource(def, r)
+		if err != nil {
+			return nil, err
+		}
 		for _, e := range src.Skipped {
 			logf("cron: %v", e)
 		}
-		return src, err
+		return src, nil
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindEventSource, Name: "cron", ConfigPath: "workflow.yaml: nodes.<name>.schedule",
@@ -61,14 +64,14 @@ type Source struct {
 	Wait func(ctx context.Context, until time.Time) error
 }
 
-// NewSource parses the schedule of every non-human node in def, skipping (and recording) bad ones.
-func NewSource(def core.Definition) (*Source, error) {
+// NewSource parses the schedule of every non-human node in def using reg (when non-nil), skipping (and recording) bad ones.
+func NewSource(def core.Definition, reg *core.Registry) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
 	for name, node := range def.Workflow.Nodes {
 		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
 			continue
 		}
-		sched, err := ParseSchedule(node.Schedule, node.Timezone)
+		sched, err := ParseSchedule(reg, node.Schedule, node.Timezone)
 		if err != nil {
 			src.Skipped = append(src.Skipped, fmt.Errorf("node %q skipped: %w", name, err))
 			continue

@@ -106,6 +106,24 @@ type ExecutorSurface interface {
 	DefaultExecutorType() string
 }
 
+// JournalSurface is optionally implemented by a Surface that declares a default journal plugin.
+type JournalSurface interface {
+	DefaultJournal() string
+}
+
+// HaltSurface is optionally implemented by a Surface that supports a local kill switch.
+type HaltSurface interface {
+	Halt(ctx context.Context, def Definition, state HaltState) (HaltState, error)
+	Resume(ctx context.Context, def Definition) error
+	ReadHalt(ctx context.Context, def Definition) (HaltState, error)
+}
+
+// SkillDirProvider is optionally implemented by an Agent that defines a conventional project-relative
+// directory for installed skills.
+type SkillDirProvider interface {
+	SkillDir() string
+}
+
 // Caps declares what isolation and policy guarantees an Executor enforces.
 type Caps struct {
 	Isolation        string `json:"isolation"` // "host", "container", "microvm"
@@ -179,6 +197,9 @@ type AgentRunSpec struct {
 	Node            string
 	Model           string
 	Reasoning       string
+	TaskID          string
+	Environment     string
+	Branch          string
 	TrackSession    bool
 	SessionID       string
 	ResumeSessionID string

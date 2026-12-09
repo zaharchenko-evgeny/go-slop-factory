@@ -28,31 +28,94 @@ const MaxDeliveryAttempts = 5
 type Deliveries struct {
 	j Journal
 
-	mu      sync.Mutex
-	claimed map[string]bool
+	mu        sync.Mutex
+	claimed   map[string]bool
+	accepting map[string]chan struct{}
+	recovers  int
+	settled   map[string]uint64
+	nextSeq   uint64
 }
 
 // NewDeliveries returns the delivery module over j.
 func NewDeliveries(j Journal) *Deliveries {
-	return &Deliveries{j: j, claimed: map[string]bool{}}
+	return &Deliveries{
+		j:         j,
+		claimed:   map[string]bool{},
+		accepting: map[string]chan struct{}{},
+		settled:   map[string]uint64{},
+		nextSeq:   1,
+	}
+}
+
+func (q *Deliveries) initLocked() {
+	if q.claimed == nil {
+		q.claimed = map[string]bool{}
+	}
+	if q.accepting == nil {
+		q.accepting = map[string]chan struct{}{}
+	}
+	if q.settled == nil {
+		q.settled = map[string]uint64{}
+	}
+	if q.nextSeq == 0 {
+		q.nextSeq = 1
+	}
 }
 
 // Accept stores d and claims it. fresh is false, and nothing is claimed, for a key accepted before.
 func (q *Deliveries) Accept(ctx context.Context, d Delivery) (fresh bool, err error) {
-	if d.Event.Key == "" {
+	if q == nil || q.j == nil {
+		return false, errors.New("deliveries journal is nil")
+	}
+	key := d.Event.Key
+	if key == "" {
 		return false, errors.New("delivery event key must not be empty")
 	}
-	if fresh, err = q.j.AcceptEvent(ctx, d); err != nil || !fresh {
-		return false, err
+	for {
+		q.mu.Lock()
+		q.initLocked()
+		if q.claimed[key] {
+			q.mu.Unlock()
+			return false, nil
+		}
+		if wait, busy := q.accepting[key]; busy {
+			q.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		q.accepting[key] = done
+		q.mu.Unlock()
+
+		fresh, err = q.j.AcceptEvent(ctx, d)
+
+		q.mu.Lock()
+		delete(q.accepting, key)
+		close(done)
+		if err != nil {
+			q.mu.Unlock()
+			return false, fmt.Errorf("accept delivery %s: %w", key, err)
+		}
+		if fresh {
+			q.claimed[key] = true
+		}
+		q.mu.Unlock()
+		return fresh, nil
 	}
-	q.mu.Lock()
-	q.claimed[d.Event.Key] = true
-	q.mu.Unlock()
-	return true, nil
 }
 
 // Process decides, or resumes the stored decisions of, d through eng with the effect ledger of d's key.
 func (q *Deliveries) Process(ctx context.Context, eng *Engine, d Delivery, opts ProcessOpts) (*ProcessResult, error) {
+	if q == nil || q.j == nil {
+		return nil, errors.New("deliveries journal is nil")
+	}
+	if eng == nil {
+		return nil, errors.New("deliveries engine is nil")
+	}
 	opts.Ledger = q.j
 	return eng.ProcessEvent(ctx, d.Event, d.Run, opts)
 }
@@ -61,11 +124,28 @@ func (q *Deliveries) Process(ctx context.Context, eng *Engine, d Delivery, opts 
 // an error records a failed attempt. Cancellation and a halt leave the delivery pending
 // without consuming a retry.
 func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired bool, serr error) {
-	defer q.Release(key)
+	if q == nil || q.j == nil {
+		return false, errors.New("deliveries journal is nil")
+	}
 	bg := context.WithoutCancel(ctx)
+	var done bool
+	defer func() {
+		q.mu.Lock()
+		if done && q.recovers > 0 {
+			q.initLocked()
+			q.settled[key] = q.nextSeq
+			q.nextSeq++
+		}
+		delete(q.claimed, key)
+		q.mu.Unlock()
+	}()
 	switch {
 	case err == nil:
-		return false, q.j.CompleteEvent(bg, key)
+		if cerr := q.j.CompleteEvent(bg, key); cerr != nil {
+			return false, fmt.Errorf("complete delivery %s: %w", key, cerr)
+		}
+		done = true
+		return false, nil
 	case ctx.Err() != nil || errors.Is(err, ErrHalted):
 		return false, nil
 	}
@@ -73,11 +153,17 @@ func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired
 	if serr != nil {
 		return false, fmt.Errorf("record failed delivery %s: %w", key, serr)
 	}
+	if retired {
+		done = true
+	}
 	return retired, nil
 }
 
 // Release drops the claim on key and leaves the delivery pending for Recover.
 func (q *Deliveries) Release(key string) {
+	if q == nil {
+		return
+	}
 	q.mu.Lock()
 	delete(q.claimed, key)
 	q.mu.Unlock()
@@ -85,18 +171,37 @@ func (q *Deliveries) Release(key string) {
 
 // Recover claims and returns the pending deliveries nobody in this process holds, oldest first.
 func (q *Deliveries) Recover(ctx context.Context) ([]Delivery, error) {
+	if q == nil || q.j == nil {
+		return nil, errors.New("deliveries journal is nil")
+	}
+	q.mu.Lock()
+	q.initLocked()
+	q.recovers++
+	seq := q.nextSeq
+	q.nextSeq++
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		q.recovers--
+		if q.recovers == 0 {
+			clear(q.settled)
+		}
+		q.mu.Unlock()
+	}()
+
 	pending, err := q.j.PendingEvents(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list pending deliveries: %w", err)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	out := pending[:0]
 	for _, d := range pending {
-		if q.claimed[d.Event.Key] {
+		key := d.Event.Key
+		if q.claimed[key] || q.accepting[key] != nil || q.settled[key] > seq {
 			continue
 		}
-		q.claimed[d.Event.Key] = true
+		q.claimed[key] = true
 		out = append(out, d)
 	}
 	return out, nil

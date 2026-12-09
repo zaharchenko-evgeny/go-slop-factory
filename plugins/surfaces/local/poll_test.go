@@ -69,7 +69,7 @@ func TestAcceptErrorKeepsThePollWatermark(t *testing.T) {
 	f.writeTask("T-1", "Add main", "done") // nothing to drive
 	rec := &pollLog{}
 	f.reg.RegisterTracker("recording", func(name string, pc core.ProviderConfig) (core.Tracker, error) {
-		inner, err := f.reg.NewTracker(name, core.ProviderConfig{Adapter: "markdown", Config: pc.Config})
+		inner, err := f.reg.NewTracker(name, core.ProviderConfig{Adapter: "markdown", BaseDir: pc.BaseDir, Config: pc.Config})
 		return pollRecorder{Tracker: inner, log: rec}, err
 	})
 	f.def.Factory.Trackers["tasks"] = core.ProviderConfig{Adapter: "recording", Config: map[string]any{"path": f.tasksDir}}

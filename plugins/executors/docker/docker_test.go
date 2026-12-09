@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
 )
 
 type fakeRunner struct {
@@ -154,8 +155,8 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.RepoDirs["app"] + ":" + ws.RepoDirs["app"] + ":rw",
 		"-v", ws.RepoDirs["docs"] + ":" + ws.RepoDirs["docs"] + ":ro",
 		"-v", ws.OutDir + ":" + ws.OutDir + ":rw",
-		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":rw",
-		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":rw",
+		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
+		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
@@ -187,7 +188,12 @@ func TestStartWithoutConfigDir(t *testing.T) {
 
 	t.Setenv("HOST_TOKEN", "tok")
 	e.cfg.Secrets = map[string]string{"API_KEY": "HOST_TOKEN"}
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh"}); err == nil || !strings.Contains(err.Error(), "secrets need a config dir") {
+	ws2, err := e.Prepare(ctx, spec(t, "r2", core.NetworkPolicy{Mode: "open"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2.ConfigDir = ""
+	if _, err := e.Start(ctx, ws2, core.AgentCmd{Binary: "sh"}); err == nil || !strings.Contains(err.Error(), "secrets need a config dir") {
 		t.Fatalf("Start with secrets and no config dir: %v", err)
 	}
 }
@@ -278,8 +284,8 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	fr := &fakeRunner{}
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	e := newExec(t, Config{Dockerfile: df}, fr)
-	ws, _ := e.Prepare(ctx, spec(t, "r1", core.NetworkPolicy{}))
-	for i := 0; i < 2; i++ {
+	for _, id := range []string{"r1", "r2"} {
+		ws, _ := e.Prepare(ctx, spec(t, id, core.NetworkPolicy{}))
 		if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
 			t.Fatal(err)
 		}
@@ -481,4 +487,93 @@ network: {mode: allowlist, allow: [github.com]}
 	if !reflect.DeepEqual(e.cfg, want) {
 		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
+}
+
+func TestDockerKittest(t *testing.T) {
+	kittest.Run(t, func(t *testing.T) kittest.Harness {
+		var mu sync.Mutex
+		gates := map[string]chan struct{}{}
+		gate := func(container string) chan struct{} {
+			mu.Lock()
+			defer mu.Unlock()
+			ch := gates[container]
+			if ch == nil {
+				ch = make(chan struct{})
+				gates[container] = ch
+			}
+			return ch
+		}
+		released := map[string]bool{}
+		removed := map[string]bool{}
+		fr := &fakeRunner{}
+		e := newExec(t, Config{Image: "img"}, fr)
+		fr.fn = func(args []string) (Result, error) {
+			switch args[0] {
+			case "run":
+				mu.Lock()
+				delete(removed, args[2])
+				mu.Unlock()
+				return Result{Stdout: args[2]}, nil
+			case "wait":
+				container := args[1]
+				mu.Lock()
+				gone := removed[container]
+				isLong := !released[container] && (strings.Contains(container, "kt-2") || strings.Contains(container, "kt-3"))
+				mu.Unlock()
+				if gone {
+					return Result{}, errors.New("Error: No such container: " + container)
+				}
+				if isLong {
+					<-gate(container)
+				}
+				return Result{Stdout: "0"}, nil
+			case "stop", "rm":
+				container := args[len(args)-1]
+				mu.Lock()
+				if args[0] == "rm" {
+					removed[container] = true
+				}
+				if !released[container] {
+					released[container] = true
+					if ch := gates[container]; ch != nil {
+						close(ch)
+					} else {
+						ch := make(chan struct{})
+						close(ch)
+						gates[container] = ch
+					}
+				}
+				mu.Unlock()
+				return Result{}, nil
+			case "ps":
+				var ids []string
+				for _, id := range e.book.IDs() {
+					ids = append(ids, string(id))
+				}
+				return Result{Stdout: strings.Join(ids, "\n")}, nil
+			}
+			return Result{}, nil
+		}
+		return kittest.Harness{
+			Executor: e,
+			Spec:     func(id core.RunID) core.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
+			RunCmd:   func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "true"} },
+			LongCmd:  func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "sleep"} },
+			ReleaseLong: func(id core.RunID) {
+				container := e.containerName(id)
+				mu.Lock()
+				if !released[container] {
+					released[container] = true
+					if ch := gates[container]; ch != nil {
+						close(ch)
+					} else {
+						ch := make(chan struct{})
+						close(ch)
+						gates[container] = ch
+					}
+				}
+				mu.Unlock()
+			},
+		}
+	})
 }

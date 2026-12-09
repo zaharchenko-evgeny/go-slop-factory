@@ -1,14 +1,13 @@
 package selfdeliver_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -83,11 +82,11 @@ func TestValidateAgainstRegistry(t *testing.T) {
 func TestRuntimeChecks(t *testing.T) {
 	def, _ := load(t)
 	for name := range def.Factory.Roles {
-		if out, err := runtime.RenderRolePrompt(def, name, map[string]any{}); err != nil || out == "" {
+		if out, err := runtimekit.RenderRolePrompt(def, name, map[string]any{}); err != nil || out == "" {
 			t.Errorf("render role %q: %q, %v", name, out, err)
 		}
 	}
-	for _, err := range runtime.VerifySkillChecksums(def) {
+	for _, err := range runtimekit.VerifySkillChecksums(def) {
 		t.Errorf("skill checksum: %v", err)
 	}
 	for name, sk := range def.Factory.Skills {
@@ -95,7 +94,7 @@ func TestRuntimeChecks(t *testing.T) {
 			t.Errorf("skill %q is not pinned", name)
 		}
 	}
-	for _, err := range runtime.CheckPromptBudgets(def) {
+	for _, err := range runtimekit.CheckPromptBudgets(def) {
 		t.Errorf("prompt budget: %v", err)
 	}
 }
@@ -227,7 +226,7 @@ func TestObservabilityAndEvalDefaults(t *testing.T) {
 	if !otelFound || !otelEnabled {
 		t.Fatalf("expected otel observer configured and enabled by default, got %+v", def.Factory.Observers)
 	}
-	evaluators, err := evalkit.LoadConfig(context.Background(), def.Dir)
+	evaluators, err := evalkit.ParseConfigs(def.Factory.Evaluators)
 	if err != nil {
 		t.Fatal(err)
 	}

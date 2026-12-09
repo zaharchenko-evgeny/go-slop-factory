@@ -44,6 +44,16 @@ func (m *memJournal) ListActiveRuns(context.Context) ([]core.RunRecord, error) {
 func (m *memJournal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
 	return core.RunCounts{}, nil
 }
+func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
+	return true, nil
+}
+func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
+	return nil
+}
+func (m *memJournal) ClearRunCompletion(context.Context, core.RunID) error { return nil }
+func (m *memJournal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
+	return nil, nil
+}
 func (m *memJournal) Durable() bool { return true }
 func (m *memJournal) Close() error  { return nil }
 
@@ -174,7 +184,14 @@ func twoEffectEngine(t *testing.T, fail map[string]int) (*core.Engine, *flakyTra
 	})
 	tr := &flakyTracker{stubTracker: stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}},
 		fail: fail, count: map[string]int{}}
-	return &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": tr}, Now: testNow}, tr
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": tr},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eng, tr
 }
 
 func manualDelivery(key string) core.Delivery {
@@ -292,7 +309,13 @@ func TestRunStartIsHandedOverAgainOnReplay(t *testing.T) {
 			Nodes:  map[string]core.NodeSpec{"n": {Agent: "a", On: []string{core.EventManual}}},
 		},
 	})
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}}, Now: testNow}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	q := core.NewDeliveries(newMemJournal())
 	dl := manualDelivery("ev")
 	runs := &recordingRuns{}
@@ -316,8 +339,13 @@ func (c *closerTracker) Close() error { c.closed++; return nil }
 
 func TestEngineCloseClosesEachCloserOnce(t *testing.T) {
 	tr := &closerTracker{stubTracker: stubTracker{name: "t"}}
-	eng := &core.Engine{Trackers: map[string]core.Tracker{"t": tr}}
-	eng.RegisterExtension("x", core.Extension{Value: tr})
+	eng, err := core.NewEngine(nil, nil, core.EngineOptions{
+		Trackers:   map[string]core.Tracker{"t": tr},
+		Extensions: map[string]core.Extension{"x": {Value: tr}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := eng.Close(); err != nil || tr.closed != 1 {
 		t.Fatalf("closed=%d err=%v", tr.closed, err)
 	}
@@ -355,5 +383,68 @@ func TestHaltSuspendsDeliveryUntilItCanResume(t *testing.T) {
 	}
 	if pending, err := q.Recover(ctx); err != nil || len(pending) != 0 {
 		t.Fatalf("recover settled delivery: %v, %v", pending, err)
+	}
+}
+
+func TestDeliveriesAcceptSameKeyConcurrentlyOnce(t *testing.T) {
+	ctx := context.Background()
+	j := newMemJournal()
+	q := core.NewDeliveries(j)
+	const n = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	freshTotal := 0
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fresh, err := q.Accept(ctx, manualDelivery("concurrent-k"))
+			if err != nil {
+				t.Errorf("Accept: %v", err)
+				return
+			}
+			if fresh {
+				mu.Lock()
+				freshTotal++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if freshTotal != 1 {
+		t.Fatalf("freshTotal = %d, want 1", freshTotal)
+	}
+}
+
+func TestDeliveriesRecoverDoesNotReturnConcurrentlySettledKey(t *testing.T) {
+	ctx := context.Background()
+	for iter := range 50 {
+		j := newMemJournal()
+		q := core.NewDeliveries(j)
+		d := manualDelivery("race-k")
+		if fresh, err := q.Accept(ctx, d); !fresh || err != nil {
+			t.Fatalf("Accept: %v %v", fresh, err)
+		}
+		var wg sync.WaitGroup
+		var recovered []core.Delivery
+		var rerr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = q.Settle(ctx, d.Event.Key, nil)
+		}()
+		go func() {
+			defer wg.Done()
+			recovered, rerr = q.Recover(ctx)
+		}()
+		wg.Wait()
+		if rerr != nil {
+			t.Fatalf("Recover: %v", rerr)
+		}
+		for _, item := range recovered {
+			if item.Event.Key == d.Event.Key {
+				t.Fatalf("iter %d: Recover returned settled delivery %q", iter, item.Event.Key)
+			}
+		}
 	}
 }

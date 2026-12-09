@@ -52,6 +52,7 @@ type Executor struct {
 	uid    string // "uid:gid" the container runs as
 
 	mu      sync.Mutex
+	running map[core.RunID]bool
 	stopped map[core.RunID]bool
 	built   bool
 }
@@ -84,6 +85,7 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 	return &Executor{
 		name: name, cfg: cfg, run: run, getenv: os.Getenv,
 		uid:     strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+		running: map[core.RunID]bool{},
 		stopped: map[core.RunID]bool{},
 	}, nil
 }
@@ -156,7 +158,11 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, 
 	if len(ws.RepoDirs) > 0 {
 		args = append(args, mount(common.MirrorsDir(entry.Spec), "rw")...) // git object stores behind the worktrees
 	}
-	args = append(args, "-w", ws.WorkDir)
+	workDir := cmd.WorkDir
+	if workDir == "" {
+		workDir = ws.WorkDir
+	}
+	args = append(args, "-w", workDir)
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
@@ -201,16 +207,32 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if !ok {
 		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
+	e.mu.Lock()
+	if e.running[ws.RunID] {
+		e.mu.Unlock()
+		return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+	}
+	e.running[ws.RunID] = true
+	e.mu.Unlock()
+	releaseRunning := func() {
+		e.mu.Lock()
+		delete(e.running, ws.RunID)
+		e.mu.Unlock()
+	}
+
 	image, err := e.image(ctx)
 	if err != nil {
+		releaseRunning()
 		return core.RunHandle{}, err
 	}
 	envFile, envFlags, err := e.writeEnv(ws, cmd)
 	if err != nil {
+		releaseRunning()
 		return core.RunHandle{}, err
 	}
 	res, err := e.run(ctx, e.runArgs(image, entry, ws, cmd, envFile, envFlags)...)
 	if err != nil {
+		releaseRunning()
 		return core.RunHandle{}, err
 	}
 	now := time.Now()
@@ -246,10 +268,16 @@ func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutp
 		return out, ctx.Err()
 	case waitCtx.Err() != nil:
 		timedOut = true
-		if _, serr := e.run(context.WithoutCancel(ctx), "stop", "-t", "5", name); serr != nil && !isNoSuch(serr) {
+		stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_, serr := e.run(stopCtx, "stop", "-t", "5", name)
+		stopCancel()
+		if serr != nil && !isNoSuch(serr) {
 			return out, serr
 		}
 	case isNoSuch(err):
+		e.mu.Lock()
+		delete(e.running, ws.RunID)
+		e.mu.Unlock()
 		out.State = core.RunStateLost
 		out.Outcome, err = common.ReadOutcome(ws.OutDir)
 		return out, err
@@ -264,7 +292,9 @@ func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutp
 	} else {
 		out.ExitCode = -1
 	}
-	logs, err := e.run(context.WithoutCancel(ctx), "logs", name)
+	logsCtx, logsCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	logs, err := e.run(logsCtx, "logs", name)
+	logsCancel()
 	if err != nil && !isNoSuch(err) {
 		return out, err
 	}
@@ -273,6 +303,7 @@ func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutp
 		out.Stderr += fmt.Sprintf("\nrun timed out after %ds", e.cfg.TimeoutSec)
 	}
 	e.mu.Lock()
+	delete(e.running, ws.RunID)
 	stopped := e.stopped[ws.RunID]
 	e.mu.Unlock()
 	switch {
@@ -310,6 +341,7 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 		rerr = err
 	}
 	e.mu.Lock()
+	delete(e.running, id)
 	delete(e.stopped, id)
 	e.mu.Unlock()
 	return errors.Join(rerr, e.book.Teardown(ctx, id))

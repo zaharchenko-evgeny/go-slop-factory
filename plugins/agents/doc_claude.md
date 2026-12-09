@@ -6,7 +6,7 @@ Runs Claude Code in print mode: `claude -p [--model M] [--effort R] [--mcp-confi
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | yes | | Key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `claude` to use Claude Code. |
 | `model` | string | no | `defaults.model` | Alias in `models`, else passed as-is to `--model`. |
 | `reasoning` | string | no | | Passed as-is to `--effort`. |

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
 
@@ -104,7 +104,7 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 	}
 
 	// While the agent is still running (and the local driver holds the task lock), send an ask event via FACTORY_ASK_SOCKET.
-	applied, err := runtime.SendViaAskSocket(context.Background(), gotEnv.Sock, core.Event{
+	applied, err := askkit.SendViaAskSocket(context.Background(), gotEnv.Sock, core.Event{
 		Key:         "ask-live-1",
 		Kind:        ask.EventAskRequested,
 		Environment: gotEnv.Env,

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"sync"
 
@@ -74,9 +75,36 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:      "notifications",
 		Effects:   []core.EffectSpec{{Kind: EffectNotify, DefaultTarget: "task", Optional: true}},
+		Validate:  validateNotifications,
 		Extension: newExtension,
 	})
 	return nil
+}
+
+func validateNotifications(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []error {
+	if cw == nil {
+		return nil
+	}
+	nc := cw.Definition.Factory.Notifications
+	if nc == nil {
+		return nil
+	}
+	var errs []error
+	for chName, chCfg := range nc.Channels {
+		adapter := chName
+		if t, ok := chCfg["type"].(string); ok && t != "" {
+			adapter = t
+		}
+		if _, ok := core.LookupSlot[ChannelFactory](reg, ChannelSlot, adapter); !ok {
+			errs = append(errs, fmt.Errorf("notification channel %q uses unknown adapter %q (registered: %v)", chName, adapter, ListChannels(reg)))
+		}
+	}
+	if nc.DefaultChannel != "" {
+		if _, ok := nc.Channels[nc.DefaultChannel]; !ok {
+			errs = append(errs, fmt.Errorf("notifications: default_channel %q is not configured", nc.DefaultChannel))
+		}
+	}
+	return errs
 }
 
 func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
@@ -92,14 +120,17 @@ func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension
 	return core.Extension{Effects: h, Value: h}, nil
 }
 
+const maxDedupEntries = 4096
+
 // Handler routes notify effects to configured Channel plugins with redaction and key dedup.
 type Handler struct {
 	name           string
 	defaultChannel string
 	channels       map[string]Channel
 
-	mu   sync.Mutex
-	sent map[string]bool
+	mu        sync.Mutex
+	sent      map[string]bool
+	sentOrder []string
 }
 
 // New builds a notification Handler from cfg ("default_channel", "channels") using channels registered on reg.
@@ -116,6 +147,7 @@ func New(name string, cfg map[string]any, reg *core.Registry) (*Handler, error) 
 		if rawCh, ok := cfg["channels"].(map[string]map[string]any); ok {
 			for chName, chCfg := range rawCh {
 				if err := h.attachChannel(reg, chName, chCfg); err != nil {
+					_ = h.Close()
 					return nil, err
 				}
 			}
@@ -123,6 +155,7 @@ func New(name string, cfg map[string]any, reg *core.Registry) (*Handler, error) 
 			for chName, v := range rawAny {
 				chCfg, _ := v.(map[string]any)
 				if err := h.attachChannel(reg, chName, chCfg); err != nil {
+					_ = h.Close()
 					return nil, err
 				}
 			}
@@ -135,6 +168,7 @@ func New(name string, cfg map[string]any, reg *core.Registry) (*Handler, error) 
 	}
 	if h.defaultChannel != "" {
 		if _, ok := h.channels[h.defaultChannel]; !ok {
+			_ = h.Close()
 			return nil, fmt.Errorf("notifications: default_channel %q is not configured", h.defaultChannel)
 		}
 	}
@@ -160,6 +194,9 @@ func (h *Handler) attachChannel(reg *core.Registry, chName string, chCfg map[str
 
 // Close closes every channel that implements io.Closer; Engine.Close calls it.
 func (h *Handler) Close() error {
+	if h == nil {
+		return nil
+	}
 	var errs []error
 	for _, ch := range h.channels {
 		if c, ok := ch.(io.Closer); ok {
@@ -181,7 +218,18 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) (err error) {
 			h.mu.Unlock()
 			return nil
 		}
+		for len(h.sent) >= maxDedupEntries && len(h.sentOrder) > 0 {
+			oldest := h.sentOrder[0]
+			h.sentOrder = h.sentOrder[1:]
+			delete(h.sent, oldest)
+		}
+		if len(h.sentOrder) == 0 {
+			h.sentOrder = nil
+		} else if cap(h.sentOrder) > 2*maxDedupEntries && len(h.sentOrder) <= maxDedupEntries {
+			h.sentOrder = slices.Clone(h.sentOrder)
+		}
 		h.sent[eff.Key] = true
+		h.sentOrder = append(h.sentOrder, eff.Key)
 		h.mu.Unlock()
 		defer func() {
 			if err != nil {

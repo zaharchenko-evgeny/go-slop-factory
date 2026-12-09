@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -48,7 +49,13 @@ func TestProcessEventStartsNoRunWhenTheTickMovesTheStage(t *testing.T) {
 			Nodes:  map[string]core.NodeSpec{"n": {Agent: "a", On: []string{core.EventManual}}},
 		},
 	})
-	eng := &core.Engine{Workflow: cw, Trackers: map[string]core.Tracker{"t": &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}}, Now: testNow}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{
+		Trackers: map[string]core.Tracker{"t": &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}},
+		Now:      testNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	runs := &recordingRuns{}
 	pr, err := eng.ProcessEvent(context.Background(), manualDelivery("ev").Event, nil, core.ProcessOpts{Runs: runs})
 	if err != nil {
@@ -68,29 +75,60 @@ func TestProcessEventStartsNoRunWhenTheTickMovesTheStage(t *testing.T) {
 	}
 }
 
-type bindingHandler struct {
-	bound  *core.Engine
-	binds  int
+type dispatchingHandler struct {
+	owner  string
+	events []core.Effect
+	subErr error
+}
+
+func (h *dispatchingHandler) Name() string    { return "ping" }
+func (h *dispatchingHandler) Kinds() []string { return []string{"ping.send"} }
+func (h *dispatchingHandler) Apply(ctx context.Context, eff core.Effect) error {
+	h.events = append(h.events, eff)
+	d := core.EffectDispatcherFrom(ctx)
+	if d == nil {
+		return errors.New("missing EffectDispatcher in context")
+	}
+	h.owner = d.FactoryOwner()
+	if !d.HasHandler("pong.send") {
+		return errors.New("expected pong.send handler")
+	}
+	h.subErr = d.DispatchEffect(ctx, core.Effect{
+		Key:    eff.Key + ":pong",
+		Kind:   "pong.send",
+		Target: eff.Target,
+		Args:   map[string]any{"reply": eff.Args["msg"]},
+	})
+	return h.subErr
+}
+
+type pongHandler struct {
 	events []core.Effect
 }
 
-func (h *bindingHandler) Name() string              { return "ping" }
-func (h *bindingHandler) Kinds() []string           { return []string{"ping.send"} }
-func (h *bindingHandler) BindEngine(e *core.Engine) { h.bound = e; h.binds++ }
-func (h *bindingHandler) Apply(_ context.Context, eff core.Effect) error {
-	h.events = append(h.events, eff)
+func (p *pongHandler) Name() string    { return "pong" }
+func (p *pongHandler) Kinds() []string { return []string{"pong.send"} }
+func (p *pongHandler) Apply(ctx context.Context, eff core.Effect) error {
+	p.events = append(p.events, eff)
+	if recurse, _ := eff.Args["reply"].(string); recurse == "loop" {
+		return core.EffectDispatcherFrom(ctx).DispatchEffect(ctx, eff)
+	}
 	return nil
 }
 
-func TestDomainRulesAndEngineBinder(t *testing.T) {
+func TestDomainRulesAndEffectDispatcher(t *testing.T) {
 	reg := testRegistry()
-	h := &bindingHandler{}
+	h := &dispatchingHandler{}
+	pong := &pongHandler{}
 	reg.RegisterTracker("stub", func(string, core.ProviderConfig) (core.Tracker, error) {
 		return &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}, nil
 	})
 	reg.RegisterDomain(core.Domain{
-		Name:    "ping",
-		Effects: []core.EffectSpec{{Kind: "ping.send", DefaultTarget: "task"}},
+		Name: "ping",
+		Effects: []core.EffectSpec{
+			{Kind: "ping.send", DefaultTarget: "task"},
+			{Kind: "pong.send", DefaultTarget: "task"},
+		},
 		Rules: []core.RawRule{{
 			ID:   "ping:send",
 			On:   []string{"ping.requested"},
@@ -104,6 +142,7 @@ func TestDomainRulesAndEngineBinder(t *testing.T) {
 	cw, err := core.Compile(core.Definition{
 		Factory: core.FactoryConfig{
 			Name:         "f",
+			Owner:        "alice",
 			Trackers:     map[string]core.ProviderConfig{"t": {Adapter: "stub"}},
 			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
 		},
@@ -112,14 +151,14 @@ func TestDomainRulesAndEngineBinder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{
+		Handlers: []core.EffectHandler{pong},
+		Now:      testNow,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-	if h.bound != eng || h.binds != 1 {
-		t.Fatalf("BindEngine called %d times with %p (want 1 with %p)", h.binds, h.bound, eng)
-	}
 	ev := core.Event{
 		Key:         "ping-1",
 		Kind:        "ping.requested",
@@ -131,7 +170,19 @@ func TestDomainRulesAndEngineBinder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pr.Tick == nil || len(h.events) != 1 || h.events[0].Args["msg"] != "hello" {
-		t.Fatalf("applied=%+v want 1 ping.send with msg=hello", h.events)
+	if pr.Tick == nil || len(h.events) != 1 || len(pong.events) != 1 || pong.events[0].Args["reply"] != "hello" || h.owner != "alice" {
+		t.Fatalf("ping=%+v pong=%+v owner=%q", h.events, pong.events, h.owner)
+	}
+
+	// Sub-effect recursion is bounded.
+	_, err = eng.ProcessEvent(context.Background(), core.Event{
+		Key:         "ping-loop",
+		Kind:        "ping.requested",
+		Environment: "main",
+		Task:        core.TaskRef{Tracker: "t", ID: "T-1"},
+		Data:        map[string]any{"msg": "loop"},
+	}, nil, core.ProcessOpts{})
+	if err == nil || !strings.Contains(err.Error(), "recursion depth") {
+		t.Fatalf("expected recursion depth error, got %v", err)
 	}
 }

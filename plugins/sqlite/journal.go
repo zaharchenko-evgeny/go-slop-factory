@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
 	recovery_json TEXT NOT NULL DEFAULT '',
+	completion_json TEXT NOT NULL DEFAULT '',
 	started_at  TEXT NOT NULL,
 	finished_at TEXT,
 	outcome     TEXT NOT NULL DEFAULT '',
@@ -48,6 +49,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
 CREATE INDEX IF NOT EXISTS runs_task ON runs (tracker, task_id);
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_run_per_start_key
 	ON runs (start_key) WHERE start_key != '' AND state NOT IN ('cancelled', 'lost');
+CREATE INDEX IF NOT EXISTS runs_pending_completion
+	ON runs (started_at) WHERE completion_json != '';
 CREATE TABLE IF NOT EXISTS events (
 	event_key    TEXT PRIMARY KEY,
 	kind         TEXT NOT NULL,
@@ -120,8 +123,8 @@ const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
-		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending')) = 8
-	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'recovery_json')) = 10
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'runs_pending_completion', 'events_pending')) = 9
+	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'recovery_json', 'completion_json')) = 11
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -207,6 +210,7 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 			{"model", "TEXT NOT NULL DEFAULT ''"},
 			{"harness", "TEXT NOT NULL DEFAULT ''"},
 			{"recovery_json", "TEXT NOT NULL DEFAULT ''"},
+			{"completion_json", "TEXT NOT NULL DEFAULT ''"},
 			{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},
@@ -267,11 +271,15 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 	if err != nil {
 		return false, err
 	}
+	completion, err := encodeCompletion(rec.Completion)
+	if err != nil {
+		return false, err
+	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, completion_json, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
 		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor, rec.StartKey,
-		string(rec.State), rec.ExternalID, recovery, ts(rec.StartedAt), rec.Outcome, rec.Note)
+		string(rec.State), rec.ExternalID, recovery, completion, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
 	}
@@ -304,10 +312,73 @@ func (j *Journal) UpdateRun(ctx context.Context, id core.RunID, update core.RunU
 	return checkAffected(res, err)
 }
 
+func encodeCompletion(c *core.RunCompletion) (string, error) {
+	if c == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return "", fmt.Errorf("encode run completion: %w", err)
+	}
+	return string(b), nil
+}
+
+// ClaimRunCompletion persists a pending completion if the run is still active and has none.
+func (j *Journal) ClaimRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) (bool, error) {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return false, fmt.Errorf("encode run completion: %w", err)
+	}
+	res, err := j.db.ExecContext(ctx,
+		`UPDATE runs SET completion_json = ? WHERE run_id = ? AND state IN ('pending', 'running') AND completion_json = ''`,
+		string(raw), string(id))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 1 {
+		return true, nil
+	}
+	var exists int
+	if err := j.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE run_id = ?`, string(id)).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists == 0 {
+		return false, core.ErrNotFound
+	}
+	return false, nil
+}
+
+// UpdateRunCompletion replaces an already-claimed completion for id.
+func (j *Journal) UpdateRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("encode run completion: %w", err)
+	}
+	res, err := j.db.ExecContext(ctx,
+		`UPDATE runs SET completion_json = ? WHERE run_id = ? AND completion_json != ''`,
+		string(raw), string(id))
+	return checkAffected(res, err)
+}
+
+// ClearRunCompletion deletes any pending completion for id.
+func (j *Journal) ClearRunCompletion(ctx context.Context, id core.RunID) error {
+	res, err := j.db.ExecContext(ctx, `UPDATE runs SET completion_json = '' WHERE run_id = ?`, string(id))
+	return checkAffected(res, err)
+}
+
+// ListPendingCompletions returns runs that hold an unfinished RunCompletion, oldest first.
+func (j *Journal) ListPendingCompletions(ctx context.Context) ([]core.RunRecord, error) {
+	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE completion_json != '' ORDER BY started_at, rowid`)
+}
+
 // FinishRun records a terminal state, outcome, and finish time.
 func (j *Journal) FinishRun(ctx context.Context, id core.RunID, st core.RunState, outcome, note string) error {
 	res, err := j.db.ExecContext(ctx,
-		`UPDATE runs SET state = ?, outcome = ?, note = ?, finished_at = ? WHERE run_id = ?`,
+		`UPDATE runs SET state = ?, outcome = ?, note = ?, finished_at = ?, completion_json = '' WHERE run_id = ?`,
 		string(st), outcome, note, ts(time.Now()), string(id))
 	return checkAffected(res, err)
 }
@@ -365,16 +436,16 @@ func checkAffected(res sql.Result, err error) error {
 	return nil
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, recovery_json, completion_json, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
 
 type scanner interface{ Scan(...any) error }
 
 func scanRun(s scanner) (core.RunRecord, error) {
 	var r core.RunRecord
-	var id, st, started, recovery string
+	var id, st, started, recovery, completion string
 	var fin sql.NullString
 	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.StartKey,
-		&st, &r.ExternalID, &recovery, &started, &fin, &r.Outcome, &r.Note,
+		&st, &r.ExternalID, &recovery, &completion, &started, &fin, &r.Outcome, &r.Note,
 		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheTokens, &r.Usage.CostUSD)
 	if err != nil {
 		return r, err
@@ -382,6 +453,11 @@ func scanRun(s scanner) (core.RunRecord, error) {
 	if recovery != "" {
 		if err := json.Unmarshal([]byte(recovery), &r.Recovery); err != nil {
 			return r, fmt.Errorf("decode recovery for run %s: %w", id, err)
+		}
+	}
+	if completion != "" {
+		if err := json.Unmarshal([]byte(completion), &r.Completion); err != nil {
+			return r, fmt.Errorf("decode completion for run %s: %w", id, err)
 		}
 	}
 	r.RunID, r.State, r.StartedAt = core.RunID(id), core.RunState(st), parseTS(started)

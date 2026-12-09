@@ -35,7 +35,22 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	if binary == "" {
 		return core.AgentCmd{}, errors.New("settings.binary is required")
 	}
-	cmd := core.AgentCmd{Binary: binary, Env: runEnv(spec), WorkDir: spec.WorkDir}
+	cmd := core.AgentCmd{Binary: binary, WorkDir: spec.WorkDir}
+	if rawEnv, ok := spec.Settings["env"]; ok {
+		envMap, ok := rawEnv.(map[string]any)
+		if !ok {
+			return core.AgentCmd{}, fmt.Errorf("settings.env: want map, got %T", rawEnv)
+		}
+		merged := make(map[string]string, len(spec.Env)+len(envMap))
+		for k, v := range spec.Env {
+			merged[k] = v
+		}
+		for k, v := range envMap {
+			merged[k] = fmt.Sprint(v)
+		}
+		spec.Env = merged
+	}
+	cmd.Env = runEnv(spec)
 	if stdin, _ := spec.Settings["stdin"].(bool); stdin {
 		cmd.PromptFile = spec.PromptFile
 	}
@@ -46,12 +61,34 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		}
 		cmd.ConfigFile = path
 	}
+	if rawRegex, ok := spec.Settings["session_regex"].(string); ok && rawRegex != "" {
+		re, err := regexp.Compile(rawRegex)
+		if err != nil {
+			return core.AgentCmd{}, fmt.Errorf("settings.session_regex: %w", err)
+		}
+		if spec.TrackSession {
+			cmd.SessionFromLine = func(line []byte) string {
+				m := re.FindSubmatch(line)
+				if len(m) == 0 {
+					return ""
+				}
+				if len(m) > 1 {
+					return string(m[1])
+				}
+				return string(m[0])
+			}
+		}
+	}
 	key := "args"
 	if raw, enabled := spec.Settings["resume_args"]; spec.TrackSession && enabled {
 		if items, ok := raw.([]any); !ok || len(items) == 0 {
 			return core.AgentCmd{}, errors.New("settings.resume_args must be a non-empty argument list")
 		}
-		cmd.SessionID, _ = assignedSession(spec)
+		if cmd.SessionFromLine == nil {
+			cmd.SessionID, _ = assignedSession(spec)
+		} else {
+			cmd.SessionID = spec.ResumeSessionID
+		}
 		if spec.ResumeSessionID != "" {
 			key = "resume_args"
 		}
@@ -61,8 +98,17 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 		"{model}":      spec.Model, "{reasoning}": spec.Reasoning, "{prompt_file}": spec.PromptFile,
 		"{prompt}": spec.PromptText, "{mcp_config}": cmd.ConfigFile, "{run_id}": string(spec.RunID),
 		"{node}": spec.Node, "{out_dir}": spec.OutDir, "{skills_dir}": spec.SkillsDir,
+		"{work_dir}": spec.WorkDir, "{task_id}": spec.Env["FACTORY_TASK_ID"],
+		"{env}": spec.Env["FACTORY_ENV"], "{branch}": spec.Env["FACTORY_BRANCH"],
 	}
-	items, _ := spec.Settings[key].([]any)
+	rawItems, hasItems := spec.Settings[key]
+	if !hasItems {
+		return cmd, nil
+	}
+	items, ok := rawItems.([]any)
+	if !ok {
+		return core.AgentCmd{}, fmt.Errorf("settings.%s: want argument list, got %T", key, rawItems)
+	}
 	for i, item := range items {
 		switch v := item.(type) {
 		case string:

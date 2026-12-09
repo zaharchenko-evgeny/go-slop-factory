@@ -94,23 +94,36 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 	sort.Strings(envs)
 	src := &EventSource{PollInterval: interval, logf: log.Printf}
 	clients := map[string]*VCS{}
+	var defaultVCS string
+	if len(def.Factory.VCS) > 0 {
+		names := make([]string, 0, len(def.Factory.VCS))
+		for n := range def.Factory.VCS {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		defaultVCS = names[0]
+	}
 	for _, envName := range envs {
 		env := def.Factory.Environments[envName]
-		pc, ok := def.Factory.VCS[env.VCS]
+		vcsName := env.VCS
+		if vcsName == "" {
+			vcsName = defaultVCS
+		}
+		pc, ok := def.Factory.VCS[vcsName]
 		if !ok || pc.Adapter != vcsAdapter {
 			continue
 		}
 		vcfg, err := vcs.ParseConfig(pc)
 		if err != nil {
-			return nil, fmt.Errorf("vcs %q config: %w", env.VCS, err)
+			return nil, fmt.Errorf("vcs %q config: %w", vcsName, err)
 		}
-		v := clients[env.VCS]
+		v := clients[vcsName]
 		if v == nil {
 			var err error
-			if v, err = NewVCS(env.VCS, vcfg); err != nil {
+			if v, err = NewVCS(vcsName, vcfg); err != nil {
 				return nil, err
 			}
-			clients[env.VCS] = v
+			clients[vcsName] = v
 		}
 		for _, repo := range env.Repos {
 			src.targets = append(src.targets, pollTarget{env: envName, vcs: v, repo: repo})

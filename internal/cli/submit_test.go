@@ -13,7 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // countingEffects handles the test effect kinds: count always succeeds, flaky fails its first
@@ -146,9 +146,9 @@ func (f *submitFactory) stage() string {
 	return ""
 }
 
-func (f *submitFactory) stateDir() *state.StateDir {
+func (f *submitFactory) stateDir() *statekit.StateDir {
 	f.t.Helper()
-	sd, err := state.NewStateDir("submit-factory")
+	sd, err := statekit.NewStateDir("submit-factory")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func (f *submitFactory) journal() core.Journal {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	j, err := app.Reg.NewJournal("sqlite", core.JournalConfig{Path: f.stateDir().JournalPath()})
+	j, err := app.Reg.NewJournal("sqlite", core.JournalConfig{Path: f.stateDir().File(statekit.DefaultJournalFile)})
 	if err != nil {
 		f.t.Fatal(err)
 	}

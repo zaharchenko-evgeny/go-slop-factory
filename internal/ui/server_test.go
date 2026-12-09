@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -32,7 +32,7 @@ func (fakeVCS) Apply(context.Context, core.Effect) error                   { ret
 
 type env struct {
 	srv     *Server
-	state   *state.StateDir
+	state   *statekit.StateDir
 	journal core.Journal
 	base    string
 }
@@ -96,9 +96,9 @@ nodes:
 	must(t, err)
 
 	base := filepath.Join(dir, "factories")
-	sd := state.NewStateDirAt(filepath.Join(base, "demo"), "demo")
+	sd := statekit.NewStateDirAt(filepath.Join(base, "demo"), "demo")
 	must(t, sd.Init(dir))
-	j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: sd.JournalPath()})
+	j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	must(t, err)
 	t.Cleanup(func() { j.Close() })
 
@@ -115,7 +115,7 @@ nodes:
 	return env{
 		srv: NewServer(Options{Engine: eng, Journal: j, StateDir: sd, FactoriesBaseDir: base,
 			JournalOpener: func(name string) (core.Journal, error) {
-				return reg.NewJournal("sqlite", core.JournalConfig{Path: state.NewStateDirAt(filepath.Join(base, name), name).JournalPath()})
+				return reg.NewJournal("sqlite", core.JournalConfig{Path: statekit.NewStateDirAt(filepath.Join(base, name), name).File(statekit.DefaultJournalFile)})
 			}, Now: func() time.Time { return now }}),
 		state: sd, journal: j, base: base,
 	}
@@ -285,7 +285,7 @@ func TestRunLogs(t *testing.T) {
 
 func TestFactoriesListing(t *testing.T) {
 	e := setup(t)
-	other := state.NewStateDirAt(filepath.Join(e.base, "other"), "other")
+	other := statekit.NewStateDirAt(filepath.Join(e.base, "other"), "other")
 	must(t, other.Init("elsewhere"))
 
 	var list []FactoryEntry

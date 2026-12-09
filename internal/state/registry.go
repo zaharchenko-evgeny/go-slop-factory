@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // FactoryRecord is one factory known to this machine, whichever surface runs it.
@@ -24,9 +26,9 @@ type RegistryFile struct {
 	Factories map[string]FactoryRecord `json:"factories"`
 }
 
-// RegistryPath is <BaseDir>/registry.json.
+// RegistryPath is <statekit.BaseDir>/registry.json.
 func RegistryPath() (string, error) {
-	base, err := BaseDir()
+	base, err := statekit.BaseDir()
 	if err != nil {
 		return "", err
 	}

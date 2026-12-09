@@ -7,16 +7,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 var errRecoveryDeferred = errors.New("run recovery deferred")
 
+type savedAgentCompletion struct {
+	Publish     bool               `json:"publish,omitempty"`
+	Outcome     core.OutcomeReport `json:"outcome"`
+	Publication *runPublication    `json:"publication,omitempty"`
+}
+
 func recoverable(checkpoint *core.RunRecovery) bool {
-	return checkpoint.SessionID != "" || checkpoint.Completion != nil
+	return checkpoint != nil && checkpoint.SessionID != ""
 }
 
 func (d *driver) checkpoint(ctx context.Context, id core.RunID, checkpoint *core.RunRecovery) error {
@@ -69,6 +76,118 @@ func (d *driver) pendingRunFinishes(ctx context.Context) (map[string]core.Delive
 	return finished, nil
 }
 
+// recoverStale settles interrupted runs that already have a durable outcome or cannot resume.
+func (d *driver) recoverStale(ctx context.Context) {
+	runs, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		d.s.logf("list stale runs: %v", err)
+		return
+	}
+	for _, r := range runs {
+		if ctx.Err() != nil {
+			return
+		}
+		lock, err := d.lockRun(ctx, r)
+		if err != nil {
+			if !errors.Is(err, statekit.ErrTaskLocked) {
+				d.s.logf("lock %s/%s: %v", r.Tracker, r.TaskID, err)
+			}
+			continue
+		}
+		d.settleStaleRun(ctx, r.RunID)
+		lock.Release()
+	}
+}
+
+func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) {
+	r, err := d.j.GetRun(ctx, id)
+	if err != nil || !r.Active() {
+		return
+	}
+	if hasFinalCompletion(r.Completion) {
+		return
+	}
+	finished, err := d.pendingRunFinishes(ctx)
+	if err != nil {
+		d.s.logf("recover %s: %v", id, err)
+		return
+	}
+	_, hasEnvironment := d.def.Factory.Environments[r.Environment]
+	if _, done := finished[runFinishedKey(r.RunID)]; !done && r.Recovery != nil && hasEnvironment {
+		return
+	}
+	reason := "daemon restarted while the run was active"
+	if !hasEnvironment && r.Recovery != nil {
+		reason = "run environment was removed"
+	}
+	if err := d.recoverRun(context.WithoutCancel(ctx), r, finished, reason); err != nil && !errors.Is(err, common.ErrAgentProcessActive) {
+		d.s.logf("recover %s: %v", r.RunID, err)
+	}
+}
+
+// recoverRun cleans up one stale run; see recoverStale.
+func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[string]core.Delivery, reason string) error {
+	if r.Recovery != nil || d.ex.Caps().RestoreWorkspace {
+		if err := d.previousAgentExited(bg, r.RunID); err != nil {
+			return err
+		}
+	}
+	if fin, ok := finished[runFinishedKey(r.RunID)]; ok {
+		st, outcome, note := finishedRun(fin)
+		if r.Completion != nil {
+			if recorder, ok := d.j.(core.UsageRecorder); ok {
+				if err := recorder.RecordRunUsage(bg, r.RunID, r.Completion.Usage); err != nil {
+					return fmt.Errorf("restore usage for %s: %w", r.RunID, err)
+				}
+			}
+		}
+		if err := d.j.FinishRun(bg, r.RunID, st, outcome, note); err != nil {
+			return err
+		}
+		d.removeStaleWorkspace(bg, r.RunID)
+		return nil
+	}
+	if err := d.ex.Stop(bg, r.RunID); err != nil {
+		return fmt.Errorf("stop stale run %s: %w", r.RunID, err)
+	}
+	lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
+		Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
+		Data: map[string]any{"node": r.Node, "run_id": string(r.RunID)}, At: time.Now().UTC()}}
+	if _, err := d.dl.Accept(bg, lost); err != nil {
+		return fmt.Errorf("accept run.lost for %s: %w", r.RunID, err)
+	}
+	d.dl.Release(lost.Event.Key)
+	if err := d.j.FinishRun(bg, r.RunID, core.RunStateLost, "lost", reason); err != nil {
+		return err
+	}
+	d.removeStaleWorkspace(bg, r.RunID)
+	return nil
+}
+
+func (d *driver) removeStaleWorkspace(ctx context.Context, id core.RunID) {
+	d.cleanupRun(ctx, id)
+	_ = d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)})
+}
+
+// finishedRun reads the journal state of a run back from its run.finished delivery.
+func finishedRun(fin core.Delivery) (core.RunState, string, string) {
+	st := core.RunState(str(fin.Event.Data["run_state"]))
+	if st == "" {
+		st = core.RunStateSucceeded
+	}
+	if fin.Run == nil {
+		return st, str(fin.Event.Data["outcome"]), ""
+	}
+	return st, fin.Run.Outcome, runNote(fin.Run.Note, fin.Run.Data)
+}
+
+func runNote(note string, data map[string]any) string {
+	if note != "" {
+		return note
+	}
+	return str(data["summary"])
+}
+
 // restoreRuns runs under the task lock, after the first delivery has had a chance to cancel runs.
 func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, ref core.TaskRef) (bool, error) {
 	runs, err := d.j.ListActiveRuns(ctx)
@@ -101,7 +220,7 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 	}
 	var ready []resume
 	for _, r := range candidates {
-		if _, err := d.readCompletion(ctx, r.RunID); !errors.Is(err, os.ErrNotExist) {
+		if hasFinalCompletion(r.Completion) {
 			continue
 		}
 		if err := d.previousAgentExited(ctx, r.RunID); err != nil {
@@ -140,7 +259,7 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 	launched := false
 	for _, r := range ready {
 		if rs.launch(r.meta.RunID, r.meta.Node, r.meta.Stage, func(runCtx context.Context) (*core.Delivery, error) {
-			_, fin, err := d.runAgent(runCtx, r.meta, facts, r.checkpoint)
+			_, fin, err := d.runAgent(runCtx, r.meta, facts, "", r.checkpoint)
 			return fin, err
 		}) {
 			launched = true

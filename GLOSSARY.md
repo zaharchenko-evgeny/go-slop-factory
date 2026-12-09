@@ -4,7 +4,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Factory.** A named automation: one definition plus its trackers, environments, and agents. `FactoryConfig.Name` is required.
 
-**Definition.** The loaded pair of `factory.yaml` and `workflow.yaml` in one directory. `core.Definition`, made by `core.LoadDefinition(dir)`.
+**Definition.** The loaded pair of `factory.yaml` and `workflow.yaml` in one directory (`core.Definition`). Hosts load definitions with `plugins.LoadDefinition(dir)` (which defaults the `local` tracker), while `core.LoadDefinition(dir)` performs pure loading with no plugin defaults.
 
 **Environment.** A named set of repository checkouts where agents run. `EnvironmentSpec` lists `repos`; at most one repo may have `write: true`. It also names a `tracker`, a `vcs`, a `scope`, and a `network` policy. Other keys belong to the plugin that reads them and are decoded with `EnvironmentSpec.Decode`: `ci` (`plugins/vcs`, exposed as `pr.ci_mode`) and `vm` (the `air` surface).
 
@@ -33,15 +33,15 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Precondition (`Expect`).** An optimistic check on an effect, written as `expect:` in YAML. Core checks `stage` (`task.stage`) and any dotted fact path; domain kits map shorthand keys via `core.Domain.PreconditionAliases` (for example `plugins/vcs` maps `head` to `pr.head`). If the check fails, the engine returns a `PreconditionError` and does not apply the effect.
 
-**Tracker.** An adapter for an issue or task system, `core.Tracker`. It reads core stage facts plus tracker-specific fields in `TaskFacts.Data`, applies effects, and polls for events. Rich issue-tracker types (`Comment`, `Lesson`, `ChildIssueSpec`), effect specs, `hasLabel`/`hasPrefix` CEL macros, and `state_rules` live in `plugins/trackerkit`. Adapters are named by `adapter`: `youtrack`, `github-issues`, `sqlite`, `markdown`.
+**Tracker.** An adapter for an issue or task system, `core.Tracker` (with optional `core.TaskCreator` for `issue.create`). It reads core stage facts plus tracker-specific fields in `TaskFacts.Data`, applies effects, and polls for events. Rich issue-tracker types (`Comment`, `Lesson`, `ChildIssueSpec`), effect specs, request rules (`tracker.field_set`, `tracker.stage_set`, `tracker.label_set`, `tracker.label_unset`), `hasLabel`/`hasPrefix` CEL macros, and `state_rules` live in `plugins/trackerkit`. Built-in adapters (`youtrack`, `github-issues`, `sqlite`, `markdown`, `exec`) are verified by `plugins/trackerkit/kittest`.
 
-**VCS.** An adapter for a code host, `vcs.VCS` in `plugins/vcs` (registered into the `vcs.adapter` slot). It reads `vcs.PRFacts`, pushes branches, and applies PR effects such as `pr.open`, `review.put`, `merge`. Adapters are named by `adapter`: `github`, `local-git`.
+**VCS.** An adapter for a code host, `vcs.VCS` in `plugins/vcs` (registered into the `vcs.adapter` slot). It reads `vcs.PRFacts`, pushes branches, and applies PR effects such as `pr.open`, `review.put`, `merge`. Built-in adapters (`github`, `local-git`, `exec`) are verified by `plugins/vcs/kittest`.
 
-**Surface.** A lifecycle host for the factory, `core.Surface`: `deploy`, `undeploy`, `start`, `stop`, and `run`. `SurfaceConfig.type` names the kind (`air`, `local`).
+**Surface.** A lifecycle host for the factory, `core.Surface`: `deploy`, `undeploy`, `start`, `stop`, `run`, and `Submit` (`SurfaceConfig.type` picks `air` or `local`). Surfaces expose optional capabilities through `core.ExecutorSurface`, `core.JournalSurface`, and `core.HaltSurface`.
 
-**Executor.** Prepares a `Workspace` and runs agent commands in it, `core.Executor`. Its `Caps()` report the isolation it enforces (`host`, `container`, `microvm`). `ExecutorConfig.type` names it (`worktree`, `docker`, `docker-sandbox`).
+**Executor.** Prepares a `Workspace` and runs agent commands in it, `core.Executor`. Its `Caps()` report the isolation it enforces (`host`, `container`, `microvm`). Built-in executors (`worktree`, `docker`, `docker-sandbox`) are verified by `plugins/executors/kittest`.
 
-**Agent (Harness).** In config, `AgentSpec` binds a role, a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `core.Agent` turns an `AgentRunSpec` into an `AgentCmd`. Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, and `human` (a person, never run).
+**Agent (Harness).** In config, `AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `core.Agent` turns an `AgentRunSpec` into an `AgentCmd`, and optionally exposes a repo skill path via `core.SkillDirProvider`. Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
 
 **Role.** A prompt and its permissions, `RoleSpec`. It names a `prompt` template (default `roles/<name>/role.md`), plus `skills`, `mcps`, `tools`, and role-scoped `env`.
 
@@ -53,11 +53,11 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Notification Channel.** A transport that delivers a `notifications.Message`, such as Slack. `notifications.Channel` is the interface. Channels register into the `notifications.channel` slot, and the `notifications` effect handler routes `notify` effects to them.
 
-**Journal.** The durable record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal`. It stores run records and claims (`ClaimRun`, unique per active `(task, node)` and per `run.start` key), accepted deliveries (`AcceptEvent`, `CompleteEvent`, `FailEvent`, `PendingEvents`) and the effect ledger (`Decision`, `StoreDecision`, `EffectApplied`, `MarkEffectApplied`). `sqlite` (`plugins/sqlite/`) is the journal for `local`, a SQLite file in the state directory. `none` (`plugins/journals/none/`) is the journal for `air`, which keeps no local record.
+**Journal.** The durable record: a pluggable `core.Journal` interface, selected per surface by `SurfaceConfig.Journal` (or `JournalSurface.DefaultJournal`). It stores run records and claims (`ClaimRun`, unique per active `(task, node)` and per `run.start` key), pending run completions (`ClaimRunCompletion`, `UpdateRunCompletion`, `ClearRunCompletion`, `ListPendingCompletions`), accepted deliveries (`AcceptEvent`, `CompleteEvent`, `FailEvent`, `PendingEvents`), and the effect ledger (`Decision`, `StoreDecision`, `EffectApplied`, `MarkEffectApplied`). `sqlite` (`plugins/sqlite/`, verified by `plugins/journals/kittest`) is the durable journal for `local`; `none` (`plugins/journals/none/`) is the stateless journal for `air`.
 
-**Delivery.** One durable event, `core.Delivery`: the event and the run facts it is decided with. `core.Deliveries` accepts it, processes it with the effect ledger, and completes it or records a failed attempt. A pending delivery is replayed after a crash. Each tick of its chain resumes the effects it stored when it first decided, see Stored decision, and effects the ledger holds for it are skipped. After `core.MaxDeliveryAttempts` failed attempts it is retired. The `local` surface makes tracker poll events, event-source events, `run.finished` and `run.lost` deliveries. Probe events and reconcile ticks are not deliveries.
+**Delivery.** One durable event, `core.Delivery`: the event and the run facts it is decided with. `core.Deliveries` accepts it, processes it through `EffectDispatcher` and the effect ledger, and completes it or records a failed attempt. A pending delivery is replayed after a crash. Each tick of its chain resumes the effects it stored when it first decided, see Stored decision, and effects the ledger holds for it are skipped. After `core.MaxDeliveryAttempts` failed attempts it is retired. On `local`, each consumed `run.finished` delivery settles as soon as all runs launched by its tick complete or are superseded (`waveTracker`). Probe events and reconcile ticks are not deliveries.
 
-**Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. Concurrent write nodes in the same stage must use `output: push-to-source` with a `{node}` `branch_pattern` so their worktrees and pushes never collide.
+**Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. When multiple writable nodes in the same parallel wave on `local` resolve to the same branch, `resolveWaveBranches` automatically scopes colliding branches using `core.DisambiguateNodeBranch`.
 
 **Candidate.** One parallel node run inside a fan-out that writes its result (a label, comment slot, review, or candidate branch) without advancing the canonical PR directly.
 
@@ -73,7 +73,15 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Observer.** A read-only telemetry plugin, `core.Observer`, configured under `observers:` in `factory.yaml`. Observers receive ticks, effects, stage transitions, and agent runs. They can provide agent trace context through environment variables such as `TRACEPARENT`. The observer kit defines an optional callback for evaluation results. Built-in observers are `otel` (OTLP/HTTP JSON), `jsonl`, and `decisions` (append-only redacted SQLite snapshots).
 
-**Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before each effect unless its domain marks it `AllowWhenHalted`. `factory halt` and `factory resume` toggle the local sentinel (`halt.json`). Pending deliveries resume without spending retry attempts. Air deployments pause via `factory stop`.
+**Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before each effect unless its domain marks it `AllowWhenHalted`. When halted, the engine returns `core.HaltError` (so `core.IsHalt` works across wrappers). `factory halt`, `factory resume`, and `factory halt --status` delegate to `core.HaltSurface`. Pending deliveries resume without spending retry attempts.
+
+**Kit.** A shared package under `plugins/` that concrete adapters and hosts may import (while remaining decoupled from other concrete plugins): `trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`, `observerkit`, `statekit`, `workspacekit`, `runtimekit`, and `askkit`.
+
+**Domain.** A `core.Domain` value registered into `core.Registry` that contributes effect kinds, fact namespaces, precondition aliases, CEL functions, rules, and post-apply hooks without adding domain-specific logic or vendor imports to `core/`.
+
+**External Plugin (`execplugin`).** A stdio JSON-RPC 2.0 bridge (`adapter: exec`) allowing external binaries in any language to implement `core.Tracker` (and `core.TaskCreator`), `vcs.VCS`, `core.EffectHandler`, `notifications.Channel`, or `core.EventSource`.
+
+**Conformance Suite (`kittest`).** A test-only behavioral suite (`plugins/trackerkit/kittest`, `plugins/vcs/kittest`, `plugins/executors/kittest`, `plugins/journals/kittest`) verifying adapters through their public interfaces. Non-test code is forbidden from importing `kittest` packages by `internal/archtest`.
 
 **Run stats.** A pluggable read interface, `core.RunStatsProvider`, that supplies accumulated per-task `AgentRuns`, `FixRounds`, and `CostUSD` into `Engine.ReadFacts` for pure cap enforcement in `Decide`. Built-in adapters are `sqlite` (local) and `air` (Air REST API). Set `settings.limits.fix_nodes` to identify which nodes count toward `fix_rounds`. Set `settings.limits.on_exceeded` to run effects when a cap blocks a start. Scripts can report run usage through the optional `usage` object in `outcome.json` with `input_tokens`, `output_tokens`, `cache_tokens`, and `cost_usd`.
 

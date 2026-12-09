@@ -12,9 +12,9 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/workspace"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
 func runGit(t *testing.T, dir string, args ...string) string {
@@ -388,11 +388,11 @@ func TestLocalLeaseAndHandbackLifecycle(t *testing.T) {
 	}
 
 	// Verify an automated daemon run can now check out the task branch without a git worktree conflict.
-	sd, err := state.NewStateDir("demo-local")
+	sd, err := statekit.NewStateDir("demo-local")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wm := workspace.New(sd, "")
+	wm := workspacekit.New(sd, "")
 	def, err := core.LoadDefinition(defDir)
 	if err != nil {
 		t.Fatal(err)

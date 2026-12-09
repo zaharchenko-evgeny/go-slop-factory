@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -44,8 +45,18 @@ type plugin struct{}
 
 func (plugin) Name() string { return "observer-otel" }
 
+//go:embed doc.md
+var docMD string
+
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterObserver("otel", New)
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindObserver,
+		Name:       "otel",
+		ConfigPath: "factory.yaml: observers",
+		Summary:    "Exports OTLP/HTTP JSON traces and metrics for factory ticks, runs, and evals.",
+		Doc:        docMD,
+	})
 	return nil
 }
 
@@ -329,7 +340,13 @@ func (o *Observer) Close(ctx context.Context) error {
 	o.closeOnce.Do(func() {
 		o.stop()
 		o.wg.Wait()
-		o.flush(ctx)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		flushTimeout := max(5*time.Second, 2*o.timeout)
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		defer cancel()
+		o.flush(flushCtx)
 	})
 	return nil
 }

@@ -170,6 +170,9 @@ func ReconcileDecide(wf *CompiledWorkflow, facts Facts, envName string, now time
 
 // IsFinalStage reports whether stage is declared as a final stage in wf.
 func (wf *CompiledWorkflow) IsFinalStage(stage string) bool {
+	if wf == nil {
+		return false
+	}
 	s, ok := wf.Stages[stage]
 	return ok && s.Kind == StageFinal
 }

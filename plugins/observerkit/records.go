@@ -32,6 +32,9 @@ const (
 	TelemetryTypeRunStart        = "run_start"
 	TelemetryTypeRunEnd          = "run_end"
 	TelemetryTypeEval            = "eval"
+
+	// DefaultTelemetryFile is the default JSONL telemetry filename inside a StateDir.
+	DefaultTelemetryFile = "telemetry.jsonl"
 )
 
 // TelemetryRecord is one serialized observation record: Type names which single payload field is set.

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -129,7 +130,7 @@ func BeginRun(ctx context.Context, journal Journal, observer Observer, meta RunM
 	if journal != nil {
 		claimed, err := journal.ClaimRun(ctx, meta.Record())
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("claim run %s: %w", meta.RunID, err)
 		}
 		if !claimed {
 			return nil, ErrRunAlreadyActive
@@ -177,10 +178,15 @@ func (s *RunSession) Finish(ctx context.Context, res RunResult) error {
 			var uerr error
 			if !res.Usage.IsZero() {
 				if rec, ok := s.journal.(UsageRecorder); ok {
-					uerr = rec.RecordRunUsage(ctx, s.Meta.RunID, res.Usage)
+					if rerr := rec.RecordRunUsage(ctx, s.Meta.RunID, res.Usage); rerr != nil {
+						uerr = fmt.Errorf("record run usage %s: %w", s.Meta.RunID, rerr)
+					}
 				}
 			}
-			ferr := s.journal.FinishRun(ctx, s.Meta.RunID, res.State, res.Outcome, res.Note)
+			var ferr error
+			if werr := s.journal.FinishRun(ctx, s.Meta.RunID, res.State, res.Outcome, res.Note); werr != nil {
+				ferr = fmt.Errorf("finish run %s: %w", s.Meta.RunID, werr)
+			}
 			err = errors.Join(ferr, uerr)
 		}
 	})

@@ -14,15 +14,16 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // ExitAskTimeout is returned by `factory ask --wait <dur>` when no human reply arrives in time.
 const ExitAskTimeout = 124
 
-const eventAskRequested = "ask.requested"
+const eventAskRequested = askkit.EventAskRequested
 
 func newAskID() string {
 	var b [4]byte
@@ -37,7 +38,7 @@ func resolveAskDir(dir string) string {
 	if envDir := os.Getenv("FACTORY_DIR"); envDir != "" {
 		return envDir
 	}
-	if rc, err := runtime.ReadRunContext(dir); err == nil && rc.Dir != "" {
+	if rc, err := runtimekit.ReadRunContext(dir); err == nil && rc.Dir != "" {
 		return rc.Dir
 	}
 	return dir
@@ -91,7 +92,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 	}
 
 	resolvedDir := resolveAskDir(dir)
-	rc, _ := runtime.ReadRunContext(resolvedDir)
+	rc, _ := runtimekit.ReadRunContext(resolvedDir)
 
 	envName := firstNonEmpty(*envFlag, os.Getenv("FACTORY_ENV"), rc.Env)
 	taskArg := firstNonEmpty(*taskFlag, os.Getenv("FACTORY_TASK"), rc.Task)
@@ -124,12 +125,12 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 		return err
 	}
 
-	var pol runtime.AskPolicy
+	var pol askkit.AskPolicy
 	if nodeName != "" {
 		if _, ok := def.Workflow.Nodes[nodeName]; !ok {
 			return fmt.Errorf("unknown node %q", nodeName)
 		}
-		pol, err = runtime.ResolveAskPolicy(def, envResolved, nodeName)
+		pol, err = askkit.ResolveAskPolicy(def, envResolved, nodeName)
 		if err != nil {
 			return err
 		}
@@ -137,7 +138,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 			return fmt.Errorf("role for node %q is not configured to ask users (set roles.<role>.settings.ask.enabled: true)", nodeName)
 		}
 	} else {
-		pol, err = runtime.ResolveFactoryAskPolicy(def)
+		pol, err = askkit.ResolveFactoryAskPolicy(def)
 		if err != nil {
 			return err
 		}
@@ -145,18 +146,18 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 
 	channels := pol.Channels
 	if channelsArg != "" {
-		channels = runtime.ParseChannels(channelsArg)
+		channels = askkit.ParseChannels(channelsArg)
 	}
 	if len(channels) == 0 {
 		return &ExitError{Code: 2, Err: errors.New("no ask channels specified or configured")}
 	}
-	if waitDur > 0 && !slices.Contains(channels, runtime.ChannelTracker) {
-		return &ExitError{Code: 2, Err: fmt.Errorf("--wait requires %q in channels (got %s)", runtime.ChannelTracker, strings.Join(channels, ","))}
+	if waitDur > 0 && !slices.Contains(channels, askkit.ChannelTracker) {
+		return &ExitError{Code: 2, Err: fmt.Errorf("--wait requires %q in channels (got %s)", askkit.ChannelTracker, strings.Join(channels, ","))}
 	}
 
 	pollInterval := pol.PollInterval
 	if pollInterval <= 0 {
-		pollInterval = runtime.DefaultAskPollInterval
+		pollInterval = askkit.DefaultAskPollInterval
 	}
 	if strings.TrimSpace(*intervalStr) != "" {
 		pollInterval, err = time.ParseDuration(strings.TrimSpace(*intervalStr))
@@ -186,7 +187,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 	}
 
 	if sock := os.Getenv("FACTORY_ASK_SOCKET"); sock != "" {
-		if _, err := runtime.SendViaAskSocket(ctx, sock, ev); err != nil {
+		if _, err := askkit.SendViaAskSocket(ctx, sock, ev); err != nil {
 			return fmt.Errorf("send ask: %w", err)
 		}
 	} else {
@@ -212,7 +213,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 		})
 	}
 
-	tr, ok := f.Engine.Trackers[ref.Tracker]
+	tr, ok := f.Engine.Tracker(ref.Tracker)
 	if !ok {
 		return fmt.Errorf("tracker %q is not configured", ref.Tracker)
 	}
@@ -232,7 +233,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 
 	fallback := pol.FallbackOutcome
 	if fallback == "" {
-		fallback = runtime.DefaultAskFallbackOutcome
+		fallback = askkit.DefaultAskFallbackOutcome
 	}
 	nextCmd := buildFallbackOutcomeCmd(surfaceOverride, fallback, envResolved, ref, nodeName, rc.LaunchStage)
 	if err := writeJSON(a.Stdout, map[string]any{
@@ -245,7 +246,7 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 	}); err != nil {
 		return err
 	}
-	return &ExitError{Code: ExitAskTimeout, Err: fmt.Errorf("no answer received within %s", runtime.FormatDuration(waitDur))}
+	return &ExitError{Code: ExitAskTimeout, Err: fmt.Errorf("no answer received within %s", askkit.FormatDuration(waitDur))}
 }
 
 func waitForHumanReply(
@@ -299,7 +300,7 @@ func checkHumanReplies(ctx context.Context, tr core.Tracker, ref core.TaskRef, q
 	if err != nil {
 		return nil, false, err
 	}
-	replies := runtime.HumanRepliesAfter(trackerkit.Comments(tf), questionID, askedAt)
+	replies := askkit.HumanRepliesAfter(trackerkit.Comments(tf), questionID, askedAt)
 	return replies, len(replies) > 0, nil
 }
 

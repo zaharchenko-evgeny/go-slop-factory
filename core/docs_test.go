@@ -114,6 +114,9 @@ func TestNormalizeDocKind(t *testing.T) {
 		"channel": core.DocKindNotificationChannel, "channels": core.DocKindNotificationChannel,
 		"event-source": core.DocKindEventSource, "event_sources": core.DocKindEventSource,
 		"trigger": core.DocKindEventSource, "triggers": core.DocKindEventSource,
+		"observer": core.DocKindObserver, "observers": core.DocKindObserver,
+		"evaluator": core.DocKindEvaluator, "evaluators": core.DocKindEvaluator,
+		"run_stats": core.DocKindRunStats, "run-stats": core.DocKindRunStats,
 	}
 	for raw, want := range cases {
 		got, err := core.NormalizeDocKind(raw)
@@ -123,6 +126,9 @@ func TestNormalizeDocKind(t *testing.T) {
 	}
 	if _, err := core.NormalizeDocKind("widgets"); err == nil {
 		t.Fatal("unknown kind accepted")
+	}
+	if len(core.DocKinds()) != 12 {
+		t.Fatalf("DocKinds = %v (want 12 kinds)", core.DocKinds())
 	}
 }
 

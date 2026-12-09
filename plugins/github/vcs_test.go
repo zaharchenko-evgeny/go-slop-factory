@@ -17,6 +17,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs/kittest"
 )
 
 type fPR struct {
@@ -36,6 +37,7 @@ type fPR struct {
 type fakeGHVCS struct {
 	mu       sync.Mutex
 	prs      []*fPR
+	heads    map[string]string
 	runs     []map[string]string
 	statuses string
 	nStatus  int
@@ -45,7 +47,7 @@ type fakeGHVCS struct {
 }
 
 func newFakeVCS(t *testing.T) (*fakeGHVCS, *VCS) {
-	f := &fakeGHVCS{bodies: map[string]map[string]any{}}
+	f := &fakeGHVCS{heads: map[string]string{}, bodies: map[string]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -109,7 +111,12 @@ func (f *fakeGHVCS) route(w http.ResponseWriter, r *http.Request, body map[strin
 		}
 		jw(w, 200, out)
 	case r.Method == "POST" && p == "/repos/o/r/pulls":
-		f.prs = append(f.prs, &fPR{Number: len(f.prs) + 1, Branch: body["head"].(string), Base: body["base"].(string), Head: "sha1", State: "open"})
+		branch := body["head"].(string)
+		head := f.heads[branch]
+		if head == "" {
+			head = "sha1"
+		}
+		f.prs = append(f.prs, &fPR{Number: len(f.prs) + 1, Branch: branch, Base: body["base"].(string), Head: head, State: "open"})
 		jw(w, 201, map[string]any{})
 	case r.Method == "GET" && p == "/repos/o/r":
 		jw(w, 200, map[string]string{"default_branch": "trunk"})
@@ -145,6 +152,30 @@ func (f *fakeGHVCS) route(w http.ResponseWriter, r *http.Request, body map[strin
 			pr.Labels = append(pr.Labels, l.(string))
 		}
 		jw(w, 200, []any{})
+	case r.Method == "POST" && strings.HasSuffix(p, "/labels"):
+		pr := f.pr(p)
+		for _, l := range body["labels"].([]any) {
+			name := l.(string)
+			found := false
+			for _, x := range pr.Labels {
+				found = found || x == name
+			}
+			if !found {
+				pr.Labels = append(pr.Labels, name)
+			}
+		}
+		jw(w, 200, []any{})
+	case r.Method == "DELETE" && strings.Contains(p, "/labels/"):
+		pr := f.pr(p)
+		_, name, _ := strings.Cut(p, "/labels/")
+		out := pr.Labels[:0]
+		for _, l := range pr.Labels {
+			if l != name {
+				out = append(out, l)
+			}
+		}
+		pr.Labels = out
+		w.WriteHeader(204)
 	case r.Method == "PUT" && strings.HasSuffix(p, "/merge"):
 		pr := f.pr(p)
 		if body["sha"] != pr.Head {
@@ -390,7 +421,9 @@ func TestBranchUpdateReviewersAndMirrorStage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if strings.Join(p.Labels, ",") != "keep,stage:in-review" || f.called("PUT /repos/o/r/issues/1/labels") != 1 {
+	if strings.Join(p.Labels, ",") != "keep,stage:in-review" ||
+		f.called("DELETE /repos/o/r/issues/1/labels/stage:old") != 1 ||
+		f.called("POST /repos/o/r/issues/1/labels") != 1 {
 		t.Fatalf("labels %v calls %v", p.Labels, f.calls)
 	}
 }
@@ -596,5 +629,42 @@ func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
 	}
 	if _, err := NewEventSource(def, map[string]any{"poll_interval": "soon"}); err == nil {
 		t.Fatal("an invalid poll_interval must be rejected")
+	}
+}
+
+func TestVCSKittest(t *testing.T) {
+	kittest.Run(t, func(t *testing.T) kittest.Harness {
+		f, v := newFakeVCS(t)
+		seq := 0
+		return kittest.Harness{
+			VCS:  v,
+			Repo: repoSpec,
+			CommitOn: func(branch, _, _ string) string {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				seq++
+				sha := "sha-" + branch + "-" + string(rune('a'+seq))
+				f.heads[branch] = sha
+				return sha
+			},
+		}
+	})
+}
+
+func TestEventSourceUsesDefaultVCSWhenEnvVCSIsEmpty(t *testing.T) {
+	srv, _ := pollServer(t, time.Now().UTC().Add(-time.Hour))
+	def := core.Definition{Factory: core.FactoryConfig{
+		VCS: map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}},
+		Environments: map[string]core.EnvironmentSpec{
+			"main": {Repos: []core.RepoSpec{repoSpec}},
+		},
+	}}
+	src, err := NewEventSource(def, map[string]any{"poll_interval": "10ms"})
+	if err != nil || src == nil {
+		t.Fatalf("src = %v, err = %v", src, err)
+	}
+	es, ok := src.(*EventSource)
+	if !ok || len(es.targets) != 1 || es.targets[0].env != "main" {
+		t.Fatalf("targets = %+v", es)
 	}
 }

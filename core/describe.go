@@ -10,7 +10,6 @@ import (
 type InputSpec struct {
 	Var   string `json:"var"`   // e.g. "$run.summary"
 	Field string `json:"field"` // e.g. "summary"
-	Flag  string `json:"flag"`  // e.g. "--summary"
 }
 
 // EffectDescription summarizes one effect template declared on an outcome.
@@ -23,12 +22,11 @@ type EffectDescription struct {
 
 // OutcomeDescription describes one valid outcome for a node, its guard, required inputs, and effects.
 type OutcomeDescription struct {
-	Name       string              `json:"name"`
-	If         string              `json:"if,omitempty"`
-	Else       string              `json:"else,omitempty"`
-	Inputs     []InputSpec         `json:"inputs,omitempty"`
-	Effects    []EffectDescription `json:"effects,omitempty"`
-	ExampleCmd string              `json:"example_cmd"`
+	Name    string              `json:"name"`
+	If      string              `json:"if,omitempty"`
+	Else    string              `json:"else,omitempty"`
+	Inputs  []InputSpec         `json:"inputs,omitempty"`
+	Effects []EffectDescription `json:"effects,omitempty"`
 }
 
 // NodeDescription is the machine- and human-readable contract for one workflow node.
@@ -90,12 +88,11 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 			inputs = append(inputs, inputSet[k])
 		}
 		outcomes = append(outcomes, OutcomeDescription{
-			Name:       oname,
-			If:         spec.If,
-			Else:       spec.Else,
-			Inputs:     inputs,
-			Effects:    effDescs,
-			ExampleCmd: buildExampleOutcomeCmd(oname, inputs),
+			Name:    oname,
+			If:      spec.If,
+			Else:    spec.Else,
+			Inputs:  inputs,
+			Effects: effDescs,
 		})
 	}
 
@@ -135,8 +132,7 @@ func collectRunInputs(v any, out map[string]InputSpec) {
 	case string:
 		if strings.HasPrefix(tv, "$run.") {
 			field := strings.TrimPrefix(tv, "$run.")
-			flagName := "--" + strings.ReplaceAll(field, "_", "-")
-			out[field] = InputSpec{Var: tv, Field: field, Flag: flagName}
+			out[field] = InputSpec{Var: tv, Field: field}
 		}
 	case map[string]any:
 		for _, mv := range tv {
@@ -147,12 +143,4 @@ func collectRunInputs(v any, out map[string]InputSpec) {
 			collectRunInputs(item, out)
 		}
 	}
-}
-
-func buildExampleOutcomeCmd(outcome string, inputs []InputSpec) string {
-	parts := []string{"factory", "outcome", outcome}
-	for _, in := range inputs {
-		parts = append(parts, in.Flag, fmt.Sprintf("<%s>", in.Field))
-	}
-	return strings.Join(parts, " ")
 }

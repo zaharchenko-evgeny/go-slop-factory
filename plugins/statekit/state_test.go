@@ -1,4 +1,4 @@
-package state
+package statekit
 
 import (
 	"errors"
@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -149,5 +150,40 @@ func TestHaltWriteReadClearIdempotentAndCorrupt(t *testing.T) {
 	}
 	if _, err := s.ReadHalt(); err == nil {
 		t.Fatal("corrupt halt file must return error")
+	}
+}
+
+func TestConcurrentLockReleaseAndLeaseOps(t *testing.T) {
+	s := newDir(t)
+	l, err := s.AcquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = l.Release()
+		}()
+	}
+	wg.Wait()
+
+	for i := range 6 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if _, err := s.AcquireLease(Lease{Tracker: "tr", TaskID: "T-1", RootDir: "/w/" + strconv.Itoa(idx)}); err != nil {
+				t.Errorf("AcquireLease %d: %v", idx, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if !s.IsTaskLeased("tr", "T-1") {
+		t.Fatal("expected lease to remain active")
+	}
+	released, err := s.ReleaseLease("tr", "T-1")
+	if err != nil || !released {
+		t.Fatalf("ReleaseLease = %v, %v", released, err)
 	}
 }

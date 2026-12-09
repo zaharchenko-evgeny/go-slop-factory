@@ -6,9 +6,9 @@ import (
 	"sort"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/runtime"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // DoctorFinding is one actionable diagnostic produced by `factory doctor`.
@@ -98,7 +98,7 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	}
 
 	// 3. Skill checksums.
-	for _, skErr := range runtime.VerifySkillChecksums(def) {
+	for _, skErr := range runtimekit.VerifySkillChecksums(def) {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{
 			Level:   "error",
@@ -115,7 +115,7 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	}
 	sort.Strings(roleNames)
 	for _, r := range roleNames {
-		if _, err := runtime.RenderRolePrompt(def, r, map[string]any{
+		if _, err := runtimekit.RenderRolePrompt(def, r, map[string]any{
 			"settings":    def.Factory.Defaults.Settings,
 			"environment": map[string]any{"repositories": []any{}},
 			"node":        map[string]any{},
@@ -129,7 +129,7 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 			})
 		}
 	}
-	for _, bErr := range runtime.CheckPromptBudgets(def) {
+	for _, bErr := range runtimekit.CheckPromptBudgets(def) {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{
 			Level:   "error",

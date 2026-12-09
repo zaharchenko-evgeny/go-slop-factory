@@ -9,7 +9,7 @@ import (
 
 // sortedEnvNames lists environment names in a stable order.
 func (e *Engine) sortedEnvNames() []string {
-	envs := e.Workflow.Definition.Factory.Environments
+	envs := e.workflow.Definition.Factory.Environments
 	names := make([]string, 0, len(envs))
 	for n := range envs {
 		names = append(names, n)
@@ -27,7 +27,10 @@ func (e *Engine) sortedEnvNames() []string {
 //
 // A definition with no environments yields an empty name and the preferred (or first sorted) tracker.
 func (e *Engine) ResolveEnvironment(ctx context.Context, preferredEnv, preferredTracker, taskID string) (string, EnvironmentSpec, string, error) {
-	fc := e.Workflow.Definition.Factory
+	if e == nil || e.workflow == nil {
+		return "", EnvironmentSpec{}, "", fmt.Errorf("engine workflow is nil")
+	}
+	fc := e.workflow.Definition.Factory
 	if preferredEnv != "" {
 		spec, ok := fc.Environments[preferredEnv]
 		if !ok {
@@ -70,13 +73,13 @@ func (e *Engine) ResolveEnvironment(ctx context.Context, preferredEnv, preferred
 		}
 		tf, ok := facts[env.Tracker]
 		if !ok {
-			tr, found := e.Trackers[env.Tracker]
+			tr, found := e.trackers[env.Tracker]
 			if !found {
 				continue
 			}
 			var err error
 			if tf, err = tr.ReadTask(ctx, TaskRef{Tracker: env.Tracker, ID: taskID}); err != nil {
-				return "", EnvironmentSpec{}, "", err
+				return "", EnvironmentSpec{}, "", fmt.Errorf("read task %s from tracker %q: %w", taskID, env.Tracker, err)
 			}
 			facts[env.Tracker] = tf
 		}
@@ -153,7 +156,7 @@ func (e *Engine) RunBranch(envName, nodeName string, task TaskFacts) string {
 // RunBranchForRun resolves the run branch for one node execution, using runID as fallback suffix
 // when a taskless push-to-new-branch node runs.
 func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID RunID) string {
-	node := e.Workflow.Definition.Workflow.Nodes[nodeName]
+	node := e.workflow.Definition.Workflow.Nodes[nodeName]
 	if node.Output == OutputPushToNewBranch && node.ResultsBranchPrefix != "" {
 		prefix := strings.TrimRight(node.ResultsBranchPrefix, "/")
 		if task.ID != "" {
@@ -164,8 +167,13 @@ func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID
 		}
 		return prefix + "/run"
 	}
-	pattern, _ := NodeSettings(e.Workflow.Definition, envName, nodeName)["branch_pattern"].(string)
+	pattern, _ := NodeSettings(e.workflow.Definition, envName, nodeName)["branch_pattern"].(string)
 	return FormatNodeBranch(pattern, task.ID, task.Title, nodeName)
+}
+
+// DisambiguateNodeBranch scopes a colliding writable branch by nodeName for same-task fan-out.
+func DisambiguateNodeBranch(branch, nodeName string) string {
+	return branch + "--" + Slugify(nodeName, 40)
 }
 
 // ProbeEvents builds one event per kind for a task. When kinds is empty, uses cw's registered

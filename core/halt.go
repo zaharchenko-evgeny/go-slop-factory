@@ -18,10 +18,11 @@ type HaltState struct {
 	At     time.Time `json:"at,omitempty"`
 }
 
-// HaltError wraps ErrHalted with the active HaltState and blocked effect key.
+// HaltError wraps ErrHalted with the active HaltState, optional underlying Cause, and blocked effect key.
 type HaltError struct {
 	EffectKey string
 	State     HaltState
+	Cause     error
 }
 
 func (e *HaltError) Error() string {
@@ -35,7 +36,12 @@ func (e *HaltError) Error() string {
 	return fmt.Sprintf("factory halted: %s", reason)
 }
 
-func (e *HaltError) Unwrap() error { return ErrHalted }
+func (e *HaltError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrHalted, e.Cause}
+	}
+	return []error{ErrHalted}
+}
 
 // CheckHalt fails closed when the surface cannot read its kill switch.
 func CheckHalt(ctx context.Context, read func(context.Context) (HaltState, error), effectKey string) error {
@@ -44,7 +50,7 @@ func CheckHalt(ctx context.Context, read func(context.Context) (HaltState, error
 	}
 	halt, err := read(ctx)
 	if err != nil {
-		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}}
+		return &HaltError{EffectKey: effectKey, State: HaltState{Halted: true, Reason: "halt check failed: " + err.Error()}, Cause: err}
 	}
 	if halt.Halted {
 		return &HaltError{EffectKey: effectKey, State: halt}

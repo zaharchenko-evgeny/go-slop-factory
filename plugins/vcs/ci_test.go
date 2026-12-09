@@ -79,19 +79,21 @@ func TestCIModeReachesRulesAsPRCIMode(t *testing.T) {
 }
 
 func TestInvalidCIFailsValidation(t *testing.T) {
-	var env core.EnvironmentSpec
-	if err := yaml.Unmarshal([]byte("ci: fast\n"), &env); err != nil {
-		t.Fatal(err)
-	}
-	reg := core.NewRegistry()
-	if err := reg.Register(vcs.Plugin()); err != nil {
-		t.Fatal(err)
-	}
-	cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "t", Environments: map[string]core.EnvironmentSpec{"main": env}}}, reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if errs := core.ValidateAgainstRegistry(cw, reg, ""); len(errs) == 0 {
-		t.Fatal("want an invalid ci error")
+	for _, raw := range []string{"ci: fast\n", "ci:\n  mode: invalid\n"} {
+		var env core.EnvironmentSpec
+		if err := yaml.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatal(err)
+		}
+		reg := core.NewRegistry()
+		if err := reg.Register(vcs.Plugin()); err != nil {
+			t.Fatal(err)
+		}
+		cw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "t", Environments: map[string]core.EnvironmentSpec{"main": env}}}, reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if errs := core.ValidateAgainstRegistry(cw, reg, ""); len(errs) == 0 {
+			t.Fatalf("%q: want an invalid ci error", raw)
+		}
 	}
 }

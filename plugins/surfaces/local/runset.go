@@ -1,6 +1,7 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -41,6 +42,8 @@ type runSet struct {
 	// discard receives every dropped completion that carries a run.finished delivery: superseded
 	// is true when its stage was left, false when Close dropped it. May be nil.
 	discard func(done runCompletion, superseded bool)
+	// onDrop receives every dropped completion (with or without delivery) so wave tracking can finish.
+	onDrop func(done runCompletion)
 }
 
 func newRunSet(parent context.Context, run runFunc) *runSet {
@@ -54,11 +57,20 @@ func newRunSet(parent context.Context, run runFunc) *runSet {
 
 // Launch starts eff in a goroutine unless its node is already active in this runSet.
 func (rs *runSet) Launch(envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) bool {
+	_, ok := rs.launchRun(envName, ref, eff, facts)
+	return ok
+}
+
+func (rs *runSet) launchRun(envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (core.RunID, bool) {
 	nodeName, _ := eff.Args["node"].(string)
 	runID := core.RunID(newRunID())
-	return rs.launch(runID, nodeName, facts.Task.Stage, func(ctx context.Context) (*core.Delivery, error) {
+	ok := rs.launch(runID, nodeName, facts.Task.Stage, func(ctx context.Context) (*core.Delivery, error) {
 		return rs.run(ctx, runID, envName, ref, eff, facts)
 	})
+	if !ok {
+		return "", false
+	}
+	return runID, true
 }
 
 func (rs *runSet) launch(runID core.RunID, nodeName, stage string, execute func(context.Context) (*core.Delivery, error)) bool {
@@ -84,6 +96,9 @@ func (rs *runSet) launch(runID core.RunID, nodeName, stage string, execute func(
 }
 
 func (rs *runSet) drop(done runCompletion, superseded bool) {
+	if rs.onDrop != nil {
+		rs.onDrop(done)
+	}
 	if done.fin != nil && rs.discard != nil {
 		rs.discard(done, superseded)
 	}
@@ -112,6 +127,8 @@ func (rs *runSet) Supersede(newStage string) []runCompletion {
 		}
 		if !done.cancelled {
 			preserved = append(preserved, done)
+		} else if rs.onDrop != nil {
+			rs.onDrop(done)
 		}
 	}
 	return preserved
@@ -162,11 +179,13 @@ func (rs *runSet) cancelRun(id core.RunID) bool {
 // Active reports the number of in-flight runs.
 func (rs *runSet) Active() int { return len(rs.running) }
 
-// Close cancels every remaining run and waits until all goroutines exit.
+// Close cancels every remaining run and waits until all goroutines exit. When the parent context
+// has ended, its cause is preserved so recoverable runs are not tagged as explicitly cancelled.
 func (rs *runSet) Close() {
+	cause := cmp.Or(context.Cause(rs.parent), rs.parent.Err(), errRunCancelled)
 	for _, ar := range rs.running {
 		ar.superseded = true
-		ar.cancel(errRunCancelled)
+		ar.cancel(cause)
 	}
 	for len(rs.running) > 0 {
 		done := <-rs.doneCh

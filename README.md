@@ -42,11 +42,12 @@ flowchart TB
         Reg["Registry<br/>providers · slots · domains"]
     end
 
-    subgraph Kits["Domain Kits (plugins/*)"]
-        TK["trackerkit<br/>labels, comments, state_rules"]
+    subgraph Kits["Domain & Infrastructure Kits (plugins/*)"]
+        TK["trackerkit<br/>labels, comments, request & state rules"]
         VCS["vcs<br/>pr facts, PR effects, vcs.adapter slot"]
-        Notif["notifications<br/>notify effect, notifications.channel slot"]
-        Logs["logs<br/>log.put effect"]
+        Notif["notifications · logs · redact<br/>notify, log.put, redaction"]
+        Infra["statekit · workspacekit · runtimekit · askkit<br/>locks/leases, workspaces, prompts, ask"]
+        EvalObs["evalkit · observerkit<br/>eval & observer contracts"]
     end
 
     subgraph Plugins["Concrete Plugins"]
@@ -104,38 +105,44 @@ sequenceDiagram
 
 Key architectural rules (enforced by `internal/archtest`):
 
-- **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. Domain kits import
-  `core`, other kits, and `internal` helpers. Concrete plugins import `core` and kits, never another
-  concrete plugin. `plugins/register.go` is the only package that bundles every built-in plugin.
-- **No vendor config in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and `EnvironmentSpec`
-  carry opaque maps that each plugin decodes with `.Decode(&cfg)`.
-- **One driver per task:** `Engine` is read-only after `NewEngine`; per-call dependencies go in
-  `core.ProcessOpts`. Surfaces guard each task with a lock before applying events.
+- **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. The 12 public
+  kits (`trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`,
+  `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`) may import `core`, other kits, and
+  `internal` helpers. Concrete plugins import only `core` and kits — never another concrete plugin.
+  `plugins/register.go` is the only package that bundles every built-in plugin.
+- **No vendor config or types in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and
+  `EnvironmentSpec` carry opaque maps that each plugin decodes with `.Decode(&cfg)`. Core exposes
+  capabilities via optional interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.SkillDirProvider`,
+  `core.ExecutorSurface`, `core.TaskCreator`).
+- **One driver per task & durable recovery:** `Engine` is read-only after `NewEngine`; per-call
+  dependencies go in `core.ProcessOpts`. Surfaces lock each task before applying events, disambiguate
+  colliding parallel branches (`core.DisambiguateNodeBranch`), settle waves promptly, and checkpoint
+  run completions (`RunCompletion`) inside the durable `Journal`.
 
 ### Packages
 
 | Path | Contents |
 | --- | --- |
-| `core/` | Config structs, provider interfaces, `Registry` and `Domain`, CEL `Compile`, pure `Decide`, `Engine`, `Deliveries`, `Journal` interface. |
+| `core/` | Config structs, provider/capability interfaces, `Registry` and `Domain`, CEL `Compile` & AST analysis, pure `Decide`, `EffectDispatcher`, `Engine`, `Deliveries`, `Journal` interface. |
 | `plugins/` | Bundle (`register.go`) registering every built-in plugin, plus `plugins.LoadDefinition`. |
-| `plugins/trackerkit` | Issue-tracker domain kit (tracker events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, local store base, `kittest`). |
-| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects). |
+| `plugins/trackerkit` | Issue-tracker domain kit (tracker & request events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, local store base, `kittest`). |
+| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects, `kittest`). |
 | `plugins/notifications` | `notify` effect handler with redaction/dedup and the `notifications.channel` slot. |
-| `plugins/logs` | Run-log domain kit (`log.put` effect spec); handlers in `plugins/logs/jsonl` and `plugins/logs/air`. |
-| `plugins/redact` | Secret redaction for messages, URLs, and logs. |
+| `plugins/logs`, `plugins/redact` | Run-log domain kit (`log.put` handlers in `jsonl`/`air`) and secret redaction for messages, URLs, and logs. |
+| `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit` | Reusable plugin kits for state dir & flock locks/leases, multi-repo workspaces & hygiene, prompt/MCP/skills runtime, and interactive `ask` IPC server. |
+| `plugins/evalkit`, `plugins/observerkit`, `plugins/executors/common` | Shared kits for evaluation adapters, observers (`otel`/`jsonl`/`decisions`), and executor process helpers (`executors/kittest` for executor conformance). |
 | `plugins/github`, `plugins/youtrack` | Trackers `github-issues` and `youtrack`, VCS `github`, and the `github-vcs` event source. |
-| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` (default) and `markdown`. `plugins/sqlite` also provides the durable `sqlite` journal. |
+| `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` (default) and `markdown`. `plugins/sqlite` also provides the durable `sqlite` journal (`journals/kittest`). |
 | `plugins/journals/none` | Stateless `none` journal (default for `air`). |
 | `plugins/localgit` | Offline VCS `local-git` over local bare repositories. |
 | `plugins/slack`, `plugins/webhook` | Notification channels `slack` and `webhook`, plus the `webhook.post` effect handler. |
 | `plugins/triggers/cron`, `plugins/triggers/webhook` | Event sources `cron` (`schedule.tick`) and `webhook` (inbound HTTP webhooks). |
 | `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
-| `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`), plus shared helpers in `plugins/executors/common`. |
-| `plugins/surfaces/local`, `plugins/surfaces/air` | Surfaces `local` (daemon, one-shot runs, SQLite journal) and `air` (JetBrains Air env-configs and automations). |
+| `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`). |
+| `plugins/surfaces/local`, `plugins/surfaces/air` | Surfaces `local` (daemon, one-shot runs, SQLite journal & completion recovery) and `air` (JetBrains Air env-configs and automations). |
 | `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
-| `internal/cli`, `internal/ui` | CLI commands and read-only progress UI (embedded HTML, JSON API, static snapshot export). |
-| `internal/runtime`, `internal/state`, `internal/workspace`, `internal/embedded` | Prompt/MCP/outcome runtime, state dir and locks, multi-repo workspaces, embedded templates and skills. |
+| `internal/cli`, `internal/ui`, `internal/state`, `internal/analyze`, `internal/embedded`, `internal/archtest` | CLI commands, read-only progress UI, host registry, static/replay analysis, embedded templates/skills, and AST import boundary tests. |
 
 ## Set up a factory
 
@@ -268,12 +275,13 @@ Pick the lightest mechanism that fits what you need:
 | Add a compiled provider or plug into an existing slot | `core.Plugin` + `factorycmd.Main` | Yes |
 | Add new effect kinds, fact namespaces, CEL functions, or reconcile logic | `core.Plugin` calling `r.RegisterDomain` | Yes |
 
-### 1. Bring your own agent CLI (no Go code)
+### 1. Bring your own agent CLI or script (no Go code)
 
-Any CLI or script can act as an agent through the `command` harness. Arguments support placeholders
+Any CLI or script can act as an agent through the `command` harness (omit `role:` on the agent for a
+scripted step that runs without prompt rendering, skills, or MCP servers). Arguments support placeholders
 (`{model}`, `{reasoning}`, `{prompt_file}`, `{prompt}`, `{mcp_config}`, `{run_id}`, `{node}`,
-`{out_dir}`, `{skills_dir}`). A nested list in `args` is optional and dropped whole if any placeholder
-inside it is empty.
+`{out_dir}`, `{skills_dir}`, `{work_dir}`, `{task_id}`, `{env}`, `{branch}`, and `{session_id}`).
+A nested list in `args` or `resume_args` is optional and dropped whole if any placeholder inside it is empty.
 
 ```yaml
 agents:
@@ -283,6 +291,10 @@ agents:
     settings:
       binary: mycli
       args: [run, ["--model", "{model}"], ["--mcp-config", "{mcp_config}"], "--out={out_dir}"]
+      resume_args: [resume, "{session_id}", "--out={out_dir}"]
+      session_regex: '^session: (\S+)$'
+      env:
+        MY_FLAG: "1"
       stdin: true          # pass rendered prompt on stdin
       mcp_format: typed    # write MCP config in this format ("standard" or "typed")
 ```
@@ -292,9 +304,11 @@ The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins ag
 ### 2. Add an external plugin in any language (`exec`)
 
 The built-in `exec` plugin starts an external binary on first use and speaks newline-delimited
-JSON-RPC 2.0 over stdin and stdout. It works as a tracker (`trackers.<name>.adapter: exec`), VCS
-(`vcs.<name>.adapter: exec`), effect handler (`effects.<name>.adapter: exec`), notification channel
-(`notifications.channels.<name>.type: exec`), or event source (`surfaces.<name>.extra.exec_event_source`).
+JSON-RPC 2.0 over stdin and stdout. It works as a tracker (`trackers.<name>.adapter: exec`, including
+`issue.create` / `core.TaskCreator`), VCS (`vcs.<name>.adapter: exec`), effect handler
+(`effects.<name>.adapter: exec`), notification channel (`notifications.channels.<name>.type: exec`),
+or event source (`surfaces.<name>.extra.exec_event_source`). JSON-RPC error code `-32001` maps back to
+`core.PreconditionError` so optimistic expectations trigger decision stale-replay cleanly.
 
 ```yaml
 effects:
@@ -329,8 +343,8 @@ registers one or more providers, slots, or domains:
 
 Rules every plugin must follow:
 
-- **No duplicate or empty names:** `Registry.Register` returns an error on any collision across plugins or
-  domains. Pick a distinct name; never work around a conflict.
+- **No duplicate or empty names:** `Registry.Register` returns an error atomically on any collision across
+  plugins or domains. Pick a distinct name; never work around a conflict.
 - **No order dependence and no `init()`:** registration order must not matter; do not register from Go
   `init` functions.
 - **Concurrency safety:** `Tracker`, `EffectHandler`, `TargetEffectHandler`, `FactProvider`, `vcs.VCS`,
@@ -338,10 +352,13 @@ Rules every plugin must follow:
   the adapter.
 - **Idempotent effects:** a crash between applying an effect and recording it in the ledger repeats that
   effect once on replay. Handlers must tolerate repeats.
-- **Self-describing config:** call `core.RegisterProviderDoc` in `Register` so `factory plugins` and
-  `factory-setup` show your plugin's config keys and caps.
-- **Conformance suites:** verify a new tracker against `plugins/trackerkit/kittest` and a new durable
-  journal against `plugins/journals/kittest`.
+- **Self-describing config & capabilities:** call `core.RegisterProviderDoc` in `Register` so
+  `factory plugins` and `factory-setup` show your plugin's config keys and caps, and implement optional
+  interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.ExecutorSurface`, `core.SkillDirProvider`,
+  `core.TaskCreator`) rather than switching on provider names.
+- **Conformance suites:** verify every adapter against its kit suite — `plugins/trackerkit/kittest` for
+  trackers, `plugins/vcs/kittest` for VCS adapters, `plugins/executors/kittest` for executors, and
+  `plugins/journals/kittest` for durable journals.
 
 #### Example A: Plug into an existing slot (`notifications.channel`)
 

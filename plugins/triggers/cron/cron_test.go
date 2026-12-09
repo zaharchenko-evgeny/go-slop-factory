@@ -20,7 +20,7 @@ func utc(s string) time.Time {
 
 func fires(t *testing.T, expr, tz, from string, want ...string) {
 	t.Helper()
-	s, err := ParseSchedule(expr, tz)
+	s, err := ParseSchedule(nil, expr, tz)
 	if err != nil {
 		t.Fatalf("ParseSchedule(%q): %v", expr, err)
 	}
@@ -45,29 +45,12 @@ func TestUnixCron(t *testing.T) {
 	fires(t, "5 4 * 3-4,10 *", "", "2026-04-30T05:00:00Z", "2026-10-01T04:05:00Z")
 	fires(t, "0 0 1 1 *", "", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z") // strictly after
 
-	s, _ := ParseSchedule("0 0 31 2 *", "")
+	s, _ := ParseSchedule(nil, "0 0 31 2 *", "")
 	if got := s.Next(utc("2026-01-01T00:00:00Z")); !got.IsZero() {
 		t.Fatalf("impossible date fired at %s", got)
 	}
 	for _, bad := range []string{"* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5-1 * * * *", "a * * * *"} {
-		if _, err := ParseSchedule(bad, ""); err == nil {
-			t.Errorf("ParseSchedule(%q) accepted", bad)
-		}
-	}
-}
-
-func TestAirInterval(t *testing.T) {
-	fires(t, "interval: 30 */6 *", "", "2026-01-01T00:00:00Z", "2026-01-01T00:30:00Z", "2026-01-01T06:30:00Z", "2026-01-01T12:30:00Z")
-	fires(t, "interval: */45 * *", "", "2026-01-01T00:00:00Z", "2026-01-01T00:45:00Z", "2026-01-01T01:30:00Z")
-	// Days count from 1970-01-01: 2026-01-01 is day 20454, so the next multiple of 100 is 2026-02-16.
-	fires(t, "interval: 1 12 */100", "", "2026-01-01T00:00:00Z", "2026-02-16T12:01:00Z", "2026-05-27T12:01:00Z")
-	fires(t, "interval: 0 9 */1", "Europe/Berlin", "2026-01-01T00:00:00Z", "2026-01-01T08:00:00Z")
-
-	for _, bad := range []string{
-		"interval: */0 * *", "interval: * */2 *", "interval: */5 3 *", "interval: 5 6 7",
-		"interval: 5 6 *", "interval: 60 */2 *", "interval: 1 24 */2", "interval: 1 2", "interval: */x * *",
-	} {
-		if _, err := ParseSchedule(bad, ""); err == nil {
+		if _, err := ParseSchedule(nil, bad, ""); err == nil {
 			t.Errorf("ParseSchedule(%q) accepted", bad)
 		}
 	}
@@ -82,7 +65,7 @@ func TestTimezones(t *testing.T) {
 	// Back to winter time on 2026-10-25.
 	fires(t, "0 9 * * *", "Europe/Berlin", "2026-10-24T12:00:00Z", "2026-10-25T08:00:00Z")
 
-	if _, err := ParseSchedule("0 9 * * *", "Mars/Olympus"); err == nil {
+	if _, err := ParseSchedule(nil, "0 9 * * *", "Mars/Olympus"); err == nil {
 		t.Fatal("unknown timezone accepted")
 	}
 }
@@ -92,12 +75,12 @@ func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 		Factory: core.FactoryConfig{Agents: map[string]core.AgentSpec{"person": {Harness: "human"}}},
 		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
 			"nightly": {Agent: "bot", Environment: "prod", Schedule: "0 * * * *"},
-			"halfway": {Agent: "bot", Environment: "prod", Schedule: "interval: 30 */1 *"},
+			"halfway": {Agent: "bot", Environment: "prod", Schedule: "30 * * * *"},
 			"manual":  {Agent: "person", Environment: "prod", Schedule: "* * * * *"},
 			"idle":    {Agent: "bot", Environment: "prod"},
 		}},
 	}
-	src, err := NewSource(def)
+	src, err := NewSource(def, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +116,7 @@ func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 }
 
 func TestRunWithoutSchedulesBlocksUntilCancel(t *testing.T) {
-	src, err := NewSource(core.Definition{})
+	src, err := NewSource(core.Definition{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
