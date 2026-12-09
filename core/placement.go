@@ -86,15 +86,66 @@ func NativePlacements(cw *CompiledWorkflow, detail string) []Placement {
 	return out
 }
 
+// TriggerPlacements asks surf where each trigger of cw runs; a surface without PlacementSurface serves all natively.
+func TriggerPlacements(cw *CompiledWorkflow, surf Surface) []Placement {
+	if ps, ok := surf.(PlacementSurface); ok {
+		return ps.Place(cw)
+	}
+	return NativePlacements(cw, "")
+}
+
 // placeSurface places the triggers (by the surface) and the effects (by SupportedEffects) of cw.
 func placeSurface(cw *CompiledWorkflow, surf Surface, pluginKinds map[string]bool) []Placement {
-	var out []Placement
-	if ps, ok := surf.(PlacementSurface); ok {
-		out = ps.Place(cw)
-	} else {
-		out = NativePlacements(cw, "")
-	}
+	out := TriggerPlacements(cw, surf)
 	return append(out, effectPlacements(cw, toSet(surf.SupportedEffects()), pluginKinds)...)
+}
+
+// BridgedProbes builds the wake events a periodic pass sends for one task so that the triggers a
+// surface bridges still fire: for each node whose placement in env is bridged, the node's own probe
+// events of the bridged kinds, and for each workflow rule one plain probe per kind. The pass sends
+// schedule.tick to every task, so an owner that lists it needs no probe. An event is a wake hint:
+// guards read fresh facts.
+func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef, stage string) []Event {
+	kinds := map[string]map[string]bool{} // owner -> bridged kinds
+	ticked := map[string]bool{}           // owners the schedule.tick of the pass already reaches
+	for _, p := range ps {
+		if p.Part != PartTrigger || p.Verdict != VerdictBridged || p.Environment != env {
+			continue
+		}
+		if p.Kind == EventScheduleTick {
+			ticked[p.Node] = true
+			continue
+		}
+		if kinds[p.Node] == nil {
+			kinds[p.Node] = map[string]bool{}
+		}
+		kinds[p.Node][p.Kind] = true
+	}
+	var out []Event
+	seen := map[string]bool{}
+	add := func(ev Event) {
+		if !seen[ev.Key] {
+			seen[ev.Key] = true
+			out = append(out, ev)
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(kinds)) {
+		if ticked[owner] {
+			continue
+		}
+		if rule, ok := strings.CutPrefix(owner, "rule:"); ok {
+			for _, ev := range ProbeEvents(cw, env, ref, stage, "rule:"+rule, slices.Sorted(maps.Keys(kinds[owner]))...) {
+				add(ev)
+			}
+			continue
+		}
+		for _, ev := range NodeProbeEvents(cw, env, ref, stage, owner) {
+			if kinds[owner][ev.Kind] {
+				add(ev)
+			}
+		}
+	}
+	return out
 }
 
 // effectPlacements places the effect kinds of every node outcome and workflow rule. A surface that

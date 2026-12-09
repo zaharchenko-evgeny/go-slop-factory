@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os/signal"
@@ -33,8 +32,8 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err != nil {
 		return err
 	}
-	if errs := core.ValidateAgainstRegistry(cw, a.Reg, surfName); len(errs) > 0 {
-		return fmt.Errorf("validation failed: %w", errors.Join(errs...))
+	if err := a.checkSurface(cw, surfName).errorOf(); err != nil {
+		return fmt.Errorf("validation failed: %w", err)
 	}
 	plan, err := surf.Plan(ctx, def)
 	if err != nil {

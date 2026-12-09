@@ -11,7 +11,10 @@ Usage:
   factory [-C dir] [--surface name] [--json] <command> [args]
 
 Lifecycle commands:
-  deploy [--plan]                 Diff or apply surface setup and tracker stages
+  validate [--surface S | --all-surfaces] [--json]
+                                  Check the definition offline (no credentials, no network): load, compile,
+                                  registry, and where each trigger and effect runs on the surface; exit 1 on error
+  deploy [--plan]                 Validate the surface first, then diff or apply surface setup and tracker stages
   undeploy [--purge]              Remove surface automations/workspaces (keeps logs unless --purge)
   start [--foreground] [dirs...]  Start the factory loop or enable Air automations
   stop [--now] [dirs...]          Stop the factory loop or pause Air automations
@@ -43,7 +46,7 @@ Agent & automation commands:
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
-  doctor                          Validate definition, CEL rules, plugins, skills, prompts, env
+  doctor                          Run validate, then check skills, prompts, notifications, env
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
   analyze [--window 7d] [--telemetry path] [--prometheus url]
