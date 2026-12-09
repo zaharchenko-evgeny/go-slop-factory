@@ -54,6 +54,13 @@ func (d *driver) cleanupRun(ctx context.Context, id core.RunID) {
 	}
 }
 
+// stopRun stops the run's execution, including an agent that outlived the daemon that started it.
+// An executor that was restarted has forgotten such an agent, so its process group is stopped
+// through the pid file the agent left in the state directory.
+func (d *driver) stopRun(ctx context.Context, id core.RunID) error {
+	return errors.Join(d.ex.Stop(ctx, id), common.StopAgentProcess(ctx, d.sd.Root(), id))
+}
+
 func (d *driver) previousAgentExited(ctx context.Context, id core.RunID) error {
 	lock, err := common.LockAgentProcess(ctx, d.sd.Root(), id)
 	if err != nil {
@@ -127,12 +134,19 @@ func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) {
 
 // recoverRun cleans up one stale run; see recoverStale.
 func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[string]core.Delivery, reason string) error {
+	fin, done := finished[runFinishedKey(r.RunID)]
+	if !done {
+		// Nobody will collect this run's outcome: end a surviving orphan now, do not wait for it.
+		if err := d.stopRun(bg, r.RunID); err != nil {
+			return fmt.Errorf("stop stale run %s: %w", r.RunID, err)
+		}
+	}
 	if r.Recovery != nil || d.ex.Caps().RestoreWorkspace {
 		if err := d.previousAgentExited(bg, r.RunID); err != nil {
 			return err
 		}
 	}
-	if fin, ok := finished[runFinishedKey(r.RunID)]; ok {
+	if done {
 		st, outcome, note := finishedRun(fin)
 		if r.Completion != nil {
 			if recorder, ok := d.j.(core.UsageRecorder); ok {
@@ -146,9 +160,6 @@ func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[s
 		}
 		d.removeStaleWorkspace(bg, r.RunID)
 		return nil
-	}
-	if err := d.ex.Stop(bg, r.RunID); err != nil {
-		return fmt.Errorf("stop stale run %s: %w", r.RunID, err)
 	}
 	lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(r.RunID)), Kind: core.EventRunLost,
 		Environment: r.Environment, Task: core.TaskRef{Tracker: r.Tracker, ID: r.TaskID},
@@ -226,12 +237,6 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 		if hasFinalCompletion(r.Completion) {
 			continue
 		}
-		if err := d.previousAgentExited(ctx, r.RunID); err != nil {
-			if errors.Is(err, common.ErrAgentProcessActive) {
-				continue
-			}
-			return false, err
-		}
 		meta := core.RunMeta{
 			RunID: r.RunID, Factory: r.Factory, Environment: r.Environment, Task: ref,
 			Stage: r.Stage, Node: r.Node, Agent: r.Agent, Harness: r.Harness, Model: r.Model,
@@ -253,6 +258,13 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 			r.Agent != id.Agent || r.Model != id.Model || r.Harness != id.Harness || hash != r.Recovery.DefinitionHash:
 			err = d.recoverRun(ctx, r, finished, "run configuration changed before recovery")
 		default:
+			// Only a run that resumes needs its previous agent gone; the cases above end it.
+			if perr := d.previousAgentExited(ctx, r.RunID); perr != nil {
+				if errors.Is(perr, common.ErrAgentProcessActive) {
+					continue
+				}
+				return false, perr
+			}
 			ready = append(ready, resume{meta, r.Recovery})
 		}
 		if err != nil {

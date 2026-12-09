@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -784,4 +786,98 @@ esac
 	if len(runs) != 1 || runs[0].RunID != run.RunID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
 		t.Fatalf("runs = %+v, want the original run succeeded with its own outcome", runs)
 	}
+}
+
+// crashJournal refuses to record how a run ended while down is set, so a stopped daemon leaves
+// its runs active as a crash would.
+type crashJournal struct {
+	core.Journal
+	down *atomic.Bool
+}
+
+var errCrashed = errors.New("injected crash")
+
+func (j crashJournal) ClaimRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) (bool, error) {
+	if j.down.Load() {
+		return false, errCrashed
+	}
+	return j.Journal.ClaimRunCompletion(ctx, id, c)
+}
+
+func (j crashJournal) FinishRun(ctx context.Context, id core.RunID, st core.RunState, outcome, note string) error {
+	if j.down.Load() {
+		return errCrashed
+	}
+	return j.Journal.FinishRun(ctx, id, st, outcome, note)
+}
+
+// A stale run that cannot be resumed, or one that was cancelled, has no use for its orphan:
+// restart stops it and frees the task's node at once, instead of waiting until the orphan exits.
+func TestRestartStopsOrphanOfRunThatCannotResume(t *testing.T) {
+	for _, mode := range []string{"stale", "cancelled"} {
+		t.Run(mode, func(t *testing.T) { restartStopsOrphan(t, mode == "cancelled") })
+	}
+}
+
+func restartStopsOrphan(t *testing.T, cancelled bool) {
+	f := newFixture(t, devScript)
+	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 600`}}
+	var down atomic.Bool
+	down.Store(true)
+	f.reg.RegisterJournal("crash", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+		j, err := f.reg.NewJournal("sqlite", cfg)
+		return crashJournal{Journal: j, down: &down}, err
+	})
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.Journal = "crash"
+	f.def.Factory.Surfaces["local"] = cfg
+	surf, err := f.reg.NewSurface("local", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.surf = surf
+	if err := f.journal().Close(); err != nil {
+		t.Fatal(err)
+	}
+	stop := startDaemon(t, f)
+	waitFor(t, "agent did not start", func() bool {
+		for _, r := range f.runs() {
+			if r.Node == "dev" && r.State == core.RunStateRunning {
+				return true
+			}
+		}
+		return false
+	})
+	stop()
+	runs := f.runs()
+	if len(runs) != 1 || !runs[0].Active() || runs[0].Recovery != nil {
+		t.Fatalf("runs = %+v, want one active run without a saved session", runs)
+	}
+	// The agent was not stopped, because recording its end failed: it is an orphan now.
+	pid, err := strconv.Atoi(runs[0].ExternalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+	down.Store(false)
+	if cancelled {
+		j := f.journal()
+		note := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+		if ok, err := j.ClaimRunCompletion(context.Background(), runs[0].RunID, note); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		j.Close()
+	}
+
+	stop = startDaemon(t, f)
+	defer stop()
+	waitFor(t, "restart waited for the orphan instead of stopping it", func() bool {
+		for _, r := range f.runs() {
+			if r.RunID == runs[0].RunID {
+				return !r.Active()
+			}
+		}
+		return false
+	})
+	waitFor(t, "the orphan is still running", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
 }

@@ -158,7 +158,7 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 	var claimed bool
 	if run.Active() {
 		if record.State == core.RunStateCancelled || record.State == core.RunStateLost {
-			if err := d.ex.Stop(bookkeeping, run.RunID); err != nil {
+			if err := d.stopRun(bookkeeping, run.RunID); err != nil {
 				return nil, fmt.Errorf("stop run %s: %w", run.RunID, err)
 			}
 		}
@@ -256,7 +256,7 @@ func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core
 					return nil
 				}
 			}
-			return d.ex.Stop(ctx, run.RunID)
+			return d.stopRun(ctx, run.RunID)
 		}
 		if err != nil {
 			return err
@@ -316,7 +316,8 @@ func (d *driver) recoverCompletion(ctx context.Context, id core.RunID) error {
 			return nil
 		}
 	}
-	if run.Active() && d.ex.Caps().RestoreWorkspace {
+	// A cancelled or lost run is stopped by finalizeRun; waiting for its agent to exit would only delay that.
+	if run.Active() && d.ex.Caps().RestoreWorkspace && record.State != core.RunStateCancelled && record.State != core.RunStateLost {
 		if err := d.previousAgentExited(ctx, id); err != nil {
 			return err
 		}
