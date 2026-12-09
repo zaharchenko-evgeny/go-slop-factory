@@ -2,13 +2,17 @@ package local_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -88,8 +92,22 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	log := f.logSettles()
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	// slow finishes only after fast's completion failed, so slow's stage.set can never supersede fast.
+	gate := filepath.Join(t.TempDir(), "fast-settled")
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	go func() {
+		for i := 0; i < 600; i++ {
+			log.mu.Lock()
+			settled := len(log.failed) > 0
+			log.mu.Unlock()
+			if settled {
+				_ = os.WriteFile(gate, nil, 0o644)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}}},
 		Nodes: map[string]core.NodeSpec{
@@ -220,5 +238,148 @@ func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 	}
 	if n := succeeded(f.runs(), "script", "T-1"); n != 1 || f.task().Stage != "done" {
 		t.Fatalf("script ran %d times, stage %q: %+v", n, f.task().Stage, f.runs())
+	}
+}
+
+// A run refused because a human took the task lease never started. The run.finished whose tick
+// decided it must stay pending, so a later drive launches the run; it must not settle complete.
+func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
+	f := newFixture(t, devScript)
+	log := f.logSettles()
+	gate := filepath.Join(t.TempDir(), "lease-taken")
+	f.def.Factory.Agents["first"] = core.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; ` + doneScript}}
+	f.def.Factory.Agents["second"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{
+			"in-dev": {Node: "first", Timeout: "1h"}, "in-review": {Node: "second", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{
+			"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "in-review"}}}}},
+			"second": {Agent: "second", On: []string{core.EventStageChanged}, When: `task.stage == "in-review"`, Output: "read-only",
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
+		},
+	}
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	driven := make(chan error, 1)
+	go func() {
+		_, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
+		driven <- err
+	}()
+	waitFor(t, "first run did not start", func() bool {
+		if _, err := os.Stat(sd.File(statekit.DefaultJournalFile)); err != nil {
+			return false
+		}
+		return len(f.runs()) == 1
+	})
+	ref := f.ref()
+	if _, err := sd.AcquireLease(statekit.Lease{Tracker: ref.Tracker, TaskID: ref.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-driven; err != nil {
+		t.Fatal(err)
+	}
+	runs := f.runs()
+	if len(runs) != 1 {
+		t.Fatalf("the leased task must not start the second run: %+v", runs)
+	}
+	log.mu.Lock()
+	settled := log.completed[core.EffectKey(core.EventRunFinished, string(runs[0].RunID))]
+	log.mu.Unlock()
+	if settled {
+		t.Fatal("run.finished settled complete although the run it decided was refused")
+	}
+
+	if released, err := sd.ReleaseLease(ref.Tracker, ref.ID); !released || err != nil {
+		t.Fatalf("release lease: %v, %v", released, err)
+	}
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.task().Stage != "done" || succeeded(f.runs(), "second", "T-1") != 1 {
+		t.Fatalf("stage %q, runs %+v: the released task must run the second node", f.task().Stage, f.runs())
+	}
+}
+
+// settleAfterRecover settles every pending delivery right after the first Recover reads them,
+// as another process would between the daemon's Recover and its task lock.
+type settleAfterRecover struct {
+	core.Journal
+	once atomic.Bool
+}
+
+func (j *settleAfterRecover) PendingEvents(ctx context.Context) ([]core.Delivery, error) {
+	pending, err := j.Journal.PendingEvents(ctx)
+	if err != nil || len(pending) == 0 || !j.once.CompareAndSwap(false, true) {
+		return pending, err
+	}
+	for _, dl := range pending {
+		if err := j.Journal.CompleteEvent(ctx, dl.Event.Key); err != nil {
+			return nil, err
+		}
+	}
+	return pending, nil
+}
+
+func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",
+			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
+	}
+	ctx := context.Background()
+	if res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err != nil || !res.Queued {
+		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
+	}
+	f.reg.RegisterJournal("settle-after-recover", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+		j, err := f.reg.NewJournal("sqlite", cfg)
+		return &settleAfterRecover{Journal: j}, err
+	})
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.Journal = "settle-after-recover"
+	f.def.Factory.Surfaces["local"] = cfg
+	surf, err := f.reg.NewSurface("local", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.surf = surf
+	f.slowPoll()
+	stop := startDaemon(t, f)
+	time.Sleep(2 * time.Second)
+	stop()
+	if runs := f.runs(); len(runs) != 0 {
+		t.Fatalf("the daemon drove a delivery that another process had settled: %+v", runs)
+	}
+}
+
+// A retried submit of the same event, for instance after a lost reply, succeeds and applies nothing twice.
+func TestSubmitOfAnAcceptedKeyIsIdempotent(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Rules:  []core.RawRule{{ID: "seen", On: []string{core.EventManual}, When: `true`, Do: effects{{"label.set": "seen"}}}},
+	}
+	ctx := context.Background()
+	d := core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}
+	if _, err := f.surf.Submit(ctx, f.def, d); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.surf.Submit(ctx, f.def, d)
+	if err != nil {
+		t.Fatalf("retried Submit = %+v, %v; want success", res, err)
+	}
+	if res.Tick != nil {
+		t.Fatalf("the duplicate must apply nothing, got tick %+v", res.Tick)
 	}
 }

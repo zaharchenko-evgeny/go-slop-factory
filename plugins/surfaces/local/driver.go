@@ -136,6 +136,24 @@ func (d *driver) settle(ctx context.Context, key string, err error) {
 	}
 }
 
+// stillPending reports whether another process left the delivery pending. A caller that holds the
+// task lock uses it to skip a delivery that was recovered before the lock was taken: another
+// process may have settled it in between. An unreadable journal counts as not pending, so the
+// delivery stays for the next pass.
+func (d *driver) stillPending(ctx context.Context, key string) bool {
+	pending, err := d.j.PendingEvents(ctx)
+	if err != nil {
+		d.s.logf("check delivery %s is pending: %v", key, err)
+		return false
+	}
+	for _, dl := range pending {
+		if dl.Event.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func newRunID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])

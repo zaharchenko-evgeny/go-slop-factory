@@ -5,11 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
+
+// maxPublishAttempts bounds how often a push or PR open is retried before the run fails, so a
+// permanent rejection cannot keep the task's node blocked forever.
+const maxPublishAttempts = 5
+
+// publishTimeout bounds one push and PR open. It runs on the bookkeeping context, so a shutdown or
+// a superseded run does not count as a failed attempt.
+const publishTimeout = 5 * time.Minute
 
 func hasFinalCompletion(c *core.RunCompletion) bool {
 	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
@@ -149,7 +158,7 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 	var claimed bool
 	if run.Active() {
 		if record.State == core.RunStateCancelled || record.State == core.RunStateLost {
-			if err := d.ex.Stop(bookkeeping, run.RunID); err != nil {
+			if err := d.stopRun(bookkeeping, run.RunID); err != nil {
 				return nil, fmt.Errorf("stop run %s: %w", run.RunID, err)
 			}
 		}
@@ -159,14 +168,20 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 				return nil, fmt.Errorf("decode publication for %s: %w", run.RunID, err)
 			}
 			if payload.Publication != nil && payload.Publication.VCS != "" {
-				publishCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				publishCtx, cancel := context.WithTimeout(bookkeeping, publishTimeout)
 				err := d.publish(publishCtx, run, *payload.Publication)
 				cancel()
 				if err != nil {
 					record.PublishAttempts++
 					record.LastPublishErr = err.Error()
-					_ = d.j.UpdateRunCompletion(bookkeeping, run.RunID, record)
-					return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+					if record.PublishAttempts < maxPublishAttempts {
+						_ = d.j.UpdateRunCompletion(bookkeeping, run.RunID, record)
+						return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+					}
+					record = d.failedPublication(bookkeeping, run, record, err)
+					if uerr := d.j.UpdateRunCompletion(bookkeeping, run.RunID, record); uerr != nil {
+						return nil, fmt.Errorf("record failed publication of %s: %w", run.RunID, errors.Join(err, uerr))
+					}
 				}
 			}
 		}
@@ -199,6 +214,23 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 	return nil, nil
 }
 
+// failedPublication turns a succeeded completion whose publication keeps failing into a failed one.
+func (d *driver) failedPublication(ctx context.Context, run core.RunRecord, record core.RunCompletion, cause error) core.RunCompletion {
+	note := fmt.Sprintf("publication failed after %d attempts: %v", record.PublishAttempts, cause)
+	record.State, record.Outcome, record.Note, record.PublishData = core.RunStateFailed, failedOutcome, note, nil
+	if dl := record.Delivery; dl.Event.Key != "" {
+		dl.Event.Data = maps.Clone(dl.Event.Data)
+		if dl.Event.Data == nil {
+			dl.Event.Data = map[string]any{}
+		}
+		dl.Event.Data["outcome"], dl.Event.Data["run_state"] = failedOutcome, string(core.RunStateFailed)
+		rep := &core.OutcomeReport{Node: run.Node, Outcome: failedOutcome, Note: note}
+		dl.Run = d.runFacts(ctx, core.TaskRef{Tracker: run.Tracker, ID: run.TaskID}, run.RunID, rep)
+		record.Delivery = dl
+	}
+	return record
+}
+
 func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core.TaskRef) error {
 	if run.TaskID == "" || run.Tracker != current.Tracker || run.TaskID != current.ID {
 		lock, err := d.lockRun(ctx, run)
@@ -224,7 +256,7 @@ func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core
 					return nil
 				}
 			}
-			return d.ex.Stop(ctx, run.RunID)
+			return d.stopRun(ctx, run.RunID)
 		}
 		if err != nil {
 			return err
@@ -262,10 +294,8 @@ func (d *driver) cleanupCompletedRun(ctx context.Context, run core.RunRecord) er
 	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
-	if run.Completion != nil {
-		if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
-			return fmt.Errorf("clear run completion: %w", err)
-		}
+	if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
+		return fmt.Errorf("clear run completion: %w", err)
 	}
 	return nil
 }
@@ -286,7 +316,8 @@ func (d *driver) recoverCompletion(ctx context.Context, id core.RunID) error {
 			return nil
 		}
 	}
-	if run.Active() && d.ex.Caps().RestoreWorkspace {
+	// A cancelled or lost run is stopped by finalizeRun; waiting for its agent to exit would only delay that.
+	if run.Active() && d.ex.Caps().RestoreWorkspace && record.State != core.RunStateCancelled && record.State != core.RunStateLost {
 		if err := d.previousAgentExited(ctx, id); err != nil {
 			return err
 		}

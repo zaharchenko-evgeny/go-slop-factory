@@ -67,6 +67,9 @@ type pendingWave struct {
 	key       string
 	remaining int
 	err       error
+	// deferred marks a wave with a run that never ran to its end (refused by a lease, or cancelled by
+	// an early return). The delivery stays pending: its run.start has to be decided again.
+	deferred bool
 }
 
 // waveTracker settles each consumed run.finished delivery as soon as all runs launched by its tick
@@ -104,7 +107,9 @@ func (w *waveTracker) completeRun(ctx context.Context, id core.RunID, runErr err
 		return
 	}
 	delete(w.byRun, id)
-	if runErr != nil && !errors.Is(runErr, errStarted) && !errors.Is(runErr, errTaskLeased) {
+	if errors.Is(runErr, errTaskLeased) {
+		pw.deferred = true
+	} else if runErr != nil && !errors.Is(runErr, errStarted) {
 		pw.err = cmp.Or(pw.err, runErr)
 	}
 	pw.remaining--
@@ -113,8 +118,24 @@ func (w *waveTracker) completeRun(ctx context.Context, id core.RunID, runErr err
 	}
 }
 
-func (w *waveTracker) settleOne(ctx context.Context, pw *pendingWave) {
+// deferAll keeps every unsettled wave pending; the drive calls it before it returns with runs
+// still in flight, because closing the run set cancels them.
+func (w *waveTracker) deferAll() {
+	for _, pw := range w.waves {
+		pw.deferred = true
+	}
+}
+
+func (w *waveTracker) settle(ctx context.Context, pw *pendingWave) {
+	if pw.deferred {
+		w.d.dl.Release(pw.key)
+		return
+	}
 	w.d.settle(ctx, pw.key, cmp.Or(pw.err, ctx.Err()))
+}
+
+func (w *waveTracker) settleOne(ctx context.Context, pw *pendingWave) {
+	w.settle(ctx, pw)
 	for i, cur := range w.waves {
 		if cur == pw {
 			w.waves = append(w.waves[:i], w.waves[i+1:]...)
@@ -129,7 +150,7 @@ func (w *waveTracker) settleAll(ctx context.Context) {
 	}
 	w.settled = true
 	for _, pw := range w.waves {
-		w.d.settle(ctx, pw.key, cmp.Or(pw.err, ctx.Err()))
+		w.settle(ctx, pw)
 	}
 	w.waves = nil
 	clear(w.byRun)
@@ -198,6 +219,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			case errors.Is(done.err, errStarted):
 				continue
 			case errors.Is(done.err, errTaskLeased):
+				wt.deferAll()
 				return last, nil
 			case done.err != nil:
 				failed = cmp.Or(failed, done.err)
