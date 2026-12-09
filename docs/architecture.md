@@ -1,6 +1,6 @@
 # Target architecture
 
-Status marks: **done** = merged on `arch/decouple-core`; **deferred** = next wave (not yet built).
+Parts marked **not built** are planned but not in the code yet.
 
 ## 1. Layers
 
@@ -36,7 +36,7 @@ Rules (enforced by `internal/archtest`): core imports nothing from the module; k
 concrete plugins import core and kits, never another concrete plugin; hosts never import a concrete plugin;
 core declares no runtime, VCS, or schedule identifiers; no new or grown file over 450 lines and no new or
 grown function over 80 (a shrinking allowlist currently holds 35 legacy entries: 17 files, 18 functions;
-deferred to the next wave).
+not built yet).
 
 ## 2. What core owns
 
@@ -67,7 +67,7 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |
 | Providers | `RegisterTracker`, `RegisterSurface`, `RegisterJournal`, `RegisterObserver`, `RegisterRunStats`, slots (`runtimekit.RegisterExecutor/Agent`, `triggerkit.Register` native mapper) | sqlite journal, docker executor, github native trigger |
-| Agent commands | command slot (**deferred**) | `factory ask slack "..."` |
+| Agent commands | command slot (**not built**) | `factory ask slack "..."` |
 
 ### Example: a plugin that adds a trigger and an effect
 
@@ -166,11 +166,11 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 
 | Command | Job | Status |
 |---|---|---|
-| `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | done |
-| `factory describe --node N` | outcomes, effects, guards, inputs | done |
-| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | **deferred** (flags and MCP schema are still hand-wired in `internal/cli`) |
-| `factory ask [channels] "q"` | plugin command | **deferred** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
-| per-run node skill | node, stage, outcomes, effects, commands | **deferred** (not yet generated) |
+| `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
+| `factory describe --node N` | outcomes, effects, guards, inputs | built |
+| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | **not built** (flags and MCP schema are still hand-wired in `internal/cli`) |
+| `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
+| per-run node skill | node, stage, outcomes, effects, commands | **not built** |
 
 ## 7. Surfaces and runtime requirements
 
@@ -181,7 +181,7 @@ the three requirements that actually vary across `local` and `air` today, one fa
 
 | Requirement | Interface / declaration | `local` | `air` | Fail-closed rule |
 |---|---|---|---|---|
-| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` (local `Place` deferred, S4) | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
+| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` (local `Place` not built) | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
 | Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
 | Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | any node whose harness `RunsHarness` rejects fails validation |
 
@@ -197,7 +197,7 @@ Per-surface plugin bindings (such as `mcps.<name>.air`) stay pull-style: the own
 
 The earlier §7 proposal — an open namespaced capability set (`built-in ∪ configured ∪ contributed`,
 `surfacekit.Capable`, `effect:*`, `durable`, `notify:*`, `tool:mcp`, `secret:*`, `egress:*`) and
-push-style `surfacekit.Provide(..., Binding{Deploy})` — was rejected in review-1 (candidates 5 and 6):
+push-style `surfacekit.Provide(..., Binding{Deploy})` — is rejected:
 
 - `effect:*` does not vary across surfaces today (both apply every declared effect kind).
 - `durable` has no workflow requirement today.
@@ -214,7 +214,7 @@ delivery guarantee), and `vcs` (publication).
 
 ## 8. Writing a plugin that adds effects and triggers
 
-### Built reality (measured on `arch/decouple-core`)
+### What a plugin touches today
 
 | Step | Effort | Works on `local` | Works on `air` |
 |---|---|---|---|
@@ -266,16 +266,16 @@ What the author gets today: `on:`/`filters:` validation with suggestions, undecl
 zero Air edits, `factory validate` placement (`native`/`bridged`/`unsupported`, with Air node starts
 native-only) and fail-closed `RuntimeSurface` checks, and `factory plugins` / `factory describe` discovery.
 
-### Still not built (deferred to next wave)
+### Not built yet
 
-- **Generated agent contract (S6):** `factory outcome` flags (`internal/cli/outcome.go`) and the MCP tool
+- **Generated agent contract:** `factory outcome` flags (`internal/cli/outcome.go`) and the MCP tool
   property list (`internal/cli/mcp.go`) are still hand-wired (extra fields pass through MCP, but a new
   effect field cannot be passed via CLI flags on Air without editing `internal/cli`); per-run node skills
   are not yet generated from `DescribeNode` + effect field specs.
-- **Plugin command slot (S6):** `factory ask` still lives in `internal/cli/ask.go`.
+- **Plugin command slot:** `factory ask` still lives in `internal/cli/ask.go`.
 - **End-to-end plugin harness:** `plugins/plugintest` is not built; plugins test directly against
   `core.Compile`, `core.NewEngine`, and the surface test fixtures.
 - **Declarative secret/egress provisioning:** `EffectSpec` has no `Needs` field; secrets and egress hosts
   are configured in role env and `network.allow`.
-- **Local trigger placement (S4):** `local` does not yet implement `core.PlacementSurface`, so unproduced
+- **Local trigger placement:** `local` does not yet implement `core.PlacementSurface`, so unproduced
   event kinds still report `native` on `local`.
