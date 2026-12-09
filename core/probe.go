@@ -5,9 +5,17 @@ import (
 )
 
 // NodeProbeEvents builds the synthetic wake events that cover every start rule of nodeName, from the
-// kinds and data of its triggers. Used by `factory begin` to check eligibility.
+// kinds and data of its triggers, with the node's filter values as event data so that its filters
+// match. Used by `factory begin` to check eligibility.
 func NodeProbeEvents(cw *CompiledWorkflow, envName string, ref TaskRef, stage, nodeName string) []Event {
-	if _, ok := cw.Definition.Workflow.Nodes[nodeName]; !ok {
+	return nodeProbeEvents(cw, envName, ref, stage, nodeName, true)
+}
+
+// nodeProbeEvents is NodeProbeEvents; without withFilters the events carry no filter values, so the
+// filter matchers read the task's facts (a matcher prefers a value in the event over a fact).
+func nodeProbeEvents(cw *CompiledWorkflow, envName string, ref TaskRef, stage, nodeName string, withFilters bool) []Event {
+	node, ok := cw.Definition.Workflow.Nodes[nodeName]
+	if !ok {
 		return nil
 	}
 	var out []Event
@@ -20,7 +28,13 @@ func NodeProbeEvents(cw *CompiledWorkflow, envName string, ref TaskRef, stage, n
 			if key == "" || len(t.SortedKinds()) > 1 {
 				key = kind
 			}
-			out = append(out, probeEvent(envName, ref, stage, nodeName, kind, key, t.Data))
+			data := maps.Clone(t.Data)
+			if !withFilters {
+				for k := range node.Filters {
+					delete(data, k)
+				}
+			}
+			out = append(out, probeEvent(envName, ref, stage, nodeName, kind, key, data))
 		}
 	}
 	if len(out) == 0 {

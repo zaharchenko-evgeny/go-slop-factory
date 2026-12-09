@@ -23,7 +23,7 @@ var triggerEvents = map[string]string{
 var nativeTriggerPrefixes = []string{"pull_request.", "pull_request_review.", "workflow_run.", "workflow_job.", "issues.", "issue_comment."}
 
 // registerMappers registers mapTrigger for the kinds GitHub hosts: the kernel's stage.changed, the
-// tracker's label.added, the VCS's pull request kinds and GitHub's own families, on both adapters.
+// tracker's label.added, comment.by_person and ticket.closed, the VCS's pull request kinds and GitHub's own families, on both adapters.
 func registerMappers(r *core.Registry) {
 	for _, domain := range []string{core.DomainCore, trackerkit.DomainName, vcs.ExtensionName, "github"} {
 		for _, adapter := range []string{trackerAdapter, vcsAdapter} {
@@ -45,6 +45,16 @@ func mapTrigger(req triggerkit.Request) ([]triggerkit.Native, bool) {
 			return triggerkit.One(vcsAdapter, "issues.labeled", f), true
 		}
 		return triggerkit.One(vcsAdapter, "pull_request.labeled", f), true
+	case trackerkit.EventHumanComment, trackerkit.EventTicketClosed:
+		if req.Via != triggerkit.ViaTracker {
+			return nil, false // these are the tracker's kinds; a GitHub VCS under another tracker sees none
+		}
+		// issue_comment.created also fires for bot comments and for pull request comments; the
+		// node's `when` reads facts at begin, so it is the guard that decides who may start the node.
+		if req.Event == trackerkit.EventTicketClosed {
+			return triggerkit.One(vcsAdapter, "issues.closed", f), true
+		}
+		return triggerkit.One(vcsAdapter, "issue_comment.created", f), true
 	case core.EventStageChanged:
 		if req.Via != triggerkit.ViaTracker {
 			return nil, false // stages live in the tracker; a GitHub VCS under another tracker sees none

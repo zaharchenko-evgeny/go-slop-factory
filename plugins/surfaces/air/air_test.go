@@ -978,19 +978,18 @@ func TestCustomTriggerMapperIsUsed(t *testing.T) {
 	}
 }
 
-func TestUnmappedEventIsReportedNotDeployed(t *testing.T) {
+// A pollable node kind with no Air trigger is unsupported, not bridged: the reconcile pass cannot start a node.
+func TestUnmappedNodeEventFailsPlanBeforeAnyRequest(t *testing.T) {
 	e := newEnv(t)
 	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", On: []string{trackerkit.EventTicketClosed}}
-	plan, err := e.surf.Plan(context.Background(), e.def)
-	if err != nil {
-		t.Fatal(err)
+	_, err := e.surf.Plan(context.Background(), e.def)
+	for _, want := range []string{`node "review"`, `"ticket.closed"`, "reconcile pass cannot start a node", "fix:", "heartbeat"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("plan error %v lacks %q", err, want)
+		}
 	}
-	if actions(plan, "trigger")["fx/review@main"] != "noop" || actions(plan, "automation")["fx/review@main"] != "noop" {
-		t.Fatalf("plan = %+v", plan.Items)
-	}
-	e.apply()
-	if e.fake.auto("fx/review@main") != nil {
-		t.Fatal("an automation without any Air trigger must not be created")
+	if n := e.requests(); n != 0 {
+		t.Fatalf("Air got %d requests before validation failed", n)
 	}
 }
 

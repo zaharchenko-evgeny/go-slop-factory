@@ -65,11 +65,11 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 	if err != nil {
 		return err
 	}
-	results, err := a.tickResults(ctx, def, eng, surf, probes, *dryRun)
-	if err != nil {
-		return err
+	results, tickErr := a.tickResults(ctx, def, eng, surf, probes, *dryRun)
+	if err := a.printTickResults(results, jsonOut); err != nil {
+		return errors.Join(err, tickErr)
 	}
-	return a.printTickResults(results, jsonOut)
+	return tickErr
 }
 
 // submitTaskTick sends one tick for a task to the surface and prints how the surface took it.
@@ -104,14 +104,18 @@ func (a *App) previewTaskTick(ctx context.Context, eng *core.Engine, envName, ev
 	return nil
 }
 
-// tickResults decides each probe's events in a dry run. Unless dryRun, it submits the first event of a probe that has effects.
+// tickResults decides each group of events in a dry run. A group is one trigger site: unless dryRun,
+// the first event of a group that has effects is submitted. A failed event does not stop the pass;
+// the errors come back, joined, after every group was tried.
 func (a *App) tickResults(ctx context.Context, def core.Definition, eng *core.Engine, surf core.Surface, probes [][]core.Event, dryRun bool) ([]*core.TickResult, error) {
 	var results []*core.TickResult
+	var errs []error
 	for _, events := range probes {
 		for _, ev := range events {
 			res, err := eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: true})
 			if err != nil {
-				return nil, err
+				errs = append(errs, fmt.Errorf("tick %s: %w", ev.Key, err))
+				break
 			}
 			if len(res.Effects) == 0 {
 				continue
@@ -120,7 +124,8 @@ func (a *App) tickResults(ctx context.Context, def core.Definition, eng *core.En
 				ev.Key = uniqueKey(ev.Key)
 				sub, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
 				if err != nil {
-					return nil, err
+					errs = append(errs, fmt.Errorf("submit %s: %w", ev.Key, err))
+					break
 				}
 				if sub.Queued {
 					fmt.Fprintf(a.Stderr, "queued %s: %s\n", ev.Key, queuedNote)
@@ -132,7 +137,7 @@ func (a *App) tickResults(ctx context.Context, def core.Definition, eng *core.En
 			break
 		}
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // printTickResults writes the tick results as JSON, or as text with a line for an empty run.
@@ -150,8 +155,9 @@ func (a *App) printTickResults(results []*core.TickResult, jsonOut bool) error {
 	return nil
 }
 
-// reconcileProbes holds one reconcile tick for every active task of every environment, followed by the
-// probes of the triggers the surface bridges (ps) that the environment's nodes listen to.
+// reconcileProbes holds, for every active task of every environment, one group for the reconcile
+// tick and one group for each probe of the triggers the surface bridges (ps), so that a tick whose
+// rule always has effects does not starve the other trigger sites of the task.
 func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement) ([][]core.Event, error) {
 	envs := eng.Workflow().Definition.Factory.Environments
 	names := make([]string, 0, len(envs))
@@ -175,7 +181,10 @@ func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement)
 				Key:  core.EffectKey("reconcile", envName, ref.Tracker, ref.ID),
 				Kind: core.EventScheduleTick, Environment: envName, Task: ref, At: now,
 			}
-			out = append(out, append([]core.Event{tick}, core.BridgedProbes(eng.Workflow(), ps, envName, ref, "")...))
+			out = append(out, []core.Event{tick})
+			for _, ev := range core.BridgedProbes(eng.Workflow(), ps, envName, ref, "") {
+				out = append(out, []core.Event{ev})
+			}
 		}
 	}
 	return out, nil

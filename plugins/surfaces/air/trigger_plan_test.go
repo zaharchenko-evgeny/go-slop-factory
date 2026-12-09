@@ -59,16 +59,17 @@ func TestPluginKindWithItsOwnMapperIsDeployedNatively(t *testing.T) {
 	}
 }
 
-func TestPluginKindWithoutMapperFailsWhenTasklessAndBridgesWhenPollable(t *testing.T) {
+func TestPluginKindWithoutMapperFailsOnANode(t *testing.T) {
 	e := newEnv(t)
 	declareAcme(e, false)
 	e.def.Workflow.Nodes["poll"] = core.NodeSpec{Agent: "reviewer", On: []string{"acme.poll"}}
-	if v := e.placed("poll", "acme.poll"); v != core.VerdictBridged {
-		t.Fatalf("a pollable, task-bound kind without a mapper is %q, want bridged", v)
+	if v := e.placed("poll", "acme.poll"); v != core.VerdictUnsupported {
+		t.Fatalf("a pollable, task-bound kind without a mapper is %q on a node, want unsupported: the reconcile pass cannot start it", v)
 	}
-	if _, err := e.surf.Plan(context.Background(), e.def); err != nil {
-		t.Fatalf("a bridged trigger must not block the plan: %v", err)
+	if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), `node "poll"`) {
+		t.Fatalf("plan error = %v", err)
 	}
+	delete(e.def.Workflow.Nodes, "poll")
 
 	before := e.requests()
 	e.def.Workflow.Nodes["ping"] = core.NodeSpec{Agent: "reviewer", On: []string{"acme.ping"}}

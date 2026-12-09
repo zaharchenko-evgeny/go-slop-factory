@@ -45,12 +45,19 @@ func coreEvents() []EventSpec {
 
 // bindEvents snapshots the declared event kinds into cw: the kernel's, then every domain's (in name
 // order), with their owners, the kinds a probe pass sends and the kinds that wake a waiting stage.
-func (cw *CompiledWorkflow) bindEvents(def Definition, domains []Domain) {
+// A kind declared twice, by two domains or by a domain and the kernel, is an error: the owner of a
+// kind decides how a surface hosts it, so a silent override would move kinds between mappers.
+func (cw *CompiledWorkflow) bindEvents(def Definition, domains []Domain) error {
+	var errs []error
 	cw.EventSpecs = map[string]EventSpec{}
 	cw.eventOwners = map[string]string{}
 	cw.ProbeKinds = []string{EventStageChanged}
 	cw.WaitWakeEvents = nil
 	declare := func(owner string, s EventSpec) {
+		if prev, dup := cw.eventOwners[s.Kind]; dup {
+			errs = append(errs, fmt.Errorf("event kind %q is declared by both %q and %q", s.Kind, prev, owner))
+			return
+		}
 		cw.EventSpecs[s.Kind], cw.eventOwners[s.Kind] = s, owner
 		if owner == DomainCore {
 			return
@@ -76,6 +83,7 @@ func (cw *CompiledWorkflow) bindEvents(def Definition, domains []Domain) {
 		}
 	}
 	cw.ProbeKinds = append(cw.ProbeKinds, EventScheduleTick)
+	return errors.Join(errs...)
 }
 
 // EventOwner names the domain that declares kind (DomainCore for the kernel's kinds), matching a

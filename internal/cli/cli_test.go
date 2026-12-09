@@ -294,7 +294,7 @@ stages:
 nodes:
   implement:
     agent: dev
-    on: [stage.changed]
+    on: [schedule.tick]
     schedule: "0 * * * *"
     when: 'task.stage == "in-dev"'
     output: read-only

@@ -71,18 +71,6 @@ func docCaps(r *core.Registry) map[string]any {
 	return map[string]any{"trigger_mappers": mappers}
 }
 
-// Config is the Air surface's surfaces.<name> block.
-type Config struct {
-	core.SurfaceConfig `yaml:"-"`
-	ProjectID          string                    `yaml:"project_id,omitempty"`
-	ReconcileCron      string                    `yaml:"reconcile_cron,omitempty"`
-	HumanAutomations   bool                      `yaml:"human_automations,omitempty"`
-	OutboundWebhooks   []any                     `yaml:"outbound_webhooks,omitempty"`
-	Environments       map[string]map[string]any `yaml:"environments,omitempty"`
-	Bots               map[string]map[string]any `yaml:"bots,omitempty"`
-	Extra              map[string]any            `yaml:"extra,omitempty"`
-}
-
 // Surface implements core.Surface on JetBrains Air.
 type Surface struct {
 	name   string
@@ -120,6 +108,9 @@ func (s *Surface) extra(k string) string { v, _ := s.cfg.Extra[k].(string); retu
 func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) {
 	cw, err := core.Compile(def, s.reg)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkHeartbeat(); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(core.ValidateAgainstRegistry(cw, s.reg, s.name)...); err != nil {

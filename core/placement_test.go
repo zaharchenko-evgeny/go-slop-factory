@@ -105,10 +105,83 @@ func TestBridgedProbesReachOnlyOwnersWithoutScheduleTick(t *testing.T) {
 		ps[i].Verdict = core.VerdictBridged
 	}
 	got := core.BridgedProbes(cw, ps, "main", core.TaskRef{Tracker: "t", ID: "1"}, "")
-	if len(got) != 1 || got[0].Kind != "queue.message" || got[0].Data["queue"] != "a" {
+	if len(got) != 1 || got[0].Kind != "queue.message" || got[0].Data["queue"] != nil {
 		t.Fatalf("probes = %+v", got)
 	}
 	if other := core.BridgedProbes(cw, ps, "elsewhere", core.TaskRef{}, ""); len(other) != 0 {
 		t.Fatalf("another environment got probes: %+v", other)
+	}
+}
+
+// A bridged probe must not carry the node's filter values: a matcher prefers a value in the event
+// over a fact, so a filter would always match and the node would start on any task.
+func TestBridgedProbeFiltersReadFacts(t *testing.T) {
+	fromFacts := func(key, want string, ev core.Event, facts core.Facts) (bool, bool) {
+		if key != "queue" {
+			return false, false
+		}
+		if v, ok := ev.Data[key]; ok {
+			return v == want, true
+		}
+		return facts.Task.Fields[key] == want, true
+	}
+	reg := seamReg(t, core.Domain{Name: "q", Filter: fromFacts, Events: []core.EventSpec{{Kind: "queue.message", Pollable: true, Filters: []string{"queue"}}}})
+	def := seamDef(nil, core.NodeSpec{On: []string{"queue.message"}, Filters: map[string]string{"queue": "a"}})
+	withSurface(&def)
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := core.TriggerSites(cw)
+	for i := range ps {
+		ps[i].Verdict = core.VerdictBridged
+	}
+	probes := core.BridgedProbes(cw, ps, "main", core.TaskRef{Tracker: "t", ID: "1"}, "")
+	if len(probes) != 1 {
+		t.Fatalf("probes = %+v", probes)
+	}
+	starts := func(queue string) bool {
+		effs, _ := core.Decide(cw, core.Facts{Task: core.TaskFacts{ID: "1", Tracker: "t", Fields: map[string]string{"queue": queue}}}, probes[0])
+		return slices.ContainsFunc(effs, func(e core.Effect) bool { return e.Kind == core.EffectRunStart })
+	}
+	if starts("b") {
+		t.Fatal("a task whose queue is not a must not start the node")
+	}
+	if !starts("a") {
+		t.Fatal("a task whose queue is a must start the node")
+	}
+	// `factory begin` keeps the filter values: it asks whether the node would start for the task.
+	if begin := core.NodeProbeEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "1"}, "", "n"); len(begin) != 1 || begin[0].Data["queue"] != "a" {
+		t.Fatalf("begin probes = %+v", begin)
+	}
+}
+
+// A kind has one owner: the owner decides how a surface hosts it, so a second declaration, by a
+// domain or by the kernel's own kinds, is an error and registers nothing.
+func TestDuplicateEventKindIsARegistrationError(t *testing.T) {
+	reg := seamReg(t, core.Domain{Name: "a", Events: []core.EventSpec{{Kind: "a.event"}}})
+	for name, d := range map[string]core.Domain{
+		"another domain's kind": {Name: "b", Sections: []string{"keep"}, Events: []core.EventSpec{{Kind: "b.event"}, {Kind: "a.event"}}},
+		"a kernel kind":         {Name: "c", Sections: []string{"keep"}, Events: []core.EventSpec{{Kind: core.EventStageChanged}}},
+	} {
+		err := reg.Register(domainPlugin{d})
+		if err == nil || !strings.Contains(err.Error(), "event kind") || !strings.Contains(err.Error(), "already registered") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	// atomic: nothing of the failed domains remains, so their names and sections are free again
+	if err := reg.Register(domainPlugin{core.Domain{Name: "b", Sections: []string{"keep"}, Events: []core.EventSpec{{Kind: "b.event"}}}}); err != nil {
+		t.Fatalf("a failed registration left state behind: %v", err)
+	}
+}
+
+// EventsFrom reads the definition, so its duplicates can only be found at Compile.
+func TestCompileRejectsEventsFromRedeclaringAKind(t *testing.T) {
+	reg := seamReg(t, core.Domain{Name: "src", EventsFrom: func(core.Definition) []core.EventSpec {
+		return []core.EventSpec{{Kind: core.EventStageChanged}}
+	}})
+	_, err := core.Compile(seamDef(nil, core.NodeSpec{On: []string{"x"}}), reg)
+	if err == nil || !strings.Contains(err.Error(), `event kind "stage.changed" is declared by both "core" and "src"`) {
+		t.Fatalf("err = %v", err)
 	}
 }

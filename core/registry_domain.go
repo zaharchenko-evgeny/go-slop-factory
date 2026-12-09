@@ -49,6 +49,12 @@ func (r *Registry) claimDomainNames(d Domain) {
 		}
 	}
 	mine := d.claims()
+	if owners["event kind"] == nil {
+		owners["event kind"] = map[string]string{}
+	}
+	for _, s := range coreEvents() {
+		owners["event kind"][s.Kind] = DomainCore
+	}
 	for _, what := range slices.Sorted(maps.Keys(mine)) {
 		if owners[what] == nil {
 			owners[what] = map[string]string{}

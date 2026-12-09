@@ -34,7 +34,9 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		TargetResolvers:     map[string]TargetResolver{},
 		PreconditionAliases: map[string]string{},
 	}}
-	c.cw.bindEvents(def, c.domains())
+	if err := c.cw.bindEvents(def, c.domains()); err != nil {
+		return nil, err
+	}
 	if reg != nil {
 		reg.bindDomains(c.cw)
 	}
