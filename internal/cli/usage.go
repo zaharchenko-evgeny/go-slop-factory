@@ -1,0 +1,57 @@
+package cli
+
+import (
+	"fmt"
+)
+
+func (a *App) printUsage() {
+	fmt.Fprintln(a.Stdout, `factory - pluggable event-driven software factory
+
+Usage:
+  factory [-C dir] [--surface name] [--json] <command> [args]
+
+Lifecycle commands:
+  deploy [--plan]                 Diff or apply surface setup and tracker stages
+  undeploy [--purge]              Remove surface automations/workspaces (keeps logs unless --purge)
+  start [--foreground] [dirs...]  Start the factory loop or enable Air automations
+  stop [--now] [dirs...]          Stop the factory loop or pause Air automations
+  halt [--reason R] [--by U]      Activate kill switch to freeze outbound mutations
+  resume                          Clear kill switch and allow outbound mutations
+  status                          Show deployed/running state
+  overview                        Show status and tasks across all registered factories
+  registry <list|add|remove>      Manage the local factory registry
+  task <submit|attach|list|show|open|handback> [args]
+                                  Submit, inspect, open locally, and hand back tasks
+  run <task> [--step] [--dry-run] [--env E] [--tracker T]
+                                  Drive one task to a waiting or final stage
+  trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]
+                                  POST a configured webhook to U (or FACTORY_WEBHOOK_URL); without a URL
+                                  or with --local, process it locally (run.start is reported, not launched)
+
+Agent & automation commands:
+  begin --node N [--task ID] [--env E] [--tracker T]
+                                  (--task may be omitted for schedule, webhook and after: nodes)
+                                  Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
+  describe [--node N | N]         Print a node's possible outcomes, effects, guards, and CLI flags
+  outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
+  ask [channels] "<question>" [--wait 30m] [--interval 5m]
+                                  Send a question to tracker/notify channels and optionally wait for a reply
+  tick [--all | --env E --task ID | --env E --node N] [--dry-run]
+                                  Run one read -> decide -> apply tick, node sweep or reconcile sweep
+  reconcile [--dry-run]           Alias for tick --all
+  mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
+
+Setup & observability commands:
+  init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
+  doctor                          Validate definition, CEL rules, plugins, skills, prompts, env
+  skills install --agent A        Install embedded engine skills for an agent harness
+  ui [--addr 127.0.0.1:8765] [--all] [--export dir]
+  analyze [--window 7d] [--telemetry path] [--prometheus url]
+                                  Aggregate run and telemetry stats and suggest improvements
+  eval <export|run|compare> [args]
+                                  Run optional evaluation plugin (disabled by default unless enabled)
+  replay [--db path] [--since 168h] [--limit N]
+                                  Replay recorded decisions against the current workflow and show diffs
+  plugins [<kind> [name] | core [topic]]
+                                  List plugins; show a provider's config guide or a core config guide`)
+}

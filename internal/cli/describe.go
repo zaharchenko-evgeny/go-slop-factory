@@ -1,11 +1,90 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
+
+// cmdDescribe prints a node's declared outcomes, effects, guards, and required CLI flags.
+func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	target := *nodeName
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	def, err := plugins.LoadDefinition(dir)
+	if err != nil {
+		return err
+	}
+	cw, err := core.Compile(def, a.Reg)
+	if err != nil {
+		return err
+	}
+	if target == "" {
+		names := make([]string, 0, len(def.Workflow.Nodes))
+		for k := range def.Workflow.Nodes {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		if jsonOut {
+			return writeJSON(a.Stdout, map[string]any{"nodes": names})
+		}
+		fmt.Fprintf(a.Stdout, "nodes: %s\n", strings.Join(names, ", "))
+		return nil
+	}
+	desc, err := core.DescribeNode(cw, target)
+	if err != nil {
+		return err
+	}
+	cliDesc := formatNodeDescription(desc)
+	if jsonOut {
+		return writeJSON(a.Stdout, cliDesc)
+	}
+	fmt.Fprintf(a.Stdout, "node=%s agent=%s output=%s envs=%s\n",
+		cliDesc.Node, cliDesc.Agent, cliDesc.Output, strings.Join(cliDesc.Environments, ","))
+	if cliDesc.When != "" {
+		fmt.Fprintf(a.Stdout, "when: %s\n", cliDesc.When)
+	}
+	fmt.Fprintln(a.Stdout, "outcomes:")
+	for _, o := range cliDesc.Outcomes {
+		guard := ""
+		if o.If != "" {
+			guard = fmt.Sprintf(" (if: %s", o.If)
+			if o.Else != "" {
+				guard += ", else: " + o.Else
+			}
+			guard += ")"
+		}
+		fmt.Fprintf(a.Stdout, "  %s%s\n", o.Name, guard)
+		for _, ef := range o.Effects {
+			tgt := ""
+			if ef.Target != "" {
+				tgt = " on=" + ef.Target
+			}
+			fmt.Fprintf(a.Stdout, "    effect: %s%s args=%v\n", ef.Kind, tgt, ef.Args)
+		}
+		if len(o.Inputs) > 0 {
+			flags := make([]string, 0, len(o.Inputs))
+			for _, in := range o.Inputs {
+				flags = append(flags, in.Flag)
+			}
+			fmt.Fprintf(a.Stdout, "    inputs: %s\n", strings.Join(flags, ", "))
+		}
+		fmt.Fprintf(a.Stdout, "    cmd:    %s\n", o.ExampleCmd)
+	}
+	return nil
+}
 
 type cliInputSpec struct {
 	Var   string `json:"var"`
