@@ -52,7 +52,6 @@ var oversizedFuncs = map[string]int{
 	"internal/cli/task_open.go:App.cmdTaskOpen":                 117,
 	"internal/cli/task_submit.go:App.cmdTaskSubmit":             117,
 	"internal/cli/tick.go:App.cmdTick":                          112,
-	"internal/cli/trigger.go:App.cmdTrigger":                    110,
 	"plugins/agents/command.go:buildCustom":                     109,
 	"plugins/eval/harbor/harbor.go:evaluator.Run":               83,
 	"plugins/execplugin/rpc.go:Client.Call":                     95,

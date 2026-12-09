@@ -40,12 +40,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	}
 	wh, ok := def.Factory.Webhooks[name]
 	if !ok {
-		names := make([]string, 0, len(def.Factory.Webhooks))
-		for k := range def.Factory.Webhooks {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		return &ExitError{Code: 2, Err: fmt.Errorf("unknown webhook %q (configured: %s)", name, strings.Join(names, ", "))}
+		return unknownWebhook(def, name)
 	}
 	var body any
 	if err := json.Unmarshal([]byte(*payload), &body); err != nil {
@@ -76,44 +71,64 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	if *envName != "" {
 		ev.Environment = *envName
 	}
-	var tick *core.TickResult
-	queued := false
-	if *dryRun {
+	tick, queued, err := a.runWebhookLocal(ctx, def, surfaceOverride, name, *payload, &ev, *dryRun)
+	if err != nil {
+		return err
+	}
+	return a.printTrigger(name, ev, tick, queued, jsonOut)
+}
+
+// unknownWebhook names the webhook that factory.yaml does not declare and lists the configured ones.
+func unknownWebhook(def core.Definition, name string) error {
+	names := make([]string, 0, len(def.Factory.Webhooks))
+	for k := range def.Factory.Webhooks {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return &ExitError{Code: 2, Err: fmt.Errorf("unknown webhook %q (configured: %s)", name, strings.Join(names, ", "))}
+}
+
+// runWebhookLocal evaluates the event in a dry run, or submits it to the surface. It reports the tick and whether it was queued.
+func (a *App) runWebhookLocal(ctx context.Context, def core.Definition, surfaceOverride, name, payload string, ev *core.Event, dryRun bool) (*core.TickResult, bool, error) {
+	if dryRun {
 		cw, err := core.Compile(def, a.Reg)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		eng, err := core.NewEngine(cw, a.Reg, core.EngineOptions{})
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		defer eng.Close()
 		envResolved, ref, err := bindTask(ctx, eng, ev.Environment, ev.Task)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		if ev.Task.ID != "" {
 			ev.Task = ref
 		}
 		ev.Environment = envResolved
-		ev.Key = core.EffectKey("webhook", envResolved, name, *payload)
-		pr, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: true})
+		ev.Key = core.EffectKey("webhook", envResolved, name, payload)
+		pr, err := eng.ProcessEvent(ctx, *ev, nil, core.ProcessOpts{DryRun: true})
 		if err != nil {
-			return err
+			return nil, false, err
 		}
-		tick = pr.Tick
-	} else {
-		ev.Key = uniqueKey("webhook", ev.Environment, name, *payload)
-		surf, _, err := a.resolveSurface(def, surfaceOverride)
-		if err != nil {
-			return err
-		}
-		res, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
-		if err != nil {
-			return err
-		}
-		tick, queued = res.Tick, res.Queued
+		return pr.Tick, false, nil
 	}
+	ev.Key = uniqueKey("webhook", ev.Environment, name, payload)
+	surf, _, err := a.resolveSurface(def, surfaceOverride)
+	if err != nil {
+		return nil, false, err
+	}
+	res, err := surf.Submit(ctx, def, core.Delivery{Event: *ev})
+	if err != nil {
+		return nil, false, err
+	}
+	return res.Tick, res.Queued, nil
+}
+
+// printTrigger writes the result of a local trigger, as JSON or as a line of text.
+func (a *App) printTrigger(name string, ev core.Event, tick *core.TickResult, queued, jsonOut bool) error {
 	if jsonOut {
 		out := map[string]any{"mode": "local", "webhook": name, "tick": tick}
 		if queued {
