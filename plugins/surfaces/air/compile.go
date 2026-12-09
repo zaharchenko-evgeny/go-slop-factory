@@ -298,8 +298,7 @@ func reconcilePrompt(def core.Definition, surface string) string {
 
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
 func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
-	def := cw.Definition
-	fc := def.Factory
+	def, fc := cw.Definition, cw.Definition.Factory
 	rk := runtimekit.Config(def)
 	prefix := fc.Name + "/"
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
