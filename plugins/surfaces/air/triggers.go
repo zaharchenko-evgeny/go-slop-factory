@@ -24,7 +24,6 @@ type Trigger struct {
 // TriggerRequest is one workflow event of one node, as seen by a mapper.
 type TriggerRequest struct {
 	Event   string            // workflow event: core kind (pr.opened) or a native Air event name
-	Node    string            // node name
 	Spec    core.NodeSpec     // the node, for its Filters
 	Via     string            // "tracker" or "vcs": which binding of the environment led here
 	Tracker trackerkit.Config // the environment's tracker (zero when none)

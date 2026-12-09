@@ -453,7 +453,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				case core.EventScheduleTick:
 					continue // served by node.Schedule
 				}
-				trigs, ok := s.mapEvent(def, envName, nodeName, node, ev)
+				trigs, ok := s.mapEvent(def, envName, node, ev)
 				if !ok {
 					d.notes = append(d.notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: name,
 						Detail: fmt.Sprintf("event %q has no Air trigger: the reconcile automation serves it", ev)})
@@ -537,7 +537,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 }
 
 // mapEvent asks the tracker's mapper, then the VCS's mapper, to translate one workflow event.
-func (s *Surface) mapEvent(def core.Definition, envName, nodeName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
+func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
 	vcs := def.Factory.VCS[env.VCS].Adapter
@@ -558,7 +558,7 @@ func (s *Surface) mapEvent(def core.Definition, envName, nodeName string, node c
 		if !ok {
 			continue
 		}
-		if trigs, ok := fn(TriggerRequest{Event: ev, Node: nodeName, Spec: node, Via: c.via, Tracker: tracker}); ok {
+		if trigs, ok := fn(TriggerRequest{Event: ev, Spec: node, Via: c.via, Tracker: tracker}); ok {
 			return trigs, true
 		}
 	}

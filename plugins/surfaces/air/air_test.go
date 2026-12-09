@@ -859,7 +859,7 @@ func TestCustomTriggerMapperIsUsed(t *testing.T) {
 		if req.Event != core.EventStageChanged {
 			return nil, false
 		}
-		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Node}}, true
+		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Spec.Agent}}, true
 	})
 	e.apply()
 	first := e.fake.auto("fx/dev@main")["triggers"].([]any)[0].(obj)
