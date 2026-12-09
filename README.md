@@ -44,9 +44,10 @@ flowchart TB
 
     subgraph Kits["Domain & Infrastructure Kits (plugins/*)"]
         TK["trackerkit<br/>labels, comments, request & state rules"]
-        VCS["vcs<br/>pr facts, PR effects, vcs.adapter slot"]
+        VCS["vcs<br/>pr facts, PR effects, output modes, vcs.adapter slot"]
+        TGK["triggerkit<br/>schedule, webhooks, native trigger mappers"]
         Notif["notifications · logs · redact<br/>notify, log.put, redaction"]
-        Infra["statekit · workspacekit · runtimekit · askkit<br/>locks/leases, workspaces, prompts, ask"]
+        Infra["statekit · workspacekit · runtimekit · askkit · executors/common<br/>locks/leases, workspaces, agents/executors/run store, ask, isolation"]
         EvalObs["evalkit · observerkit<br/>eval & observer contracts"]
     end
 
@@ -85,7 +86,7 @@ matching plugin.
 sequenceDiagram
     participant Src as Tracker Poll / EventSource
     participant Surf as Surface (e.g. local)
-    participant Del as core.Deliveries + Journal
+    participant Del as core.Deliveries + DeliveryJournal
     participant Eng as core.Engine
     participant Prov as Tracker & FactProviders
     participant Exec as Executor + Agent
@@ -105,32 +106,36 @@ sequenceDiagram
 
 Key architectural rules (enforced by `internal/archtest`):
 
-- **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. The 12 public
+- **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. The 13 public
   kits (`trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`,
   `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`, `triggerkit`) may import `core`, other kits, and
   `internal` helpers. Concrete plugins import only `core` and kits — never another concrete plugin.
   `plugins/register.go` is the only package that bundles every built-in plugin.
-- **No vendor config or types in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and
-  `EnvironmentSpec` carry opaque maps that each plugin decodes with `.Decode(&cfg)`. Core exposes
-  capabilities via optional interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.SkillDirProvider`,
-  `core.ExecutorSurface`, `core.TaskCreator`).
+- **No vendor config or types in `core`:** `core.ProviderConfig`, `core.SurfaceConfig`, and
+  `core.EnvironmentSpec` carry opaque maps that each plugin decodes with `.Decode(&cfg)`, while
+  domain-owned `factory.yaml` sections and `workflow.yaml` node keys (`schedule`, `webhook`, `output`,
+  `min_isolation`, etc.) live in `FactoryConfig.Config` and `NodeSpec.Config`. Capabilities are
+  exposed via optional interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.PlacementSurface`,
+  `core.TaskCreator`, and from `plugins/runtimekit`: `RuntimeSurface`, `ExecutorSurface`,
+  `SkillDirProvider`, `LocalOnlyAgent`, `UsageParser`).
 - **One driver per task & durable recovery:** `Engine` is read-only after `NewEngine`; per-call
   dependencies go in `core.ProcessOpts`. Surfaces lock each task before applying events, disambiguate
   colliding parallel branches (`vcs.DisambiguateNodeBranch`), settle waves promptly, and checkpoint
-  run completions (`RunCompletion`) inside the durable `Journal`.
+  run completions (`runtimekit.RunCompletion`) via `runtimekit.RunCompletionStore` alongside
+  `core.DeliveryJournal` and `runtimekit.RunStore`.
 
 ### Packages
 
 | Path | Contents |
 | --- | --- |
-| `core/` | Config structs, provider/capability interfaces, `Registry` and `Domain`, CEL `Compile` & AST analysis, pure `Decide`, `EffectDispatcher`, `Engine`, `Deliveries`, `Journal` interface. |
+| `core/` | Config structs, provider/capability interfaces, `Registry` and `Domain`, event declarations, trigger plan & placement, CEL `Compile` & AST analysis, pure `Decide`, `EffectDispatcher`, `Engine`, `Deliveries`, `DeliveryJournal` interface. |
 | `plugins/` | Bundle (`register.go`) registering every built-in plugin, plus `plugins.LoadDefinition`. |
 | `plugins/trackerkit` | Issue-tracker domain kit (tracker & request events, effect specs, `hasLabel`/`hasPrefix` CEL macros, `state_rules`, local store base, `kittest`). |
-| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects, `kittest`). |
+| `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects, `output` modes, `kittest`). |
 | `plugins/notifications` | `notify` effect handler with redaction/dedup and the `notifications.channel` slot. |
 | `plugins/logs`, `plugins/redact` | Run-log domain kit (`log.put` handlers in `jsonl`/`air`) and secret redaction for messages, URLs, and logs. |
 | `plugins/triggerkit` | Trigger domain kit: schedule grammar (cron and Air `interval:`), node keys `schedule`/`timezone`/`webhook`, the `webhooks` section, `ParseWebhookEvent`, and the native trigger mapper slot. |
-| `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit` | Reusable plugin kits for state dir & flock locks/leases, multi-repo workspaces & hygiene, prompt/MCP/skills runtime, and interactive `ask` IPC server. |
+| `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit` | Reusable plugin kits for state dir & flock locks/leases, multi-repo workspaces & hygiene, agents/executors/run store/prompt/MCP/skills runtime, and interactive `ask` IPC server. |
 | `plugins/evalkit`, `plugins/observerkit`, `plugins/executors/common` | Shared kits for evaluation adapters, observers (`otel`/`jsonl`/`decisions`), and executor process helpers (`executors/kittest` for executor conformance). |
 | `plugins/github`, `plugins/youtrack` | Trackers `github-issues` and `youtrack`, VCS `github`, and the `github-vcs` event source. |
 | `plugins/sqlite`, `plugins/markdown` | Local trackers `sqlite` (default) and `markdown`. `plugins/sqlite` also provides the durable `sqlite` journal (`journals/kittest`). |
@@ -257,7 +262,7 @@ Setup and observability:
 | Command | Action |
 | --- | --- |
 | `init <name>` | Create a new definition from an embedded template. |
-| `validate [--surface S \| --all-surfaces] [--json]` | Check the definition offline (no credentials, no network): load, compile, registry checks, and where each trigger and effect runs on the surface (`native`, `bridged`, `unsupported`). Exit 1 on any error. |
+| `validate [--surface S \| --all-surfaces] [--json]` | Check the definition offline (no credentials, no network): load, compile, registry and runtime checks, and where each trigger runs on the surface (`native`, `bridged`, `unsupported`). Exit 1 on any error. |
 | `doctor` | Run `validate`, then check skills, prompts, notifications, and required env vars. |
 | `skills install --agent <A>` | Install embedded engine skills (`claude`, `codex`, `pi`, `junie`). |
 | `plugins [<kind> [name] \| core [topic]]` | List registered plugins or show config guides. |
@@ -275,7 +280,7 @@ Pick the lightest mechanism that fits what you need:
 | Run a custom agent CLI | `command` harness in `factory.yaml` | No |
 | Add a tracker, VCS, effect handler, notification channel, or event source in any language | `exec` adapter (stdio JSON-RPC 2.0) | No |
 | Add a compiled provider or plug into an existing slot | `core.Plugin` + `factorycmd.Main` | Yes |
-| Add new effect kinds, fact namespaces, CEL functions, or reconcile logic | `core.Plugin` calling `r.RegisterDomain` | Yes |
+| Add new effect kinds, event kinds, config sections, node keys, fact namespaces, CEL functions, or reconcile logic | `core.Plugin` calling `r.RegisterDomain` | Yes |
 
 ### 1. Bring your own agent CLI or script (no Go code)
 
@@ -333,15 +338,15 @@ registers one or more providers, slots, or domains:
 | --- | --- | --- |
 | Tracker | `r.RegisterTracker(adapter, fn)` | `core.Tracker` (optional `core.TaskCreator`) |
 | VCS adapter | `vcs.RegisterAdapter(r, adapter, fn)` | `vcs.VCS` |
-| Surface | `r.RegisterSurface(kind, fn)` | `core.Surface` (optional `core.ExecutorSurface`) |
-| Executor | `r.RegisterExecutor(kind, fn)` | `core.Executor` |
-| Agent harness | `r.RegisterAgent(agent)` | `core.Agent` |
-| Journal | `r.RegisterJournal(name, fn)` | `core.Journal` |
+| Surface | `r.RegisterSurface(kind, fn)` | `core.Surface` (optional `core.PlacementSurface`, `core.JournalSurface`, `core.HaltSurface`, `runtimekit.RuntimeSurface`, `runtimekit.ExecutorSurface`) |
+| Executor | `runtimekit.RegisterExecutor(r, kind, fn)` | `runtimekit.Executor` |
+| Agent harness | `runtimekit.RegisterAgent(r, agent)` | `runtimekit.Agent` (optional `runtimekit.LocalOnlyAgent`, `runtimekit.SkillDirProvider`, `runtimekit.UsageParser`) |
+| Journal | `r.RegisterJournal(name, fn)` | `core.DeliveryJournal` (plus `runtimekit.RunStore` and `runtimekit.RunCompletionStore` for agent-running surfaces) |
 | Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
 | Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
 | Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |
 | Native trigger mapper | `triggerkit.Register(r, domain, adapter, fn)` (the domain that owns the event kind; adapter `""` for any) | `triggerkit.Mapper` |
-| New domain | `r.RegisterDomain(core.Domain{...})` | Effects, facts, CEL options, hooks, `Extension` |
+| New domain | `r.RegisterDomain(core.Domain{...})` | Effects, events, sections, `NodeKeys`/`Node` hook, facts, CEL options, hooks, `Extension` |
 
 Rules every plugin must follow:
 
@@ -356,8 +361,9 @@ Rules every plugin must follow:
   effect once on replay. Handlers must tolerate repeats.
 - **Self-describing config & capabilities:** call `core.RegisterProviderDoc` in `Register` so
   `factory plugins` and `factory-setup` show your plugin's config keys and caps, and implement optional
-  interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.ExecutorSurface`, `core.SkillDirProvider`,
-  `core.TaskCreator`) rather than switching on provider names.
+  interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.PlacementSurface`, `core.TaskCreator`,
+  and from `plugins/runtimekit`: `RuntimeSurface`, `ExecutorSurface`, `SkillDirProvider`,
+  `LocalOnlyAgent`, `UsageParser`) rather than switching on provider names.
 - **Conformance suites:** verify every adapter against its kit suite — `plugins/trackerkit/kittest` for
   trackers, `plugins/vcs/kittest` for VCS adapters, `plugins/executors/kittest` for executors, and
   `plugins/journals/kittest` for durable journals.
@@ -424,15 +430,22 @@ notifications:
       to: owner@example.com
 ```
 
-#### Example B: Add new effects, facts, and CEL rules (`core.Domain`)
+#### Example B: Add new effects, events, node keys, and CEL rules (`core.Domain`)
 
-When you need new effect kinds, fact namespaces, CEL variables/functions, precondition aliases, target
-resolvers, or reconcile hooks, register one `core.Domain` instead of modifying `core`:
+When you need new effect kinds, event kinds (`Domain.Events`), node keys (`Domain.NodeKeys` +
+`Domain.Node`), fact namespaces, CEL variables/functions, precondition aliases, target resolvers, or
+reconcile hooks, register one `core.Domain` instead of modifying `core`:
 
 ```go
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name: "deploy",
+		Events: []core.EventSpec{{
+			Kind:        "deploy.failed",
+			Description: "a deployment failed",
+			Taskless:    true,
+			Filters:     []string{"service"},
+		}},
 		Effects: []core.EffectSpec{{
 			Kind:          "deploy.trigger",
 			DefaultTarget: "env",
@@ -440,6 +453,8 @@ func (plugin) Register(r *core.Registry) error {
 				return fmt.Sprintf("deploy:%s:%v", facts.Task.ID, eff.Args["service"])
 			},
 		}},
+		NodeKeys:            []string{"deploy_service"},
+		Node:                deployNodeHook, // returns core.NodePlan{Triggers, StartArgs, Manual}
 		FactNamespaces:      []string{"deploy"},
 		PreconditionAliases: map[string]string{"release": "deploy.release"},
 		Extension: func(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, error) {
@@ -449,9 +464,15 @@ func (plugin) Register(r *core.Registry) error {
 			}, nil
 		},
 	})
+	core.RegisterEventSource(r, "deploy", newDeploySource)        // local surface: emits deploy.failed
+	triggerkit.Register(r, "deploy", "", newDeployAirMapper)      // Air surface, keyed by owning domain
 	return nil
 }
 ```
+
+`core.Compile` validates every `on:` event kind and `filters:` key against registered `Domain.Events`,
+rejects undeclared effect kinds, and publishes every domain `NodeTrigger` into `CompiledWorkflow.Triggers`.
+Run `factory validate --all-surfaces` to verify trigger placement and runtime requirements before deploy.
 
 #### Ship a binary with your plugins
 
@@ -481,7 +502,7 @@ skill queries your compiled binary directly through `factory plugins`:
 1. `factory plugins` (or `--json`) lists every registered provider with its one-line `Summary` and
    `ConfigPath`.
 2. `factory plugins <kind>` compares providers of one kind along with their live `Caps` / `CapsFunc`
-   (for example executor `isolation` and `network_policy`, or surface `effects` and `trigger_mappers`).
+   (for example executor `isolation` and `network_policy`, or surface `trigger_mappers`).
 3. `factory plugins <kind> <name>` prints your plugin's embedded Markdown guide (`ProviderDoc.Doc`):
    config keys, required env vars, caveats, and YAML examples.
 4. `factory plugins core <factory|workflow|effects|events>` prints core schema plus any effect kinds,
@@ -534,8 +555,9 @@ notifications:
 ````
 
 Valid `Kind` values are the `core.DocKind*` constants (`tracker`, `vcs`, `surface`, `journal`,
-`executor`, `agent`, `effect_handler`, `notification_channel`, `event_source`). Keep `Name` identical
-to the registered provider name — docs without a matching provider are omitted from `factory plugins`.
+`executor`, `agent`, `effect_handler`, `observer`, `evaluator`, `run_stats`, `notification_channel`,
+`event_source`). Keep `Name` identical to the registered provider name — docs without a matching
+provider are omitted from `factory plugins`.
 
 For built-in plugins, `plugins/register_test.go` (`TestEveryRegisteredProviderHasValidDocAndExamples`)
 automatically extracts every ```` ```yaml factory ```` and ```` ```yaml workflow ```` block via
@@ -553,9 +575,9 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 
 | Aspect | `local` | `air` |
 | --- | --- | --- |
-| Execution | Local daemon (`start`) or one-shot (`run`) via `core.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
-| Journal & delivery | Durable `sqlite` journal via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
-| Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Node triggers compiled to Air triggers via `triggerkit.MapperSlot` |
+| Execution | Local daemon (`start`) or one-shot (`run`) via `runtimekit.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
+| Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore` + `runtimekit.RunCompletionStore`) via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
+| Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Compiled trigger plan (`CompiledWorkflow.Triggers`) mapped to Air triggers via `triggerkit.MapperSlot` (node starts native-only; pollable rules bridged via reconcile) |
 | MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
 | Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
 
@@ -570,12 +592,15 @@ driver already holds the task lock, `Submit` stores the delivery as pending and 
   `core.RegisterEventSource(r, "my-source", factory)`. The `local` daemon starts every registered event
   source alongside tracker polling and passes `surfaces.<name>.extra` as `cfg`. Emit events with stable,
   non-empty `Event.Key` values so `Deliveries` deduplicates retries.
-- **Map triggers for a new tracker or VCS on `air`:** register a mapper with
-  `triggerkit.Register(r, "my-adapter", fn)` under the adapter name of the tracker or VCS. When `factory deploy`
-  compiles a node whose environment uses `my-adapter`, `air` calls your mapper and converts the
-  `triggerkit.Native` triggers it returns to Air `EVENT` triggers.
-- **Expose surface-specific MCP or environment settings:** put surface-scoped keys under
-  `mcps.<name>.<surfaceType>` (read with `MCPSpec.DecodeBinding(surfaceType, &dst)`) and
+- **Map triggers for a domain, tracker, or VCS on `air`:** register a mapper with
+  `triggerkit.Register(r, domain, adapter, fn)`, where `domain` is the domain that declares the event
+  kind (`cw.EventOwner(kind)`) and `adapter` is `""` for a domain's own kinds or the tracker/VCS adapter
+  name. When `factory validate` or `deploy` places triggers from `CompiledWorkflow.Triggers`, `air`
+  looks up the mapper by owning domain and converts the returned `triggerkit.Native` triggers to Air
+  `EVENT` triggers.
+- **Expose surface-specific MCP, notification, or environment settings:** put surface-scoped keys under
+  `mcps.<name>.<surfaceType>` (read with `runtimekit.MCPSpec.DecodeBinding(surfaceType, &dst)`),
+  `notifications.channels.<name>.<surfaceType>` (read with `notifications.DecodeBinding`), and
   `environments.<name>.<key>` (read with `EnvironmentSpec.Decode(&dst)`).
 
 ### Build a new surface (`core.Surface`)
@@ -591,18 +616,25 @@ custom CI platform):
    - `RunTask(ctx, def, ref, opts)`: drive one task once (supporting `opts.Step` and `opts.DryRun`).
    - `Submit(ctx, def, delivery)`: apply one externally submitted event under the same lock and delivery
      rules as the surface's own loop; never start an agent directly from `Submit`.
-2. **Implement `core.ExecutorSurface` (optional):** if your surface runs agents through a `core.Executor`,
-   also implement `ExecutorName()` and `DefaultExecutorType()` so `factory doctor` enforces every node's
-   `min_isolation` against executor `Caps`.
+2. **Implement optional capability interfaces:**
+   - `runtimekit.RuntimeSurface` (`Isolation`, `RunsHarness`): required when the workflow has agent
+     nodes; `ValidateAgainstRegistry` fails closed when it is absent, when `min_isolation` exceeds the
+     surface's isolation tier, or when a node's harness is rejected.
+   - `runtimekit.ExecutorSurface` (`ExecutorName`, `DefaultExecutorType`): if your surface runs agents
+     through a `runtimekit.Executor`.
+   - `core.PlacementSurface` (`Place`): if your surface cannot fire every declared trigger kind natively,
+     report `native`, `bridged`, or `unsupported` per trigger site so `factory validate` and `deploy`
+     fail on unsupported triggers.
 3. **Wire `core.Engine`, `core.Deliveries`, and `core.RunControl`:**
-   - Compile with `core.Compile(def, reg)`, construct the engine with `core.NewEngine(cw, reg)`, and always
+   - Compile with `core.Compile(def, reg)`, construct the engine with `core.NewEngine(cw, reg, core.EngineOptions{})`, and always
      `defer eng.Close()`.
    - Pass a `core.RunControl` (`StartRun`, `CancelRun`) in `core.ProcessOpts.Runs` so the engine delegates
      `run.start` and `run.cancel` back to your surface.
-   - If your surface runs an event loop locally or in a controller, wrap a durable `core.Journal` (check
-     `j.Durable()`) with `core.NewDeliveries(j)` and drive every durable event through `Accept` → `Process`
-     → `Settle` (and `Recover` on startup). Do not build a custom outbox or track started runs in memory —
-     use `Journal.ClaimRun`.
+   - If your surface runs an event loop locally or in a controller, wrap a durable `core.DeliveryJournal`
+     (check `j.Durable()`) with `core.NewDeliveries(j)` and drive every durable event through `Accept` →
+     `Process` → `Settle` (and `Recover` on startup). Open a journal that also implements
+     `runtimekit.RunStore` (and `runtimekit.RunCompletionStore` for completion checkpoints) and use
+     `RunStore.ClaimRun` instead of tracking started runs in memory.
    - Never pass a ledger (`ProcessOpts.Ledger`) for synthetic probes or reconcile ticks; their keys repeat
      across passes.
 4. **Register the surface and its docs:**
@@ -659,7 +691,7 @@ type Surface struct {
 }
 
 // driveOne shows how a durable surface wires Engine, Deliveries, and RunControl.
-func (s *Surface) driveOne(ctx context.Context, def core.Definition, j core.Journal, rc core.RunControl, d core.Delivery) error {
+func (s *Surface) driveOne(ctx context.Context, def core.Definition, j core.DeliveryJournal, rc core.RunControl, d core.Delivery) error {
 	if !j.Durable() {
 		return fmt.Errorf("surface %q requires a durable journal", s.name)
 	}
@@ -667,7 +699,7 @@ func (s *Surface) driveOne(ctx context.Context, def core.Definition, j core.Jour
 	if err != nil {
 		return fmt.Errorf("compile workflow: %w", err)
 	}
-	eng, err := core.NewEngine(cw, s.reg)
+	eng, err := core.NewEngine(cw, s.reg, core.EngineOptions{})
 	if err != nil {
 		return fmt.Errorf("init engine: %w", err)
 	}
@@ -709,5 +741,9 @@ go build -o factory ./cmd/factory
 ./factory -C factory --surface local deploy --plan
 ```
 
-`factory -C factory validate` runs the definition checks and prints the placement of every trigger and effect; `deploy` and `deploy --plan` run it for the selected surface first and refuse on an error before any remote call. A trigger the surface cannot serve (neither a native trigger, nor a pollable kind the reconcile pass probes, nor `schedule.tick`) fails validation. `deploy --plan` prints the planned diff for the
-`local` surface, which uses the `sqlite` journal.
+`factory -C factory validate` runs the definition, runtime, and placement checks and prints the
+placement of every trigger; `deploy` and `deploy --plan` run it for the selected surface first and
+refuse on an error before any remote call. Undeclared effect kinds fail at `Compile`; a trigger the
+surface cannot serve (on `air`, node starts are native-only and pollable rules are bridged by the
+reconcile pass) fails validation. `deploy --plan` prints the planned diff for the `local` surface,
+which uses the `sqlite` journal.
