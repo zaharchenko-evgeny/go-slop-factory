@@ -449,7 +449,7 @@ func newEnv(t *testing.T) *env {
 				Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
 		}, Config: map[string]any{"vcs": map[string]any{"code": map[string]any{"adapter": "local-git", "base_dir": t.TempDir()}}, notifications.Section: notifications.Config{Channels: map[string]map[string]any{
 			"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
-			"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
+			"relay": {"url": "https://hooks/c", "air": map[string]any{"outbound_webhook": true}},
 		}}}, Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
 			"project_id":        "p1",
 			"reconcile_cron":    "*/5 * * * *",
@@ -789,8 +789,10 @@ func TestStartStopSendPaused(t *testing.T) {
 }
 
 func TestSlackNotificationPerSnapshot(t *testing.T) {
+	// Channel name and type are arbitrary: Air reads only the channel's `air:` block.
 	for name, ch := range map[string]map[string]any{
-		"channel": {"channel_id": "C1"}, "user": {"user_id": "U1"},
+		"channel": {"air": map[string]any{"slack_channel_id": "C1"}},
+		"user":    {"air": map[string]any{"slack_user_id": "U1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -798,7 +800,7 @@ func TestSlackNotificationPerSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			nc.Channels["slack"] = ch
+			nc.Channels["alerts"] = ch
 			e.def.Factory.Config[notifications.Section] = *nc
 			e.apply()
 			want := obj{"type": "SLACK", "config": obj{"channelId": "C1"}}
@@ -810,6 +812,86 @@ func TestSlackNotificationPerSnapshot(t *testing.T) {
 				if got := e.fake.notifications[snap]; !reflect.DeepEqual(got, want) {
 					t.Errorf("%s notification = %v, want %v", n, got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestChannelAirBindingValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		channels map[string]map[string]any
+		wantErr  string
+	}{
+		{
+			name:     "legacy slack channel_id",
+			channels: map[string]map[string]any{"slack": {"channel_id": "C1"}},
+			wantErr:  "notifications.channels.slack.air.slack_channel_id",
+		},
+		{
+			name:     "legacy slack user_id",
+			channels: map[string]map[string]any{"slack": {"user_id": "U1"}},
+			wantErr:  "notifications.channels.slack.air.slack_user_id",
+		},
+		{
+			name:     "legacy typed slack channel_id",
+			channels: map[string]map[string]any{"team": {"type": "slack", "channel_id": "C1"}},
+			wantErr:  "notifications.channels.team.air.slack_channel_id",
+		},
+		{
+			name:     "legacy air_outbound",
+			channels: map[string]map[string]any{"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true}},
+			wantErr:  "notifications.channels.relay.air.outbound_webhook",
+		},
+		{
+			name:     "outbound_webhook without url",
+			channels: map[string]map[string]any{"relay": {"air": map[string]any{"outbound_webhook": true}}},
+			wantErr:  "notifications.channels.relay.url",
+		},
+		{
+			name:     "scalar air block",
+			channels: map[string]map[string]any{"alerts": {"air": "C1"}},
+			wantErr:  "notifications.channels.alerts.air",
+		},
+		{
+			name:     "unknown key in air block",
+			channels: map[string]map[string]any{"alerts": {"air": map[string]any{"channel_id": "C1"}}},
+			wantErr:  "notifications.channels.alerts.air",
+		},
+		{
+			name: "multiple slack targets",
+			channels: map[string]map[string]any{
+				"a": {"air": map[string]any{"slack_channel_id": "C1"}},
+				"b": {"air": map[string]any{"slack_user_id": "U1"}},
+			},
+			wantErr: `already set by channel "a"`,
+		},
+		{
+			name:     "non-slack channel_id allowed",
+			channels: map[string]map[string]any{"discord": {"type": "exec", "channel_id": "123"}},
+			wantErr:  "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.def.Factory.Config[notifications.Section] = notifications.Config{Channels: tc.channels}
+			cw, err := core.Compile(e.def, e.reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
+			if tc.wantErr == "" {
+				if len(errs) > 0 {
+					t.Fatalf("unexpected errors: %v", errs)
+				}
+				return
+			}
+			if len(errs) == 0 || !strings.Contains(errs[0].Error(), tc.wantErr) {
+				t.Fatalf("ValidateAgainstRegistry = %v, want substring %q", errs, tc.wantErr)
+			}
+			if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Plan err = %v, want substring %q", err, tc.wantErr)
 			}
 		})
 	}

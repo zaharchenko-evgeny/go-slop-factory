@@ -11,7 +11,6 @@ import (
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
@@ -233,35 +232,6 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 		}
 	}
 	return toObject(body), nil
-}
-
-func outboundWebhooks(def core.Definition, raw []any) []webhook {
-	var urls []string
-	for _, w := range raw {
-		switch v := w.(type) {
-		case string:
-			urls = append(urls, v)
-		case map[string]any:
-			if u, _ := v["url"].(string); u != "" {
-				urls = append(urls, u)
-			}
-		}
-	}
-	n, _ := notifications.Of(def.Factory) // a malformed section already failed the notifications validate hook
-	for _, name := range n.ChannelNames() {
-		ch := n.Channel(name)
-		// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
-		if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
-			if u, _ := ch["url"].(string); u != "" {
-				urls = append(urls, u)
-			}
-		}
-	}
-	out := []webhook{}
-	for _, u := range dedupe(urls) {
-		out = append(out, webhook{URL: u})
-	}
-	return out
 }
 
 func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec) string {

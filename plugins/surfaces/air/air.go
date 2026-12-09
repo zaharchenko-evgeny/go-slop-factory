@@ -17,7 +17,6 @@ import (
 
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -56,6 +55,7 @@ func (plugin) Register(r *core.Registry) error {
 		Kind: core.DocKindRunStats, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>.run_stats",
 		Summary: "Queries task run counts and spend from the Air Cloud usage REST API", Doc: runStatsDoc,
 	})
+	r.RegisterDomain(core.Domain{Name: "surface-air", Validate: validateChannelBindings})
 	return nil
 }
 
@@ -215,19 +215,6 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		plan.Items = append(plan.Items, core.PlanItem{Action: "update", Kind: "tracker-stages", Name: t, Detail: strings.Join(stageNames(cw), ",")})
 	}
 	return plan, nil
-}
-
-// slackNotification is the snapshot notification from notifications.channels.slack, if any.
-func slackNotification(def core.Definition) object {
-	n, _ := notifications.Of(def.Factory) // a malformed section already failed the notifications validate hook
-	ch := n.Channel("slack")
-	if id := stringOf(ch["channel_id"]); id != "" {
-		return object{"type": "SLACK", "config": object{"channelId": id}}
-	}
-	if id := stringOf(ch["user_id"]); id != "" {
-		return object{"type": "SLACK", "config": object{"userId": id}}
-	}
-	return nil
 }
 
 // Apply converges Air to the definition (the plan is informational: Apply re-reads Air):
