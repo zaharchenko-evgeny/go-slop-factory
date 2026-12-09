@@ -167,3 +167,89 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 | `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | flags and MCP schema generated from `DescribeNode` + effect field specs: planned W3d |
 | `factory ask [channels] "q"` | plugin command | moves to the command slot: planned W3d |
 | per-run node skill | node, stage, outcomes, effects, commands | generated: planned W3d |
+
+## 7. Surfaces and capabilities (planned W3b)
+
+A factory may declare several surfaces (`surfaces:` = deployment targets, `surface:` = default, `--surface` picks).
+`workflow.yaml` and plugin config stay surface-neutral: no per-surface node overrides, no `if surface`.
+Where surfaces differ, the difference is a capability check or a bridge, decided at `doctor` / `deploy --plan`.
+
+Capabilities of one surface instance are an open, namespaced string set:
+
+```
+capabilities = built-in   (surface type: what its code can do)
+             ∪ configured (instance config: air ingress: true, local executor: sbx → isolation:microvm)
+             ∪ contributed(bindings other plugins register for this surface type)
+
+effect:<kind>   trigger:<kind>   ingress   poll   durable   isolation:<tier>   notify:<channel>   tool:mcp
+```
+
+Requirements use the same names and come from contributions:
+`EventSpec{Kind, Delivery: push|poll}` needs `trigger:<kind>` (or a bridge), `EffectSpec.Needs` (`secret:X`,
+`egress:host`), node keys such as `min_isolation` (`isolation:<tier>`).
+
+Placement, one generic check in `plugins/surfacekit`, per selected surface:
+
+```
+requirement R:  surface has R        → native
+                a bridge covers R    → bridged   (push → ingress webhook → Submit; poll → scheduled tick)
+                otherwise            → error naming the node/effect and the three ways to fix it
+```
+
+Reused patterns (no new mechanism):
+
+| Pattern | Today | Becomes |
+|---|---|---|
+| string set of supported things | `Surface.SupportedEffects()` | the `effect:*` part of the capability set |
+| capability vs requirement at validate | executor `Caps` vs `min_isolation` | `isolation:*` in the set |
+| optional interface by type assertion | `HaltSurface`, `JournalSurface`, `RunStatsSurface` | `surfacekit.Capable` |
+| per-surface binding block | `mcps.<n>.air` + `DecodeBinding` | every plugin config element may carry `<surface-type>:`; only that surface decodes it |
+| registry slot keyed by name | triggerkit mapper slot (keyed by tracker/VCS adapter) | `surfacekit.Provide(r, surfaceType, Binding{Capability, Deploy})` |
+| surface-aware validation | `Domain.Validate(cw, reg, surfaceName)` | placement check |
+| conformance suite | tracker/journal/vcs/executor kittests | `surfaces/kittest` |
+
+Adding a surface: implement `core.Surface` + `surfacekit.Capable`, reuse runtimekit (agents, executors),
+triggerkit (schedule grammar), `core.Deliveries` + a journal plugin (if it wants the guarantee), vcs (publication);
+pass `surfaces/kittest`. No core or plugin change; plugins may add native bindings for it later.
+
+## 8. Writing a plugin that adds effects and triggers
+
+### Today (measured on `arch/decouple-core`)
+
+| Step | Effort | Works on local | Works on Air |
+|---|---|---|---|
+| New package under `plugins/<name>` (core + kits only) + one line in `plugins/register.go` or `factorycmd.Main(extra...)` | 1 package, 0 core edits | — | — |
+| Effect: `Domain.Effects` entry + handler (`Domain.Extension` or `RegisterEffectHandler`) + `RegisterProviderDoc` | ~40 lines | yes | yes (engine runs in the session); secrets/egress must be added by hand to roles env / Air env-config |
+| Trigger via `on: [my.event]` + `EventSource` | ~60 lines | yes | **no**: Air maps only kinds of the env's tracker/VCS adapter |
+| Trigger via own node key (`NodeKeys` + `Node` hook) | ~30 lines | yes | **no**: Air reads only `node.On` and triggerkit keys (`plugins/surfaces/air/triggers.go:33-40`) and drops other domains' NodeTriggers |
+| Event kind validation and discovery | none | a typo in `on:` never fires; `doctor` passes | same |
+| Agent learns the effect's args | none | `describe` shows the template, no field meaning | same |
+
+### Target (after W3b)
+
+```go
+func (plugin) Register(r *core.Registry) error {
+	r.RegisterDomain(core.Domain{
+		Name:     "pagerduty",
+		Sections: []string{"pagerduty"},
+		Events: []core.EventSpec{{Kind: "pagerduty.incident.triggered", Delivery: core.Push,
+			Data: map[string]string{"incident": "id", "urgency": "high|low"}, Filters: []string{"urgency"}}},
+		Effects: []core.EffectSpec{{Kind: "pagerduty.ack", DefaultTarget: "task",
+			Description: "acknowledge the incident", Args: map[string]string{"note": "text"},
+			Needs: []string{"secret:PD_TOKEN", "egress:api.pagerduty.com"}}},
+		Extension: func(cw *core.CompiledWorkflow, r *core.Registry) (core.Extension, error) {
+			return core.Extension{Effects: ackHandler{}, Facts: incidentFacts{}}, nil
+		},
+	})
+	core.RegisterEventSource(r, "pagerduty", newSource)          // local: native
+	surfacekit.Provide(r, "air", surfacekit.Binding{             // air: optional native binding,
+		Capability: "trigger:pagerduty.incident.triggered",       // else bridged through ingress
+		Deploy:     airTrigger})
+	return nil
+}
+```
+
+What the author gets for free: `on:`/`filters:` validation and suggestions, events and effects listed in
+`describe` / `plugins` / the generated node skill, `factory outcome` flags and MCP schema from `Args`,
+secrets and egress provisioned per surface from `Needs`, a placement verdict per surface, and
+`plugins/plugintest` (a harness that drives a plugin end to end on the local surface with a fake tracker).

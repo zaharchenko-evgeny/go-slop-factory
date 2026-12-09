@@ -69,5 +69,12 @@ and the capture lever pass on the merged tree.
 - W3 plugin boundaries: triggerkit and native mappers; Air typed wire and file split plus its
   bugs (unrendered role prompt, null mcpConnectors, duplicate triggers); local publication to vcs,
   one prompt-data builder; generated agent contract and command slot; `internal/cli` split.
+- W3b plugin authoring and surface capabilities:
+  `Domain.Events` (`EventSpec` with `Delivery`), `EffectSpec.Description/Args/Needs`, unknown `on:` kinds and
+  filter keys rejected; `plugins/surfacekit` (capability set, `Capable`, `Provide` bindings, placement check,
+  bridges); `SupportedEffects` and executor isolation folded into the set; triggerkit mapper → bindings;
+  Air builds triggers from compiled start rules and refuses unsupported parts; `air:` binding blocks for MCP,
+  Slack and outbound webhooks; `surfaces/kittest`; `plugins/plugintest` harness; placement matrix in
+  `deploy --plan`. Then the agent contract (generated flags, MCP schema, node skill, command slot).
 - W4 size sweep to an empty allowlist, docs (AGENTS.md, GLOSSARY.md, README), lever compare,
   fresh Opus review.
