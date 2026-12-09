@@ -50,13 +50,13 @@ func (a *App) checkDefinition(dir string) (core.Definition, *core.CompiledWorkfl
 	return def, cw, nil
 }
 
-// checkSurface validates a compiled definition against one surface and places its triggers and effects.
+// checkSurface validates a compiled definition against one surface and places its triggers.
 func (a *App) checkSurface(cw *core.CompiledWorkflow, surfName string) SurfaceReport {
 	placements, errs := core.ValidateWithPlacement(cw, a.Reg, surfName)
 	rep := SurfaceReport{Surface: surfName, OK: len(errs) == 0, Errors: []ValidateFinding{}, Placements: placements}
 	for _, e := range errs {
 		rep.Errors = append(rep.Errors, ValidateFinding{Check: "plugins", Message: e.Error(),
-			Fix: "register the missing plugin, or align factory.yaml/workflow.yaml with the triggers, effects and isolation caps the surface supports"})
+			Fix: "register the missing plugin, or align factory.yaml/workflow.yaml with the triggers and isolation caps the surface supports"})
 	}
 	return rep
 }

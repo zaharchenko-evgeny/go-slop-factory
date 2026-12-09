@@ -305,14 +305,11 @@ func TestRunContextRoundTrip(t *testing.T) {
 
 type bareSurface struct{ core.Surface }
 
-func (bareSurface) SupportedEffects() []string { return nil }
-
 type stubRuntimeSurface struct {
 	core.Surface
 	iso string
 }
 
-func (stubRuntimeSurface) SupportedEffects() []string                  { return nil }
 func (s stubRuntimeSurface) Isolation(core.Definition) (string, error) { return s.iso, nil }
 func (stubRuntimeSurface) RunsHarness(a Agent) bool                    { return !IsLocalOnlyAgent(a) }
 

@@ -78,7 +78,6 @@ type SubmitResult struct {
 // Surface controls factory lifecycle (deploy, undeploy, start, stop, run) on one hosting platform.
 type Surface interface {
 	Name() string
-	SupportedEffects() []string
 	Plan(ctx context.Context, def Definition) (Plan, error)
 	Apply(ctx context.Context, def Definition, plan Plan) error
 	Remove(ctx context.Context, def Definition, purge bool) error

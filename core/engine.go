@@ -118,7 +118,7 @@ func (e *Engine) bindDefinition(cw *CompiledWorkflow, reg *Registry) error {
 		if err != nil {
 			return fmt.Errorf("init effect plugin %q (%s): %w", effName, adapter, err)
 		}
-		e.registerHandler(h)
+		e.registerHandler(h, ec.Kinds)
 	}
 	return nil
 }
@@ -144,7 +144,7 @@ func (e *Engine) bindDomainExtensions(cw *CompiledWorkflow, reg *Registry) error
 // bindOptions adds the handlers, fact providers and extensions the host passed in directly.
 func (e *Engine) bindOptions(opts EngineOptions) {
 	for _, h := range opts.Handlers {
-		e.registerHandler(h)
+		e.registerHandler(h, nil)
 	}
 	for _, th := range opts.TargetHandlers {
 		e.registerTargetHandler(th)
@@ -186,7 +186,7 @@ func (e *Engine) registerExtension(name string, ext Extension) {
 		e.factProviders = append(e.factProviders, ext.Facts)
 	}
 	if ext.Effects != nil {
-		e.registerHandler(ext.Effects)
+		e.registerHandler(ext.Effects, nil)
 	}
 	if ext.Target != nil {
 		e.registerTargetHandler(ext.Target)
@@ -270,12 +270,15 @@ func (e *Engine) factoryOwner() string {
 	return e.workflow.Definition.Factory.Owner
 }
 
-// registerHandler binds an EffectHandler for all of its declared Kinds; handlers of one kind accumulate.
-func (e *Engine) registerHandler(h EffectHandler) {
+// registerHandler binds an EffectHandler for the kinds an effects: entry declares, or for its own Kinds when it declares none; handlers of one kind accumulate.
+func (e *Engine) registerHandler(h EffectHandler, kinds []string) {
 	if h == nil {
 		return
 	}
-	for _, kind := range h.Kinds() {
+	if len(kinds) == 0 {
+		kinds = h.Kinds()
+	}
+	for _, kind := range kinds {
 		e.handlers[kind] = append(e.handlers[kind], h)
 	}
 }

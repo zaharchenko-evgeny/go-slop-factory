@@ -167,18 +167,23 @@ func (c *compiler) checkFilters(what string, node NodeSpec) []error {
 	return errs
 }
 
-// suggestKind names the closest declared kind, or lists them all when none is close.
+// suggestKind names the closest declared event kind.
 func (c *compiler) suggestKind(kind string) string {
-	best, bestDist := "", len(kind)/3+2
-	for _, k := range slices.Sorted(maps.Keys(c.cw.EventSpecs)) {
-		if d := editDistance(kind, k); d < bestDist {
+	return suggestName(kind, slices.Sorted(maps.Keys(c.cw.EventSpecs)))
+}
+
+// suggestName names the closest of the sorted declared names, or lists them all when none is close.
+func suggestName(name string, declared []string) string {
+	best, bestDist := "", len(name)/3+2
+	for _, k := range declared {
+		if d := editDistance(name, k); d < bestDist {
 			best, bestDist = k, d
 		}
 	}
 	if best != "" {
 		return fmt.Sprintf(" (did you mean %q?)", best)
 	}
-	return fmt.Sprintf(" (declared kinds: %s)", strings.Join(slices.Sorted(maps.Keys(c.cw.EventSpecs)), ", "))
+	return fmt.Sprintf(" (declared kinds: %s)", strings.Join(declared, ", "))
 }
 
 func editDistance(a, b string) int {

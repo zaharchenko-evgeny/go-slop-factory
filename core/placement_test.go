@@ -34,12 +34,10 @@ func TestCompileRejectsUndeclaredEventKind(t *testing.T) {
 // placedSurface says every trigger it is asked about is unsupported, except kinds it lists.
 type placedSurface struct {
 	core.Surface
-	native  []string
-	effects []string
+	native []string
 }
 
-func (placedSurface) Name() string                 { return "placed" }
-func (p placedSurface) SupportedEffects() []string { return p.effects }
+func (placedSurface) Name() string { return "placed" }
 func (p placedSurface) Place(cw *core.CompiledWorkflow) []core.Placement {
 	out := core.TriggerSites(cw)
 	for i, s := range out {
@@ -67,7 +65,7 @@ func placedRegistry(t *testing.T, surf placedSurface) *core.Registry {
 func TestUnsupportedPlacementIsAValidationError(t *testing.T) {
 	def := seamDef(nil, core.NodeSpec{On: []string{"queue.message", core.EventScheduleTick}})
 	withSurface(&def)
-	reg := placedRegistry(t, placedSurface{native: []string{core.EventScheduleTick}, effects: []string{core.EffectRunStart}})
+	reg := placedRegistry(t, placedSurface{native: []string{core.EventScheduleTick}})
 	cw, err := core.Compile(def, reg)
 	if err != nil {
 		t.Fatal(err)
@@ -85,22 +83,8 @@ func TestUnsupportedPlacementIsAValidationError(t *testing.T) {
 	for _, p := range placements {
 		verdicts[p.Part+" "+p.Kind] = p.Verdict
 	}
-	if verdicts["trigger schedule.tick"] != core.VerdictNative || verdicts["trigger queue.message"] != core.VerdictUnsupported || verdicts["effect run.start"] != core.VerdictNative {
+	if verdicts["trigger schedule.tick"] != core.VerdictNative || verdicts["trigger queue.message"] != core.VerdictUnsupported {
 		t.Fatalf("placements = %+v", placements)
-	}
-}
-
-func TestUnsupportedEffectIsAPlacementError(t *testing.T) {
-	def := seamDef(nil, core.NodeSpec{On: []string{"x"}, Outcomes: map[string]core.OutcomeSpec{"done": {Do: []map[string]any{{"stage.set": "done"}}}}})
-	withSurface(&def)
-	reg := placedRegistry(t, placedSurface{native: []string{"x"}, effects: []string{core.EffectRunStart}})
-	cw, err := core.Compile(def, reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	errs := core.ValidateAgainstRegistry(cw, reg, "placed")
-	if len(errs) != 1 || !strings.Contains(errs[0].Error(), `effect "stage.set" is not supported on surface "placed"`) {
-		t.Fatalf("errs = %v", errs)
 	}
 }
 

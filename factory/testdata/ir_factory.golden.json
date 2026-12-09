@@ -1651,18 +1651,5 @@
       "Evidence": "run.outcome != \"\"",
       "NextOnEvidence": ""
     }
-  ],
-  "EffectKinds": [
-    "branch.update",
-    "comment.put",
-    "comment.upsert",
-    "label.set",
-    "label.unset",
-    "merge",
-    "notify",
-    "pr.mirror_stage",
-    "review.put",
-    "run.start",
-    "stage.set"
   ]
 }

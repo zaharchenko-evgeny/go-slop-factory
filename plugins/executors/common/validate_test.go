@@ -21,14 +21,14 @@ type fakeSurface struct {
 	isoErr error
 }
 
-func (fakeSurface) SupportedEffects() []string                  { return nil }
 func (s fakeSurface) Isolation(core.Definition) (string, error) { return s.iso, s.isoErr }
 func (fakeSurface) RunsHarness(runtimekit.Agent) bool           { return true }
 
 // bareSurface does not implement RuntimeSurface.
 type bareSurface struct{ core.Surface }
 
-func (bareSurface) SupportedEffects() []string { return nil }
+func (fakeSurface) ExecutorName() string        { return "" }
+func (fakeSurface) DefaultExecutorType() string { return "host" }
 
 func build(minIsolation string, executors map[string]runtimekit.ExecutorConfig) (*core.CompiledWorkflow, *core.Registry, error) {
 	reg := core.NewRegistry()

@@ -44,9 +44,6 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindSurface, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>",
 		Summary: "runs the factory on this machine: daemon, one-shot runs, SQLite journal", Doc: doc,
-		CapsFunc: func(r *core.Registry) map[string]any {
-			return map[string]any{"effects": (&Surface{reg: r}).SupportedEffects()}
-		},
 	})
 	return nil
 }
@@ -93,11 +90,6 @@ func (s *Surface) Name() string { return s.name }
 func (s *Surface) ExecutorName() string { return s.cfg.Executor }
 
 func (s *Surface) DefaultExecutorType() string { return "worktree" }
-
-// SupportedEffects lists every standard effect kind: the local surface applies them all.
-func (s *Surface) SupportedEffects() []string {
-	return s.reg.ListEffectKinds()
-}
 
 func stageNames(cw *core.CompiledWorkflow) []string {
 	names := make([]string, 0, len(cw.Stages))

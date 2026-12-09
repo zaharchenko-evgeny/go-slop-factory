@@ -296,7 +296,6 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 
 type EffectHandler struct {
 	name   string
-	kinds  []string
 	client *Client
 }
 
@@ -305,19 +304,16 @@ func NewEffectHandler(name string, raw map[string]any) (*EffectHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("effect handler %q: %w", name, err)
 	}
-	kinds := stringSlice(raw["kinds"])
-	if len(kinds) == 0 {
-		kinds = []string{logs.EffectLogPut}
-	}
 	c, err := NewClient(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &EffectHandler{name: name, kinds: kinds, client: c}, nil
+	return &EffectHandler{name: name, client: c}, nil
 }
 
+// Kinds is the default the engine routes when the effects: entry names no kinds; the entry's kinds replace it.
+func (h *EffectHandler) Kinds() []string { return []string{logs.EffectLogPut} }
 func (h *EffectHandler) Name() string    { return h.name }
-func (h *EffectHandler) Kinds() []string { return append([]string(nil), h.kinds...) }
 func (h *EffectHandler) Close() error    { return h.client.Close() }
 
 func (h *EffectHandler) Apply(ctx context.Context, eff core.Effect) error {

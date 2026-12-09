@@ -22,7 +22,6 @@ The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any lan
 | `env` | list of `KEY=value` | no | none | Added to the inherited environment. |
 | `dir` | string | no | current dir | Working directory of the process. |
 | `timeout` | duration string | no | `30s` | Per-call timeout, for example `10s`. |
-| `kinds` | list of strings | no | `[log.put]` | Effect handler only. Effect kinds the program handles. |
 | `poll_interval` | duration string | no | `30s` | Event source only. Time between polls. |
 
 ## JSON-RPC methods
@@ -53,8 +52,8 @@ Secrets reach the program through the inherited environment. Do not write secret
 - The process starts on the first call and stays up. One call runs at a time.
 - A timeout, crash, bad JSON, or mismatched response id kills the process. The next call restarts it.
 - Up to 4 KiB of stderr is included in call errors. Stdout must carry only JSON-RPC lines.
-- An exec effect handler takes precedence for its `kinds`, including built-in kinds.
-- List custom kinds in `kinds` so the compiler accepts them on the surface.
+- An exec effect handler takes precedence for its kinds, including built-in kinds.
+- List custom kinds in `kinds` on the `effects:` entry, next to `adapter`, so Compile accepts them. Without `kinds` the handler serves `log.put`.
 - Tracker results with no `tracker` field get the tracker name.
 - List the event kinds the source emits in `exec_event_source.events`; a node's `on:` accepts only declared kinds.
 - The event source starts only when `exec_event_source` is set. The first poll asks for events since the surface loop started. `since` advances to the start of the last successful poll, so a failed poll is retried over the same window. Give events stable keys.
