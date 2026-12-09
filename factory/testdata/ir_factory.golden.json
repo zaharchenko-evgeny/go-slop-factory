@@ -899,7 +899,6 @@
       "ID": "node:intake:start",
       "Node": "intake",
       "On": [
-        "comment.by_person",
         "label.added",
         "stage.changed"
       ],
