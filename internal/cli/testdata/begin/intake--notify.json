@@ -1,0 +1,84 @@
+{
+  "branch": "ez/42-fix-login-redirect",
+  "eligible": true,
+  "env": {
+    "name": "intake"
+  },
+  "environment": "intake",
+  "launch_stage": "ready",
+  "node": "notify",
+  "outcomes": [
+    {
+      "name": "sent",
+      "inputs": [
+        {
+          "var": "$run.message",
+          "field": "message",
+          "flag": "--message"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "notify",
+          "args": {
+            "channel": "slack",
+            "recipient": "$task.assignee",
+            "text": "$run.message",
+            "title": "Factory needs you"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome sent --message \u003cmessage\u003e"
+    },
+    {
+      "name": "skip",
+      "example_cmd": "factory outcome skip"
+    }
+  ],
+  "output": "read-only",
+  "pr": {
+    "number": 7,
+    "repo": "go-slop-factory",
+    "branch": "factory/42-fix-login",
+    "head": "abc123",
+    "base": "main",
+    "author": "",
+    "ci": "green",
+    "reviews": null,
+    "approved_at_head": false,
+    "changes_requested_at_head": false,
+    "product_changed": false,
+    "conflicting": false,
+    "behind": false,
+    "merged": false,
+    "external_review_wait_expired": false,
+    "url": ""
+  },
+  "settings": {
+    "bot_login": "jetbrains-air[bot]",
+    "branch_pattern": "ez/{ticket}-{slug}",
+    "commit_prefix": "#{ticket} "
+  },
+  "task": {
+    "id": "42",
+    "tracker": "issues",
+    "title": "Fix login redirect",
+    "stage": "ready",
+    "stage_since": "0001-01-01T00:00:00Z",
+    "url": "https://github.com/example/repo/issues/42",
+    "data": {
+      "assignee": "",
+      "blockers_closed": false,
+      "body": "Users land on /login after the redirect.",
+      "children_closed": false,
+      "comments": null,
+      "history": null,
+      "labels": [
+        "bug",
+        "ready"
+      ],
+      "last_human_comment_after_bot": false,
+      "state": ""
+    }
+  }
+}

@@ -17,7 +17,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -271,16 +270,10 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 		for _, r := range envSpec.Repos {
 			repoNames = append(repoNames, r.Name)
 		}
-		promptData := map[string]any{
-			"task": map[string]any{"id": facts.Task.ID, "title": facts.Task.Title, "body": trackerkit.Body(facts.Task), "stage": facts.Task.Stage,
-				"url": facts.Task.URL, "labels": trackerkit.Labels(facts.Task)},
-			"pr": vcs.PRFromFacts(facts), "env": envName, "node": nodeName, "run_id": string(runID), "branch": branch,
+		promptData := runtimekit.PromptData(d.def, d.cw, envName, nodeName, facts, map[string]any{
+			"ask": askkit.PromptEntry(d.def, envName, nodeName, d.s.name), "branch": branch, "run_id": string(runID),
 			"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": outDir,
-			"settings": nodeSettings,
-		}
-		if askPol.Enabled {
-			promptData["ask"] = askkit.AskPromptData(askPol, d.s.name)
-		}
+		})
 		prompt, err = runtimekit.RenderRolePrompt(d.def, roleName, promptData)
 		if err != nil {
 			return out, recovery, fmt.Errorf("render prompt: %w", err)

@@ -1,0 +1,206 @@
+{
+  "branch": "ez/42-fix-login-redirect",
+  "eligible": true,
+  "env": {
+    "name": "engine"
+  },
+  "environment": "engine",
+  "launch_stage": "ready",
+  "node": "intake",
+  "outcomes": [
+    {
+      "name": "ask",
+      "inputs": [
+        {
+          "var": "$run.questions",
+          "field": "questions",
+          "flag": "--questions"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.questions",
+            "slot": "questions"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "needs-answers"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
+    },
+    {
+      "name": "large",
+      "effects": [
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "complexity:large"
+          }
+        },
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "risk:high"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "ready"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome large"
+    },
+    {
+      "name": "medium",
+      "effects": [
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "complexity:medium"
+          }
+        },
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "risk:low"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "ready"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome medium"
+    },
+    {
+      "name": "medium-high",
+      "effects": [
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "complexity:medium"
+          }
+        },
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "risk:high"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "ready"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome medium-high"
+    },
+    {
+      "name": "reject",
+      "inputs": [
+        {
+          "var": "$run.reason",
+          "field": "reason",
+          "flag": "--reason"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.reason",
+            "slot": "reason"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "not-actionable"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome reject --reason \u003creason\u003e"
+    },
+    {
+      "name": "small",
+      "effects": [
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "complexity:small"
+          }
+        },
+        {
+          "kind": "label.set",
+          "args": {
+            "value": "risk:low"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "ready"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome small"
+    }
+  ],
+  "output": "read-only",
+  "pr": {
+    "number": 7,
+    "repo": "go-slop-factory",
+    "branch": "factory/42-fix-login",
+    "head": "abc123",
+    "base": "main",
+    "author": "",
+    "ci": "green",
+    "reviews": null,
+    "approved_at_head": false,
+    "changes_requested_at_head": false,
+    "product_changed": false,
+    "conflicting": false,
+    "behind": false,
+    "merged": false,
+    "external_review_wait_expired": false,
+    "url": ""
+  },
+  "settings": {
+    "bot_login": "jetbrains-air[bot]",
+    "branch_pattern": "ez/{ticket}-{slug}",
+    "commit_prefix": "#{ticket} "
+  },
+  "task": {
+    "id": "42",
+    "tracker": "issues",
+    "title": "Fix login redirect",
+    "stage": "ready",
+    "stage_since": "0001-01-01T00:00:00Z",
+    "url": "https://github.com/example/repo/issues/42",
+    "data": {
+      "assignee": "",
+      "blockers_closed": false,
+      "body": "Users land on /login after the redirect.",
+      "children_closed": false,
+      "comments": null,
+      "history": null,
+      "labels": [
+        "bug",
+        "ready"
+      ],
+      "last_human_comment_after_bot": false,
+      "state": ""
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "branch": "ez/42-fix-login-redirect",
+  "eligible": true,
+  "env": {
+    "name": "intake"
+  },
+  "environment": "intake",
+  "launch_stage": "ready",
+  "node": "update",
+  "outcomes": [
+    {
+      "name": "resolved",
+      "effects": [
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "in-review"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome resolved"
+    },
+    {
+      "name": "unresolvable",
+      "effects": [
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "blocked"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome unresolvable"
+    }
+  ],
+  "output": "push-to-source",
+  "pr": {
+    "number": 7,
+    "repo": "go-slop-factory",
+    "branch": "factory/42-fix-login",
+    "head": "abc123",
+    "base": "main",
+    "author": "",
+    "ci": "green",
+    "reviews": null,
+    "approved_at_head": false,
+    "changes_requested_at_head": false,
+    "product_changed": false,
+    "conflicting": false,
+    "behind": false,
+    "merged": false,
+    "external_review_wait_expired": false,
+    "url": ""
+  },
+  "settings": {
+    "ask": {
+      "enabled": false
+    },
+    "bot_login": "jetbrains-air[bot]",
+    "branch_pattern": "ez/{ticket}-{slug}",
+    "commit_prefix": "#{ticket} ",
+    "mode": "update"
+  },
+  "task": {
+    "id": "42",
+    "tracker": "issues",
+    "title": "Fix login redirect",
+    "stage": "ready",
+    "stage_since": "0001-01-01T00:00:00Z",
+    "url": "https://github.com/example/repo/issues/42",
+    "data": {
+      "assignee": "",
+      "blockers_closed": false,
+      "body": "Users land on /login after the redirect.",
+      "children_closed": false,
+      "comments": null,
+      "history": null,
+      "labels": [
+        "bug",
+        "ready"
+      ],
+      "last_human_comment_after_bot": false,
+      "state": ""
+    }
+  }
+}
