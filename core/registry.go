@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -41,6 +40,35 @@ type Domain struct {
 	Extension EngineExtensionFactory
 }
 
+// Provider kinds: the keys of registryState.providers.
+const (
+	kindPlugin   = "plugin"
+	kindTracker  = "tracker"
+	kindSurface  = "surface"
+	kindExecutor = "executor"
+	kindAgent    = "agent"
+	kindEffect   = "effect handler"
+	kindJournal  = "journal"
+	kindObserver = "observer"
+	kindRunStats = "run_stats"
+	kindSlot     = "slot " // followed by the slot name
+)
+
+// registryState is everything Register can roll back.
+type registryState struct {
+	// providers maps a kind to its entries by name; the entry types are fixed per kind.
+	providers map[string]map[string]any
+	domains   map[string]Domain
+}
+
+func (s registryState) clone() registryState {
+	out := registryState{providers: make(map[string]map[string]any, len(s.providers)), domains: maps.Clone(s.domains)}
+	for kind, entries := range s.providers {
+		out.providers[kind] = maps.Clone(entries)
+	}
+	return out
+}
+
 // Registry holds all registered pluggable providers, domains, and typed slots.
 //
 // Every name is registered once. A duplicate or empty name is recorded as a conflict, and
@@ -52,17 +80,7 @@ type Registry struct {
 	mu          sync.RWMutex
 	registering bool
 	conflicts   []string
-	plugins     map[string]Plugin
-	trackers    map[string]TrackerFactory
-	surfaces    map[string]SurfaceFactory
-	execs       map[string]ExecutorFactory
-	agents      map[string]Agent
-	effects     map[string]EffectHandlerFactory
-	journals    map[string]JournalFactory
-	observers   map[string]ObserverFactory
-	runStats    map[string]RunStatsFactory
-	slots       map[string]map[string]any
-	domains     map[string]Domain
+	registryState
 }
 
 // NewRegistry creates an empty plugin registry.
@@ -73,57 +91,12 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) initLocked() {
-	if r.plugins == nil {
-		r.plugins = map[string]Plugin{}
-	}
-	if r.trackers == nil {
-		r.trackers = map[string]TrackerFactory{}
-	}
-	if r.surfaces == nil {
-		r.surfaces = map[string]SurfaceFactory{}
-	}
-	if r.execs == nil {
-		r.execs = map[string]ExecutorFactory{}
-	}
-	if r.agents == nil {
-		r.agents = map[string]Agent{}
-	}
-	if r.effects == nil {
-		r.effects = map[string]EffectHandlerFactory{}
-	}
-	if r.journals == nil {
-		r.journals = map[string]JournalFactory{}
-	}
-	if r.observers == nil {
-		r.observers = map[string]ObserverFactory{}
-	}
-	if r.runStats == nil {
-		r.runStats = map[string]RunStatsFactory{}
-	}
-	if r.slots == nil {
-		r.slots = map[string]map[string]any{}
+	if r.providers == nil {
+		r.providers = map[string]map[string]any{}
 	}
 	if r.domains == nil {
 		r.domains = map[string]Domain{}
 	}
-}
-
-func (r *Registry) snapshotLocked() (plugins map[string]Plugin, trackers map[string]TrackerFactory, surfaces map[string]SurfaceFactory, execs map[string]ExecutorFactory, agents map[string]Agent, effects map[string]EffectHandlerFactory, journals map[string]JournalFactory, observers map[string]ObserverFactory, runStats map[string]RunStatsFactory, slots map[string]map[string]any, domains map[string]Domain) {
-	slots = make(map[string]map[string]any, len(r.slots))
-	for k, v := range r.slots {
-		slots[k] = maps.Clone(v)
-	}
-	return maps.Clone(r.plugins),
-		maps.Clone(r.trackers),
-		maps.Clone(r.surfaces),
-		maps.Clone(r.execs),
-		maps.Clone(r.agents),
-		maps.Clone(r.effects),
-		maps.Clone(r.journals),
-		maps.Clone(r.observers),
-		maps.Clone(r.runStats),
-		slots,
-		maps.Clone(r.domains)
 }
 
 // Register installs a Plugin by invoking its Register method. It fails when the plugin name is
@@ -142,12 +115,12 @@ func (r *Registry) Register(p Plugin) (retErr error) {
 
 	r.mu.Lock()
 	r.initLocked()
-	if _, exists := r.plugins[name]; exists {
+	if _, exists := r.providers[kindPlugin][name]; exists {
 		r.mu.Unlock()
 		return fmt.Errorf("plugin %q already registered", name)
 	}
-	plugins, trackers, surfaces, execs, agents, effects, journals, observers, runStats, slots, domains := r.snapshotLocked()
-	r.plugins[name] = p
+	snapshot := r.registryState.clone()
+	r.bucket(kindPlugin)[name] = p
 	r.registering, r.conflicts = true, nil
 	r.mu.Unlock()
 
@@ -157,17 +130,7 @@ func (r *Registry) Register(p Plugin) (retErr error) {
 			return
 		}
 		r.mu.Lock()
-		r.plugins = plugins
-		r.trackers = trackers
-		r.surfaces = surfaces
-		r.execs = execs
-		r.agents = agents
-		r.effects = effects
-		r.journals = journals
-		r.observers = observers
-		r.runStats = runStats
-		r.slots = slots
-		r.domains = domains
+		r.registryState = snapshot
 		r.registering, r.conflicts = false, nil
 		r.mu.Unlock()
 	}()
@@ -198,437 +161,197 @@ func (r *Registry) conflict(format string, args ...any) {
 	r.conflicts = append(r.conflicts, msg)
 }
 
-// put stores v under name in m unless the name is empty or taken; r.mu must be held.
-func put[V any](r *Registry, m map[string]V, what, name string, v V) {
+// bucket returns the entries of kind, creating them; r.mu must be held.
+func (r *Registry) bucket(kind string) map[string]any {
+	r.initLocked()
+	if r.providers[kind] == nil {
+		r.providers[kind] = map[string]any{}
+	}
+	return r.providers[kind]
+}
+
+// put stores v under name in kind unless the name is empty or taken.
+func (r *Registry) put(kind, name string, v any) {
+	what := kind
+	if strings.HasPrefix(kind, kindSlot) {
+		what += " entry"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if name == "" {
 		r.conflict("%s with empty name", what)
 		return
 	}
-	if _, ok := m[name]; ok {
+	entries := r.bucket(kind)
+	if _, ok := entries[name]; ok {
 		r.conflict("%s %q already registered", what, name)
 		return
 	}
-	m[name] = v
+	entries[name] = v
+}
+
+// get returns the entry of kind under name when it has type V.
+func get[V any](r *Registry, kind, name string) (V, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v, ok := r.providers[kind][name].(V)
+	return v, ok
+}
+
+func (r *Registry) has(kind, name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.providers[kind][name]
+	return ok
+}
+
+func (r *Registry) list(kind string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return keysOf(r.providers[kind])
 }
 
 // ProvideSlot registers a typed provider for a plugin-declared slot (for example,
 // plugins/notifications declares "notifications.channel" and plugins/slack provides "slack").
 func ProvideSlot[T any](r *Registry, slot, name string, provider T) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
 	if slot == "" {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		r.conflict("slot with empty name")
 		return
 	}
-	if r.slots[slot] == nil {
-		r.slots[slot] = map[string]any{}
-	}
-	put(r, r.slots[slot], "slot "+slot+" entry", name, any(provider))
+	r.put(kindSlot+slot, name, any(provider))
 }
 
 // LookupSlot retrieves a typed provider registered under slot and name.
 func LookupSlot[T any](r *Registry, slot, name string) (T, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	typed, ok := r.slots[slot][name].(T)
-	return typed, ok
+	return get[T](r, kindSlot+slot, name)
 }
 
 // ListSlot returns the sorted names of all providers registered for a slot.
-func ListSlot(r *Registry, slot string) []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return keysOf(r.slots[slot])
-}
+func ListSlot(r *Registry, slot string) []string { return r.list(kindSlot + slot) }
 
 func (r *Registry) RegisterTracker(adapter string, fn TrackerFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.trackers, "tracker", adapter, fn)
+	r.put(kindTracker, adapter, fn)
 }
-
-func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.surfaces, "surface", kind, fn)
-}
-
-func (r *Registry) RegisterExecutor(kind string, fn ExecutorFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.execs, "executor", kind, fn)
-}
+func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory)   { r.put(kindSurface, kind, fn) }
+func (r *Registry) RegisterExecutor(kind string, fn ExecutorFactory) { r.put(kindExecutor, kind, fn) }
 
 func (r *Registry) RegisterAgent(a Agent) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
 	if a == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		r.conflict("agent is nil")
 		return
 	}
-	put(r, r.agents, "agent", a.Name(), a)
+	r.put(kindAgent, a.Name(), a)
 }
 
 func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.effects, "effect handler", name, fn)
+	r.put(kindEffect, name, fn)
 }
 
 // RegisterJournal registers a journal plugin under name.
-func (r *Registry) RegisterJournal(name string, fn JournalFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.journals, "journal", name, fn)
-}
+func (r *Registry) RegisterJournal(name string, fn JournalFactory) { r.put(kindJournal, name, fn) }
 
 // RegisterObserver registers an observer plugin under adapter.
 func (r *Registry) RegisterObserver(adapter string, fn ObserverFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.observers, "observer", adapter, fn)
+	r.put(kindObserver, adapter, fn)
 }
 
 // RegisterRunStats registers a run_stats provider under adapter.
 func (r *Registry) RegisterRunStats(adapter string, fn RunStatsFactory) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	put(r, r.runStats, "run_stats", adapter, fn)
+	r.put(kindRunStats, adapter, fn)
 }
 
-// RegisterDomain registers a domain kit. Its name, effect kinds, target kinds, precondition
-// aliases and fact namespaces must be non-empty and unique across all domains; on a conflict
-// nothing of d is registered. Domains are read in name order, so registration order never matters.
-func (r *Registry) RegisterDomain(d Domain) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.initLocked()
-	if d.Name == "" {
-		r.conflict("domain with empty name")
-		return
+// lookup finds the factory of kind under key; noun names the key in the error for an unknown one.
+func lookup[F any](r *Registry, kind, noun, key string) (F, error) {
+	fn, ok := get[F](r, kind, key)
+	if !ok {
+		return fn, fmt.Errorf("unknown %s %q (registered: %v)", noun, key, r.list(kind))
 	}
-	if _, ok := r.domains[d.Name]; ok {
-		r.conflict("domain %q already registered", d.Name)
-		return
-	}
-	effects := map[string]string{}
-	namespaces := map[string]string{}
-	targets := map[string]string{}
-	aliases := map[string]string{}
-	for _, o := range r.domains {
-		for _, s := range o.Effects {
-			effects[s.Kind] = o.Name
-		}
-		for _, ns := range o.FactNamespaces {
-			namespaces[ns] = o.Name
-		}
-		for k := range o.TargetResolvers {
-			targets[k] = o.Name
-		}
-		for k := range o.PreconditionAliases {
-			aliases[k] = o.Name
-		}
-	}
-	n := len(r.conflicts)
-	claim := func(owners map[string]string, what, key string) {
-		if key == "" {
-			r.conflict("domain %q: %s with empty name", d.Name, what)
-			return
-		}
-		if owner, ok := owners[key]; ok {
-			r.conflict("domain %q: %s %q already registered by domain %q", d.Name, what, key, owner)
-			return
-		}
-		owners[key] = d.Name
-	}
-	for _, s := range d.Effects {
-		claim(effects, "effect kind", s.Kind)
-	}
-	for _, ns := range d.FactNamespaces {
-		claim(namespaces, "fact namespace", ns)
-	}
-	for _, k := range slices.Sorted(maps.Keys(d.TargetResolvers)) {
-		claim(targets, "target resolver", k)
-	}
-	for _, k := range slices.Sorted(maps.Keys(d.PreconditionAliases)) {
-		claim(aliases, "precondition alias", k)
-	}
-	if len(r.conflicts) > n {
-		return
-	}
-	r.domains[d.Name] = d
-}
-
-// sortedDomains returns the registered domains in name order.
-func (r *Registry) sortedDomains() []Domain {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Domain, 0, len(r.domains))
-	for _, name := range keysOf(r.domains) {
-		out = append(out, r.domains[name])
-	}
-	return out
-}
-
-func (r *Registry) effectSpecs() map[string]EffectSpec {
-	out := map[string]EffectSpec{}
-	for _, d := range r.sortedDomains() {
-		for _, s := range d.Effects {
-			out[s.Kind] = s
-		}
-	}
-	return out
-}
-
-func (r *Registry) preconditionAliases() map[string]string {
-	out := map[string]string{}
-	for _, d := range r.sortedDomains() {
-		maps.Copy(out, d.PreconditionAliases)
-	}
-	return out
-}
-
-func (r *Registry) factNamespaces() []string {
-	out := []string{}
-	for _, d := range r.sortedDomains() {
-		out = append(out, d.FactNamespaces...)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func (r *Registry) celOptions() []cel.EnvOption {
-	var out []cel.EnvOption
-	for _, d := range r.sortedDomains() {
-		out = append(out, d.CELOptions...)
-	}
-	return out
-}
-
-func (r *Registry) validateHooks() []ValidateHook {
-	var out []ValidateHook
-	for _, d := range r.sortedDomains() {
-		if d.Validate != nil {
-			out = append(out, d.Validate)
-		}
-	}
-	return out
-}
-
-func (r *Registry) domainRules() []RawRule {
-	var out []RawRule
-	for _, d := range r.sortedDomains() {
-		out = append(out, d.Rules...)
-	}
-	return out
-}
-
-// bindDomains copies the registered domains' Decide-time contributions into cw.
-func (r *Registry) bindDomains(cw *CompiledWorkflow) {
-	cw.EffectSpecs = r.effectSpecs()
-	cw.PreconditionAliases = r.preconditionAliases()
-	cw.FactNamespaces = r.factNamespaces()
-	cw.ProbeKinds = []string{EventStageChanged}
-	probeSeen := map[string]bool{EventStageChanged: true, EventScheduleTick: true}
-	wakeSeen := map[string]bool{}
-	for _, d := range r.sortedDomains() {
-		maps.Copy(cw.TargetResolvers, d.TargetResolvers)
-		if d.CELVars != nil {
-			cw.CELVarProviders = append(cw.CELVarProviders, d.CELVars)
-		}
-		if d.Reconcile != nil {
-			cw.ReconcileHooks = append(cw.ReconcileHooks, d.Reconcile)
-		}
-		if d.RunKey != nil {
-			cw.RunKeyFuncs = append(cw.RunKeyFuncs, d.RunKey)
-		}
-		if d.Filter != nil {
-			cw.FilterMatchers = append(cw.FilterMatchers, d.Filter)
-		}
-		for _, k := range d.ProbeKinds {
-			if k != "" && !probeSeen[k] {
-				probeSeen[k] = true
-				cw.ProbeKinds = append(cw.ProbeKinds, k)
-			}
-		}
-		for _, k := range d.WaitWakeEvents {
-			if k != "" && !wakeSeen[k] {
-				wakeSeen[k] = true
-				cw.WaitWakeEvents = append(cw.WaitWakeEvents, k)
-			}
-		}
-	}
-	cw.ProbeKinds = append(cw.ProbeKinds, EventScheduleTick)
-}
-
-// ListEffectKinds returns sorted names of engine-built-in plus all domain-registered effect kinds.
-func (r *Registry) ListEffectKinds() []string {
-	seen := map[string]bool{
-		EffectStageSet:  true,
-		EffectRunStart:  true,
-		EffectRunCancel: true,
-	}
-	for k := range r.effectSpecs() {
-		seen[k] = true
-	}
-	return keysOf(seen)
+	return fn, nil
 }
 
 // NewJournal opens the journal plugin registered under name.
 func (r *Registry) NewJournal(name string, cfg JournalConfig) (Journal, error) {
-	r.mu.RLock()
-	fn, ok := r.journals[name]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown journal %q (registered: %v)", name, r.ListJournals())
+	fn, err := lookup[JournalFactory](r, kindJournal, "journal", name)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
 }
 
-// HasJournal reports whether a journal plugin is registered under name.
-func (r *Registry) HasJournal(name string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.journals[name]
-	return ok
-}
-
 func (r *Registry) NewTracker(name string, cfg ProviderConfig) (Tracker, error) {
-	r.mu.RLock()
-	fn, ok := r.trackers[cfg.Adapter]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown tracker adapter %q (registered: %v)", cfg.Adapter, r.ListTrackers())
+	fn, err := lookup[TrackerFactory](r, kindTracker, "tracker adapter", cfg.Adapter)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
 }
 
 func (r *Registry) NewSurface(name string, cfg SurfaceConfig) (Surface, error) {
-	r.mu.RLock()
-	fn, ok := r.surfaces[cfg.Type]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown surface type %q (registered: %v)", cfg.Type, r.ListSurfaces())
+	fn, err := lookup[SurfaceFactory](r, kindSurface, "surface type", cfg.Type)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg, r)
 }
 
 func (r *Registry) NewExecutor(name string, cfg ExecutorConfig) (Executor, error) {
-	r.mu.RLock()
-	fn, ok := r.execs[cfg.Type]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown executor type %q (registered: %v)", cfg.Type, r.ListExecutors())
+	fn, err := lookup[ExecutorFactory](r, kindExecutor, "executor type", cfg.Type)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
 }
 
-func (r *Registry) Agent(name string) (Agent, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	a, ok := r.agents[name]
-	return a, ok
-}
+func (r *Registry) Agent(name string) (Agent, bool) { return get[Agent](r, kindAgent, name) }
 
 func (r *Registry) NewEffectHandler(name string, cfg map[string]any) (EffectHandler, error) {
-	r.mu.RLock()
-	fn, ok := r.effects[name]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown effect handler %q (registered: %v)", name, r.ListEffectHandlers())
+	fn, err := lookup[EffectHandlerFactory](r, kindEffect, "effect handler", name)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
-}
-
-func (r *Registry) HasTracker(adapter string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.trackers[adapter]
-	return ok
-}
-
-func (r *Registry) HasSurface(kind string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.surfaces[kind]
-	return ok
-}
-
-func (r *Registry) HasExecutor(kind string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.execs[kind]
-	return ok
-}
-
-func (r *Registry) HasEffectHandler(name string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.effects[name]
-	return ok
 }
 
 func (r *Registry) NewObserver(name, adapter string, cfg map[string]any) (Observer, error) {
 	if adapter == "" {
 		adapter = name
 	}
-	r.mu.RLock()
-	fn, ok := r.observers[adapter]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown observer adapter %q (registered: %v)", adapter, r.ListObservers())
+	fn, err := lookup[ObserverFactory](r, kindObserver, "observer adapter", adapter)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
-}
-
-func (r *Registry) HasObserver(adapter string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.observers[adapter]
-	return ok
 }
 
 func (r *Registry) NewRunStats(name string, cfg RunStatsConfig) (RunStatsProvider, error) {
-	r.mu.RLock()
-	fn, ok := r.runStats[name]
-	r.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("unknown run_stats provider %q (registered: %v)", name, r.ListRunStats())
+	fn, err := lookup[RunStatsFactory](r, kindRunStats, "run_stats provider", name)
+	if err != nil {
+		return nil, err
 	}
 	return fn(name, cfg)
 }
 
-func (r *Registry) HasRunStats(adapter string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	_, ok := r.runStats[adapter]
-	return ok
-}
+func (r *Registry) HasJournal(name string) bool       { return r.has(kindJournal, name) }
+func (r *Registry) HasTracker(adapter string) bool    { return r.has(kindTracker, adapter) }
+func (r *Registry) HasSurface(kind string) bool       { return r.has(kindSurface, kind) }
+func (r *Registry) HasExecutor(kind string) bool      { return r.has(kindExecutor, kind) }
+func (r *Registry) HasEffectHandler(name string) bool { return r.has(kindEffect, name) }
+func (r *Registry) HasObserver(adapter string) bool   { return r.has(kindObserver, adapter) }
+func (r *Registry) HasRunStats(adapter string) bool   { return r.has(kindRunStats, adapter) }
 
-func (r *Registry) ListTrackers() []string       { return sortedKeys(&r.mu, r.trackers) }
-func (r *Registry) ListSurfaces() []string       { return sortedKeys(&r.mu, r.surfaces) }
-func (r *Registry) ListExecutors() []string      { return sortedKeys(&r.mu, r.execs) }
-func (r *Registry) ListAgents() []string         { return sortedKeys(&r.mu, r.agents) }
-func (r *Registry) ListEffectHandlers() []string { return sortedKeys(&r.mu, r.effects) }
-func (r *Registry) ListJournals() []string       { return sortedKeys(&r.mu, r.journals) }
-func (r *Registry) ListObservers() []string      { return sortedKeys(&r.mu, r.observers) }
-func (r *Registry) ListRunStats() []string       { return sortedKeys(&r.mu, r.runStats) }
-func (r *Registry) ListPlugins() []string        { return sortedKeys(&r.mu, r.plugins) }
-
-func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return keysOf(m)
-}
+func (r *Registry) ListTrackers() []string       { return r.list(kindTracker) }
+func (r *Registry) ListSurfaces() []string       { return r.list(kindSurface) }
+func (r *Registry) ListExecutors() []string      { return r.list(kindExecutor) }
+func (r *Registry) ListAgents() []string         { return r.list(kindAgent) }
+func (r *Registry) ListEffectHandlers() []string { return r.list(kindEffect) }
+func (r *Registry) ListJournals() []string       { return r.list(kindJournal) }
+func (r *Registry) ListObservers() []string      { return r.list(kindObserver) }
+func (r *Registry) ListRunStats() []string       { return r.list(kindRunStats) }
+func (r *Registry) ListPlugins() []string        { return r.list(kindPlugin) }
 
 // keysOf returns the sorted keys of m, never nil: `factory plugins --json` prints nil as null.
 func keysOf[V any](m map[string]V) []string {
