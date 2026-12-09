@@ -32,12 +32,12 @@ gofmt -l .
 4. A plugin decodes its own config. `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and `EnvironmentSpec` carry an opaque map that the plugin reads with `Decode`. Add a config key to the struct of the plugin that reads it, not to `core/config.go`. `EnvironmentSpec` types only the keys that core or several packages read (`tracker`, `vcs`, `scope`, `repos`, `roles`, `tools`, `network`, `setup`, `settings`). The air surface decodes `vm` and the VCS kit decodes `ci`.
 5. Load a definition in a host with `plugins.LoadDefinition`. It adds the default `local` tracker that core does not know. `core.LoadDefinition` adds no default.
 6. Do not compare bare strings for stage kinds, output modes, or the human harness. Use `core.StageKind`, `core.OutputMode`, and `core.HarnessHuman`.
-7. Hosts and core discover plugin capabilities through typed interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.ExecutorSurface`, `core.SkillDirProvider`, `core.TaskCreator`, `core.UsageParser`, `core.HaltError`), never by hardcoding surface, agent, or plugin names.
+7. Hosts and core discover plugin capabilities through typed interfaces (`core.JournalSurface`, `core.HaltSurface`, `core.TaskCreator`, `core.HaltError`, and from `plugins/runtimekit` `ExecutorSurface`, `SkillDirProvider`, `UsageParser`), never by hardcoding surface, agent, or plugin names.
 
 ## How to extend
 
 1. To add a domain, which means effect kinds, facts, CEL functions, or reconcile logic, register one `core.Domain` value. Do not add a registration method to `Registry`.
-2. To add a provider, use the existing typed registration (`RegisterTracker`, `RegisterSurface`, `RegisterExecutor`, `RegisterAgent`, `RegisterEffectHandler`, `RegisterJournal`) or a slot (`ProvideSlot`), and register documentation with `core.RegisterProviderDoc` (checked by `plugins.TestEveryRegisteredProviderHasValidDocAndExamples`).
+2. To add a provider, use the existing typed registration (`RegisterTracker`, `RegisterSurface`, `RegisterEffectHandler`, `RegisterJournal`) or a slot (`ProvideSlot`, with typed helpers such as `runtimekit.RegisterExecutor` and `runtimekit.RegisterAgent`), and register documentation with `core.RegisterProviderDoc` (checked by `plugins.TestEveryRegisteredProviderHasValidDocAndExamples`).
 3. A duplicate or empty name makes `Registry.Register` fail atomically without leaving partial registrations. Do not work around the failure; rename the provider.
 4. Plugin registration must not depend on order. `plugins.TestRegistrationOrderDoesNotMatter` checks this rule.
 5. To add an agent CLI or scripted step, write YAML for the `command` harness (supporting `session_regex`, `env`, `stdin`, `{work_dir}`/`{task_id}`/`{env}`/`{branch}` placeholders, nested optional arg lists, and roleless scripted agents). Write a Go harness only when the CLI needs logic that settings cannot express.
@@ -47,19 +47,19 @@ gofmt -l .
 
 ## Delivery guarantee
 
-`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface. The `air` surface keeps no journal, applies an event at once, and has no guarantee, because Air runs the automations itself.
+`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface. The agent runtime and the run store are not core: they live in `plugins/runtimekit`. The `air` surface keeps no journal, applies an event at once, and has no guarantee, because Air runs the automations itself.
 
 1. On the `local` surface, every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
 2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
 3. The journal stores the effects that each tick of a durable delivery first decided, keyed by the delivery key and the environment and event key of the tick. A replay resumes them in order. Preconditions are checked against fresh facts. When a precondition fails for a resumed effect, the decision is stale, and that tick is decided again from fresh facts, once. The journal deletes the stored decisions when the delivery completes or is retired.
 4. The effect ledger skips an effect that was already applied for the same delivery key.
 5. Synthetic events, which are probes and reconcile ticks, do not use the ledger. Their keys repeat across drives.
-6. `run.start` does not use the ledger. The run record stores its `run.start` key, and `Journal.ClaimRun` refuses a key that a run holds unless that run was cancelled or lost. `ClaimRun` also keeps one active run for each task and node. Do not track started runs in memory.
+6. `run.start` does not use the ledger. The run record stores its `run.start` key, and `runtimekit.RunStore.ClaimRun` refuses a key that a run holds unless that run was cancelled or lost. `ClaimRun` also keeps one active run for each task and node. `ClaimRun` is the run store's contract, not core's: a surface that runs agents opens a journal that is also a `RunStore` and must not track started runs in memory. `core.DeliveryJournal` knows no runs.
 7. An event is a wake hint. Read state from fact providers. Do not carry state in an event.
 8. An effect handler must tolerate a repeat of the same effect. A crash between the apply and the ledger write repeats one effect.
 9. A command that applies effects hands its event to `Surface.Submit`. The commands `factory outcome --apply`, `factory trigger` in local mode, `factory tick`, and `factory task handback --outcome` do this. Do not build an engine in a command to apply effects.
-10. The `local` surface refuses a journal whose `Durable` method reports false, such as `none`. A new journal that stores data must pass `plugins/journals/kittest`.
-11. Agent run completions (`RunCompletion`) are persisted in SQLite (`ClaimRunCompletion`, `UpdateRunCompletion`, `ClearRunCompletion`, `ListPendingCompletions`) alongside `run.finished` deliveries — do not create separate checkpoint files on disk.
+10. The `local` surface refuses a journal whose `Durable` method reports false, such as `none`, and a journal that is not also a `runtimekit.RunStore` and `runtimekit.RunCompletionStore`. A new journal that stores data must pass `plugins/journals/kittest` (`Run`, plus `RunStoreSuite` and `RunCompletionSuite` when it keeps runs).
+11. Agent run completions (`runtimekit.RunCompletion`) are persisted in SQLite through the optional `runtimekit.RunCompletionStore` (`ClaimRunCompletion`, `UpdateRunCompletion`, `ClearRunCompletion`, `ListPendingCompletions`) alongside `run.finished` deliveries — do not create separate checkpoint files on disk.
 12. On `local`, each wave of `run.finished` deliveries settles as soon as all runs launched by its tick finish or are superseded (`waveTracker`), and graceful shutdown preserves parent-context cancellation so recoverable active runs (`RunRecovery`) stay resumable.
 
 ## Concurrency
