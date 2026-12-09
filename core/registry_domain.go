@@ -33,47 +33,47 @@ func (r *Registry) claimDomainNames(d Domain) {
 		r.conflict("domain %q already registered", d.Name)
 		return
 	}
-	effects := map[string]string{}
-	namespaces := map[string]string{}
-	targets := map[string]string{}
-	aliases := map[string]string{}
+	owners := map[string]map[string]string{}
 	for _, o := range r.domains {
-		for _, s := range o.Effects {
-			effects[s.Kind] = o.Name
-		}
-		for _, ns := range o.FactNamespaces {
-			namespaces[ns] = o.Name
-		}
-		for k := range o.TargetResolvers {
-			targets[k] = o.Name
-		}
-		for k := range o.PreconditionAliases {
-			aliases[k] = o.Name
+		for what, keys := range o.claims() {
+			if owners[what] == nil {
+				owners[what] = map[string]string{}
+			}
+			for _, k := range keys {
+				owners[what][k] = o.Name
+			}
 		}
 	}
-	claim := func(owners map[string]string, what, key string) {
-		if key == "" {
-			r.conflict("domain %q: %s with empty name", d.Name, what)
-			return
+	mine := d.claims()
+	for _, what := range slices.Sorted(maps.Keys(mine)) {
+		if owners[what] == nil {
+			owners[what] = map[string]string{}
 		}
-		if owner, ok := owners[key]; ok {
-			r.conflict("domain %q: %s %q already registered by domain %q", d.Name, what, key, owner)
-			return
+		for _, key := range mine[what] {
+			if key == "" {
+				r.conflict("domain %q: %s with empty name", d.Name, what)
+			} else if owner, ok := owners[what][key]; ok {
+				r.conflict("domain %q: %s %q already registered by domain %q", d.Name, what, key, owner)
+			} else {
+				owners[what][key] = d.Name
+			}
 		}
-		owners[key] = d.Name
+	}
+}
+
+// claims lists the names d owns, by kind of name; each must be unique across domains.
+func (d Domain) claims() map[string][]string {
+	out := map[string][]string{
+		"factory.yaml section": d.Sections,
+		"node key":             d.NodeKeys,
+		"target resolver":      slices.Sorted(maps.Keys(d.TargetResolvers)),
+		"precondition alias":   slices.Sorted(maps.Keys(d.PreconditionAliases)),
+		"fact namespace":       d.FactNamespaces,
 	}
 	for _, s := range d.Effects {
-		claim(effects, "effect kind", s.Kind)
+		out["effect kind"] = append(out["effect kind"], s.Kind)
 	}
-	for _, ns := range d.FactNamespaces {
-		claim(namespaces, "fact namespace", ns)
-	}
-	for _, k := range slices.Sorted(maps.Keys(d.TargetResolvers)) {
-		claim(targets, "target resolver", k)
-	}
-	for _, k := range slices.Sorted(maps.Keys(d.PreconditionAliases)) {
-		claim(aliases, "precondition alias", k)
-	}
+	return out
 }
 
 // sortedDomains returns the registered domains in name order.

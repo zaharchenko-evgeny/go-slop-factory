@@ -30,7 +30,12 @@ func decodeInline(m map[string]any, dst any) error {
 	if len(m) == 0 {
 		return nil
 	}
-	raw, err := yaml.Marshal(m)
+	return decodeValue(m, dst)
+}
+
+// decodeValue round-trips v through YAML into dst, so typed values and raw YAML maps decode alike.
+func decodeValue(v, dst any) error {
+	raw, err := yaml.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
@@ -73,6 +78,20 @@ type FactoryConfig struct {
 	Surfaces      map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
 	Executors     map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
 	Webhooks      map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
+}
+
+// Section decodes the top-level factory.yaml key into dst. It reports false when the key is absent.
+func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
+	v, ok := fc.Config[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+	if err := decodeValue(v, dst); err != nil {
+		return true, fmt.Errorf("factory.yaml %s: %w", key, err)
+	}
+	return true, nil
 }
 
 // LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
@@ -432,7 +451,12 @@ type NodeSpec struct {
 	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
+
+// Decode unmarshals n.Config into dst via YAML.
+func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
 
 // OutputMode is what a node does with its changes.
 type OutputMode string
