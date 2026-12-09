@@ -72,10 +72,7 @@ func (c *compiler) nodePlan(name string, spec NodeSpec) (NodePlan, error) {
 		return NodePlan{}, err
 	}
 	var plan NodePlan
-	setBy := map[string]string{}
-	for _, k := range []string{"node", "output"} { // the run.start args core sets itself
-		setBy[k] = "core"
-	}
+	setBy := map[string]string{"node": "core"} // the run.start arg core sets itself
 	for _, d := range c.domains() {
 		if d.Node == nil {
 			continue

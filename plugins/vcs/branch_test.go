@@ -38,10 +38,10 @@ func TestRunBranchResolvesLayersAndNodeSuffix(t *testing.T) {
 			Nodes: map[string]core.NodeSpec{
 				"impl-opus": {
 					Agent:    "opus",
-					Output:   "push-to-source",
+					Config:   map[string]any{"output": "push-to-source"},
 					Settings: map[string]any{"a": "node", "branch_pattern": "env/{ticket}-{slug}--{node}"},
 				},
-				"select": {Agent: "opus", Output: "create-pr"},
+				"select": {Agent: "opus", Config: map[string]any{"output": "create-pr"}},
 			},
 		},
 	}
@@ -60,7 +60,7 @@ func TestRunBranchResolvesLayersAndNodeSuffix(t *testing.T) {
 
 func TestRunBranchHonorsResultsBranchPrefix(t *testing.T) {
 	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
-		"hook": {Agent: "bot", Output: core.OutputPushToNewBranch, ResultsBranchPrefix: "air/hook/"},
+		"hook": {Agent: "bot", Config: map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "air/hook/"}},
 	}}}
 	if got := vcs.RunBranchForRun(def, "main", "hook", core.TaskFacts{ID: "T-1", Title: "Add API"}, ""); got != "air/hook/t-1-add-api" {
 		t.Fatalf("RunBranchForRun with task = %q, want air/hook/t-1-add-api", got)

@@ -599,7 +599,7 @@ func (s *Surface) runNow(ctx context.Context, def core.Definition, envName strin
 			return err
 		}
 		_, err = c.runNow(ctx, automationID(a), object{
-			"outputBehaviour": cmp.Or(stringOf(eff.Args["output"]), string(core.OutputReadOnly)),
+			"outputBehaviour": cmp.Or(stringOf(eff.Args["output"]), string(vcs.OutputReadOnly)),
 			"sourceBranch":    cmp.Or(primary.Branch, "main"),
 			"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
 		})

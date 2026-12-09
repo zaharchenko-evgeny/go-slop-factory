@@ -337,38 +337,25 @@ type RawRule struct {
 
 // NodeSpec is a high-level agent node in workflow.yaml that compiles into flat core rules.
 type NodeSpec struct {
-	Agent               string                 `yaml:"agent" json:"agent"`
-	Environment         string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Environments        []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
-	On                  []string               `yaml:"on,omitempty" json:"on,omitempty"`
-	Schedule            string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	Timezone            string                 `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	Webhook             string                 `yaml:"webhook,omitempty" json:"webhook,omitempty"`
-	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
-	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
-	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
-	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
-	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
-	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
-	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
-	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	Agent        string                 `yaml:"agent" json:"agent"`
+	Environment  string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Environments []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
+	On           []string               `yaml:"on,omitempty" json:"on,omitempty"`
+	Schedule     string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Timezone     string                 `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	Webhook      string                 `yaml:"webhook,omitempty" json:"webhook,omitempty"`
+	After        []string               `yaml:"after,omitempty" json:"after,omitempty"`
+	Filters      map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
+	When         string                 `yaml:"when,omitempty" json:"when,omitempty"`
+	MinIsolation string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
+	Settings     map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Outcomes     map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // Decode unmarshals n.Config into dst via YAML.
 func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
-
-// OutputMode is what a node does with its changes.
-type OutputMode string
-
-const (
-	OutputReadOnly        OutputMode = "read-only"
-	OutputCreatePR        OutputMode = "create-pr"
-	OutputPushToSource    OutputMode = "push-to-source"
-	OutputPushToNewBranch OutputMode = "push-to-new-branch"
-	OutputAsInstructed    OutputMode = "as-instructed"
-)
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {

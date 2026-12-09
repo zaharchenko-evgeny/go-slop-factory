@@ -9,10 +9,11 @@ import (
 	"testing"
 )
 
-// kernelForbidden are agent-runtime and run-store names that live in plugins/runtimekit.
+// kernelForbidden are agent-runtime and run-store names (plugins/runtimekit) and output-mode names (plugins/vcs).
 var kernelForbidden = map[string]bool{
 	"Executor": true, "Agent": true, "Workspace": true, "WorkspaceSpec": true, "AgentCmd": true,
 	"AgentRunSpec": true, "Caps": true, "IsolationRank": true, "RunRecord": true, "RunCompletion": true,
+	"OutputMode": true, "OutputReadOnly": true, "OutputCreatePR": true,
 }
 
 // TestCoreDeclaresNoRuntimeIdentifiers keeps the agent runtime and the run store out of core.
@@ -26,7 +27,7 @@ func TestCoreDeclaresNoRuntimeIdentifiers(t *testing.T) {
 	}
 	report := func(id *ast.Ident) {
 		if kernelForbidden[id.Name] {
-			t.Errorf("%s: core declares %s, which belongs in plugins/runtimekit", fset.Position(id.Pos()), id.Name)
+			t.Errorf("%s: core declares %s, which belongs in a plugin", fset.Position(id.Pos()), id.Name)
 		}
 	}
 	for _, pkg := range pkgs {

@@ -31,9 +31,9 @@ printf '{"outcome":"done","summary":"slow done"}' > "$FACTORY_OUT/outcome.json"`
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fastScript}}
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": slowScript}}
 	f.def.Workflow.Nodes = map[string]core.NodeSpec{
-		"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Output: core.OutputReadOnly,
+		"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"comment.put": "fast completed"}}}}},
-		"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Output: core.OutputReadOnly,
+		"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 	}
 
@@ -99,10 +99,10 @@ printf '{"outcome":"done","summary":"b done"}' > "$FACTORY_OUT/outcome.json"`
 	f.def.Factory.Agents["coder_b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptB}}
 	f.def.Workflow.Nodes = map[string]core.NodeSpec{
 		"coder_a": {Agent: "coder_a", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'",
-			Output: core.OutputPushToNewBranch, ResultsBranchPrefix: "feat",
+			Config:   map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "feat"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"comment.put": "a"}}}}},
 		"coder_b": {Agent: "coder_b", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'",
-			Output: core.OutputPushToNewBranch, ResultsBranchPrefix: "feat",
+			Config:   map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "feat"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"comment.put": "b"}}}}},
 	}
 

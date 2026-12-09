@@ -431,7 +431,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			r := repos[envName]
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
-				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(node.Output), ResultsBranchPrefix: node.ResultsBranchPrefix},
+				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
 				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node),
 					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: executor,
 					OutputDescription: outDesc, MCPConnectors: connectors, OutboundWebhooks: hooks}}
@@ -481,7 +481,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		}
 		r := repos[envs[0]]
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
-			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(core.OutputReadOnly)},
+			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
 			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
 				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: fc.ResolveModel(""), Name: "reconcile", AgentID: fc.Defaults.Harness},
@@ -538,9 +538,8 @@ func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSp
 	vcs := vcskit.Provider(def.Factory, env.VCS).Adapter
 	if vcs == "" {
 		if primary, _, err := splitRepos(envName, env); err == nil {
-			if r, err := parseRepo(primary.URL); err == nil {
-				vcs = r.Provider
-			}
+			r, _ := parseRepo(primary.URL) // zero on error
+			vcs = r.Provider
 		}
 	}
 	for _, c := range []struct{ via, adapter string }{

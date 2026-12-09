@@ -35,7 +35,6 @@ type OutcomeDescription struct {
 type NodeDescription struct {
 	Node         string               `json:"node"`
 	Agent        string               `json:"agent"`
-	Output       OutputMode           `json:"output,omitempty"`
 	When         string               `json:"when,omitempty"`
 	Environments []string             `json:"environments,omitempty"`
 	Settings     map[string]any       `json:"settings,omitempty"`
@@ -93,7 +92,6 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 	return NodeDescription{
 		Node:         nodeName,
 		Agent:        node.Agent,
-		Output:       node.Output,
 		When:         node.When,
 		Environments: envs,
 		Settings:     node.Settings,

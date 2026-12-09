@@ -48,11 +48,6 @@ func (c *compiler) node(name string) error {
 // checkNode validates the authored node fields that need no compilation.
 func (c *compiler) checkNode(n nodeCtx) error {
 	node := n.spec
-	switch node.Output {
-	case "", OutputReadOnly, OutputPushToSource, OutputPushToNewBranch, OutputCreatePR, OutputAsInstructed:
-	default:
-		return fmt.Errorf("node %q: invalid output mode %q", n.name, node.Output)
-	}
 	if node.Schedule != "" {
 		if _, err := ParseSchedule(c.reg, node.Schedule, node.Timezone); err != nil {
 			return fmt.Errorf("node %q: %w", n.name, err)
@@ -116,7 +111,7 @@ func coreTriggers(name string, node NodeSpec) []NodeTrigger {
 // startRules adds the rules that start the node: core's triggers, then the domains' triggers.
 func (c *compiler) startRules(n nodeCtx, plan NodePlan) error {
 	node := n.spec
-	args := map[string]any{"node": n.name, "output": string(node.Output)}
+	args := map[string]any{"node": n.name}
 	maps.Copy(args, plan.StartArgs)
 	startDo := []CompiledEffect{{Kind: EffectRunStart, Args: args}}
 	seen := map[string]bool{}

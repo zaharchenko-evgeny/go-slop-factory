@@ -484,9 +484,9 @@ func newEnv(t *testing.T) *env {
 				Do: []map[string]any{{"label.set": "seen"}}}},
 			Nodes: map[string]core.NodeSpec{
 				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Schedule: "0 * * * *", Timezone: "Europe/Berlin",
-					When: "task.stage == 'todo'", Output: "push-to-new-branch", ResultsBranchPrefix: "factory/",
+					When: "task.stage == 'todo'", Config: map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "factory/"},
 					Settings: map[string]any{"output_description": "A branch with the change"}},
-				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Output: "read-only", Filters: map[string]string{"is_pr_draft": "false"}},
+				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Config: map[string]any{"output": "read-only"}, Filters: map[string]string{"is_pr_draft": "false"}},
 				"triage": {Agent: "human", On: []string{trackerkit.EventLabelAdded}, Filters: map[string]string{"label": "needs-human"}},
 			},
 		},
@@ -722,7 +722,7 @@ func TestPlanAfterApplyIsNoopAndApplyIdempotent(t *testing.T) {
 func TestAfterChainingResolvesRealUpstreamID(t *testing.T) {
 	e := newEnv(t)
 	// "announce" sorts before its upstream "dev": the surface must still create dev first.
-	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev"}, Output: "read-only"}
+	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev"}, Config: map[string]any{"output": "read-only"}}
 	plan, err := e.surf.Plan(context.Background(), e.def)
 	if err != nil {
 		t.Fatal(err)
@@ -742,8 +742,8 @@ func TestAfterChainingResolvesRealUpstreamID(t *testing.T) {
 	}
 
 	// A chain cycle resolves in the second pass.
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", After: []string{"announce"}, On: []string{vcs.EventPRPush}, Output: "read-only"}
-	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev", "review"}, Output: "read-only"}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", After: []string{"announce"}, On: []string{vcs.EventPRPush}, Config: map[string]any{"output": "read-only"}}
+	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev", "review"}, Config: map[string]any{"output": "read-only"}}
 	e.apply()
 	ann, rev := e.fake.auto("fx/announce@main"), e.fake.auto("fx/review@main")
 	if got := len(ann["triggers"].([]any)); got != 2 {
@@ -840,8 +840,8 @@ func TestHumanExecutorOnlyWhenEnabled(t *testing.T) {
 func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	e := newEnv(t)
 	e.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 30 */6 *", Webhook: "deploy", Output: "read-only"}
-	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 1 12 */100", Timezone: "Europe/Berlin", Output: "as-instructed"}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 30 */6 *", Webhook: "deploy", Config: map[string]any{"output": "read-only"}}
+	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 1 12 */100", Timezone: "Europe/Berlin", Config: map[string]any{"output": "as-instructed"}}
 	e.apply()
 	if got := strip(e.fake.auto("fx/review@main")["triggers"], "id"); !reflect.DeepEqual(got, []any{
 		obj{"triggerType": "SCHEDULED", "cronExpression": "interval: 30 */6 *", "timezone": "UTC"}, obj{"triggerType": "WEBHOOK"},

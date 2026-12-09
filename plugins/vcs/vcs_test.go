@@ -196,8 +196,8 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 				Environments: map[string]core.EnvironmentSpec{"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}"}}},
 			},
 			Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
-				"impl":   {Agent: "a", Output: "push-to-source", Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
-				"select": {Agent: "a", Output: "create-pr"},
+				"impl":   {Agent: "a", Config: map[string]any{"output": "push-to-source"}, Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
+				"select": {Agent: "a", Config: map[string]any{"output": "create-pr"}},
 			}},
 		}
 	}
@@ -225,10 +225,10 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 			d.Factory.Environments["main"].Settings["branch_pattern"] = "env/{ticket}--{node}"
 		},
 		"create-pr {node}": func(d *core.Definition) {
-			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}}
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Config: map[string]any{"output": "create-pr"}, Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}}
 		},
 		"create-pr other pattern": func(d *core.Definition) {
-			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "other/{ticket}"}}
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Config: map[string]any{"output": "create-pr"}, Settings: map[string]any{"branch_pattern": "other/{ticket}"}}
 		},
 	} {
 		def := base()

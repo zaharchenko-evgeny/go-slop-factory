@@ -21,16 +21,16 @@ func TestTriggerModuleTable(t *testing.T) {
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}},
 			Nodes: map[string]core.NodeSpec{
-				"hourly":   {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
-				"daily":    {Agent: "bot", Schedule: "30 */6 * * *", Timezone: "Europe/Berlin", Output: "read-only"},
-				"hook":     {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/hook"},
-				"filtered": {Agent: "bot", On: []string{"pr.reviewed"}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Output: "read-only"},
-				"chained":  {Agent: "bot", After: []string{"hourly"}, Output: "read-only"},
+				"hourly":   {Agent: "bot", Schedule: "0 * * * *", Config: map[string]any{"output": "read-only"}},
+				"daily":    {Agent: "bot", Schedule: "30 */6 * * *", Timezone: "Europe/Berlin", Config: map[string]any{"output": "read-only"}},
+				"hook":     {Agent: "bot", Webhook: "ci", Config: map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "air/hook"}},
+				"filtered": {Agent: "bot", On: []string{"pr.reviewed"}, Filters: map[string]string{"review_state": "changes_requested", "is_pr_draft": "false"}, Config: map[string]any{"output": "read-only"}},
+				"chained":  {Agent: "bot", After: []string{"hourly"}, Config: map[string]any{"output": "read-only"}},
 			},
 		},
 	}
 
-	cw, err := core.Compile(def, nil)
+	cw, err := core.Compile(def, testRegistry())
 	if err != nil {
 		t.Fatalf("compile failed: %v", err)
 	}

@@ -69,7 +69,7 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 	f.def.Factory.Roles["dev"] = role
 
 	devNode := f.def.Workflow.Nodes["dev"]
-	devNode.Output = core.OutputReadOnly
+	devNode.Config = map[string]any{"output": "read-only"}
 	devNode.Outcomes = map[string]core.OutcomeSpec{
 		"done": {Do: effects{{"stage.set": "done"}}},
 		"ask":  {Do: effects{{"stage.set": "done"}}},

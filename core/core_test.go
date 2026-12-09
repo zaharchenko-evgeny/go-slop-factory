@@ -422,8 +422,8 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 			Workflow: core.WorkflowConfig{
 				Stages: core.StagesConfig{Final: []string{"done"}},
 				Nodes: map[string]core.NodeSpec{
-					"step-a": {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/nightly"},
-					"step-b": {Agent: "bot", After: []string{"step-a"}, Schedule: "0 9 * * *", Timezone: "Europe/Berlin", Output: "read-only"},
+					"step-a": {Agent: "bot", Webhook: "ci", Config: map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "air/nightly"}},
+					"step-b": {Agent: "bot", After: []string{"step-a"}, Schedule: "0 9 * * *", Timezone: "Europe/Berlin", Config: map[string]any{"output": "read-only"}},
 				},
 			},
 		}
@@ -468,7 +468,7 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 		t.Fatal("expected error for invalid timezone")
 	}
 	badOut := baseDef()
-	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "ci", Output: "force-push"}
+	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "ci", Config: map[string]any{"output": "force-push"}}
 	if _, err := core.Compile(badOut, testRegistry()); err == nil {
 		t.Fatal("expected error for invalid output mode")
 	}

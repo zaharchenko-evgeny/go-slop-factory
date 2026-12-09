@@ -213,6 +213,8 @@ func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:                ExtensionName,
 		Sections:            []string{SectionVCS},
+		NodeKeys:            []string{keyOutput, keyResultsBranchPrefix},
+		Node:                planNode,
 		FactNamespaces:      []string{FactNamespace},
 		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
 		RunKey:              runKey,

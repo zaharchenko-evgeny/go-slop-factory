@@ -54,8 +54,8 @@ func CanonicalBranch(def core.Definition, envName string, task core.TaskFacts) s
 // suffix when a taskless push-to-new-branch node runs; pass "" for the canonical lookup.
 func RunBranchForRun(def core.Definition, envName, nodeName string, task core.TaskFacts, runID core.RunID) string {
 	node := def.Workflow.Nodes[nodeName]
-	if node.Output == core.OutputPushToNewBranch && node.ResultsBranchPrefix != "" {
-		prefix := strings.TrimRight(node.ResultsBranchPrefix, "/")
+	if NodeOutput(node) == OutputPushToNewBranch && ResultsBranchPrefix(node) != "" {
+		prefix := strings.TrimRight(ResultsBranchPrefix(node), "/")
 		if task.ID != "" {
 			return prefix + "/" + Slugify(task.ID+"-"+task.Title, 48)
 		}
@@ -109,7 +109,7 @@ func validateBranchPatterns(def core.Definition) []error {
 		}
 	}
 	for nodeName, node := range def.Workflow.Nodes {
-		if node.Output != core.OutputCreatePR {
+		if NodeOutput(node) != OutputCreatePR {
 			continue
 		}
 		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)

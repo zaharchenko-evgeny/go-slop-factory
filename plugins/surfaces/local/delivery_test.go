@@ -112,9 +112,9 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}}},
 		Nodes: map[string]core.NodeSpec{
-			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
-			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}, {"stage.set": "done"}}}}},
 		},
 	}
@@ -156,7 +156,7 @@ func TestSubmitLeavesRunStartPendingForRunTask(t *testing.T) {
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Rules:  []core.RawRule{{ID: "seen", On: []string{core.EventManual}, When: `true`, Do: effects{{"label.set": "seen"}}}},
-		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",
+		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
 	ctx := context.Background()
@@ -200,9 +200,9 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes: map[string]core.NodeSpec{
 			// boom has no task to apply to, so processing fast's run.finished fails.
-			"fast": {Agent: "fast", Webhook: "deploy", Output: "read-only",
+			"fast": {Agent: "fast", Webhook: "deploy", Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
-			"slow": {Agent: "slow", Webhook: "deploy", Output: "read-only"},
+			"slow": {Agent: "slow", Webhook: "deploy", Config: map[string]any{"output": "read-only"}},
 		},
 	}
 	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", time.Now().UTC())}}
@@ -231,7 +231,7 @@ func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 	f.def.Factory.Agents["script"] = core.AgentSpec{Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "script", Timeout: "1h"}}},
-		Nodes: map[string]core.NodeSpec{"script": {Agent: "script", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+		Nodes: map[string]core.NodeSpec{"script": {Agent: "script", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
 	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
@@ -255,9 +255,9 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{
 			"in-dev": {Node: "first", Timeout: "1h"}, "in-review": {Node: "second", Timeout: "1h"}}},
 		Nodes: map[string]core.NodeSpec{
-			"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+			"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "in-review"}}}}},
-			"second": {Agent: "second", On: []string{core.EventStageChanged}, When: `task.stage == "in-review"`, Output: "read-only",
+			"second": {Agent: "second", On: []string{core.EventStageChanged}, When: `task.stage == "in-review"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
@@ -335,7 +335,7 @@ func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
-		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",
+		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
 	ctx := context.Background()

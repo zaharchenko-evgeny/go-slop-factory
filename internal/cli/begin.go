@@ -100,14 +100,14 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 	if err != nil {
 		return nil, err
 	}
-	cliDesc := formatNodeDescription(desc)
+	cliDesc := formatNodeDescription(cw, desc)
 	out := map[string]any{
 		"eligible":     eligible,
 		"node":         nodeName,
 		"environment":  envResolved,
 		"branch":       vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
 		"launch_stage": facts.Task.Stage,
-		"output":       desc.Output,
+		"output":       vcs.NodeOutput(def.Workflow.Nodes[nodeName]),
 		"settings":     runtimekit.NodeSettings(def, envResolved, nodeName),
 		"outcomes":     cliDesc.Outcomes,
 		"task":         facts.Task,
