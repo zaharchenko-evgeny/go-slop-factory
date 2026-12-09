@@ -63,7 +63,16 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 		return a.emitDoctor(report, jsonOut)
 	}
 
-	// 1. Registry, plugins, effects, and isolation caps.
+	a.doctorPlugins(&report, cw, surfName)
+	a.doctorNotifications(&report, def)
+	doctorSkills(&report, def)
+	doctorPrompts(&report, def)
+	doctorCredentials(&report, def)
+	return a.emitDoctor(report, jsonOut)
+}
+
+// doctorPlugins checks the registry, plugins, effects, and isolation caps against the surface.
+func (a *App) doctorPlugins(report *DoctorReport, cw *core.CompiledWorkflow, surfName string) {
 	for _, regErr := range core.ValidateAgainstRegistry(cw, a.Reg, surfName) {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{
@@ -73,31 +82,37 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 			Fix:     "register the missing plugin or align factory.yaml/workflow.yaml with supported surface effects and isolation caps",
 		})
 	}
+}
 
-	// 2. Notification channel resolution.
-	if nc := def.Factory.Notifications; nc != nil {
-		registered := map[string]bool{}
-		for _, ch := range notifications.ListChannels(a.Reg) {
-			registered[ch] = true
+// doctorNotifications checks that every notification channel resolves to a registered adapter.
+func (a *App) doctorNotifications(report *DoctorReport, def core.Definition) {
+	nc := def.Factory.Notifications
+	if nc == nil {
+		return
+	}
+	registered := map[string]bool{}
+	for _, ch := range notifications.ListChannels(a.Reg) {
+		registered[ch] = true
+	}
+	for chName, chCfg := range nc.Channels {
+		adapter := chName
+		if t, ok := chCfg["type"].(string); ok && t != "" {
+			adapter = t
 		}
-		for chName, chCfg := range nc.Channels {
-			adapter := chName
-			if t, ok := chCfg["type"].(string); ok && t != "" {
-				adapter = t
-			}
-			if !registered[adapter] {
-				report.OK = false
-				report.Findings = append(report.Findings, DoctorFinding{
-					Level:   "error",
-					Check:   "notifications",
-					Message: fmt.Sprintf("notification channel %q uses unknown adapter %q", chName, adapter),
-					Fix:     fmt.Sprintf("register channel plugin %q or use one of %v", adapter, notifications.ListChannels(a.Reg)),
-				})
-			}
+		if !registered[adapter] {
+			report.OK = false
+			report.Findings = append(report.Findings, DoctorFinding{
+				Level:   "error",
+				Check:   "notifications",
+				Message: fmt.Sprintf("notification channel %q uses unknown adapter %q", chName, adapter),
+				Fix:     fmt.Sprintf("register channel plugin %q or use one of %v", adapter, notifications.ListChannels(a.Reg)),
+			})
 		}
 	}
+}
 
-	// 3. Skill checksums.
+// doctorSkills checks the vendored skill files against their sha256 checksums.
+func doctorSkills(report *DoctorReport, def core.Definition) {
 	for _, skErr := range runtimekit.VerifySkillChecksums(def) {
 		report.OK = false
 		report.Findings = append(report.Findings, DoctorFinding{
@@ -107,8 +122,10 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 			Fix:     "update the vendored skill files or refresh sha256 in factory.yaml",
 		})
 	}
+}
 
-	// 4. Role prompt template parsing & prompt_lines budgets.
+// doctorPrompts checks that each role prompt renders and fits the prompt_lines budget.
+func doctorPrompts(report *DoctorReport, def core.Definition) {
 	roleNames := make([]string, 0, len(def.Factory.Roles))
 	for r := range def.Factory.Roles {
 		roleNames = append(roleNames, r)
@@ -138,8 +155,10 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 			Fix:     "trim the file below workflow.settings.limits.prompt_lines",
 		})
 	}
+}
 
-	// 5. Required environment variables / credentials (warn on missing local secrets so offline doctor stays actionable).
+// doctorCredentials warns about required env vars that are unset, so an offline doctor stays actionable.
+func doctorCredentials(report *DoctorReport, def core.Definition) {
 	envVars := map[string]core.EnvVarSpec{}
 	for k, v := range def.Factory.Defaults.Env {
 		envVars[k] = v
@@ -165,8 +184,6 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 			})
 		}
 	}
-
-	return a.emitDoctor(report, jsonOut)
 }
 
 func (a *App) emitDoctor(r DoctorReport, jsonOut bool) error {
