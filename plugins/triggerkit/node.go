@@ -23,9 +23,6 @@ func OfNode(spec core.NodeSpec) (Node, error) {
 	return n, nil
 }
 
-// Taskless reports whether runs of the node start without a task.
-func (n Node) Taskless() bool { return n.Schedule != "" || n.Webhook != "" }
-
 // nodePlan validates the node's keys and returns the start triggers they declare.
 func nodePlan(def core.Definition, name string, spec core.NodeSpec) (core.NodePlan, error) {
 	n, err := OfNode(spec)
@@ -37,9 +34,12 @@ func nodePlan(def core.Definition, name string, spec core.NodeSpec) (core.NodePl
 		if _, err := ParseSchedule(n.Schedule, n.Timezone); err != nil {
 			return plan, err
 		}
+		data := map[string]any{"node": name, "schedule": n.Schedule}
+		if n.Timezone != "" {
+			data["timezone"] = n.Timezone
+		}
 		plan.Triggers = append(plan.Triggers, core.NodeTrigger{Suffix: "schedule", On: []string{core.EventScheduleTick},
-			When:  fmt.Sprintf(`event.node == %q`, name),
-			Probe: map[string]any{"node": name, "schedule": n.Schedule}})
+			When: fmt.Sprintf(`event.node == %q`, name), Probe: data, Taskless: true})
 	} else if n.Timezone != "" {
 		if _, err := time.LoadLocation(n.Timezone); err != nil {
 			return plan, fmt.Errorf("invalid timezone %q: %w", n.Timezone, err)
@@ -55,7 +55,7 @@ func nodePlan(def core.Definition, name string, spec core.NodeSpec) (core.NodePl
 		}
 		plan.Triggers = append(plan.Triggers, core.NodeTrigger{Suffix: "webhook", On: []string{EventWebhook},
 			When:  fmt.Sprintf("event.webhook == %q", n.Webhook),
-			Probe: map[string]any{"webhook": n.Webhook}})
+			Probe: map[string]any{"webhook": n.Webhook}, Taskless: true})
 	}
 	return plan, nil
 }

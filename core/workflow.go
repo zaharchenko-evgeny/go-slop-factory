@@ -56,10 +56,12 @@ type CompiledStage struct {
 // Pure plugin descriptors from Registry are snapshotted here at Compile time so Decide stays zero-I/O.
 type CompiledWorkflow struct {
 	limitEffects        []CompiledEffect
+	eventOwners         map[string]string // event kind -> declaring domain
 	needsRunStats       bool
 	Definition          Definition
 	Stages              map[string]CompiledStage
 	Rules               []CompiledRule
+	Triggers            []CompiledTrigger
 	EffectKinds         map[string]bool
 	EffectSpecs         map[string]EffectSpec
 	EventSpecs          map[string]EventSpec

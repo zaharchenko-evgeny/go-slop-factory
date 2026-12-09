@@ -490,7 +490,9 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	for _, adapter := range []string{"github-issues", "local-git"} { // stand-ins for the hosting plugin's mappers
-		triggerkit.Register(e.reg, adapter, hostMapper)
+		for _, domain := range []string{core.DomainCore, trackerkit.DomainName, vcs.ExtensionName} {
+			triggerkit.Register(e.reg, domain, adapter, hostMapper)
+		}
 	}
 	e.reg.RegisterEffectHandler("notifications", func(string, map[string]any) (core.EffectHandler, error) { return nopHandler{}, nil })
 	if err := e.reg.Register(sectionPlugin{}); err != nil {
@@ -959,7 +961,7 @@ func TestCustomTriggerMapperIsUsed(t *testing.T) {
 	tc := e.def.Factory.Trackers["tasks"]
 	tc.Adapter = "markdown"
 	e.def.Factory.Trackers["tasks"] = tc
-	triggerkit.Register(e.reg, "markdown", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
+	triggerkit.Register(e.reg, core.DomainCore, "markdown", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
 		if req.Event != core.EventStageChanged {
 			return nil, false
 		}

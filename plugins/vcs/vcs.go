@@ -215,7 +215,6 @@ func (plugin) Register(r *core.Registry) error {
 		NodeKeys:            []string{keyOutput, keyResultsBranchPrefix},
 		Node:                planNode,
 		FactNamespaces:      []string{FactNamespace},
-		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
 		Events:              events(),
 		RunKey:              runKey,
 		Validate:            validateVCS,

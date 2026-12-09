@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"cel.dev/cel-go/cel"
@@ -33,8 +34,8 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		EffectSpecs:         map[string]EffectSpec{},
 		TargetResolvers:     map[string]TargetResolver{},
 		PreconditionAliases: map[string]string{},
-		ProbeKinds:          []string{EventStageChanged, EventScheduleTick},
 	}}
+	c.cw.bindEvents(def, c.domains())
 	if reg != nil {
 		reg.bindDomains(c.cw)
 	}
@@ -181,6 +182,10 @@ func (c *compiler) rules() error {
 			Do:           effects,
 			Authored:     i < authored,
 		}, i < authored)
+		if i < authored {
+			c.cw.Triggers = append(c.cw.Triggers, CompiledTrigger{Node: RuleSitePrefix + id, Kinds: slices.Clone(rr.On),
+				Environments: c.environments(toSet(rr.Environments)), RuleID: id})
+		}
 	}
 	return nil
 }

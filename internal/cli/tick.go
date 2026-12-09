@@ -9,7 +9,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 // cmdTick decides ticks from fresh facts and submits each one that has effects to the surface.
@@ -189,14 +188,7 @@ func nodeProbes(ctx context.Context, def core.Definition, eng *core.Engine, node
 	if !ok {
 		return nil, &ExitError{Code: 2, Err: fmt.Errorf("unknown node %q", nodeName)}
 	}
-	kinds := append([]string(nil), node.On...)
-	keys, err := triggerkit.OfNode(node)
-	if err != nil {
-		return nil, err
-	}
-	if keys.Schedule != "" {
-		kinds = append(kinds, core.EventScheduleTick)
-	}
+	kinds := eng.Workflow().NodeProbeKinds(nodeName)
 	type target struct {
 		env string
 		ref core.TaskRef

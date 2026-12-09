@@ -57,7 +57,7 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 | Extension | API | Example |
 |---|---|---|
 | Effect kinds | `core.Domain.Effects []EffectSpec` (kind, default target, ordering, optional, derived events) + an `EffectHandler` (via `Domain.Extension` or `RegisterEffectHandler`) | vcs: `pr.open`, `review.put`, `merge` |
-| Event kinds | `EffectSpec.Derived` (events that follow an applied effect), an `EventSource` in the `event.source` slot (local), `Domain.ProbeKinds` | trackerkit `label.added`; github VCS poller `pr.merged` |
+| Event kinds | `EffectSpec.Derived` (events that follow an applied effect), an `EventSource` in the `event.source` slot (local), `EventSpec.Probed` / `Pollable` / `WakesWaiting` / `Taskless` | trackerkit `label.added`; github VCS poller `pr.merged` |
 | Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()` |
 | Node triggers | `Domain.NodeKeys` + `Domain.Node` hook → `NodePlan{Triggers, StartArgs, Manual}` | triggerkit `schedule:`/`webhook:`; vcs `output:`; runtimekit human harness |
 | Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:` |
@@ -89,7 +89,7 @@ func (p) Register(r *core.Registry) error {
         },
     })
     core.RegisterEventSource(r, "approvals", newSource) // local surface: emits approval.granted
-    triggerkit.Register(r, "approvals", nativeMapper)   // air surface: maps to an Air event trigger
+    triggerkit.Register(r, "approvals", "", nativeMapper) // air surface, keyed by the owning domain: maps to an Air event trigger
     return nil
 }
 ```

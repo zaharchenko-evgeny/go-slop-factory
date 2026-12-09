@@ -35,10 +35,13 @@ func (c *compiler) node(name string) error {
 	if err != nil {
 		return err
 	}
-	if !plan.Manual {
-		if err := c.startRules(n, plan); err != nil {
-			return err
+	triggers := startTriggers(spec, plan)
+	if plan.Manual {
+		for _, t := range triggers {
+			c.cw.Triggers = append(c.cw.Triggers, c.compiledTrigger(n, t, ""))
 		}
+	} else if err := c.startRules(n, triggers, plan.StartArgs); err != nil {
+		return err
 	}
 	return c.outcomes(n)
 }
@@ -62,36 +65,56 @@ func withWhen(cond, when string) string {
 	return and(cond, when)
 }
 
+// startTrigger is one start trigger of a node with the domain that declared it ("" for core's).
+type startTrigger struct {
+	NodeTrigger
+	domain   string
+	upstream []string
+}
+
+// TriggerAfter is the suffix of core's `after:` start trigger.
+const TriggerAfter = "after"
+
 // coreTriggers are the triggers core types itself: `on` and `after`.
-func coreTriggers(name string, node NodeSpec) []NodeTrigger {
-	var out []NodeTrigger
+func coreTriggers(node NodeSpec) []startTrigger {
+	var out []startTrigger
 	if len(node.On) > 0 {
 		probe := map[string]any{}
 		for k, v := range node.Filters {
 			probe[k] = v
 		}
-		out = append(out, NodeTrigger{On: node.On, When: "", Probe: probe})
+		out = append(out, startTrigger{NodeTrigger: NodeTrigger{On: node.On, When: "", Probe: probe}})
 	}
 	if len(node.After) > 0 {
 		quoted := make([]string, len(node.After))
 		for i, prev := range node.After {
 			quoted[i] = fmt.Sprintf("%q", prev)
 		}
-		out = append(out, NodeTrigger{Suffix: "after", On: []string{EventRunFinished},
-			When:  fmt.Sprintf(`event.node in [%s] && event.outcome != "failed" && event.outcome != "lost"`, strings.Join(quoted, ", ")),
-			Probe: map[string]any{"node": node.After[0], "outcome": "done"}})
+		out = append(out, startTrigger{NodeTrigger: NodeTrigger{Suffix: TriggerAfter, On: []string{EventRunFinished},
+			When:     fmt.Sprintf(`event.node in [%s] && event.outcome != "failed" && event.outcome != "lost"`, strings.Join(quoted, ", ")),
+			Probe:    map[string]any{"node": node.After[0], "outcome": "done"},
+			Taskless: true}, upstream: slices.Clone(node.After)})
 	}
 	return out
 }
 
-// startRules adds the rules that start the node: core's triggers, then the domains' triggers.
-func (c *compiler) startRules(n nodeCtx, plan NodePlan) error {
+// startTriggers lists the triggers of a node: core's first, then the domains'.
+func startTriggers(node NodeSpec, plan NodePlan) []startTrigger {
+	out := coreTriggers(node)
+	for i, t := range plan.Triggers {
+		out = append(out, startTrigger{NodeTrigger: t, domain: plan.owners[i]})
+	}
+	return out
+}
+
+// startRules adds the rules that start the node and publishes the triggers that carry them.
+func (c *compiler) startRules(n nodeCtx, triggers []startTrigger, startArgs map[string]any) error {
 	node := n.spec
 	args := map[string]any{"node": n.name}
-	maps.Copy(args, plan.StartArgs)
+	maps.Copy(args, startArgs)
 	startDo := []CompiledEffect{{Kind: EffectRunStart, Args: args}}
 	seen := map[string]bool{}
-	for _, t := range append(coreTriggers(n.name, node), plan.Triggers...) {
+	for _, t := range triggers {
 		if seen[t.Suffix] {
 			return fmt.Errorf("node %q: start trigger %q declared twice", n.name, t.Suffix)
 		}
@@ -121,6 +144,7 @@ func (c *compiler) startRules(n nodeCtx, plan NodePlan) error {
 			Probe:        t.Probe,
 			Node:         n.name,
 		}, true)
+		c.cw.Triggers = append(c.cw.Triggers, c.compiledTrigger(n, t, id))
 	}
 	return nil
 }

@@ -712,15 +712,26 @@ func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
 
 func TestRegistryProbeAndWaitWakeKinds(t *testing.T) {
 	reg := core.NewRegistry()
-	reg.RegisterDomain(core.Domain{Name: "b", ProbeKinds: []string{"pr.opened", core.EventScheduleTick, "pr.opened", "ci.updated"}})
-	reg.RegisterDomain(core.Domain{Name: "a", ProbeKinds: []string{"label.added", "ci.updated"}})
+	reg.RegisterDomain(core.Domain{Name: "b", Events: []core.EventSpec{{Kind: "pr.opened", Probed: true}, {Kind: "ci.updated", Probed: true}, {Kind: "pr.merged", Pollable: true}, {Kind: "c.comment", WakesWaiting: true}}})
+	reg.RegisterDomain(core.Domain{Name: "a", Events: []core.EventSpec{{Kind: "label.added", Probed: true}, {Kind: "a.wake", WakesWaiting: true}}})
 	pcw, err := core.Compile(core.Definition{Factory: core.FactoryConfig{Name: "f"}}, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{core.EventStageChanged, "label.added", "ci.updated", "pr.opened", core.EventScheduleTick}
+	want := []string{core.EventStageChanged, "label.added", "pr.opened", "ci.updated", core.EventScheduleTick}
 	if !reflect.DeepEqual(pcw.ProbeKinds, want) {
-		t.Fatalf("ProbeKinds = %v, want %v (domains in name order)", pcw.ProbeKinds, want)
+		t.Fatalf("ProbeKinds = %v, want %v (domains in name order, declaration order within a domain)", pcw.ProbeKinds, want)
+	}
+	if want := []string{"a.wake", "c.comment"}; !reflect.DeepEqual(pcw.WaitWakeEvents, want) {
+		t.Fatalf("WaitWakeEvents = %v, want %v", pcw.WaitWakeEvents, want)
+	}
+	for kind, want := range map[string]bool{"pr.merged": true, "c.comment": true, "ci.updated": true, "stage.changed": true, "run.finished": false, "nope": false} {
+		if got := pcw.Pollable(kind); got != want {
+			t.Errorf("Pollable(%q) = %v, want %v", kind, got, want)
+		}
+	}
+	if pcw.EventOwner("a.wake") != "a" || pcw.EventOwner(core.EventManual) != core.DomainCore || pcw.EventOwner("nope") != "" {
+		t.Fatalf("EventOwner = %q, %q, %q", pcw.EventOwner("a.wake"), pcw.EventOwner(core.EventManual), pcw.EventOwner("nope"))
 	}
 	cw := compile(t, core.Definition{Factory: core.FactoryConfig{Name: "f"}})
 	evs := core.ProbeEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "1"}, "s", "n1")

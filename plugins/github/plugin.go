@@ -12,7 +12,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -46,8 +45,7 @@ func (plugin) Register(r *core.Registry) error {
 		return NewVCS(name, cfg)
 	})
 	r.RegisterDomain(core.Domain{Name: "github", Events: events()})
-	triggerkit.Register(r, trackerAdapter, mapTrigger)
-	triggerkit.Register(r, vcsAdapter, mapTrigger)
+	registerMappers(r)
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: trackerAdapter,
 		Summary: "GitHub Issues tracker; stage is a label", ConfigPath: "factory.yaml: trackers.<name>", Doc: trackerDoc})

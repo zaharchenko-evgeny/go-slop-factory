@@ -42,24 +42,20 @@ type PlacementSurface interface {
 	Place(cw *CompiledWorkflow) []Placement
 }
 
-// TriggerSites lists every kind a node's start rules or a workflow rule listens to, once per
+// TriggerSites lists every kind a node's start triggers or a workflow rule listens to, once per
 // environment, without a verdict. A node lists a kind through `on:`, `after:` (run.finished),
-// `schedule:` (schedule.tick) or `webhook:` (webhook).
+// `schedule:` (schedule.tick) or `webhook:` (webhook): every trigger of the trigger plan that a
+// start rule carries.
 func TriggerSites(cw *CompiledWorkflow) []Placement {
 	var out []Placement
 	seen := map[Placement]bool{}
-	for _, r := range cw.Rules {
-		owner := r.Node
-		switch {
-		case owner != "" && strings.HasPrefix(r.ID, "node:"+owner+":start"):
-		case r.Authored:
-			owner = "rule:" + r.ID
-		default:
+	for _, t := range cw.Triggers {
+		if t.Manual {
 			continue
 		}
-		for _, env := range ruleEnvironments(cw, r) {
-			for _, kind := range slices.Sorted(maps.Keys(r.On)) {
-				p := Placement{Node: owner, Environment: env, Part: PartTrigger, Kind: kind}
+		for _, env := range t.Environments {
+			for _, kind := range t.SortedKinds() {
+				p := Placement{Node: t.Node, Environment: env, Part: PartTrigger, Kind: kind}
 				if !seen[p] {
 					seen[p] = true
 					out = append(out, p)
@@ -133,8 +129,8 @@ func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef
 		if ticked[owner] {
 			continue
 		}
-		if rule, ok := strings.CutPrefix(owner, "rule:"); ok {
-			for _, ev := range ProbeEvents(cw, env, ref, stage, "rule:"+rule, slices.Sorted(maps.Keys(kinds[owner]))...) {
+		if rule, ok := strings.CutPrefix(owner, RuleSitePrefix); ok {
+			for _, ev := range ProbeEvents(cw, env, ref, stage, RuleSitePrefix+rule, slices.Sorted(maps.Keys(kinds[owner]))...) {
 				add(ev)
 			}
 			continue
@@ -170,7 +166,7 @@ func effectPlacements(cw *CompiledWorkflow, supported, pluginKinds map[string]bo
 			if !r.Authored {
 				continue
 			}
-			owner = "rule:" + r.ID
+			owner = RuleSitePrefix + r.ID
 		}
 		for _, env := range ruleEnvironments(cw, r) {
 			for _, e := range r.Do {
@@ -207,8 +203,8 @@ func placementErrors(ps []Placement, surfaceName string) []error {
 	var errs []error
 	for _, k := range order {
 		where := fmt.Sprintf("node %q", k.node)
-		if strings.HasPrefix(k.node, "rule:") {
-			where = fmt.Sprintf("rule %q", strings.TrimPrefix(k.node, "rule:"))
+		if strings.HasPrefix(k.node, RuleSitePrefix) {
+			where = fmt.Sprintf("rule %q", strings.TrimPrefix(k.node, RuleSitePrefix))
 		}
 		if e := envs[k]; len(e) > 0 {
 			where += fmt.Sprintf(" (environment %s)", strings.Join(e, ", "))

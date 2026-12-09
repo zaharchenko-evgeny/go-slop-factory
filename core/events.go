@@ -17,40 +17,74 @@ type EventSpec struct {
 	Data map[string]string
 	// Filters are the node `filters:` keys that make sense on this kind. A data key is a filter too.
 	Filters []string
-	// Pollable means the kind can be discovered by probing a task's fresh facts. Kinds in a domain's
-	// ProbeKinds or WaitWakeEvents are pollable too.
+	// Pollable means the kind can be discovered by probing a task's fresh facts.
 	Pollable bool
+	// Probed means every periodic probe pass sends the kind for every task. It implies Pollable.
+	Probed bool
+	// WakesWaiting means the kind is sent to a waiting stage whose wait condition became true. It implies Pollable.
+	WakesWaiting bool
+	// Taskless means the event carries no task: it creates new work (a webhook, a schedule). A
+	// probe needs a task, so a taskless kind is never pollable.
+	Taskless bool
 }
+
+// DomainCore owns the events the kernel emits or derives itself (EventOwner).
+const DomainCore = "core"
 
 // coreEvents are the kinds the kernel emits or derives itself.
 func coreEvents() []EventSpec {
 	return []EventSpec{
-		{Kind: EventStageChanged, Description: "a task moved to another stage", Data: map[string]string{"stage": "the new stage"}},
+		{Kind: EventStageChanged, Description: "a task moved to another stage", Probed: true, Data: map[string]string{"stage": "the new stage"}},
 		{Kind: EventRunFinished, Description: "an agent run finished", Data: map[string]string{
 			"node": "node of the run", "outcome": "reported outcome", "run_id": "run id", "launch_stage": "stage the run started in", "run_state": "final run state"}},
 		{Kind: EventRunLost, Description: "an agent run vanished without an outcome", Data: map[string]string{"node": "node of the run", "run_id": "run id"}},
-		{Kind: EventScheduleTick, Description: "a schedule fired or a reconcile pass looked at the task", Data: map[string]string{"node": "node whose schedule fired", "schedule": "the schedule expression"}},
+		{Kind: EventScheduleTick, Description: "a schedule fired or a reconcile pass looked at the task", Probed: true, Data: map[string]string{"node": "node whose schedule fired", "schedule": "the schedule expression"}},
 		{Kind: EventManual, Description: "a person started the node by hand"},
 	}
 }
 
-// eventSpecs collects the declared event kinds: the kernel's, then every domain's.
-func (r *Registry) eventSpecs(def Definition) map[string]EventSpec {
-	out := map[string]EventSpec{}
-	for _, s := range coreEvents() {
-		out[s.Kind] = s
+// bindEvents snapshots the declared event kinds into cw: the kernel's, then every domain's (in name
+// order), with their owners, the kinds a probe pass sends and the kinds that wake a waiting stage.
+func (cw *CompiledWorkflow) bindEvents(def Definition, domains []Domain) {
+	cw.EventSpecs = map[string]EventSpec{}
+	cw.eventOwners = map[string]string{}
+	cw.ProbeKinds = []string{EventStageChanged}
+	cw.WaitWakeEvents = nil
+	declare := func(owner string, s EventSpec) {
+		cw.EventSpecs[s.Kind], cw.eventOwners[s.Kind] = s, owner
+		if owner == DomainCore {
+			return
+		}
+		if s.Probed && !slices.Contains(cw.ProbeKinds, s.Kind) {
+			cw.ProbeKinds = append(cw.ProbeKinds, s.Kind)
+		}
+		if s.WakesWaiting && !slices.Contains(cw.WaitWakeEvents, s.Kind) {
+			cw.WaitWakeEvents = append(cw.WaitWakeEvents, s.Kind)
+		}
 	}
-	for _, d := range r.sortedDomains() {
+	for _, s := range coreEvents() {
+		declare(DomainCore, s)
+	}
+	for _, d := range domains {
 		for _, s := range d.Events {
-			out[s.Kind] = s
+			declare(d.Name, s)
 		}
 		if d.EventsFrom != nil {
 			for _, s := range d.EventsFrom(def) {
-				out[s.Kind] = s
+				declare(d.Name, s)
 			}
 		}
 	}
-	return out
+	cw.ProbeKinds = append(cw.ProbeKinds, EventScheduleTick)
+}
+
+// EventOwner names the domain that declares kind (DomainCore for the kernel's kinds), matching a
+// family declared as "prefix.*"; it is empty when no domain declares the kind.
+func (cw *CompiledWorkflow) EventOwner(kind string) string {
+	if s, ok := cw.EventSpec(kind); ok {
+		return cw.eventOwners[s.Kind]
+	}
+	return ""
 }
 
 // EventSpec returns the declaration of kind, matching a family declared as "prefix.*".
@@ -68,10 +102,8 @@ func (cw *CompiledWorkflow) EventSpec(kind string) (EventSpec, bool) {
 
 // Pollable reports whether kind can be discovered by probing a task's fresh facts.
 func (cw *CompiledWorkflow) Pollable(kind string) bool {
-	if s, ok := cw.EventSpec(kind); ok && s.Pollable {
-		return true
-	}
-	return slices.Contains(cw.ProbeKinds, kind) || slices.Contains(cw.WaitWakeEvents, kind)
+	s, ok := cw.EventSpec(kind)
+	return ok && (s.Pollable || s.Probed || s.WakesWaiting)
 }
 
 // checkEvents rejects an `on:` kind that no domain declares and a node filter key that no event lists.
@@ -80,6 +112,11 @@ func (c *compiler) checkEvents() error {
 		return nil
 	}
 	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(c.cw.EventSpecs)) {
+		if s := c.cw.EventSpecs[k]; s.Taskless && (s.Pollable || s.Probed || s.WakesWaiting) {
+			errs = append(errs, fmt.Errorf("event %q is taskless and pollable: a probe needs a task", k))
+		}
+	}
 	for i, rr := range c.def.Workflow.Rules {
 		id := rr.ID
 		if id == "" {

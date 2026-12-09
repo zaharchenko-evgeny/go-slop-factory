@@ -63,7 +63,7 @@ func (plugin) Register(r *core.Registry) error {
 func docCaps(r *core.Registry) map[string]any {
 	adapters := append(r.ListTrackers(), vcs.ListAdapters(r)...)
 	mappers := []string{}
-	for _, m := range core.ListSlot(r, triggerkit.MapperSlot) {
+	for _, m := range triggerkit.MapperAdapters(r) {
 		if slices.Contains(adapters, m) {
 			mappers = append(mappers, m)
 		}

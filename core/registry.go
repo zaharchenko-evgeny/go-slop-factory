@@ -27,10 +27,6 @@ type Domain struct {
 	CELVars        CELVarProvider
 	Reconcile      ReconcileHook
 	Validate       ValidateHook
-	// ProbeKinds are event kinds surfaces probe to discover next work.
-	ProbeKinds []string
-	// WaitWakeEvents are emitted when a waiting stage's wait condition becomes true.
-	WaitWakeEvents []string
 	// Events declares the event kinds the domain emits or derives. Compile rejects an `on:` kind
 	// that no domain declares.
 	Events []EventSpec

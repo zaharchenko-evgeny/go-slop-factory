@@ -2,6 +2,7 @@ package air
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -27,44 +28,60 @@ func wire(natives []triggerkit.Native) []Trigger {
 	return out
 }
 
-// nodeTriggers compiles the start triggers of one node in one environment. An event with no Air
-// trigger comes back as a plan note that carries its placement.
-func (s *Surface) nodeTriggers(cw *core.CompiledWorkflow, envName, nodeName, autoName string, node core.NodeSpec) ([]Trigger, []core.PlanItem, error) {
-	keys, err := triggerkit.OfNode(node)
-	if err != nil {
-		return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
-	}
+// nodeTriggers builds the start triggers of one node in one environment from the trigger plan. A
+// kind with no Air trigger comes back as a plan note that carries its placement.
+func (s *Surface) nodeTriggers(cw *core.CompiledWorkflow, envName, nodeName, autoName string) ([]Trigger, []core.PlanItem, error) {
 	var out []Trigger
-	var notes []core.PlanItem
-	webhook := keys.Webhook != ""
-	for _, ev := range node.On {
-		switch ev {
-		case triggerkit.EventWebhook:
-			webhook = true
-			continue
-		case core.EventScheduleTick:
-			continue // served by the node's schedule
+	var kinds []string
+	for _, t := range cw.TriggersOf(nodeName) {
+		for _, kind := range t.Kinds {
+			r, err := s.serve(cw, envName, t, kind)
+			if err != nil {
+				return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
+			}
+			out = append(out, r.triggers...)
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
 		}
-		trigs, ok := s.mapEvent(cw.Definition, envName, node, ev)
-		if !ok {
-			verdict, detail := s.bridgedOrNot(cw, ev)
-			notes = append(notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: autoName,
-				Detail: fmt.Sprintf("event %q is %s: %s", ev, verdict, detail)})
-			continue
-		}
-		out = append(out, trigs...)
 	}
-	if keys.Schedule != "" {
-		t, err := scheduled(keys.Schedule, keys.Timezone)
-		if err != nil {
-			return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
+	var notes []core.PlanItem
+	for _, kind := range kinds {
+		// schedule.tick reaches every task through the reconcile pass; it needs no note
+		if r := s.placeSite(cw, envName, nodeName, kind); r.verdict != core.VerdictNative && kind != core.EventScheduleTick {
+			notes = append(notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: autoName,
+				Detail: fmt.Sprintf("event %q is %s: %s", kind, r.verdict, r.detail)})
+		}
+	}
+	return webhookLast(out), notes, nil
+}
+
+// upstreamAutomations names the automations of the nodes that the `after:` triggers of nodeName wait for.
+func upstreamAutomations(cw *core.CompiledWorkflow, prefix, nodeName, envName string) []string {
+	var out []string
+	for _, t := range cw.TriggersOf(nodeName) {
+		for _, up := range t.Upstream {
+			out = append(out, fmt.Sprintf("%s%s@%s", prefix, up, envName))
+		}
+	}
+	return out
+}
+
+// webhookLast keeps one WEBHOOK trigger, after the others.
+func webhookLast(trigs []Trigger) []Trigger {
+	var out []Trigger
+	hook := false
+	for _, t := range trigs {
+		if t.TriggerType == "WEBHOOK" {
+			hook = true
+			continue
 		}
 		out = append(out, t)
 	}
-	if webhook {
+	if hook {
 		out = append(out, Trigger{TriggerType: "WEBHOOK"})
 	}
-	return out, notes, nil
+	return out
 }
 
 // scheduled builds a SCHEDULED trigger; Air accepts both 5-field cron and "interval: <m> <h> <d>" as-is.
