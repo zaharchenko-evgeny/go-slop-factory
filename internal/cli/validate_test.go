@@ -278,6 +278,9 @@ func TestReconcilePassContinuesAfterAFailedSubmit(t *testing.T) {
 	}
 	if !slices.Contains(surf.submitted, "T-2") {
 		t.Fatalf("submitted = %v: T-2 was never tried", surf.submitted)
+	}
+}
+
 // An over-budget prompt and a skill pin that does not match its files fail validate on every
 // surface, not only on local, because the shared runtime validation runs them for all surfaces.
 func TestValidateRunsPromptBudgetAndSkillPinOnEverySurface(t *testing.T) {

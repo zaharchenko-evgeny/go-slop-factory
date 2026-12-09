@@ -99,7 +99,7 @@ nodes:
   intake:                            # triage: scope, size, risk; or ask; or reject
     agent: router
     environment: intake
-    on: [stage.changed, label.added, comment.by_person]
+    on: [stage.changed, label.added]   # a reply leaves needs-answers (wait) and returns here by stage.changed
     when: 'task.stage == "triage"'
     output: read-only
     outcomes:
