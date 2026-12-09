@@ -35,7 +35,9 @@ func nodeHook(def core.Definition, _ string, node core.NodeSpec) (core.NodePlan,
 }
 
 // validate reports references from environments, roles and agents to names that are not declared,
-// and checks agent-node harness compatibility against the selected surface.
+// checks agent-node harness compatibility against the selected surface, and checks prompt budgets
+// and skill sha256 pins. Both read local files only, never a fetch.
+// shortcut: a pin with a Source and no Path is reported, not checked against the cache; upgrade when validate must accept cached sources.
 func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
 	if err := Check(cw.Definition); err != nil {
 		return []error{err}
@@ -44,7 +46,9 @@ func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string)
 	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
 	errs = append(errs, checkRoles(d)...)
 	errs = append(errs, checkAgents(d)...)
-	return append(errs, checkSurfaceRuntime(cw, reg, surfaceName, d)...)
+	errs = append(errs, checkSurfaceRuntime(cw, reg, surfaceName, d)...)
+	errs = append(errs, CheckPromptBudgets(cw.Definition)...)
+	return append(errs, VerifySkillChecksums(cw.Definition)...)
 }
 
 func checkEnvironments(envs map[string]core.EnvironmentSpec, d Declared) []error {

@@ -190,3 +190,39 @@ func TestReconcilePassProbesBridgedKinds(t *testing.T) {
 		t.Fatalf("local serves ticket.closed natively and needs no probe: %v\n%s", err, out)
 	}
 }
+
+// An over-budget prompt and a skill pin that does not match its files fail validate on every
+// surface, not only on local, because the shared runtime validation runs them for all surfaces.
+func TestValidateRunsPromptBudgetAndSkillPinOnEverySurface(t *testing.T) {
+	dir := validateDef(t, "http://127.0.0.1:1", closerNode)
+	appendFile(t, dir, "workflow.yaml", "settings:\n  limits:\n    prompt_lines: { agents_md: 2 }\n")
+	appendFile(t, dir, "factory.yaml", "skills:\n  s1: { path: skills/s1, sha256: "+strings.Repeat("0", 64)+" }\n")
+	for name, body := range map[string]string{"AGENTS.md": "a\nb\nc\n", "skills/s1/SKILL.md": "one"} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, surface := range []string{"air", "local"} {
+		out, _, err := runCLI(t, "-C", dir, "validate", "--surface", surface)
+		if exitCode(err) != 1 || !strings.Contains(out, "AGENTS.md: 3 lines exceeds agents_md budget of 2") ||
+			!strings.Contains(out, `skill "s1": sha256 mismatch`) {
+			t.Errorf("surface %s: err = %v, want budget and pin failures\n%s", surface, err, out)
+		}
+	}
+}
+
+func appendFile(t *testing.T, dir, name, extra string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, append(b, extra...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
