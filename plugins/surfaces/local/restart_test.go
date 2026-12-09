@@ -621,3 +621,42 @@ func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
 		return err == nil && len(pending) == 0
 	})
 }
+
+// A publication that can never succeed must not hold the task's node active forever: after a
+// bounded number of attempts the run fails and its run.finished is delivered with run_state=failed.
+func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
+	f := newFixture(t, devScript)
+	delete(f.def.Workflow.Nodes, "review")
+	ctx := context.Background()
+	var fail atomic.Bool
+	fail.Store(true)
+	factory, ok := vcs.LookupAdapter(f.reg, "local-git")
+	if !ok {
+		t.Fatal("local-git is not registered")
+	}
+	vcs.RegisterAdapter(f.reg, "broken-pr-open", func(name string, cfg vcs.Config) (vcs.VCS, error) {
+		adapter, err := factory(name, cfg)
+		return transientPROpen{VCS: adapter, fail: &fail}, err
+	})
+	cfg := f.def.Factory.VCS["git"]
+	cfg.Adapter = "broken-pr-open"
+	f.def.Factory.VCS["git"] = cfg
+	log := f.logSettles()
+
+	for attempt := 0; attempt < 20; attempt++ {
+		if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err == nil {
+			break
+		} else if !strings.Contains(err.Error(), "injected PR open error") {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateFailed || runs[0].Outcome != "failed" {
+		t.Fatalf("runs = %+v, want the run failed after bounded publish attempts", runs)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if !log.completed[core.EffectKey(core.EventRunFinished, string(runs[0].RunID))] {
+		t.Fatalf("run.finished of the failed run was not settled: %+v", log.completed)
+	}
+}

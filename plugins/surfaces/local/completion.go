@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
+
+// maxPublishAttempts bounds how often a push or PR open is retried before the run fails, so a
+// permanent rejection cannot keep the task's node blocked forever.
+const maxPublishAttempts = 5
 
 func hasFinalCompletion(c *core.RunCompletion) bool {
 	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
@@ -165,8 +170,14 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 				if err != nil {
 					record.PublishAttempts++
 					record.LastPublishErr = err.Error()
-					_ = d.j.UpdateRunCompletion(bookkeeping, run.RunID, record)
-					return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+					if record.PublishAttempts < maxPublishAttempts {
+						_ = d.j.UpdateRunCompletion(bookkeeping, run.RunID, record)
+						return nil, fmt.Errorf("publish run %s: %w", run.RunID, err)
+					}
+					record = d.failedPublication(bookkeeping, run, record, err)
+					if uerr := d.j.UpdateRunCompletion(bookkeeping, run.RunID, record); uerr != nil {
+						return nil, fmt.Errorf("record failed publication of %s: %w", run.RunID, errors.Join(err, uerr))
+					}
 				}
 			}
 		}
@@ -197,6 +208,23 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 		return &dl, nil
 	}
 	return nil, nil
+}
+
+// failedPublication turns a succeeded completion whose publication keeps failing into a failed one.
+func (d *driver) failedPublication(ctx context.Context, run core.RunRecord, record core.RunCompletion, cause error) core.RunCompletion {
+	note := fmt.Sprintf("publication failed after %d attempts: %v", record.PublishAttempts, cause)
+	record.State, record.Outcome, record.Note, record.PublishData = core.RunStateFailed, failedOutcome, note, nil
+	if dl := record.Delivery; dl.Event.Key != "" {
+		dl.Event.Data = maps.Clone(dl.Event.Data)
+		if dl.Event.Data == nil {
+			dl.Event.Data = map[string]any{}
+		}
+		dl.Event.Data["outcome"], dl.Event.Data["run_state"] = failedOutcome, string(core.RunStateFailed)
+		rep := &core.OutcomeReport{Node: run.Node, Outcome: failedOutcome, Note: note}
+		dl.Run = d.runFacts(ctx, core.TaskRef{Tracker: run.Tracker, ID: run.TaskID}, run.RunID, rep)
+		record.Delivery = dl
+	}
+	return record
 }
 
 func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core.TaskRef) error {
