@@ -396,10 +396,8 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		startDo := []CompiledEffect{{
 			Kind: EffectRunStart,
 			Args: map[string]any{
-				"node":          nodeName,
-				"agent":         node.Agent,
-				"output":        string(node.Output),
-				"min_isolation": node.MinIsolation,
+				"node":   nodeName,
+				"output": string(node.Output),
 			},
 		}}
 
@@ -524,10 +522,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 					Do:           effects,
 				})
 				if spec.Else != "" {
-					elseSpec, ok := node.Outcomes[spec.Else]
-					if !ok {
-						return nil, fmt.Errorf("node %q outcome %q else references unknown outcome %q", nodeName, outcomeName, spec.Else)
-					}
+					elseSpec := node.Outcomes[spec.Else] // existence checked by checkElseCycle
 					elseCond := fmt.Sprintf("(%s) && !(%s)", baseCond, spec.If)
 					elsePrg, err := compileExpr(elseCond)
 					if err != nil {
