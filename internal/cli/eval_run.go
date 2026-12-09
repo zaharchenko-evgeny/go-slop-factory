@@ -18,6 +18,13 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
+// harvestTask is a task that journal runs touched: its environment and the first outcome seen.
+type harvestTask struct {
+	ref     core.TaskRef
+	env     string
+	lastOut string
+}
+
 func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, minFixRounds, limit int) ([]evalkit.EvalTaskSpec, error) {
 	sd, err := statekit.NewStateDir(def.Factory.Name)
 	if err != nil {
@@ -32,34 +39,7 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 	if err != nil {
 		return nil, err
 	}
-
-	type taskMeta struct {
-		ref     core.TaskRef
-		env     string
-		lastOut string
-	}
-	byTask := map[string]*taskMeta{}
-	for _, r := range runs {
-		if r.TaskID == "" || r.Active() {
-			continue
-		}
-		ref := core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}
-		key := ref.String()
-		item, ok := byTask[key]
-		if !ok {
-			item = &taskMeta{ref: ref, env: r.Environment}
-			byTask[key] = item
-		}
-		if item.lastOut == "" && r.Outcome != "" {
-			item.lastOut = r.Outcome
-		}
-	}
-
-	keys := make([]string, 0, len(byTask))
-	for k := range byTask {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	byTask, keys := groupHarvestTasks(runs)
 
 	trackers := map[string]core.Tracker{}
 	for name, tc := range def.Factory.Trackers {
@@ -70,39 +50,73 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 
 	var specs []evalkit.EvalTaskSpec
 	for _, k := range keys {
-		item := byTask[k]
-		fixRounds := core.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
-		if fixRounds < minFixRounds {
-			continue
+		spec, ok := harvestSpec(ctx, def, trackers, byTask[k], runs, minFixRounds)
+		if ok {
+			specs = append(specs, spec)
 		}
-		repoURL := ""
-		if envSpec, ok := def.Factory.Environments[item.env]; ok {
-			if wr, ok := envSpec.WriteRepo(); ok {
-				repoURL = wr.URL
-			}
-		}
-		title := "Task " + k
-		body := fmt.Sprintf("Replay factory task %s (fix_rounds=%d).", k, fixRounds)
-		if tr, ok := trackers[item.ref.Tracker]; ok {
-			if tf, err := tr.ReadTask(ctx, item.ref); err == nil {
-				if tf.Title != "" {
-					title = redact.String(tf.Title)
-				}
-				if tfBody, _ := tf.Data["body"].(string); tfBody != "" {
-					body = redact.String(tfBody)
-				}
-			}
-		}
-		specs = append(specs, evalkit.EvalTaskSpec{
-			ID:          k,
-			Title:       title,
-			Instruction: body,
-			RepoURL:     repoURL,
-			FixRounds:   fixRounds,
-			Outcome:     item.lastOut,
-		})
 	}
 	return specs, nil
+}
+
+// groupHarvestTasks groups the finished runs by task. It returns the tasks and their sorted keys.
+func groupHarvestTasks(runs []core.RunRecord) (map[string]*harvestTask, []string) {
+	byTask := map[string]*harvestTask{}
+	for _, r := range runs {
+		if r.TaskID == "" || r.Active() {
+			continue
+		}
+		ref := core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}
+		key := ref.String()
+		item, ok := byTask[key]
+		if !ok {
+			item = &harvestTask{ref: ref, env: r.Environment}
+			byTask[key] = item
+		}
+		if item.lastOut == "" && r.Outcome != "" {
+			item.lastOut = r.Outcome
+		}
+	}
+	keys := make([]string, 0, len(byTask))
+	for k := range byTask {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return byTask, keys
+}
+
+// harvestSpec builds the eval task for one journal task. It reports false when the task has too few fix rounds.
+func harvestSpec(ctx context.Context, def core.Definition, trackers map[string]core.Tracker, item *harvestTask, runs []core.RunRecord, minFixRounds int) (evalkit.EvalTaskSpec, bool) {
+	k := item.ref.String()
+	fixRounds := core.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
+	if fixRounds < minFixRounds {
+		return evalkit.EvalTaskSpec{}, false
+	}
+	repoURL := ""
+	if envSpec, ok := def.Factory.Environments[item.env]; ok {
+		if wr, ok := envSpec.WriteRepo(); ok {
+			repoURL = wr.URL
+		}
+	}
+	title := "Task " + k
+	body := fmt.Sprintf("Replay factory task %s (fix_rounds=%d).", k, fixRounds)
+	if tr, ok := trackers[item.ref.Tracker]; ok {
+		if tf, err := tr.ReadTask(ctx, item.ref); err == nil {
+			if tf.Title != "" {
+				title = redact.String(tf.Title)
+			}
+			if tfBody, _ := tf.Data["body"].(string); tfBody != "" {
+				body = redact.String(tfBody)
+			}
+		}
+	}
+	return evalkit.EvalTaskSpec{
+		ID:          k,
+		Title:       title,
+		Instruction: body,
+		RepoURL:     repoURL,
+		FixRounds:   fixRounds,
+		Outcome:     item.lastOut,
+	}, true
 }
 
 func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut bool) error {
@@ -153,14 +167,7 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 	if *reportOut != "" {
-		data, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(*reportOut), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(*reportOut, append(data, '\n'), 0o644); err != nil {
+		if err := writeEvalReport(*reportOut, report); err != nil {
 			return err
 		}
 	}
@@ -174,34 +181,56 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		c := evalkit.CompareEval(base, report)
 		cmp = &c
 	}
-
 	if !*dryRun {
-		if observers, err := core.OpenObservers(ctx, def, a.Reg); err == nil {
-			eObs := observerkit.EvalObservation{
-				Factory:   def.Factory.Name,
-				Evaluator: report.Evaluator,
-				Suite:     report.Suite,
-				Candidate: report.Candidate,
-				Tasks:     report.Total,
-				Passed:    report.Passed,
-				PassRate:  report.PassRate,
-				CostUSD:   report.CostUSD,
-				Duration:  report.Duration,
-				At:        report.At,
-			}
-			if cmp != nil {
-				eObs.Baseline = cmp.Baseline.Candidate
-				eObs.DeltaRate = cmp.DeltaRate
-			}
-			for _, obs := range observers {
-				if sink, ok := obs.(observerkit.EvalObserver); ok {
-					sink.ObserveEval(ctx, eObs)
-				}
-			}
-			_ = core.CloseObserver(ctx, core.NewMultiObserver(observers...))
+		a.observeEval(ctx, def, report, cmp)
+	}
+	return a.printEvalRun(report, cmp, jsonOut)
+}
+
+// writeEvalReport writes the report as indented JSON, creating the parent directory.
+func writeEvalReport(path string, report evalkit.EvalReport) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+// observeEval sends the run to the configured observers. Observer failures do not fail the run.
+func (a *App) observeEval(ctx context.Context, def core.Definition, report evalkit.EvalReport, cmp *evalkit.EvalComparison) {
+	observers, err := core.OpenObservers(ctx, def, a.Reg)
+	if err != nil {
+		return
+	}
+	eObs := observerkit.EvalObservation{
+		Factory:   def.Factory.Name,
+		Evaluator: report.Evaluator,
+		Suite:     report.Suite,
+		Candidate: report.Candidate,
+		Tasks:     report.Total,
+		Passed:    report.Passed,
+		PassRate:  report.PassRate,
+		CostUSD:   report.CostUSD,
+		Duration:  report.Duration,
+		At:        report.At,
+	}
+	if cmp != nil {
+		eObs.Baseline = cmp.Baseline.Candidate
+		eObs.DeltaRate = cmp.DeltaRate
+	}
+	for _, obs := range observers {
+		if sink, ok := obs.(observerkit.EvalObserver); ok {
+			sink.ObserveEval(ctx, eObs)
 		}
 	}
+	_ = core.CloseObserver(ctx, core.NewMultiObserver(observers...))
+}
 
+// printEvalRun writes the run as JSON, or as text. A regressed comparison exits 1.
+func (a *App) printEvalRun(report evalkit.EvalReport, cmp *evalkit.EvalComparison, jsonOut bool) error {
 	if jsonOut {
 		if cmp != nil {
 			return writeJSON(a.Stdout, cmp)

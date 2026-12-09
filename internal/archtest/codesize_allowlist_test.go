@@ -41,8 +41,6 @@ var oversizedFuncs = map[string]int{
 	"core/engine.go:NewEngine":                                  93,
 	"internal/analyze/analyze.go:FromData":                      226,
 	"internal/analyze/analyze.go:suggest":                       97,
-	"internal/cli/eval_run.go:App.cmdEvalRun":                   118,
-	"internal/cli/eval_run.go:App.harvestTasksFromJournal":      86,
 	"plugins/agents/command.go:buildCustom":                     109,
 	"plugins/eval/harbor/harbor.go:evaluator.Run":               83,
 	"plugins/execplugin/rpc.go:Client.Call":                     95,
