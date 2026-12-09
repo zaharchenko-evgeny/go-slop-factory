@@ -6,8 +6,6 @@ package archtest
 var oversizedFiles = map[string]int{
 	"core/compiler.go":                      838,
 	"core/config.go":                        507,
-	"core/decide.go":                        496,
-	"core/engine.go":                        981,
 	"core/registry.go":                      636,
 	"internal/analyze/analyze.go":           530,
 	"internal/cli/analyze_eval.go":          487,
@@ -37,11 +35,6 @@ var oversizedFiles = map[string]int{
 var oversizedFuncs = map[string]int{
 	"core/compiler.go:Compile":                                  357,
 	"core/compiler.go:ValidateAgainstRegistry":                  142,
-	"core/decide.go:ReconcileDecide":                            93,
-	"core/engine.go:Engine.ProcessEvent":                        91,
-	"core/engine.go:Engine.applyEffects":                        125,
-	"core/engine.go:Engine.tick":                                83,
-	"core/engine.go:NewEngine":                                  93,
 	"internal/analyze/analyze.go:FromData":                      226,
 	"internal/analyze/analyze.go:suggest":                       97,
 	"internal/cli/analyze_eval.go:App.cmdEvalRun":               118,
