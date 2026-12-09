@@ -9,6 +9,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // cmdDescribe prints a node's declared outcomes, effects, guards, and required CLI flags.
@@ -47,7 +48,7 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
-	cliDesc := formatNodeDescription(desc)
+	cliDesc := formatNodeDescription(cw, desc)
 	if jsonOut {
 		return writeJSON(a.Stdout, cliDesc)
 	}
@@ -104,14 +105,14 @@ type cliOutcomeDescription struct {
 type cliNodeDescription struct {
 	Node         string                  `json:"node"`
 	Agent        string                  `json:"agent"`
-	Output       core.OutputMode         `json:"output,omitempty"`
+	Output       vcs.OutputMode          `json:"output,omitempty"`
 	When         string                  `json:"when,omitempty"`
 	Environments []string                `json:"environments,omitempty"`
 	Settings     map[string]any          `json:"settings,omitempty"`
 	Outcomes     []cliOutcomeDescription `json:"outcomes"`
 }
 
-func formatNodeDescription(desc core.NodeDescription) cliNodeDescription {
+func formatNodeDescription(cw *core.CompiledWorkflow, desc core.NodeDescription) cliNodeDescription {
 	outcomes := make([]cliOutcomeDescription, 0, len(desc.Outcomes))
 	for _, o := range desc.Outcomes {
 		inputs := make([]cliInputSpec, 0, len(o.Inputs))
@@ -137,7 +138,7 @@ func formatNodeDescription(desc core.NodeDescription) cliNodeDescription {
 	return cliNodeDescription{
 		Node:         desc.Node,
 		Agent:        desc.Agent,
-		Output:       desc.Output,
+		Output:       vcs.NodeOutput(cw.Definition.Workflow.Nodes[desc.Node]),
 		When:         desc.When,
 		Environments: desc.Environments,
 		Settings:     desc.Settings,

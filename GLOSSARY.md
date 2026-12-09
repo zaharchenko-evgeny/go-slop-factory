@@ -75,7 +75,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Kill switch (Halt).** A fail-closed runtime brake checked by `Engine.ApplyEffects` (`CheckHalt`) before each effect unless its domain marks it `AllowWhenHalted`. When halted, the engine returns `core.HaltError` (so `core.IsHalt` works across wrappers). `factory halt`, `factory resume`, and `factory halt --status` delegate to `core.HaltSurface`. Pending deliveries resume without spending retry attempts.
 
-**Kit.** A shared package under `plugins/` that concrete adapters and hosts may import (while remaining decoupled from other concrete plugins): `trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`, `observerkit`, `statekit`, `workspacekit`, `runtimekit`, and `askkit`.
+**Kit.** A shared package under `plugins/` that concrete adapters and hosts may import (while remaining decoupled from other concrete plugins): `trackerkit`, `triggerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`, `observerkit`, `statekit`, `workspacekit`, `runtimekit`, and `askkit`.
 
 **Domain.** A `core.Domain` value registered into `core.Registry` that contributes effect kinds, fact namespaces, precondition aliases, CEL functions, rules, post-apply hooks, owned `factory.yaml` sections and node keys, and a per-node hook without adding domain-specific logic or vendor imports to `core/`.
 

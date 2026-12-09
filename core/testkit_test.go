@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,14 @@ func testRegistry() *core.Registry {
 	reg.RegisterDomain(core.Domain{
 		Name:           "test",
 		FactNamespaces: []string{"pr"},
+		NodeKeys:       []string{"output", "results_branch_prefix"},
+		Node: func(_ core.Definition, _ string, node core.NodeSpec) (core.NodePlan, error) {
+			switch node.Config["output"] {
+			case nil, "read-only", "create-pr", "push-to-source", "push-to-new-branch", "as-instructed":
+				return core.NodePlan{}, nil
+			}
+			return core.NodePlan{}, fmt.Errorf("invalid output mode %v", node.Config["output"])
+		},
 		CELOptions: []cel.EnvOption{
 			cel.Variable("labels", cel.ListType(cel.StringType)),
 			cel.Function("upper",

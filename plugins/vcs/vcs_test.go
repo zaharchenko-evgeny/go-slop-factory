@@ -63,7 +63,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 		Factory: core.FactoryConfig{
 			Name:     "test",
 			Trackers: map[string]core.ProviderConfig{"tr": {Adapter: "fake-tr"}},
-			VCS:      map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}},
+			Config:   map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}}},
 			Environments: map[string]core.EnvironmentSpec{
 				"main": {Tracker: "tr", VCS: "gh", Repos: []core.RepoSpec{{Name: "app", URL: "https://example/app.git", Write: true}}},
 			},
@@ -195,8 +195,8 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 		return core.Definition{
 			Factory: runtimekit.Set(core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}"}}}}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"a": {}}, Defaults: runtimekit.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}"}}}),
 			Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
-				"impl":   {Agent: "a", Output: "push-to-source", Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
-				"select": {Agent: "a", Output: "create-pr"},
+				"impl":   {Agent: "a", Config: map[string]any{"output": "push-to-source"}, Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
+				"select": {Agent: "a", Config: map[string]any{"output": "create-pr"}},
 			}},
 		}
 	}
@@ -224,10 +224,10 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 			d.Factory.Environments["main"].Settings["branch_pattern"] = "env/{ticket}--{node}"
 		},
 		"create-pr {node}": func(d *core.Definition) {
-			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}}
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Config: map[string]any{"output": "create-pr"}, Settings: map[string]any{"branch_pattern": "env/{ticket}--{node}"}}
 		},
 		"create-pr other pattern": func(d *core.Definition) {
-			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Output: "create-pr", Settings: map[string]any{"branch_pattern": "other/{ticket}"}}
+			d.Workflow.Nodes["select"] = core.NodeSpec{Agent: "a", Config: map[string]any{"output": "create-pr"}, Settings: map[string]any{"branch_pattern": "other/{ticket}"}}
 		},
 	} {
 		def := base()
@@ -269,10 +269,10 @@ func TestParseConfigCopiesRawAndNewRuntimeClosesOpenedOnFailure(t *testing.T) {
 	cw, err := core.Compile(core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "f",
-			VCS: map[string]core.ProviderConfig{
+			Config: map[string]any{"vcs": map[string]core.ProviderConfig{
 				"a_ok":   {Adapter: "closable"},
 				"b_fail": {Adapter: "failing"},
-			},
+			}},
 		},
 	}, reg)
 	if err != nil {

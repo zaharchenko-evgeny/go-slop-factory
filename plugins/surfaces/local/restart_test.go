@@ -19,6 +19,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -247,14 +248,14 @@ func (p pausePublication) PushBranch(ctx context.Context, worktree, branch strin
 // daemon first and releases the push afterwards, so the push finishes under a stopping daemon.
 func startPausedDaemon(t *testing.T, f *fixture, fail bool) (pushing <-chan struct{}, stop func()) {
 	t.Helper()
-	original := f.def.Factory.VCS["git"]
+	original := vcsProvider(f, "git")
 	p := pausePublication{pushing: make(chan struct{}), release: make(chan struct{}), fail: fail, once: &atomic.Bool{}}
 	vcs.RegisterAdapter(f.reg, "pause-publication", func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		inner, err := vcs.NewAdapter(f.reg, name, original)
 		p.VCS = inner
 		return p, err
 	})
-	f.def.Factory.VCS["git"] = core.ProviderConfig{Adapter: "pause-publication"}
+	setVCSProvider(f, "git", core.ProviderConfig{Adapter: "pause-publication"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
@@ -274,7 +275,7 @@ func startPausedDaemon(t *testing.T, f *fixture, fail bool) (pushing <-chan stru
 
 func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	f := newFixture(t, devScript)
-	original := f.def.Factory.VCS["git"]
+	original := vcsProvider(f, "git")
 	script := filepath.Join(t.TempDir(), "agent.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+devScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -298,7 +299,7 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	}
 	originalRun := runs[0].RunID
 
-	f.def.Factory.VCS["git"] = original
+	setVCSProvider(f, "git", original)
 	stop = startDaemon(t, f)
 	waitFor(t, "saved completion did not advance the task", func() bool { return f.task().Stage != "in-dev" })
 	stop()
@@ -368,10 +369,10 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 
 			if mode == "finish" {
 				f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
-					ID: "cancel-checkpointed-run", On: []string{core.EventWebhook}, When: "true",
+					ID: "cancel-checkpointed-run", On: []string{triggerkit.EventWebhook}, When: "true",
 					Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
 				})
-				cancel := core.Delivery{Event: core.Event{Key: "cancel", Kind: core.EventWebhook, Task: f.ref()}}
+				cancel := core.Delivery{Event: core.Event{Key: "cancel", Kind: triggerkit.EventWebhook, Task: f.ref()}}
 				if _, err := f.surf.Submit(ctx, f.def, cancel); err != nil {
 					t.Fatalf("submit cancellation for checkpointed run: %v", err)
 				}
@@ -481,10 +482,10 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 	}
 	cancelDef := f.def
 	cancelDef.Workflow.Rules = append(append([]core.RawRule{}, f.def.Workflow.Rules...), core.RawRule{
-		ID: "cancel-other-task-run", On: []string{core.EventWebhook}, When: "true",
+		ID: "cancel-other-task-run", On: []string{triggerkit.EventWebhook}, When: "true",
 		Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
 	})
-	delivery := core.Delivery{Event: core.Event{Key: "cancel-from-other-task", Kind: core.EventWebhook,
+	delivery := core.Delivery{Event: core.Event{Key: "cancel-from-other-task", Kind: triggerkit.EventWebhook,
 		Task: core.TaskRef{Tracker: "tasks", ID: "T-2"}}}
 	_, err := f.surf.Submit(ctx, cancelDef, delivery)
 	close(resume)
@@ -525,9 +526,9 @@ func TestPublicationResumesAfterBranchPush(t *testing.T) {
 		adapter, err := factory(name, cfg)
 		return transientPROpen{VCS: adapter, fail: &fail}, err
 	})
-	cfg := f.def.Factory.VCS["git"]
+	cfg := vcsProvider(f, "git")
 	cfg.Adapter = "transient-pr-open"
-	f.def.Factory.VCS["git"] = cfg
+	setVCSProvider(f, "git", cfg)
 	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err == nil || !strings.Contains(err.Error(), "injected PR open error") {
 		t.Fatalf("run error = %v, want failed publication", err)
 	}
@@ -668,9 +669,9 @@ func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
 		adapter, err := factory(name, cfg)
 		return transientPROpen{VCS: adapter, fail: &fail}, err
 	})
-	cfg := f.def.Factory.VCS["git"]
+	cfg := vcsProvider(f, "git")
 	cfg.Adapter = "broken-pr-open"
-	f.def.Factory.VCS["git"] = cfg
+	setVCSProvider(f, "git", cfg)
 	log := f.logSettles()
 
 	for attempt := 0; attempt < 20; attempt++ {

@@ -10,6 +10,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -40,7 +41,11 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if !ok {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
-	taskless := nodeSpec.Schedule != "" || nodeSpec.Webhook != "" || len(nodeSpec.After) > 0
+	keys, err := triggerkit.OfNode(nodeSpec)
+	if err != nil {
+		return err
+	}
+	taskless := keys.Taskless() || len(nodeSpec.After) > 0
 	if *taskArg == "" && !taskless {
 		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
 	}
@@ -100,14 +105,14 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 	if err != nil {
 		return nil, err
 	}
-	cliDesc := formatNodeDescription(desc)
+	cliDesc := formatNodeDescription(cw, desc)
 	out := map[string]any{
 		"eligible":     eligible,
 		"node":         nodeName,
 		"environment":  envResolved,
 		"branch":       vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
 		"launch_stage": facts.Task.Stage,
-		"output":       desc.Output,
+		"output":       vcs.NodeOutput(def.Workflow.Nodes[nodeName]),
 		"settings":     runtimekit.NodeSettings(def, envResolved, nodeName),
 		"outcomes":     cliDesc.Outcomes,
 		"task":         facts.Task,

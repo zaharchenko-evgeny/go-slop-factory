@@ -21,6 +21,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -177,11 +178,11 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 				}
 				constructExample(t, r, label, core.Definition{Factory: fc}, exercised)
 				maps.Copy(stubAgents, runtimekit.Config(core.Definition{Factory: fc}).Agents)
-				if len(fc.Webhooks) > 0 {
-					if stub.Webhooks == nil {
-						stub.Webhooks = map[string]core.WebhookConfig{}
+				if hooks, ok := fc.Config[triggerkit.SectionWebhooks].(map[string]any); ok {
+					if stub.Config == nil {
+						stub.Config = map[string]any{triggerkit.SectionWebhooks: map[string]any{}}
 					}
-					maps.Copy(stub.Webhooks, fc.Webhooks)
+					maps.Copy(stub.Config[triggerkit.SectionWebhooks].(map[string]any), hooks)
 				}
 				if len(fc.Environments) > 0 {
 					if stub.Environments == nil {
@@ -269,7 +270,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, tr)
 	}
-	for name, cfg := range fc.VCS {
+	vcsProviders, err := vcs.Providers(fc)
+	if err != nil {
+		fail("vcs section", err)
+	}
+	for name, cfg := range vcsProviders {
 		exercised[core.DocKindVCS+"/"+cfg.Adapter] = true
 		if err := strictKitConfig(cfg, &vcs.Config{}); err != nil {
 			fail("vcs "+name, err)
@@ -465,14 +470,15 @@ func constructEventSources(t *testing.T, r *core.Registry, label string, def cor
 			}
 		}
 	}
-	if len(def.Factory.Webhooks) > 0 {
+	if hooks, _ := triggerkit.Webhooks(def); len(hooks) > 0 {
 		exercised[core.DocKindEventSource+"/webhook"] = true
 	}
 	for _, n := range def.Workflow.Nodes {
-		if n.Schedule != "" {
+		keys, _ := triggerkit.OfNode(n)
+		if keys.Schedule != "" {
 			exercised[core.DocKindEventSource+"/cron"] = true
 		}
-		if n.Webhook != "" {
+		if keys.Webhook != "" {
 			exercised[core.DocKindEventSource+"/webhook"] = true
 		}
 	}

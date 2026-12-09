@@ -183,7 +183,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		toolDirs = []string{bin}
 	}
 	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
-		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: node.Output == core.OutputReadOnly,
+		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, envName, roleName),
 	})
@@ -211,7 +211,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			return &out, nil, err
 		}
 		bg := context.WithoutCancel(ctx)
-		if hasWrite && (node.Output == core.OutputCreatePR || node.Output == core.OutputPushToSource || node.Output == core.OutputPushToNewBranch) {
+		if hasWrite && vcs.NodeOutput(node).Pushes() {
 			ahead, err := gitOut(bg, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
 			if err != nil {
 				return &out, nil, err
@@ -238,7 +238,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(envName, writeRepo, ws, branch, node.Output == core.OutputCreatePR, facts, out.Outcome)
+		publication, err := d.runPublication(envName, writeRepo, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, out.Outcome)
 		return &out, publication, err
 	}
 	return &out, nil, nil

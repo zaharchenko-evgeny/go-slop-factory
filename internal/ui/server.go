@@ -322,7 +322,7 @@ func workflowInfo(def core.Definition, cw *core.CompiledWorkflow) WorkflowInfo {
 		n := def.Workflow.Nodes[name]
 		wf.Nodes = append(wf.Nodes, NodeInfo{
 			Name: name, Agent: n.Agent, Environments: nonNil(def.Workflow.EffectiveEnvironments(n, def.Factory.Environments)),
-			On: nonNil(n.On), Output: string(n.Output), Outcomes: nonNil(sortedKeys(n.Outcomes)),
+			On: nonNil(n.On), Output: string(vcs.NodeOutput(n)), Outcomes: nonNil(sortedKeys(n.Outcomes)),
 		})
 		for _, oc := range sortedKeys(n.Outcomes) {
 			for _, to := range stageSets(n.Outcomes[oc].Do) {

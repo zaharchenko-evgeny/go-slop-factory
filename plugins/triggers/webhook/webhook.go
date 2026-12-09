@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 //go:embed doc.md
@@ -49,7 +50,7 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
-// Server listens for declared webhooks and emits one core.EventWebhook per accepted request.
+// Server listens for declared webhooks and emits one triggerkit.EventWebhook per accepted request.
 type Server struct {
 	def    core.Definition
 	addr   string
@@ -63,7 +64,11 @@ func (s *Server) Name() string { return "webhook" }
 func (s *Server) Run(ctx context.Context, emit func(core.Event) error) error {
 	addr := s.addr
 	if addr == "" {
-		if len(s.def.Factory.Webhooks) == 0 {
+		hooks, err := triggerkit.Webhooks(s.def)
+		if err != nil {
+			return err
+		}
+		if len(hooks) == 0 {
 			<-ctx.Done()
 			return nil
 		}
@@ -96,9 +101,9 @@ func (s *Server) Run(ctx context.Context, emit func(core.Event) error) error {
 	return nil
 }
 
-func buildRoutes(def core.Definition) (map[string]string, error) {
+func buildRoutes(hooks map[string]triggerkit.WebhookConfig) (map[string]string, error) {
 	routes := map[string]string{}
-	for name, cfg := range def.Factory.Webhooks {
+	for name, cfg := range hooks {
 		path := "/events/" + name
 		if cfg.Path != "" {
 			path = "/" + strings.TrimPrefix(cfg.Path, "/")
@@ -111,11 +116,15 @@ func buildRoutes(def core.Definition) (map[string]string, error) {
 	return routes, nil
 }
 
-// NewHandler serves POST /events/{name} (or WebhookConfig.Path) for every webhook in def.
+// NewHandler serves POST /events/{name} (or triggerkit.WebhookConfig.Path) for every webhook in def.
 // emit is called from request goroutines and must be safe for concurrent use. A request whose emit
 // fails gets 503 and is not acknowledged, so the sender can retry.
 func NewHandler(def core.Definition, getenv func(string) string, emit func(core.Event) error) (http.Handler, error) {
-	routes, err := buildRoutes(def)
+	hooks, err := triggerkit.Webhooks(def)
+	if err != nil {
+		return nil, err
+	}
+	routes, err := buildRoutes(hooks)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +139,7 @@ func NewHandler(def core.Definition, getenv func(string) string, emit func(core.
 			reply(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 			return
 		}
-		if env := def.Factory.Webhooks[name].APIKeyEnv; env != "" {
+		if env := hooks[name].APIKeyEnv; env != "" {
 			want := getenv(env)
 			if want == "" {
 				reply(w, http.StatusServiceUnavailable, map[string]any{"error": "webhook api key is not configured"})
@@ -162,7 +171,7 @@ func NewHandler(def core.Definition, getenv func(string) string, emit func(core.
 		now, sum := time.Now(), sha256.Sum256(body)
 		// Nanoseconds plus a body digest keep repeated deliveries distinct.
 		key := core.EffectKey("webhook", name, fmt.Sprintf("%d-%x", now.UnixNano(), sum[:4]))
-		ev := core.ParseWebhookEvent(name, payload, key, now)
+		ev := triggerkit.ParseWebhookEvent(name, payload, key, now)
 		if err := emit(ev); err != nil {
 			reply(w, http.StatusServiceUnavailable, map[string]any{"error": "event not stored, retry later"})
 			return

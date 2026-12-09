@@ -329,7 +329,6 @@ var eventDocs = []struct{ kind, desc string }{
 	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},
-	{EventWebhook, "inbound webhook (data: webhook)"},
 	{EventManual, "manual trigger (factory run / tick)"},
 }
 
@@ -340,7 +339,7 @@ func eventsGuide(r *Registry) string {
 	for _, e := range eventDocs {
 		fmt.Fprintf(&b, "- %s: %s\n", e.kind, e.desc)
 	}
-	b.WriteString("\nTracker and VCS plugins emit domain kinds (for example label.added, pr.opened, pr.merged);\nsee factory plugins tracker <name> and factory plugins vcs <name>.\n")
+	b.WriteString("\nPlugins emit domain kinds: label.added, pr.opened, pr.merged (see factory plugins tracker <name>\nand factory plugins vcs <name>) and webhook (data: webhook) from the webhook trigger.\n")
 	sources := "(none)"
 	if r != nil {
 		if names := ListEventSources(r); len(names) > 0 {

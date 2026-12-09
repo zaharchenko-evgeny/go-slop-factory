@@ -51,12 +51,10 @@ type FactoryConfig struct {
 	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Surface  string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
 	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS      map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
 	Surfaces     map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
-	Webhooks     map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
@@ -131,13 +129,6 @@ func (sc SurfaceConfig) Decode(dst any) error { return decodeInline(sc.Config, d
 type EffectPluginConfig struct {
 	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
 	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// WebhookConfig declares an inbound webhook endpoint.
-type WebhookConfig struct {
-	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	APIKeyEnv   string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
-	Path        string `yaml:"path,omitempty" json:"path,omitempty"`
 }
 
 // WorkflowConfig represents workflow.yaml.
@@ -217,37 +208,21 @@ type RawRule struct {
 
 // NodeSpec is a high-level agent node in workflow.yaml that compiles into flat core rules.
 type NodeSpec struct {
-	Agent               string                 `yaml:"agent" json:"agent"`
-	Environment         string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Environments        []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
-	On                  []string               `yaml:"on,omitempty" json:"on,omitempty"`
-	Schedule            string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	Timezone            string                 `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	Webhook             string                 `yaml:"webhook,omitempty" json:"webhook,omitempty"`
-	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
-	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
-	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
-	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
-	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
-	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
-	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	Agent        string                 `yaml:"agent" json:"agent"`
+	Environment  string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Environments []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
+	On           []string               `yaml:"on,omitempty" json:"on,omitempty"`
+	After        []string               `yaml:"after,omitempty" json:"after,omitempty"`
+	Filters      map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
+	When         string                 `yaml:"when,omitempty" json:"when,omitempty"`
+	Settings     map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Outcomes     map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // Decode unmarshals n.Config into dst via YAML.
 func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
-
-// OutputMode is what a node does with its changes.
-type OutputMode string
-
-const (
-	OutputReadOnly        OutputMode = "read-only"
-	OutputCreatePR        OutputMode = "create-pr"
-	OutputPushToSource    OutputMode = "push-to-source"
-	OutputPushToNewBranch OutputMode = "push-to-new-branch"
-	OutputAsInstructed    OutputMode = "as-instructed"
-)
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {

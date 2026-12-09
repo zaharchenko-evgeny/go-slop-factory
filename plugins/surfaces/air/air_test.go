@@ -18,11 +18,13 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -442,10 +444,10 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, fake: fake, srv: srv, stages: &[][]string{}, mu: &sync.Mutex{}, tasks: filepath.Join(t.TempDir(), "tasks")}
 	e.def = core.Definition{Dir: t.TempDir(),
 		Factory: runtimekit.Set(core.FactoryConfig{Name: "fx", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}}, Environments: map[string]core.EnvironmentSpec{
-			"main": {Tracker: "tasks", Config: map[string]any{"vm": "large"},
+			"main": {Tracker: "tasks", VCS: "code", Config: map[string]any{"vm": "large"},
 				Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 				Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
-		}, Config: map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{
+		}, Config: map[string]any{"vcs": map[string]any{"code": map[string]any{"adapter": "local-git", "base_dir": t.TempDir()}}, notifications.Section: notifications.Config{Channels: map[string]map[string]any{
 			"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
 			"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
 		}}}, Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
@@ -473,19 +475,22 @@ func newEnv(t *testing.T) *env {
 			Rules: []core.RawRule{{ID: "tag", On: []string{core.EventStageChanged}, When: "task.stage == 'todo'",
 				Do: []map[string]any{{"label.set": "seen"}}}},
 			Nodes: map[string]core.NodeSpec{
-				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Schedule: "0 * * * *", Timezone: "Europe/Berlin",
-					When: "task.stage == 'todo'", Output: "push-to-new-branch", ResultsBranchPrefix: "factory/",
+				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Config: map[string]any{"schedule": "0 * * * *", "timezone": "Europe/Berlin", "output": "push-to-new-branch", "results_branch_prefix": "factory/"},
+					When:     "task.stage == 'todo'",
 					Settings: map[string]any{"output_description": "A branch with the change"}},
-				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Output: "read-only", Filters: map[string]string{"is_pr_draft": "false"}},
+				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Config: map[string]any{"output": "read-only"}, Filters: map[string]string{"is_pr_draft": "false"}},
 				"triage": {Agent: "human", On: []string{trackerkit.EventLabelAdded}, Filters: map[string]string{"label": "needs-human"}},
 			},
 		},
 	}
 	e.reg = core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), localgit.Plugin(), runtimekit.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, adapter := range []string{"github-issues", "local-git"} { // stand-ins for the hosting plugin's mappers
+		triggerkit.Register(e.reg, adapter, hostMapper)
 	}
 	e.reg.RegisterEffectHandler("notifications", func(string, map[string]any) (core.EffectHandler, error) { return nopHandler{}, nil })
 	if err := e.reg.Register(sectionPlugin{}); err != nil {
@@ -712,7 +717,7 @@ func TestPlanAfterApplyIsNoopAndApplyIdempotent(t *testing.T) {
 func TestAfterChainingResolvesRealUpstreamID(t *testing.T) {
 	e := newEnv(t)
 	// "announce" sorts before its upstream "dev": the surface must still create dev first.
-	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev"}, Output: "read-only"}
+	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev"}, Config: map[string]any{"output": "read-only"}}
 	plan, err := e.surf.Plan(context.Background(), e.def)
 	if err != nil {
 		t.Fatal(err)
@@ -732,8 +737,8 @@ func TestAfterChainingResolvesRealUpstreamID(t *testing.T) {
 	}
 
 	// A chain cycle resolves in the second pass.
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", After: []string{"announce"}, On: []string{vcs.EventPRPush}, Output: "read-only"}
-	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev", "review"}, Output: "read-only"}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", After: []string{"announce"}, On: []string{vcs.EventPRPush}, Config: map[string]any{"output": "read-only"}}
+	e.def.Workflow.Nodes["announce"] = core.NodeSpec{Agent: "reviewer", After: []string{"dev", "review"}, Config: map[string]any{"output": "read-only"}}
 	e.apply()
 	ann, rev := e.fake.auto("fx/announce@main"), e.fake.auto("fx/review@main")
 	if got := len(ann["triggers"].([]any)); got != 2 {
@@ -829,9 +834,9 @@ func TestHumanExecutorOnlyWhenEnabled(t *testing.T) {
 
 func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	e := newEnv(t)
-	e.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 30 */6 *", Webhook: "deploy", Output: "read-only"}
-	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 1 12 */100", Timezone: "Europe/Berlin", Output: "as-instructed"}
+	e.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval: 30 */6 *", "webhook": "deploy", "output": "read-only"}}
+	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval: 1 12 */100", "timezone": "Europe/Berlin", "output": "as-instructed"}}
 	e.apply()
 	if got := strip(e.fake.auto("fx/review@main")["triggers"], "id"); !reflect.DeepEqual(got, []any{
 		obj{"triggerType": "SCHEDULED", "cronExpression": "interval: 30 */6 *", "timezone": "UTC"}, obj{"triggerType": "WEBHOOK"},
@@ -843,10 +848,28 @@ func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	}) {
 		t.Errorf("nightly triggers = %v", got)
 	}
-	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval:30m"}
+	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval:30m"}}
 	if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "interval:30m") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// hostMapper maps the few workflow events these tests use to native triggers of one host.
+func hostMapper(req triggerkit.Request) ([]triggerkit.Native, bool) {
+	f := triggerkit.Pick(req.Filters, "is_pr_draft", "label")
+	switch req.Event {
+	case core.EventStageChanged:
+		if req.Via != triggerkit.ViaTracker {
+			return nil, false
+		}
+		f["label"] = req.Tracker.LabelPrefix
+		return triggerkit.One("github", "issues.labeled", f), true
+	case trackerkit.EventLabelAdded:
+		return triggerkit.One("github", "issues.labeled", f), true
+	case vcs.EventPRPush:
+		return triggerkit.One("github", "pull_request.synchronize", f), true
+	}
+	return nil, false
 }
 
 func TestCustomTriggerMapperIsUsed(t *testing.T) {
@@ -854,18 +877,18 @@ func TestCustomTriggerMapperIsUsed(t *testing.T) {
 	tc := e.def.Factory.Trackers["tasks"]
 	tc.Adapter = "markdown"
 	e.def.Factory.Trackers["tasks"] = tc
-	air.RegisterTriggerMapper(e.reg, "markdown", func(req air.TriggerRequest) ([]air.Trigger, bool) {
+	triggerkit.Register(e.reg, "markdown", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
 		if req.Event != core.EventStageChanged {
 			return nil, false
 		}
-		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Spec.Agent}}, true
+		return triggerkit.One("custom", "moved."+req.Event, nil), true
 	})
 	e.apply()
 	first := e.fake.auto("fx/dev@main")["triggers"].([]any)[0].(obj)
-	if first["source"] != "custom" || first["eventType"] != "moved.dev" {
+	if first["source"] != "custom" || first["eventType"] != "moved.stage.changed" {
 		t.Fatalf("dev trigger = %v", first)
 	}
-	// pr.pushed is not the markdown mapper's: the github VCS (inferred from the repo URL) maps it.
+	// pr.pushed is not the markdown mapper's: the environment's VCS maps it.
 	if got := e.fake.auto("fx/review@main")["triggers"].([]any)[0].(obj)["eventType"]; got != "pull_request.synchronize" {
 		t.Fatalf("review trigger = %v", got)
 	}
@@ -1185,9 +1208,6 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	s, err := e.reg.NewSurface("air", e.def.Factory.Surfaces["air"])
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)
-	}
-	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "youtrack"}) {
-		t.Fatalf("mappers = %v", got)
 	}
 }
 

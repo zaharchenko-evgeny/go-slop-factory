@@ -54,10 +54,10 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 	})
 
 	rk := runtimekit.Config(f.def)
-	f.def.Factory.Config = map[string]any{notifications.Section: notifications.Config{
+	f.def.Factory.Config[notifications.Section] = notifications.Config{
 		DefaultChannel: "chat",
 		Channels:       map[string]map[string]any{"chat": {}},
-	}}
+	}
 	f.def.Factory.Effects = map[string]core.EffectPluginConfig{
 		"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
 	}
@@ -72,7 +72,7 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 	f.def.Factory = runtimekit.Set(f.def.Factory, rk)
 
 	devNode := f.def.Workflow.Nodes["dev"]
-	devNode.Output = core.OutputReadOnly
+	devNode.Config = map[string]any{"output": "read-only"}
 	devNode.Outcomes = map[string]core.OutcomeSpec{
 		"done": {Do: effects{{"stage.set": "done"}}},
 		"ask":  {Do: effects{{"stage.set": "done"}}},

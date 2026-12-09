@@ -587,7 +587,7 @@ func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
 	srv, _ := pollServer(t, time.Now().UTC().Add(time.Hour)) // every change lies after Run starts
 	def := core.Definition{Factory: core.FactoryConfig{
-		VCS: map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}, "git": {Adapter: "local-git"}},
+		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}, "git": {Adapter: "local-git"}}},
 		Environments: map[string]core.EnvironmentSpec{
 			"main":  {VCS: "gh", Repos: []core.RepoSpec{repoSpec}},
 			"local": {VCS: "git", Repos: []core.RepoSpec{{Name: "app"}}},
@@ -655,7 +655,7 @@ func TestVCSKittest(t *testing.T) {
 func TestEventSourceUsesDefaultVCSWhenEnvVCSIsEmpty(t *testing.T) {
 	srv, _ := pollServer(t, time.Now().UTC().Add(-time.Hour))
 	def := core.Definition{Factory: core.FactoryConfig{
-		VCS: map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}},
+		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}}},
 		Environments: map[string]core.EnvironmentSpec{
 			"main": {Repos: []core.RepoSpec{repoSpec}},
 		},
@@ -674,7 +674,7 @@ func TestEventSourceKeepsPollWindowWhenEmitFails(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	srv, _ := pollServer(t, t0)
 	def := core.Definition{Factory: core.FactoryConfig{
-		VCS:          map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}},
+		Config:       map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}}},
 		Environments: map[string]core.EnvironmentSpec{"main": {VCS: "gh", Repos: []core.RepoSpec{repoSpec}}},
 	}}
 	src, err := NewEventSource(def, map[string]any{"poll_interval": "10ms"})

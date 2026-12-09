@@ -37,7 +37,7 @@ func (d *driver) resolveWaveBranches(envName string, starts []core.Effect, facts
 	for i, eff := range starts {
 		nodeName, _ := eff.Args["node"].(string)
 		node, ok := d.def.Workflow.Nodes[nodeName]
-		if !ok || node.Output == core.OutputReadOnly {
+		if !ok || vcs.NodeOutput(node) == vcs.OutputReadOnly {
 			continue
 		}
 		base := firstNonEmpty(str(eff.Args["branch"]), vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, ""))

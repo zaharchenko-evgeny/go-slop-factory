@@ -26,6 +26,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -89,7 +90,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -182,7 +183,7 @@ func newFixture(t *testing.T, dev string) *fixture {
 			t.Fatal(err)
 		}
 	}
-	writeYAML(t, filepath.Join(defDir, "factory.yaml"), runtimekit.Set(core.FactoryConfig{Name: "testfactory", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}}, VCS: map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}}, Environments: map[string]core.EnvironmentSpec{"main": {
+	writeYAML(t, filepath.Join(defDir, "factory.yaml"), runtimekit.Set(core.FactoryConfig{Name: "testfactory", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}}, Config: map[string]any{"vcs": map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}}}, Environments: map[string]core.EnvironmentSpec{"main": {
 		Tracker: "tasks", VCS: "git",
 		Repos: []core.RepoSpec{
 			{Name: "app", URL: app, Branch: "main", Write: true},
@@ -204,9 +205,9 @@ func newFixture(t *testing.T, dev string) *fixture {
 			Do:   effects{{"merge": map[string]any{"expect": map[string]any{"head": "$pr.head"}}}, {"stage.set": "done"}},
 		}},
 		Nodes: map[string]core.NodeSpec{
-			"dev": {Agent: "dev", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Output: "create-pr",
+			"dev": {Agent: "dev", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Config: map[string]any{"output": "create-pr"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "in-review"}}}}},
-			"review": {Agent: "reviewer", On: []string{core.EventStageChanged}, Output: "read-only",
+			"review": {Agent: "reviewer", On: []string{core.EventStageChanged}, Config: map[string]any{"output": "read-only"},
 				When: "task.stage == 'in-review' && pr != null && !pr.approved_at_head && !pr.changes_requested_at_head",
 				Outcomes: map[string]core.OutcomeSpec{"approve": {Do: effects{
 					{"review.put": map[string]any{"verdict": "approve", "expect": map[string]any{"head": "$pr.head"}}}}}}},
@@ -257,7 +258,7 @@ func (f *fixture) task() core.TaskFacts {
 
 func (f *fixture) pr() *vcs.PRFacts {
 	f.t.Helper()
-	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", vcsProvider(f, "git"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -1111,17 +1112,17 @@ printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/out
 		Nodes: map[string]core.NodeSpec{
 			"impl-a": {
 				Agent: "dev-a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`,
-				Output: "push-to-source", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
+				Config: map[string]any{"output": "push-to-source"}, Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}},
 			},
 			"impl-b": {
 				Agent: "dev-b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`,
-				Output: "push-to-source", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
+				Config: map[string]any{"output": "push-to-source"}, Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}--{node}"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}},
 			},
 			"select-impl": {
 				Agent: "selector", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`,
-				Output: "create-pr",
+				Config: map[string]any{"output": "create-pr"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{
 					{"label.unset": "done:a"},
 					{"label.unset": "done:b"},
@@ -1192,15 +1193,15 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 		}},
 		Nodes: map[string]core.NodeSpec{
 			"fast": {
-				Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:fast"}}}},
 			},
 			"slow": {
-				Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
+				Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}}}},
 			},
 			"select": {
-				Agent: "selector", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`, Output: "read-only",
+				Agent: "selector", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev-select"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}},
 			},
 		},
@@ -1255,9 +1256,9 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 			Do:   effects{{"stage.set": "done"}},
 		}},
 		Nodes: map[string]core.NodeSpec{
-			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Output: "read-only",
+			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}}},
-			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Output: "read-only",
+			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}}},
 		},
 	}
@@ -1305,9 +1306,9 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leas
 			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "a", Timeout: "1h"}},
 		},
 		Nodes: map[string]core.NodeSpec{
-			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Output: "read-only",
+			"a": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:a")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:a"}}}}},
-			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Output: "read-only",
+			"b": {Agent: "b", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:b")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:b"}}}}},
 		},
 	}
@@ -1358,11 +1359,11 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 		},
 		Nodes: map[string]core.NodeSpec{
 			// Only the webhook wakes this node: the daemon's own poll and reconcile never start it.
-			"hook": {Agent: "hook", On: []string{core.EventWebhook}, When: `task.stage == "waiting"`, Output: "read-only",
+			"hook": {Agent: "hook", On: []string{triggerkit.EventWebhook}, When: `task.stage == "waiting"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: core.EventWebhook, Task: f.ref()}}}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: triggerkit.EventWebhook, Task: f.ref()}}}
 	core.RegisterEventSource(f.reg, "fake", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		return src, nil
 	})
@@ -1414,9 +1415,9 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
 			Do: effects{{"run.cancel": map[string]any{"node": "slow"}}, {"label.set": "slow-cancelled"}},
 		}},
 		Nodes: map[string]core.NodeSpec{
-			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Output: "read-only",
+			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:fast"}}}}},
-			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Output: "read-only",
+			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev" && !hasLabel("done:fast")`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}}}}},
 		},
 	}
@@ -1452,7 +1453,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 		},
 		Nodes: map[string]core.NodeSpec{
 			"dev": {Agent: "dev", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
-				Output: "push-to-new-branch", ResultsBranchPrefix: "results/",
+				Config:   map[string]any{"output": "push-to-new-branch", "results_branch_prefix": "results/"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
@@ -1468,7 +1469,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 	if got := f.appGit("branch", "--list", "factory/*"); got != "" {
 		t.Fatalf("the default run branch was pushed:\n%s", got)
 	}
-	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", vcsProvider(f, "git"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1538,13 +1539,13 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{
-			"hourly": {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
-			"daily":  {Agent: "bot", Schedule: "0 0 * * *", Output: "read-only"},
+			"hourly": {Agent: "bot", Config: map[string]any{"schedule": "0 * * * *", "output": "read-only"}},
+			"daily":  {Agent: "bot", Config: map[string]any{"schedule": "0 0 * * *", "output": "read-only"}},
 		},
 	}
 	// The first event runs once the startup pass is over; then the task turns active and hourly fires.
 	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
-		{Key: "warmup", Kind: core.EventWebhook, Data: map[string]any{"webhook": "none"}},
+		{Key: "warmup", Kind: triggerkit.EventWebhook, Data: map[string]any{"webhook": "none"}},
 		{Key: "cron-hourly", Kind: core.EventScheduleTick, Data: map[string]any{"node": "hourly", "schedule": "0 * * * *"}},
 	}}
 	started := time.Now()
@@ -1567,16 +1568,16 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done")
-	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
+	f.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
 	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
-		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Webhook: "deploy", Output: "read-only"}},
+		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Config: map[string]any{"webhook": "deploy", "output": "read-only"}}},
 	}
 	now := time.Now().UTC()
 	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
-		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", now),
-		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
+		triggerkit.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", now),
+		triggerkit.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
 	}}
 	sent := false
 	runs := runDaemon(t, f, src, "second webhook did not run", func(r []runtimekit.RunRecord) bool {
@@ -1599,7 +1600,7 @@ func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"waiting": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{
 			// Probes carry no branch, so only the bound push event can start this node.
-			"onpush": {Agent: "bot", On: []string{vcs.EventPRPush}, Output: "read-only",
+			"onpush": {Agent: "bot", On: []string{vcs.EventPRPush}, Config: map[string]any{"output": "read-only"},
 				When:     `task.stage == "waiting" && event.branch == "factory/t-1-add-main"`,
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
@@ -1632,4 +1633,15 @@ func openSqlite(t testing.TB, reg *core.Registry, path string) Journal {
 		t.Fatal(err)
 	}
 	return j.(Journal)
+}
+
+func vcsProvider(f *fixture, name string) core.ProviderConfig {
+	m, _ := vcs.Providers(f.def.Factory)
+	return m[name]
+}
+
+func setVCSProvider(f *fixture, name string, pc core.ProviderConfig) {
+	m, _ := vcs.Providers(f.def.Factory)
+	m[name] = pc
+	f.def.Factory.Config["vcs"] = m
 }

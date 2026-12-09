@@ -29,7 +29,7 @@ func TestDescribeNodeExtractsOutcomesEffectsAndInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desc.Node != "review" || desc.Output != "read-only" {
+	if desc.Node != "review" {
 		t.Fatalf("unexpected header: %+v", desc)
 	}
 	if len(desc.Outcomes) != 2 {
