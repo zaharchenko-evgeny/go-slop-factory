@@ -1,0 +1,1692 @@
+{
+  "Rules": [
+    {
+      "ID": "ask:send",
+      "Node": "",
+      "On": [
+        "ask.requested"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "event.question != \"\"",
+      "Do": [
+        {
+          "Kind": "ask",
+          "Target": "",
+          "Args": {
+            "asked_at": "$event.asked_at",
+            "channels": "$event.channels",
+            "node": "$event.node",
+            "question": "$event.question",
+            "question_id": "$event.question_id",
+            "recipient": "$event.recipient",
+            "slot": "$event.slot",
+            "task_assignee": "$task.assignee",
+            "task_title": "$task.title",
+            "task_url": "$task.url",
+            "title": "$event.title"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "ci-failed",
+      "Node": "",
+      "On": [
+        "ci.updated"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "(task.stage == \"in-review\" || task.stage == \"approved\") \u0026\u0026 pr != null \u0026\u0026 pr.ci == \"red\"",
+      "Do": [
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "factory:merge"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "finish-merged",
+      "Node": "",
+      "On": [
+        "pr.merged"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "pr != null \u0026\u0026 pr.merged \u0026\u0026 task.stage != \"done\"",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "merge-behind",
+      "Node": "",
+      "On": [
+        "ci.updated",
+        "pr.pushed",
+        "schedule.tick"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"approved\" \u0026\u0026 pr != null \u0026\u0026 pr.behind \u0026\u0026 !pr.conflicting",
+      "Do": [
+        {
+          "Kind": "branch.update",
+          "Target": "",
+          "Args": {},
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "merge-conflict",
+      "Node": "",
+      "On": [
+        "ci.updated",
+        "pr.pushed",
+        "schedule.tick"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"approved\" \u0026\u0026 pr != null \u0026\u0026 pr.conflicting",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "merge-ready",
+      "Node": "",
+      "On": [
+        "ci.updated",
+        "label.added",
+        "pr.reviewed",
+        "schedule.tick"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"approved\" \u0026\u0026 hasLabel(\"factory:merge\") \u0026\u0026 pr != null \u0026\u0026 pr.approved_at_head \u0026\u0026 pr.ci == \"green\" \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind",
+      "Do": [
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "factory:merge"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "merge",
+          "Target": "",
+          "Args": {},
+          "Expect": {
+            "head": "$pr.head"
+          }
+        }
+      ]
+    },
+    {
+      "ID": "mirror-stage",
+      "Node": "",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "pr != null",
+      "Do": [
+        {
+          "Kind": "pr.mirror_stage",
+          "Target": "",
+          "Args": {
+            "value": "$task.stage"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:automerge:outcome:merge",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"automerge\" \u0026\u0026 event.outcome == \"merge\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 (hasLabel(\"risk:low\"))",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "factory:merge"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:automerge:outcome:merge:else:needs-human",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"automerge\" \u0026\u0026 event.outcome == \"merge\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 !(hasLabel(\"risk:low\"))",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "factory:needs-human"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "comment.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.reason",
+            "slot": "approver"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:automerge:outcome:needs-human",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"automerge\" \u0026\u0026 event.outcome == \"needs-human\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "factory:needs-human"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "comment.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.reason",
+            "slot": "approver"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:automerge:start",
+      "Node": "automerge",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"approved\" \u0026\u0026 !hasLabel(\"factory:merge\") \u0026\u0026 !hasLabel(\"factory:needs-human\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "approver",
+            "min_isolation": "",
+            "node": "automerge",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:fix:outcome:ask",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"fix\" \u0026\u0026 event.outcome == \"ask\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "needs-answers"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:fix:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"fix\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:fix:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"fix\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:fix:start",
+      "Node": "fix",
+      "On": [
+        "label.added",
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"changes-requested\" \u0026\u0026 !(pr != null \u0026\u0026 pr.conflicting)",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev",
+            "min_isolation": "",
+            "node": "fix",
+            "output": "push-to-source"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-large:outcome:ask",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-large\" \u0026\u0026 event.outcome == \"ask\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "needs-answers"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-large:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-large\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-large:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-large\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-large:start",
+      "Node": "implement-large",
+      "On": [
+        "label.added",
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-dev\" \u0026\u0026 hasLabel(\"complexity:large\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev-strong",
+            "min_isolation": "",
+            "node": "implement-large",
+            "output": "create-pr"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-medium:outcome:ask",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-medium\" \u0026\u0026 event.outcome == \"ask\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "needs-answers"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-medium:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-medium\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-medium:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-medium\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-medium:outcome:retry",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-medium\" \u0026\u0026 event.outcome == \"retry\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:large"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-medium:start",
+      "Node": "implement-medium",
+      "On": [
+        "label.added",
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-dev\" \u0026\u0026 !hasLabel(\"complexity:small\") \u0026\u0026 !hasLabel(\"complexity:large\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev",
+            "min_isolation": "",
+            "node": "implement-medium",
+            "output": "create-pr"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-small:outcome:ask",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-small\" \u0026\u0026 event.outcome == \"ask\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "needs-answers"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-small:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-small\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-small:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-small\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-small:outcome:retry",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement-small\" \u0026\u0026 event.outcome == \"retry\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:medium"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement-small:start",
+      "Node": "implement-small",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-dev\" \u0026\u0026 hasLabel(\"complexity:small\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev-cheap",
+            "min_isolation": "",
+            "node": "implement-small",
+            "output": "create-pr"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:ask",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"ask\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "comment.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.questions",
+            "slot": "questions"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "needs-answers"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:large",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"large\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:large"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "risk:high"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "ready"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:medium",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"medium\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:medium"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "risk:low"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "ready"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:medium-high",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"medium-high\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:medium"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "risk:high"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "ready"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:reject",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"reject\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "comment.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.reason",
+            "slot": "reason"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "not-actionable"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:small",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"small\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "complexity:small"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "risk:low"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "ready"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:start",
+      "Node": "intake",
+      "On": [
+        "comment.by_person",
+        "label.added",
+        "stage.changed"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"triage\"",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "router",
+            "min_isolation": "",
+            "node": "intake",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:knowledge-review:outcome:approve",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"knowledge-review\" \u0026\u0026 event.outcome == \"approve\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "knowledge",
+            "verdict": "approve"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "factory:knowledge-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:knowledge-review:outcome:changes",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"knowledge-review\" \u0026\u0026 event.outcome == \"changes\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "knowledge",
+            "verdict": "request_changes"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "factory:knowledge-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:knowledge-review:start",
+      "Node": "knowledge-review",
+      "On": [
+        "label.added"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "hasLabel(\"factory:knowledge-review\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "reviewer",
+            "min_isolation": "",
+            "node": "knowledge-review",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:notify:outcome:sent",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"notify\" \u0026\u0026 event.outcome == \"sent\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "notify",
+          "Target": "",
+          "Args": {
+            "channel": "slack",
+            "recipient": "$task.assignee",
+            "text": "$run.message",
+            "title": "Factory needs you"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:notify:outcome:skip",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "event.node == \"notify\" \u0026\u0026 event.outcome == \"skip\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": []
+    },
+    {
+      "ID": "node:notify:start",
+      "Node": "notify",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "intake"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"blocked\" || (task.stage == \"needs-answers\" \u0026\u0026 !ask.notified)",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "notify",
+            "min_isolation": "",
+            "node": "notify",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:retro:outcome:nothing",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"retro\" \u0026\u0026 event.outcome == \"nothing\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": []
+    },
+    {
+      "ID": "node:retro:outcome:proposed",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"retro\" \u0026\u0026 event.outcome == \"proposed\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "factory:knowledge-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:retro:start:schedule",
+      "Node": "retro",
+      "On": [
+        "schedule.tick"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"retro\") \u0026\u0026 (true)",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "retro",
+            "min_isolation": "",
+            "node": "retro",
+            "output": "as-instructed"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:review-high:outcome:approve",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"review-high\" \u0026\u0026 event.outcome == \"approve\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 (pr != null \u0026\u0026 pr.ci in [\"green\", \"pending\", \"none\"])",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "full",
+            "verdict": "approve"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "approved"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-high:outcome:approve:else:changes",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"review-high\" \u0026\u0026 event.outcome == \"approve\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 !(pr != null \u0026\u0026 pr.ci in [\"green\", \"pending\", \"none\"])",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "full",
+            "verdict": "request_changes"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-high:outcome:changes",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"review-high\" \u0026\u0026 event.outcome == \"changes\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "full",
+            "verdict": "request_changes"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-high:start",
+      "Node": "review-high",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-review\" \u0026\u0026 hasLabel(\"risk:high\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "reviewer",
+            "min_isolation": "",
+            "node": "review-high",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:review-low:outcome:approve",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"review-low\" \u0026\u0026 event.outcome == \"approve\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 (pr != null \u0026\u0026 pr.ci in [\"green\", \"pending\", \"none\"])",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "behaviour",
+            "verdict": "approve"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "approved"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-low:outcome:approve:else:changes",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"review-low\" \u0026\u0026 event.outcome == \"approve\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 !(pr != null \u0026\u0026 pr.ci in [\"green\", \"pending\", \"none\"])",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "behaviour",
+            "verdict": "request_changes"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-low:outcome:changes",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"review-low\" \u0026\u0026 event.outcome == \"changes\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "review.put",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "focus": "behaviour",
+            "verdict": "request_changes"
+          },
+          "Expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "changes-requested"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:review-low:start",
+      "Node": "review-low",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-review\" \u0026\u0026 !hasLabel(\"risk:high\")",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "reviewer-cheap",
+            "min_isolation": "",
+            "node": "review-low",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:update:outcome:resolved",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"update\" \u0026\u0026 event.outcome == \"resolved\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-review"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:update:outcome:unresolvable",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"update\" \u0026\u0026 event.outcome == \"unresolvable\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:update:start",
+      "Node": "update",
+      "On": [
+        "pr.pushed",
+        "stage.changed"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"changes-requested\" \u0026\u0026 pr != null \u0026\u0026 pr.conflicting",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev-cheap",
+            "min_isolation": "",
+            "node": "update",
+            "output": "push-to-source"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "start-ready",
+      "Node": "",
+      "On": [
+        "schedule.tick",
+        "stage.changed"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"ready\" \u0026\u0026 task.blockers_closed",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-dev"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.field_set",
+      "Node": "",
+      "On": [
+        "tracker.field_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "field.set",
+          "Target": "",
+          "Args": {
+            "field": "$event.field",
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_set",
+      "Node": "",
+      "On": [
+        "tracker.label_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_unset",
+      "Node": "",
+      "On": [
+        "tracker.label_unset"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.stage_set",
+      "Node": "",
+      "On": [
+        "tracker.stage_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    }
+  ],
+  "Stages": [
+    {
+      "Name": "approved",
+      "Kind": "working",
+      "OwnerNode": "automerge",
+      "Timeout": "30m0s",
+      "Wait": "",
+      "Evidence": "pr != null \u0026\u0026 pr.merged",
+      "NextOnEvidence": "done"
+    },
+    {
+      "Name": "blocked",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "task.last_human_comment_after_bot",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "changes-requested",
+      "Kind": "working",
+      "OwnerNode": "fix",
+      "Timeout": "1h0m0s",
+      "Wait": "",
+      "Evidence": "pr != null \u0026\u0026 pr.head != \"\" \u0026\u0026 !pr.changes_requested_at_head",
+      "NextOnEvidence": "in-review"
+    },
+    {
+      "Name": "done",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "draft",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "hasLabel(\"factory:ready\")",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "in-dev",
+      "Kind": "working",
+      "OwnerNode": "implement-medium",
+      "Timeout": "1h30m0s",
+      "Wait": "",
+      "Evidence": "pr != null \u0026\u0026 pr.head != \"\"",
+      "NextOnEvidence": "in-review"
+    },
+    {
+      "Name": "in-review",
+      "Kind": "working",
+      "OwnerNode": "review-high",
+      "Timeout": "45m0s",
+      "Wait": "",
+      "Evidence": "pr != null \u0026\u0026 pr.approved_at_head",
+      "NextOnEvidence": "approved"
+    },
+    {
+      "Name": "needs-answers",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "task.last_human_comment_after_bot",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "not-actionable",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "ready",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "task.blockers_closed",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "triage",
+      "Kind": "working",
+      "OwnerNode": "intake",
+      "Timeout": "30m0s",
+      "Wait": "",
+      "Evidence": "run.outcome != \"\"",
+      "NextOnEvidence": ""
+    }
+  ],
+  "EffectKinds": [
+    "branch.update",
+    "comment.put",
+    "comment.upsert",
+    "label.set",
+    "label.unset",
+    "merge",
+    "notify",
+    "pr.mirror_stage",
+    "review.put",
+    "run.start",
+    "stage.set"
+  ]
+}

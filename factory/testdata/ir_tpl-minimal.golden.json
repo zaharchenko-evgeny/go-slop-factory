@@ -1,0 +1,237 @@
+{
+  "Rules": [
+    {
+      "ID": "ask:send",
+      "Node": "",
+      "On": [
+        "ask.requested"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "event.question != \"\"",
+      "Do": [
+        {
+          "Kind": "ask",
+          "Target": "",
+          "Args": {
+            "asked_at": "$event.asked_at",
+            "channels": "$event.channels",
+            "node": "$event.node",
+            "question": "$event.question",
+            "question_id": "$event.question_id",
+            "recipient": "$event.recipient",
+            "slot": "$event.slot",
+            "task_assignee": "$task.assignee",
+            "task_title": "$task.title",
+            "task_url": "$task.url",
+            "title": "$event.title"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"implement\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:implement:start",
+      "Node": "implement",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-progress\"",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev",
+            "min_isolation": "",
+            "node": "implement",
+            "output": "create-pr"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "start-ready",
+      "Node": "",
+      "On": [
+        "label.added"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "hasLabel(\"factory:ready\")",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-progress"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.field_set",
+      "Node": "",
+      "On": [
+        "tracker.field_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "field.set",
+          "Target": "",
+          "Args": {
+            "field": "$event.field",
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_set",
+      "Node": "",
+      "On": [
+        "tracker.label_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_unset",
+      "Node": "",
+      "On": [
+        "tracker.label_unset"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.stage_set",
+      "Node": "",
+      "On": [
+        "tracker.stage_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    }
+  ],
+  "Stages": [
+    {
+      "Name": "blocked",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "done",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "in-progress",
+      "Kind": "working",
+      "OwnerNode": "implement",
+      "Timeout": "1h0m0s",
+      "Wait": "",
+      "Evidence": "pr != null \u0026\u0026 pr.head != \"\"",
+      "NextOnEvidence": "done"
+    }
+  ],
+  "EffectKinds": [
+    "run.start",
+    "stage.set"
+  ]
+}
