@@ -58,55 +58,75 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 	if err != nil {
 		return err
 	}
-	// Refuse to open while an automated engine run is currently executing on this task.
-	if f.Journal != nil {
-		if active, err := f.Journal.ListActiveRuns(ctx); err == nil {
-			for _, r := range active {
-				if r.Tracker == ref.Tracker && r.TaskID == ref.ID {
-					return fmt.Errorf("task %s already has an active engine run (%s)", ref, r.RunID)
-				}
-			}
-		}
+	if err := refuseActiveRun(ctx, f, ref); err != nil {
+		return err
 	}
 	facts, err := f.Engine.ReadFacts(ctx, envResolved, ref, nil)
 	if err != nil {
 		return err
 	}
-	envSpec := f.Def.Factory.Environments[envResolved]
-
-	// If an active lease already holds an existing checkout on disk, return it untouched so
-	// Prepare never wipes uncommitted work when the environment's repo list changed.
-	if existing, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok && existing.WorkDir != "" {
-		if st, serr := os.Stat(existing.WorkDir); serr == nil && st.IsDir() {
-			nodeName, outcomes := probeEligibleNode(f.Workflow, envResolved, ref, facts)
-			out := LocalCheckout{
-				Factory:      f.Def.Factory.Name,
-				Environment:  existing.Environment,
-				Task:         facts.Task,
-				PR:           vcs.PRFromFacts(facts),
-				RootDir:      existing.RootDir,
-				WorkDir:      existing.WorkDir,
-				RepoDirs:     existing.RepoDirs,
-				Branch:       existing.Branch,
-				EligibleNode: nodeName,
-				Outcomes:     outcomes,
-				LeaseID:      existing.LeaseID,
-			}
-			if jsonOut {
-				return writeJSON(a.Stdout, out)
-			}
-			fmt.Fprintf(a.Stdout, "opened %s:%s at %s (branch %s, lease %s)\n", ref.Tracker, ref.ID, existing.WorkDir, existing.Branch, existing.LeaseID)
-			return nil
+	out, reused := reuseCheckout(f, envResolved, ref, facts)
+	if !reused {
+		if out, err = a.prepareCheckout(ctx, f, surfaceOverride, envResolved, ref, facts); err != nil {
+			return err
 		}
 	}
+	return a.printCheckout(ref, out, jsonOut)
+}
 
+// refuseActiveRun fails when an automated engine run is currently executing on the task.
+func refuseActiveRun(ctx context.Context, f *openedFactory, ref core.TaskRef) error {
+	if f.Journal == nil {
+		return nil
+	}
+	active, err := f.Journal.ListActiveRuns(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, r := range active {
+		if r.Tracker == ref.Tracker && r.TaskID == ref.ID {
+			return fmt.Errorf("task %s already has an active engine run (%s)", ref, r.RunID)
+		}
+	}
+	return nil
+}
+
+// reuseCheckout returns the checkout that an active lease already holds on disk, untouched, so Prepare
+// never wipes uncommitted work when the environment's repo list changed.
+func reuseCheckout(f *openedFactory, envResolved string, ref core.TaskRef, facts core.Facts) (LocalCheckout, bool) {
+	existing, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID)
+	if err != nil || !ok || existing.WorkDir == "" {
+		return LocalCheckout{}, false
+	}
+	if st, serr := os.Stat(existing.WorkDir); serr != nil || !st.IsDir() {
+		return LocalCheckout{}, false
+	}
+	nodeName, outcomes := probeEligibleNode(f.Workflow, envResolved, ref, facts)
+	return LocalCheckout{
+		Factory:      f.Def.Factory.Name,
+		Environment:  existing.Environment,
+		Task:         facts.Task,
+		PR:           vcs.PRFromFacts(facts),
+		RootDir:      existing.RootDir,
+		WorkDir:      existing.WorkDir,
+		RepoDirs:     existing.RepoDirs,
+		Branch:       existing.Branch,
+		EligibleNode: nodeName,
+		Outcomes:     outcomes,
+		LeaseID:      existing.LeaseID,
+	}, true
+}
+
+// prepareCheckout prepares a local workspace for the task, acquires its lease and marks the tracker task as checked out.
+func (a *App) prepareCheckout(ctx context.Context, f *openedFactory, surfaceOverride, envResolved string, ref core.TaskRef, facts core.Facts) (LocalCheckout, error) {
+	envSpec := f.Def.Factory.Environments[envResolved]
 	branch := ""
 	if _, hasWrite := envSpec.WriteRepo(); hasWrite {
 		branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
 	}
 	ws, err := f.Workspaces.PrepareLocal(ctx, f.Def.Factory.Name, envSpec, ref.ID, branch)
 	if err != nil {
-		return err
+		return LocalCheckout{}, err
 	}
 	lease, err := f.StateDir.AcquireLease(statekit.Lease{
 		Factory:     f.Def.Factory.Name,
@@ -119,7 +139,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 		Branch:      branch,
 	})
 	if err != nil {
-		return fmt.Errorf("acquire local lease: %w", err)
+		return LocalCheckout{}, fmt.Errorf("acquire local lease: %w", err)
 	}
 	if surf, _, err := a.resolveSurface(f.Def, surfaceOverride); err == nil {
 		_, _ = surf.Submit(ctx, f.Def, core.Delivery{Event: core.Event{
@@ -132,7 +152,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 		}})
 	}
 	nodeName, outcomes := probeEligibleNode(f.Workflow, envResolved, ref, facts)
-	out := LocalCheckout{
+	return LocalCheckout{
 		Factory:      f.Def.Factory.Name,
 		Environment:  envResolved,
 		Task:         facts.Task,
@@ -144,10 +164,14 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 		EligibleNode: nodeName,
 		Outcomes:     outcomes,
 		LeaseID:      lease.LeaseID,
-	}
+	}, nil
+}
+
+// printCheckout writes the opened checkout as JSON, or as one line of text.
+func (a *App) printCheckout(ref core.TaskRef, out LocalCheckout, jsonOut bool) error {
 	if jsonOut {
 		return writeJSON(a.Stdout, out)
 	}
-	fmt.Fprintf(a.Stdout, "opened %s:%s at %s (branch %s, lease %s)\n", ref.Tracker, ref.ID, ws.WorkDir, branch, lease.LeaseID)
+	fmt.Fprintf(a.Stdout, "opened %s:%s at %s (branch %s, lease %s)\n", ref.Tracker, ref.ID, out.WorkDir, out.Branch, out.LeaseID)
 	return nil
 }
