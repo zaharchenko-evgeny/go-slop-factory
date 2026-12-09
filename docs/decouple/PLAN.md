@@ -1,0 +1,73 @@
+# Core/plugin decoupling plan
+
+Goal: a small core decision kernel, every domain, vendor, and agent-runtime concern in a plugin,
+no file or function a reader cannot hold in their head, and both real factories
+(`factory/` and `offline-eval-factory`) still deploy and dry-run the same way.
+
+Inputs: five reviews in `/tmp/gsf-review/` (compiler, engine, air, wip-local, wip-core).
+
+## Definition of done (falsifiable)
+
+1. `go build ./... && go vet ./... && go test -race -count=1 ./...` and `gofmt -l .` are clean.
+2. `internal/archtest` passes with these new rules and an empty allowlist:
+   - no non-test `.go` file over 450 lines, no function over 80 lines;
+   - core has no `Executor`, `Agent`, `Workspace*`, `AgentRunSpec`, `Caps`, `OutputMode`,
+     `HarnessHuman`, branch formatting, schedule grammar, `EvaluatorConfig`, `NotificationsConfig`,
+     `WebhookConfig`, `SkillSpec`, `MCPSpec`, `ToolSpec`, `RoleSpec`, `AgentSpec`;
+   - no concrete plugin and no kit names a vendor that is not its own.
+3. The equivalence lever `/tmp/gsf-review/lever/capture.sh` on the final tree matches the baseline
+   for both factories (doctor, local plan, describe per node, Air deploy requests, live
+   `tick --all --dry-run`), except deltas listed in `LOG.md` as intended.
+4. A fresh Opus review finds no blocker.
+
+## Target architecture
+
+```
+core (kernel)            definition load (open sections), compile (stages, rules, nodes,
+                         outcomes, CEL), Domain registry, Decide/ReconcileDecide, Engine
+                         (read facts, apply with preconditions, ledger, ordering, derived events),
+                         Deliveries + DeliveryJournal, Surface/Tracker/EffectHandler/FactProvider/
+                         EventSource (emit returns error), run.start/run.cancel + RunControl,
+                         Observer hook, run caps (guard core's own run.start).
+kits                     trackerkit, vcs (+ branch naming, node output, run publication),
+                         runtimekit (agents, roles, skills, MCPs, tools, executors registry,
+                         run store, prompt data, settings), triggerkit (schedule grammar, webhooks,
+                         native trigger mapper slot), notifications, observerkit, evalkit,
+                         statekit, workspacekit, askkit, executors/common, logs, redact.
+concrete plugins         github, youtrack, markdown, sqlite, localgit, slack, agents, executors/*,
+                         triggers/*, observers/*, eval/harbor, surfaces/local, surfaces/air ...
+                         Each knows only its own vendor. github and youtrack register their own
+                         Air-native trigger mappers through triggerkit.
+hosts                    internal/cli (one file per command), internal/ui, factorycmd, cmd/factory.
+```
+
+Seams added (each has at least two implementations):
+- `Domain.Node` hook returning `NodePlan{Triggers, StartArgs, Manual}`: vcs (output),
+  executors/common (isolation), triggerkit (schedule, webhook), runtimekit (human harness).
+- `Domain.Sections`: top-level factory.yaml keys a domain owns; compile rejects unclaimed keys.
+- `triggerkit` native mapper slot: github, youtrack.
+- `core.DeliveryJournal` (inbox, ledger, stored decisions) split from the run store (runtimekit)
+  and the run-completion store (an optional interface the local surface asserts).
+- Agent contract generated from `DescribeNode` plus effect field specs: `factory outcome` flags,
+  the MCP tool schema, and the per-run node skill. Plugin commands register in a command slot
+  (`factory ask` is the first).
+
+## Waves
+
+Each wave runs its units in parallel, one worktree and branch per unit, on disjoint files.
+A unit is merged into `arch/decouple-core` only after build, vet, race tests, gofmt, archtest,
+and the capture lever pass on the merged tree.
+
+- W0 pins: compiled-IR golden for `factory/` and the templates, Air Apply golden for `factory/`,
+  size gate in archtest with a shrinking allowlist.
+- W1 fixes on the WIP base: engine ledger/stage-move and DispatchEffect guard; local surface
+  completion cleanup, publish retry cap, wave settle, cross-process claim re-check, idempotent
+  Submit, flaky test; event-source nack (emit returns error, webhook 503); dead-code subtraction.
+- W2 core structure: compile split into a compiler struct; engine/decide split into named steps;
+  then `Domain.Node` + `Sections` + open `FactoryConfig`/`NodeSpec`, with each kit taking its keys;
+  journal split; executor/agent interfaces to runtimekit; branch/settings helpers to vcs/runtimekit.
+- W3 plugin boundaries: triggerkit and native mappers; Air typed wire and file split plus its
+  bugs (unrendered role prompt, null mcpConnectors, duplicate triggers); local publication to vcs,
+  one prompt-data builder; generated agent contract and command slot; `internal/cli` split.
+- W4 size sweep to an empty allowlist, docs (AGENTS.md, GLOSSARY.md, README), lever compare,
+  fresh Opus review.
