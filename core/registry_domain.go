@@ -29,6 +29,10 @@ func (r *Registry) claimDomainNames(d Domain) {
 		r.conflict("domain with empty name")
 		return
 	}
+	if d.Name == DomainCore {
+		r.conflict("domain name %q is reserved for the kernel", d.Name)
+		return
+	}
 	if _, ok := r.domains[d.Name]; ok {
 		r.conflict("domain %q already registered", d.Name)
 		return
@@ -146,12 +150,8 @@ func (r *Registry) domainRules() []RawRule {
 // bindDomains copies the registered domains' Decide-time contributions into cw.
 func (r *Registry) bindDomains(cw *CompiledWorkflow) {
 	cw.EffectSpecs = r.effectSpecs()
-	cw.EventSpecs = r.eventSpecs(cw.Definition)
 	cw.PreconditionAliases = r.preconditionAliases()
 	cw.FactNamespaces = r.factNamespaces()
-	cw.ProbeKinds = []string{EventStageChanged}
-	probeSeen := map[string]bool{EventStageChanged: true, EventScheduleTick: true}
-	wakeSeen := map[string]bool{}
 	for _, d := range r.sortedDomains() {
 		maps.Copy(cw.TargetResolvers, d.TargetResolvers)
 		if d.CELVars != nil {
@@ -166,20 +166,7 @@ func (r *Registry) bindDomains(cw *CompiledWorkflow) {
 		if d.Filter != nil {
 			cw.FilterMatchers = append(cw.FilterMatchers, d.Filter)
 		}
-		for _, k := range d.ProbeKinds {
-			if k != "" && !probeSeen[k] {
-				probeSeen[k] = true
-				cw.ProbeKinds = append(cw.ProbeKinds, k)
-			}
-		}
-		for _, k := range d.WaitWakeEvents {
-			if k != "" && !wakeSeen[k] {
-				wakeSeen[k] = true
-				cw.WaitWakeEvents = append(cw.WaitWakeEvents, k)
-			}
-		}
 	}
-	cw.ProbeKinds = append(cw.ProbeKinds, EventScheduleTick)
 }
 
 // ListEffectKinds returns sorted names of engine-built-in plus all domain-registered effect kinds.

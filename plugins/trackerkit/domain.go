@@ -240,17 +240,15 @@ func (plugin) Name() string { return "trackerkit" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
-		Name:           "trackerkit",
-		ProbeKinds:     []string{EventLabelAdded},
-		Events:         events(),
-		WaitWakeEvents: []string{EventHumanComment},
-		Reconcile:      stateRulesReconcile,
-		Validate:       validateTrackers,
-		Filter:         matchTrackerFilter,
-		CELVars:        labelsVar,
-		CELOptions:     celOptions,
-		Effects:        effectSpecs(),
-		Rules:          requestRules(),
+		Name:       "trackerkit",
+		Events:     events(),
+		Reconcile:  stateRulesReconcile,
+		Validate:   validateTrackers,
+		Filter:     matchTrackerFilter,
+		CELVars:    labelsVar,
+		CELOptions: celOptions,
+		Effects:    effectSpecs(),
+		Rules:      requestRules(),
 	})
 	return nil
 }

@@ -1,7 +1,7 @@
 package air
 
 import (
-	"strings"
+	"slices"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
@@ -9,61 +9,86 @@ import (
 
 var _ core.PlacementSurface = (*Surface)(nil)
 
+// served is how Air serves one kind of one trigger: the verdict, and the Air triggers a native one
+// deploys. Place and the deploy plan both read it, so what validate reports is what deploy builds.
+type served struct {
+	verdict  core.Verdict
+	detail   string
+	triggers []Trigger
+}
+
+func native(detail string, trigs ...Trigger) served {
+	return served{verdict: core.VerdictNative, detail: detail, triggers: trigs}
+}
+
 // Place says how Air serves each trigger kind a node or workflow rule listens to: natively through
 // an automation trigger, bridged through the reconcile automation's probe pass, or not at all.
 func (s *Surface) Place(cw *core.CompiledWorkflow) []core.Placement {
 	out := core.TriggerSites(cw)
 	for i, p := range out {
-		var node core.NodeSpec
-		if n, ok := cw.Definition.Workflow.Nodes[p.Node]; ok {
-			node = n
-		}
-		if strings.HasPrefix(p.Node, "rule:") {
-			out[i].Verdict, out[i].Detail = s.placeRuleKind(cw, p.Kind)
-			continue
-		}
-		out[i].Verdict, out[i].Detail = s.placeNodeKind(cw, p.Environment, node, p.Kind)
+		r := s.placeSite(cw, p.Environment, p.Node, p.Kind)
+		out[i].Verdict, out[i].Detail = r.verdict, r.detail
 	}
 	return out
 }
 
-// placeRuleKind places a kind a workflow rule listens to: Air applies rules to the event of a run it
-// hosts or of a probe, so only core's own run events and pollable kinds reach them.
-func (s *Surface) placeRuleKind(cw *core.CompiledWorkflow, kind string) (core.Verdict, string) {
-	switch kind {
-	case core.EventRunFinished, core.EventRunLost, core.EventManual:
-		return core.VerdictNative, "applied by the run's own report"
+// placeSite places one kind of one owner (a node or "rule:<id>") in one environment: the best way
+// any of the owner's triggers that list the kind is served.
+func (s *Surface) placeSite(cw *core.CompiledWorkflow, env, owner, kind string) served {
+	best := served{verdict: core.VerdictUnsupported, detail: "no trigger lists it"}
+	rank := map[core.Verdict]int{core.VerdictUnsupported: 0, core.VerdictBridged: 1, core.VerdictNative: 2}
+	for _, t := range cw.TriggersOf(owner) {
+		if !slices.Contains(t.Kinds, kind) {
+			continue
+		}
+		if r, err := s.serve(cw, env, t, kind); err == nil && rank[r.verdict] > rank[best.verdict] {
+			best = r
+		}
 	}
-	return s.bridgedOrNot(cw, kind)
+	return best
 }
 
-// placeNodeKind places one kind of a node's start rules in one environment.
-func (s *Surface) placeNodeKind(cw *core.CompiledWorkflow, env string, node core.NodeSpec, kind string) (core.Verdict, string) {
-	keys, _ := triggerkit.OfNode(node) // an invalid key fails Compile
+// serve decides how Air serves kind for trigger t in env. Native means the result carries the
+// automation triggers deploy builds, except for the kinds Air applies without a trigger of their own.
+func (s *Surface) serve(cw *core.CompiledWorkflow, env string, t core.CompiledTrigger, kind string) (served, error) {
+	if t.IsRule() {
+		// Air applies rules to the event of a run it hosts or of a probe, so only core's own run events and pollable kinds reach them.
+		switch kind {
+		case core.EventRunFinished, core.EventRunLost, core.EventManual:
+			return native("applied by the run's own report"), nil
+		}
+		return s.bridgedOrNot(cw, kind), nil
+	}
 	switch {
 	case kind == triggerkit.EventWebhook:
-		return core.VerdictNative, "WEBHOOK trigger"
-	case kind == core.EventScheduleTick && keys.Schedule != "":
-		return core.VerdictNative, "SCHEDULED trigger"
-	case kind == core.EventRunFinished && len(node.After) > 0:
-		return core.VerdictNative, "chained on the upstream automation"
-	case kind == core.EventManual:
-		return core.VerdictNative, "started by hand"
+		return native("WEBHOOK trigger", Trigger{TriggerType: "WEBHOOK"}), nil
+	case kind == core.EventScheduleTick && t.Taskless && t.Data["schedule"] != nil:
+		schedule, _ := t.Data["schedule"].(string)
+		tz, _ := t.Data["timezone"].(string)
+		trig, err := scheduled(schedule, tz)
+		return native("SCHEDULED trigger", trig), err
+	case kind == core.EventRunFinished && len(t.Upstream) > 0:
+		return native("chained on the upstream automation"), nil
 	}
-	if _, ok := s.mapEvent(cw.Definition, env, node, kind); ok {
-		return core.VerdictNative, "EVENT trigger"
+	if trigs, ok := s.mapEvent(cw, env, t, kind); ok {
+		return native("EVENT trigger", trigs...), nil
 	}
-	return s.bridgedOrNot(cw, kind)
+	if kind == core.EventManual {
+		return native("started by hand"), nil
+	}
+	return s.bridgedOrNot(cw, kind), nil
 }
 
-// bridgedOrNot: a kind with no trigger of its own is served by the reconcile pass when it is
-// pollable (or schedule.tick, which the pass sends to every active task) and the pass is deployed.
-func (s *Surface) bridgedOrNot(cw *core.CompiledWorkflow, kind string) (core.Verdict, string) {
-	if len(cw.Definition.Factory.Environments) == 0 {
-		return core.VerdictUnsupported, "no reconcile automation is deployed without an environment"
+// bridgedOrNot: a kind with no trigger of its own is served by the reconcile pass when a probe can
+// find it (the kind is pollable and not taskless) and the pass is deployed.
+func (s *Surface) bridgedOrNot(cw *core.CompiledWorkflow, kind string) served {
+	switch spec, _ := cw.EventSpec(kind); {
+	case len(cw.Definition.Factory.Environments) == 0:
+		return served{verdict: core.VerdictUnsupported, detail: "no reconcile automation is deployed without an environment"}
+	case spec.Taskless:
+		return served{verdict: core.VerdictUnsupported, detail: "it carries no task, so a probe cannot find it and no Air trigger maps it"}
+	case cw.Pollable(kind):
+		return served{verdict: core.VerdictBridged, detail: "the reconcile automation probes it"}
 	}
-	if kind == core.EventScheduleTick || cw.Pollable(kind) {
-		return core.VerdictBridged, "the reconcile automation probes it"
-	}
-	return core.VerdictUnsupported, "no Air trigger maps it and it is not pollable"
+	return served{verdict: core.VerdictUnsupported, detail: "no Air trigger maps it and it is not pollable"}
 }

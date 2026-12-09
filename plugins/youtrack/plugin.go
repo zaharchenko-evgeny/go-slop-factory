@@ -25,7 +25,9 @@ func (plugin) Register(r *core.Registry) error {
 		return New(name, cfg)
 	})
 	r.RegisterDomain(core.Domain{Name: "youtrack", Events: events()})
-	triggerkit.Register(r, adapter, mapTrigger)
+	for _, domain := range []string{core.DomainCore, trackerkit.DomainName, "youtrack"} {
+		triggerkit.Register(r, domain, adapter, mapTrigger)
+	}
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
 		Summary: "YouTrack issues tracker; stage is a tag", ConfigPath: "factory.yaml: trackers.<name>", Doc: doc})
 	return nil

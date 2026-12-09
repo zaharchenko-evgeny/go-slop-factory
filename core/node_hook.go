@@ -19,6 +19,7 @@ type NodePlan struct {
 	StartArgs map[string]any
 	// Manual drops every start rule of the node: it is started by hand only.
 	Manual bool
+	owners []string // the domain of each trigger, set by Compile when it merges the domains' plans
 }
 
 // NodeTrigger is one start rule of a node. Its id is node:<node>:start:<Suffix>.
@@ -27,8 +28,11 @@ type NodeTrigger struct {
 	On     []string
 	// When is a CEL condition. Compile ANDs the node's own `when` after it.
 	When string
-	// Probe is the event data that satisfies When; NodeProbeEvents builds a wake event from it.
+	// Probe is the event data that satisfies When; NodeProbeEvents builds a wake event from it. It
+	// also publishes the trigger's settings (schedule, timezone, webhook) as CompiledTrigger.Data.
 	Probe map[string]any
+	// Taskless means the trigger starts runs without a task (a schedule, a webhook).
+	Taskless bool
 }
 
 // domains returns the registered domains in name order; it is empty without a registry.
@@ -83,6 +87,9 @@ func (c *compiler) nodePlan(name string, spec NodeSpec) (NodePlan, error) {
 		}
 		plan.Manual = plan.Manual || p.Manual
 		plan.Triggers = append(plan.Triggers, p.Triggers...)
+		for range p.Triggers {
+			plan.owners = append(plan.owners, d.Name)
+		}
 		for _, k := range slices.Sorted(maps.Keys(p.StartArgs)) {
 			if owner, dup := setBy[k]; dup {
 				return NodePlan{}, fmt.Errorf("node %q: run.start arg %q set by domain %q and by %q", name, k, d.Name, owner)

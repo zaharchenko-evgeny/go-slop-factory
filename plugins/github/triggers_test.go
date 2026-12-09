@@ -16,7 +16,7 @@ func triggerMapper(t *testing.T, adapter string) triggerkit.Mapper {
 	if err := reg.Register(Plugin()); err != nil {
 		t.Fatal(err)
 	}
-	fn, ok := triggerkit.Lookup(reg, adapter)
+	fn, ok := triggerkit.Lookup(reg, core.DomainCore, adapter)
 	if !ok {
 		t.Fatalf("no %s trigger mapper", adapter)
 	}

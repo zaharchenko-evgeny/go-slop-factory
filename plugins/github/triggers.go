@@ -22,6 +22,16 @@ var triggerEvents = map[string]string{
 // nativeTriggerPrefixes are GitHub's own event families, passed through as they are.
 var nativeTriggerPrefixes = []string{"pull_request.", "pull_request_review.", "workflow_run.", "workflow_job.", "issues.", "issue_comment."}
 
+// registerMappers registers mapTrigger for the kinds GitHub hosts: the kernel's stage.changed, the
+// tracker's label.added, the VCS's pull request kinds and GitHub's own families, on both adapters.
+func registerMappers(r *core.Registry) {
+	for _, domain := range []string{core.DomainCore, trackerkit.DomainName, vcs.ExtensionName, "github"} {
+		for _, adapter := range []string{trackerAdapter, vcsAdapter} {
+			triggerkit.Register(r, domain, adapter, mapTrigger)
+		}
+	}
+}
+
 // mapTrigger turns a workflow event into the GitHub events a hosting surface subscribes to. It
 // serves both the tracker side (issues) and the VCS side (pull requests) of GitHub.
 func mapTrigger(req triggerkit.Request) ([]triggerkit.Native, bool) {

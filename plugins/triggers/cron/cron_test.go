@@ -3,13 +3,13 @@ package cron
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 func utc(s string) time.Time {
@@ -20,9 +20,26 @@ func utc(s string) time.Time {
 	return t
 }
 
+// compile builds the trigger plan of def with the plugins that declare schedule and human nodes.
+func compile(t *testing.T, def core.Definition) *core.CompiledWorkflow {
+	t.Helper()
+	r := core.NewRegistry()
+	for _, p := range []core.Plugin{triggerkit.Plugin(), runtimekit.Plugin()} {
+		if err := r.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def.Factory = runtimekit.Set(def.Factory, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{
+		"person": {Harness: "human"}, "bot": {Harness: "command"}}})
+	cw, err := core.Compile(def, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cw
+}
+
 func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 	def := core.Definition{
-		Factory: runtimekit.Set(core.FactoryConfig{}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"person": {Harness: "human"}}}),
 		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
 			"nightly": {Agent: "bot", Environment: "prod", Config: map[string]any{"schedule": "0 * * * *"}},
 			"halfway": {Agent: "bot", Environment: "prod", Config: map[string]any{"schedule": "30 * * * *"}},
@@ -30,7 +47,7 @@ func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 			"idle":    {Agent: "bot", Environment: "prod"},
 		}},
 	}
-	src, err := NewSource(def)
+	src, err := NewSource(compile(t, def))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +84,7 @@ func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 }
 
 func TestRunWithoutSchedulesBlocksUntilCancel(t *testing.T) {
-	src, err := NewSource(core.Definition{})
+	src, err := NewSource(compile(t, core.Definition{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,22 +98,21 @@ func TestRunWithoutSchedulesBlocksUntilCancel(t *testing.T) {
 	}
 }
 
-func TestPluginRegistersSourceAndSkipsBadSchedule(t *testing.T) {
+func TestPluginRegistersSourceFromTheTriggerPlan(t *testing.T) {
 	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil {
-		t.Fatal(err)
+	for _, p := range []core.Plugin{Plugin(), triggerkit.Plugin()} {
+		if err := r.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fn, ok := core.LookupEventSource(r, "cron")
 	if !ok {
 		t.Fatal("cron source not registered")
 	}
 	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
-		"x":  {Config: map[string]any{"schedule": "nope"}},
-		"ok": {Config: map[string]any{"schedule": "0 * * * *"}},
+		"ok":   {Config: map[string]any{"schedule": "30 9 * * *", "timezone": "Europe/Berlin"}},
+		"idle": {},
 	}}}
-	var logged []string
-	defer func(prev func(string, ...any)) { logf = prev }(logf)
-	logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 	es, err := fn(def, map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +121,12 @@ func TestPluginRegistersSourceAndSkipsBadSchedule(t *testing.T) {
 	if len(src.entries) != 1 || src.entries[0].node != "ok" {
 		t.Fatalf("entries = %+v, want only ok", src.entries)
 	}
-	if len(logged) != 1 || !strings.Contains(logged[0], `"x"`) {
-		t.Fatalf("logged = %q, want one line about node x", logged)
+	if got, want := src.entries[0].sched.Next(utc("2026-01-01T00:00:00Z")), utc("2026-01-01T08:30:00Z"); !got.Equal(want) {
+		t.Fatalf("next = %v, want %v: the timezone of the plan applies", got, want)
+	}
+	def.Workflow.Nodes["x"] = core.NodeSpec{Config: map[string]any{"schedule": "nope"}}
+	if _, err := fn(def, map[string]any{}); err == nil || !strings.Contains(err.Error(), `"x"`) {
+		t.Fatalf("a bad schedule must fail the workflow compile, got %v", err)
 	}
 }
 
@@ -114,7 +134,7 @@ func TestRunRetriesTickWhoseEmitFails(t *testing.T) {
 	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
 		"nightly": {Agent: "bot", Environment: "prod", Config: map[string]any{"schedule": "0 * * * *"}},
 	}}}
-	src, err := NewSource(def)
+	src, err := NewSource(compile(t, def))
 	if err != nil {
 		t.Fatal(err)
 	}

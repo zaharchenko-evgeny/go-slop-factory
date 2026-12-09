@@ -2,30 +2,25 @@ package core
 
 import (
 	"maps"
-	"slices"
-	"strings"
 )
 
 // NodeProbeEvents builds the synthetic wake events that cover every start rule of nodeName, from the
-// event kinds and Probe data of the compiled rules. Used by `factory begin` to check eligibility.
+// kinds and data of its triggers. Used by `factory begin` to check eligibility.
 func NodeProbeEvents(cw *CompiledWorkflow, envName string, ref TaskRef, stage, nodeName string) []Event {
 	if _, ok := cw.Definition.Workflow.Nodes[nodeName]; !ok {
 		return nil
 	}
-	prefix := "node:" + nodeName + ":start"
 	var out []Event
-	for _, r := range cw.Rules {
-		suffix, ok := strings.CutPrefix(r.ID, prefix)
-		if !ok || (suffix != "" && suffix[0] != ':') {
+	for _, t := range cw.TriggersOf(nodeName) {
+		if t.Manual {
 			continue
 		}
-		suffix = strings.TrimPrefix(suffix, ":")
-		for _, kind := range slices.Sorted(maps.Keys(r.On)) {
-			key := suffix
-			if key == "" || len(r.On) > 1 {
+		for _, kind := range t.SortedKinds() {
+			key := t.Suffix
+			if key == "" || len(t.SortedKinds()) > 1 {
 				key = kind
 			}
-			out = append(out, probeEvent(envName, ref, stage, nodeName, kind, key, r.Probe))
+			out = append(out, probeEvent(envName, ref, stage, nodeName, kind, key, t.Data))
 		}
 	}
 	if len(out) == 0 {

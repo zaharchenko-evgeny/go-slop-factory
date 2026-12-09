@@ -6,19 +6,16 @@ import (
 	_ "embed"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 //go:embed doc.md
 var docMD string
-
-// logf reports skipped schedules; tests replace it.
-var logf = log.Printf
 
 // Plugin registers the "cron" event source.
 func Plugin() core.Plugin { return plugin{} }
@@ -29,12 +26,13 @@ func (plugin) Name() string { return "trigger-cron" }
 
 func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, "cron", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
-		src, err := NewSource(def)
+		cw, err := core.Compile(def, r)
+		if err != nil {
+			return nil, fmt.Errorf("cron: compile workflow: %w", err)
+		}
+		src, err := NewSource(cw)
 		if err != nil {
 			return nil, err
-		}
-		for _, e := range src.Skipped {
-			logf("cron: %v", e)
 		}
 		return src, nil
 	})
@@ -54,40 +52,33 @@ type entry struct {
 // Source emits one schedule.tick per scheduled node and environment at each fire time.
 type Source struct {
 	entries []entry
-	// Skipped lists nodes whose schedule failed to parse; the other nodes still fire.
-	Skipped []error
 	// Now and Wait are the clock; tests replace them. Wait blocks until the wall time until or ctx ends.
 	Now  func() time.Time
 	Wait func(ctx context.Context, until time.Time) error
 }
 
-// NewSource parses the schedule of every non-human node in def, skipping (and recording) bad ones.
-func NewSource(def core.Definition) (*Source, error) {
+// NewSource parses the schedule of every start trigger in the trigger plan of cw that fires
+// schedule.tick on its own. A human node has no start trigger.
+func NewSource(cw *core.CompiledWorkflow) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
-	rk := runtimekit.Config(def)
-	for name, node := range def.Workflow.Nodes {
-		keys, err := triggerkit.OfNode(node)
+	for _, t := range cw.Triggers {
+		expr, _ := t.Data["schedule"].(string)
+		if t.IsRule() || t.Manual || !t.Taskless || expr == "" || !slices.Contains(t.Kinds, core.EventScheduleTick) {
+			continue
+		}
+		tz, _ := t.Data["timezone"].(string)
+		sched, err := triggerkit.ParseSchedule(expr, tz)
 		if err != nil {
-			src.Skipped = append(src.Skipped, fmt.Errorf("node %q skipped: %w", name, err))
-			continue
+			return nil, fmt.Errorf("node %q: %w", t.Node, err)
 		}
-		if keys.Schedule == "" || rk.IsHuman(node.Agent) {
-			continue
-		}
-		sched, err := triggerkit.ParseSchedule(keys.Schedule, keys.Timezone)
-		if err != nil {
-			src.Skipped = append(src.Skipped, fmt.Errorf("node %q skipped: %w", name, err))
-			continue
-		}
-		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
+		envs := t.Environments
 		if len(envs) == 0 {
 			envs = []string{""}
 		}
 		for _, env := range envs {
-			src.entries = append(src.entries, entry{node: name, env: env, sched: sched})
+			src.entries = append(src.entries, entry{node: t.Node, env: env, sched: sched})
 		}
 	}
-	sort.Slice(src.Skipped, func(i, j int) bool { return src.Skipped[i].Error() < src.Skipped[j].Error() })
 	sort.Slice(src.entries, func(i, j int) bool {
 		a, b := src.entries[i], src.entries[j]
 		return a.node < b.node || a.node == b.node && a.env < b.env

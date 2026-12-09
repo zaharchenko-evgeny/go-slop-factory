@@ -10,7 +10,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -37,16 +36,10 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if err != nil {
 		return err
 	}
-	nodeSpec, ok := def.Workflow.Nodes[*nodeName]
-	if !ok {
+	if _, ok := def.Workflow.Nodes[*nodeName]; !ok {
 		return fmt.Errorf("unknown node %q", *nodeName)
 	}
-	keys, err := triggerkit.OfNode(nodeSpec)
-	if err != nil {
-		return err
-	}
-	taskless := keys.Taskless() || len(nodeSpec.After) > 0
-	if *taskArg == "" && !taskless {
+	if *taskArg == "" && !cw.NodeTaskless(*nodeName) {
 		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
 	}
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)

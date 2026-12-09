@@ -354,15 +354,13 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 				a.req.AgentAndModel = &agentAndModel{ID: rk.ResolveModel(na.spec.Model), Name: node.Agent,
 					AgentID: na.harness, ReasoningEffort: na.spec.Reasoning}
 			}
-			trigs, notes, err := s.nodeTriggers(cw, envName, nodeName, name, node)
+			trigs, notes, err := s.nodeTriggers(cw, envName, nodeName, name)
 			if err != nil {
 				return d, err
 			}
 			a.triggers = append(a.triggers, trigs...)
 			d.notes = append(d.notes, notes...)
-			for _, up := range node.After {
-				a.after = append(a.after, fmt.Sprintf("%s%s@%s", prefix, up, envName))
-			}
+			a.after = upstreamAutomations(cw, prefix, nodeName, envName)
 			all[name] = a
 		}
 	}
@@ -425,28 +423,23 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	return d, nil
 }
 
-// mapEvent asks the tracker's mapper, then the VCS's mapper, to translate one workflow event.
-func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
+// mapEvent asks the mapper of the domain that owns kind (the tracker's and the VCS's adapter first)
+// to translate it into native triggers.
+func (s *Surface) mapEvent(cw *core.CompiledWorkflow, envName string, t core.CompiledTrigger, kind string) ([]Trigger, bool) {
+	owner := cw.EventOwner(kind)
+	if owner == "" {
+		return nil, false
+	}
+	def := cw.Definition
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
-	for _, c := range []struct {
-		via     triggerkit.Binding
-		adapter string
-	}{
-		{triggerkit.ViaTracker, tracker.Adapter}, {triggerkit.ViaVCS, vcskit.Provider(def.Factory, env.VCS).Adapter},
-	} {
-		if c.adapter == "" {
-			continue
-		}
-		fn, ok := triggerkit.Lookup(s.reg, c.adapter)
-		if !ok {
-			continue
-		}
-		if trigs, ok := fn(triggerkit.Request{Event: ev, Filters: node.Filters, Via: c.via, Tracker: tracker}); ok {
-			return wire(trigs), true
-		}
+	trigs, ok := triggerkit.Map(s.reg, owner, triggerkit.Request{Event: kind, Filters: t.Filters, Tracker: tracker},
+		triggerkit.Bound{Via: triggerkit.ViaTracker, Adapter: tracker.Adapter},
+		triggerkit.Bound{Via: triggerkit.ViaVCS, Adapter: vcskit.Provider(def.Factory, env.VCS).Adapter})
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	return wire(trigs), true
 }
 
 // upstreamsFirst orders automations so each comes after the upstreams it chains on (cycles break arbitrarily).
