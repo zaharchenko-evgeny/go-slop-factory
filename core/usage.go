@@ -126,21 +126,27 @@ func (wf *CompiledWorkflow) usesRunStats(celUsesRun bool) bool {
 }
 
 func hasRunReference(value any) bool {
-	switch value := value.(type) {
+	found := false
+	walkStrings(value, func(s string) {
+		if s == "$run" || strings.HasPrefix(s, "$run.") {
+			found = true
+		}
+	})
+	return found
+}
+
+// walkStrings calls fn for every string inside nested maps and slices of v.
+func walkStrings(v any, fn func(string)) {
+	switch tv := v.(type) {
 	case string:
-		return value == "$run" || strings.HasPrefix(value, "$run.")
+		fn(tv)
 	case map[string]any:
-		for _, v := range value {
-			if hasRunReference(v) {
-				return true
-			}
+		for _, mv := range tv {
+			walkStrings(mv, fn)
 		}
 	case []any:
-		for _, v := range value {
-			if hasRunReference(v) {
-				return true
-			}
+		for _, item := range tv {
+			walkStrings(item, fn)
 		}
 	}
-	return false
 }

@@ -118,19 +118,9 @@ func ValidateOutcome(cw *CompiledWorkflow, nodeName, outcome string) error {
 }
 
 func collectRunInputs(v any, out map[string]InputSpec) {
-	switch tv := v.(type) {
-	case string:
-		if strings.HasPrefix(tv, "$run.") {
-			field := strings.TrimPrefix(tv, "$run.")
-			out[field] = InputSpec{Var: tv, Field: field}
+	walkStrings(v, func(s string) {
+		if field, ok := strings.CutPrefix(s, "$run."); ok {
+			out[field] = InputSpec{Var: s, Field: field}
 		}
-	case map[string]any:
-		for _, mv := range tv {
-			collectRunInputs(mv, out)
-		}
-	case []any:
-		for _, item := range tv {
-			collectRunInputs(item, out)
-		}
-	}
+	})
 }
