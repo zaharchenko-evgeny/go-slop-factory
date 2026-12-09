@@ -1,0 +1,84 @@
+stages:
+  final: [done, blocked]
+  waiting:
+    waiting-human:
+      wait: 'task.stage == "waiting-human"'
+  working:
+    in-dev:
+      node: build
+      timeout: 60m
+      evidence: 'true'
+      next_on_evidence: done
+
+settings:
+  environments: [main]
+
+rules:
+  - id: start-ready
+    on: [stage.changed, schedule.tick]
+    when: 'task.stage == "ready"'
+    do:
+      - stage.set: in-dev
+  - id: side-only
+    environments: [side]
+    on: [label.added]
+    when: 'hasLabel("side:go")'
+    do:
+      - label.set: "side:seen"
+      - stage.set: done
+  - id: domain-rule
+    on: [comment.by_person]
+    when: 'task.stage != "done"'
+    do:
+      - comment.put: { slot: note, body: "seen" }
+
+nodes:
+  build:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    output: create-pr
+    outcomes:
+      done:
+        if: 'task.stage == "in-dev"'
+        else: blocked
+        do:
+          - stage.set: done
+      blocked:
+        do:
+          - stage.set: blocked
+
+  nightly:
+    agent: dev2
+    schedule: "30 3 * * *"
+    timezone: Europe/Berlin
+    when: 'true'
+    output: read-only
+    outcomes:
+      ok: {}
+
+  hooked:
+    agent: dev2
+    webhook: deploy-hook
+    environments: [main, side]
+    output: read-only
+    outcomes:
+      ok: {}
+
+  followup:
+    agent: dev2
+    after: [build, nightly]
+    on: [label.added]
+    filters: { label: "ship" }
+    when: 'true'
+    output: read-only
+    outcomes:
+      ok:
+        do: [{ label.set: "followed" }]
+
+  manual:
+    agent: human
+    output: read-only
+    outcomes:
+      approved:
+        do: [{ stage.set: done }]

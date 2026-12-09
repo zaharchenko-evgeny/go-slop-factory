@@ -1,0 +1,39 @@
+name: kitchen-sink
+surface: local
+
+trackers:
+  main:
+    adapter: markdown
+    path: tasks
+
+models:
+  fast: claude-haiku-5-5
+
+defaults:
+  model: fast
+  harness: claude
+
+roles:
+  dev:
+    description: Develops.
+    prompt: roles/dev.md
+
+agents:
+  human: { harness: human }
+  dev: { role: dev, model: fast }
+  dev2: { role: dev, model: fast }
+
+webhooks:
+  deploy-hook:
+    description: Deploy notice
+    path: /hooks/deploy
+
+environments:
+  main:
+    tracker: main
+    repos:
+      - { name: app, url: "https://example.com/org/app.git", write: true }
+  side:
+    tracker: main
+    repos:
+      - { name: lib, url: "https://example.com/org/lib.git" }

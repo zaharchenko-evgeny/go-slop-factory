@@ -1,0 +1,498 @@
+{
+  "Rules": [
+    {
+      "ID": "ask:send",
+      "Node": "",
+      "On": [
+        "ask.requested"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "event.question != \"\"",
+      "Do": [
+        {
+          "Kind": "ask",
+          "Target": "",
+          "Args": {
+            "asked_at": "$event.asked_at",
+            "channels": "$event.channels",
+            "node": "$event.node",
+            "question": "$event.question",
+            "question_id": "$event.question_id",
+            "recipient": "$event.recipient",
+            "slot": "$event.slot",
+            "task_assignee": "$task.assignee",
+            "task_title": "$task.title",
+            "task_url": "$task.url",
+            "title": "$event.title"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "domain-rule",
+      "Node": "",
+      "On": [
+        "comment.by_person"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage != \"done\"",
+      "Do": [
+        {
+          "Kind": "comment.put",
+          "Target": "",
+          "Args": {
+            "body": "seen",
+            "slot": "note"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:build:outcome:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"build\" \u0026\u0026 event.outcome == \"blocked\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:build:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"build\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 (task.stage == \"in-dev\")",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:build:outcome:done:else:blocked",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"build\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)) \u0026\u0026 !(task.stage == \"in-dev\")",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "blocked"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:build:start",
+      "Node": "build",
+      "On": [
+        "stage.changed"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "task.stage == \"in-dev\"",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev",
+            "min_isolation": "",
+            "node": "build",
+            "output": "create-pr"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:followup:outcome:ok",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"followup\" \u0026\u0026 event.outcome == \"ok\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "followed"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:followup:start",
+      "Node": "followup",
+      "On": [
+        "label.added"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": {
+        "label": "ship"
+      },
+      "When": "true",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev2",
+            "min_isolation": "",
+            "node": "followup",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:followup:start:after",
+      "Node": "followup",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": {
+        "label": "ship"
+      },
+      "When": "(event.node in [\"build\", \"nightly\"] \u0026\u0026 event.outcome != \"failed\" \u0026\u0026 event.outcome != \"lost\") \u0026\u0026 (true)",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev2",
+            "min_isolation": "",
+            "node": "followup",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:hooked:outcome:ok",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main",
+        "side"
+      ],
+      "Filters": null,
+      "When": "event.node == \"hooked\" \u0026\u0026 event.outcome == \"ok\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": []
+    },
+    {
+      "ID": "node:hooked:start:webhook",
+      "Node": "hooked",
+      "On": [
+        "webhook"
+      ],
+      "Environments": [
+        "main",
+        "side"
+      ],
+      "Filters": null,
+      "When": "event.webhook == \"deploy-hook\"",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev2",
+            "min_isolation": "",
+            "node": "hooked",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "node:manual:outcome:approved",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"manual\" \u0026\u0026 event.outcome == \"approved\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:nightly:outcome:ok",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "event.node == \"nightly\" \u0026\u0026 event.outcome == \"ok\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": []
+    },
+    {
+      "ID": "node:nightly:start:schedule",
+      "Node": "nightly",
+      "On": [
+        "schedule.tick"
+      ],
+      "Environments": [
+        "main"
+      ],
+      "Filters": null,
+      "When": "(event.node == \"nightly\") \u0026\u0026 (true)",
+      "Do": [
+        {
+          "Kind": "run.start",
+          "Target": "",
+          "Args": {
+            "agent": "dev2",
+            "min_isolation": "",
+            "node": "nightly",
+            "output": "read-only"
+          },
+          "Expect": null
+        }
+      ]
+    },
+    {
+      "ID": "side-only",
+      "Node": "",
+      "On": [
+        "label.added"
+      ],
+      "Environments": [
+        "side"
+      ],
+      "Filters": null,
+      "When": "hasLabel(\"side:go\")",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "side:seen"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "start-ready",
+      "Node": "",
+      "On": [
+        "schedule.tick",
+        "stage.changed"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"ready\"",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "in-dev"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.field_set",
+      "Node": "",
+      "On": [
+        "tracker.field_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "field.set",
+          "Target": "",
+          "Args": {
+            "field": "$event.field",
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_set",
+      "Node": "",
+      "On": [
+        "tracker.label_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.label_unset",
+      "Node": "",
+      "On": [
+        "tracker.label_unset"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "label.unset",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "trackerkit:request.stage_set",
+      "Node": "",
+      "On": [
+        "tracker.stage_set"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "$event.value"
+          },
+          "Expect": {}
+        }
+      ]
+    }
+  ],
+  "Stages": [
+    {
+      "Name": "blocked",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "done",
+      "Kind": "final",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "in-dev",
+      "Kind": "working",
+      "OwnerNode": "build",
+      "Timeout": "1h0m0s",
+      "Wait": "",
+      "Evidence": "true",
+      "NextOnEvidence": "done"
+    },
+    {
+      "Name": "waiting-human",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "task.stage == \"waiting-human\"",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    }
+  ],
+  "EffectKinds": [
+    "comment.put",
+    "label.set",
+    "run.start",
+    "stage.set"
+  ]
+}
