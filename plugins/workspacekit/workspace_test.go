@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -41,14 +42,14 @@ func makeRemote(t *testing.T, name string) string {
 	return remote
 }
 
-func fixture(t *testing.T) (*Manager, core.WorkspaceSpec, map[string]string) {
+func fixture(t *testing.T) (*Manager, runtimekit.WorkspaceSpec, map[string]string) {
 	t.Helper()
 	sd := statekit.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")
 	if err := sd.Init("owner"); err != nil {
 		t.Fatal(err)
 	}
 	remotes := map[string]string{"app": makeRemote(t, "app"), "lib": makeRemote(t, "lib"), "docs": makeRemote(t, "docs")}
-	spec := core.WorkspaceSpec{
+	spec := runtimekit.WorkspaceSpec{
 		FactoryName: "f", RunID: "run1", Branch: "factory/1-x",
 		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{
 			{Name: "app", URL: remotes["app"], Write: true},
@@ -234,7 +235,7 @@ func TestReadOnlyEnvironmentWorkDir(t *testing.T) {
 	if ws.WriteRepo != "" || ws.WorkDir != ws.RepoDirs["app"] || len(ws.ReadOnlySet) != 3 {
 		t.Fatalf("%+v", ws)
 	}
-	empty := core.WorkspaceSpec{FactoryName: "f", RunID: "none"}
+	empty := runtimekit.WorkspaceSpec{FactoryName: "f", RunID: "none"}
 	ws, err = m.Prepare(ctx, empty)
 	if err != nil || ws.WorkDir != ws.RootDir {
 		t.Fatalf("%+v %v", ws, err)
@@ -252,14 +253,14 @@ func TestSeparateManagersPrepareAndTeardownSameMirror(t *testing.T) {
 	remote := makeRemote(t, "app")
 	wt := filepath.Join(t.TempDir(), "wt")
 	managers := []*Manager{New(sd, wt), New(sd, wt)}
-	specFor := func(i int) core.WorkspaceSpec {
-		return core.WorkspaceSpec{
+	specFor := func(i int) runtimekit.WorkspaceSpec {
+		return runtimekit.WorkspaceSpec{
 			FactoryName: "f", RunID: core.RunID(fmt.Sprintf("run%d", i)), Branch: fmt.Sprintf("factory/%d-x", i),
 			Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: remote, Write: true}}},
 		}
 	}
 	const n = 4
-	old := make([]core.Workspace, n)
+	old := make([]runtimekit.Workspace, n)
 	for i := range n {
 		ws, err := managers[i%2].Prepare(ctx, specFor(i))
 		if err != nil {

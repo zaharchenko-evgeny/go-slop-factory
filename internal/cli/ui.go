@@ -47,7 +47,7 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	if *all {
 		if base, err := statekit.BaseDir(); err == nil {
 			opts.FactoriesBaseDir = base
-			opts.JournalOpener = func(name string) (core.Journal, error) {
+			opts.JournalOpener = func(name string) (ui.RunJournal, error) {
 				return a.openJournal(def, statekit.NewStateDirAt(filepath.Join(base, name), name))
 			}
 		}

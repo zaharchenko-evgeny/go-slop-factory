@@ -28,16 +28,6 @@ var staticFS embed.FS
 // snapshotMarker in index.html is replaced by the inlined snapshot on export.
 const snapshotMarker = "<!--SNAPSHOT-->"
 
-// Options configures a Server.
-type Options struct {
-	Engine           *core.Engine
-	Journal          core.Journal                                   // optional: nil in read-only tracker mode
-	StateDir         *statekit.StateDir                             // optional: enables run logs and the "current" factory marker
-	FactoriesBaseDir string                                         // optional: enables the --all overview
-	JournalOpener    func(factoryName string) (core.Journal, error) // opens a factory's journal for --all; nil hides run counts
-	Now              func() time.Time
-}
-
 // Server is the read-only UI. It never mutates trackers, VCS hosts or the journal.
 type Server struct {
 	opts Options

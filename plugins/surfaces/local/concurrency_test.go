@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -162,12 +163,9 @@ func TestDaemonStartKeepsRunsOfTasksLockedByAnotherDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	j := openSqlite(t, f.reg, sd.File(statekit.DefaultJournalFile))
 	for _, id := range []string{"T-8", "T-9"} {
-		rec := core.RunRecord{RunID: core.RunID("run-" + id), Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: id, Node: "dev", State: core.RunStateRunning}
+		rec := runtimekit.RunRecord{RunID: core.RunID("run-" + id), Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: id, Node: "dev", State: core.RunStateRunning}
 		if ok, err := j.ClaimRun(ctx, rec); err != nil || !ok {
 			t.Fatalf("claim: %v %v", ok, err)
 		}

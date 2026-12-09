@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -31,16 +32,13 @@ func (f *fixture) devStartKey() string {
 	return res.Effects[0].Key
 }
 
-func (f *fixture) journal() core.Journal {
+func (f *fixture) journal() Journal {
 	f.t.Helper()
 	if err := f.surf.Apply(context.Background(), f.def, core.Plan{}); err != nil {
 		f.t.Fatal(err)
 	}
 	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	j := openSqlite(f.t, f.reg, sd.File(statekit.DefaultJournalFile))
 	return j
 }
 
@@ -61,7 +59,7 @@ func TestRestartAfterRunFinishedDoesNotRunTheAgentAgain(t *testing.T) {
 	if ok, err := j.AcceptEvent(ctx, wake); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-done", Factory: "testfactory", Environment: "main", Tracker: "tasks",
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "run-done", Factory: "testfactory", Environment: "main", Tracker: "tasks",
 		TaskID: "T-1", Node: "dev", StartKey: key, State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -87,7 +85,7 @@ func TestCancelledRunReleasesItsStartKey(t *testing.T) {
 	ctx := context.Background()
 	key := f.devStartKey()
 	j := f.journal()
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-old", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev",
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "run-old", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev",
 		StartKey: key, State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -157,7 +155,7 @@ esac
 		t.Fatal(err)
 	}
 	stop := startDaemon(t, f)
-	var before core.RunRecord
+	var before runtimekit.RunRecord
 	waitFor(t, "agent did not save its session and create an uncommitted file", func() bool {
 		for _, run := range f.runs() {
 			if run.Node == "dev" && run.Recovery != nil && run.Recovery.SessionID != "" {
@@ -316,7 +314,7 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 }
 
 type completionFaultJournal struct {
-	core.Journal
+	Journal
 	fault *atomic.Bool
 	mode  string
 }
@@ -342,9 +340,9 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 			ctx := context.Background()
 			var fail atomic.Bool
 			fail.Store(true)
-			f.reg.RegisterJournal("completion-fault", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+			f.reg.RegisterJournal("completion-fault", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 				j, err := f.reg.NewJournal("sqlite", cfg)
-				return completionFaultJournal{Journal: j, fault: &fail, mode: mode}, err
+				return completionFaultJournal{Journal: fullJournal(j), fault: &fail, mode: mode}, err
 			})
 			cfg := f.def.Factory.Surfaces["local"]
 			cfg.Journal = "completion-fault"
@@ -392,7 +390,7 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 }
 
 type transientStopExecutor struct {
-	core.Executor
+	runtimekit.Executor
 	calls *atomic.Int32
 }
 
@@ -408,15 +406,15 @@ func TestStartupRetriesStoppingAbandonedRun(t *testing.T) {
 	ctx := context.Background()
 	f.writeTask("T-1", "Finished task", "done")
 	j := f.journal()
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "abandoned", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "abandoned", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	j.Close()
 
 	var calls atomic.Int32
-	f.reg.RegisterExecutor("transient-stop", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "transient-stop", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return transientStopExecutor{Executor: e, calls: &calls}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "transient-stop"}
@@ -432,23 +430,23 @@ func TestStartupRetriesStoppingAbandonedRun(t *testing.T) {
 }
 
 type prepareBarrier struct {
-	core.Executor
+	runtimekit.Executor
 	prepared chan<- core.RunID
 	resume   <-chan struct{}
 	starts   *atomic.Int32
 }
 
-func (e prepareBarrier) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (e prepareBarrier) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	e.prepared <- spec.RunID
 	select {
 	case <-ctx.Done():
-		return core.Workspace{}, ctx.Err()
+		return runtimekit.Workspace{}, ctx.Err()
 	case <-e.resume:
 		return e.Executor.Prepare(ctx, spec)
 	}
 }
 
-func (e prepareBarrier) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+func (e prepareBarrier) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	e.starts.Add(1)
 	return e.Executor.Start(ctx, ws, cmd)
 }
@@ -460,9 +458,9 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 	prepared := make(chan core.RunID, 1)
 	resume := make(chan struct{})
 	var starts atomic.Int32
-	f.reg.RegisterExecutor("prepare-barrier", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "prepare-barrier", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return prepareBarrier{Executor: e, prepared: prepared, resume: resume, starts: &starts}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "prepare-barrier"}
@@ -571,7 +569,7 @@ func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
 	ctx := context.Background()
 	j := f.journal()
 	id := core.RunID("legacy-completion")
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: id, Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev",
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: id, Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev",
 		StartKey: f.devStartKey(), State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -595,7 +593,7 @@ func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
 }
 
 type teardownRecorder struct {
-	core.Executor
+	runtimekit.Executor
 	torn chan<- core.RunID
 }
 
@@ -615,11 +613,11 @@ func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
 	ctx := context.Background()
 	f.writeTask("T-1", "Finished task", "done")
 	j := f.journal()
-	run := core.RunRecord{RunID: "crashed", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}
+	run := runtimekit.RunRecord{RunID: "crashed", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}
 	if ok, err := j.ClaimRun(ctx, run); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	comp := core.RunCompletion{State: core.RunStateSucceeded, Outcome: "done", Delivery: core.Delivery{Event: core.Event{
+	comp := runtimekit.RunCompletion{State: core.RunStateSucceeded, Outcome: "done", Delivery: core.Delivery{Event: core.Event{
 		Key: core.EffectKey(core.EventRunFinished, "crashed"), Kind: core.EventRunFinished, Environment: "main", Task: f.ref()}}}
 	if ok, err := j.ClaimRunCompletion(ctx, "crashed", comp); !ok || err != nil {
 		t.Fatal(ok, err)
@@ -630,9 +628,9 @@ func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
 	j.Close()
 
 	torn := make(chan core.RunID, 8)
-	f.reg.RegisterExecutor("teardown-recorder", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "teardown-recorder", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return teardownRecorder{Executor: e, torn: torn}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "teardown-recorder"}
@@ -742,7 +740,7 @@ esac
 		t.Fatal(err)
 	}
 	stop := startDaemon(t, f)
-	var run core.RunRecord
+	var run runtimekit.RunRecord
 	var outDir string
 	waitFor(t, "agent did not save its session", func() bool {
 		for _, r := range f.runs() {
@@ -791,13 +789,13 @@ esac
 // crashJournal refuses to record how a run ended while down is set, so a stopped daemon leaves
 // its runs active as a crash would.
 type crashJournal struct {
-	core.Journal
+	Journal
 	down *atomic.Bool
 }
 
 var errCrashed = errors.New("injected crash")
 
-func (j crashJournal) ClaimRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) (bool, error) {
+func (j crashJournal) ClaimRunCompletion(ctx context.Context, id core.RunID, c runtimekit.RunCompletion) (bool, error) {
 	if j.down.Load() {
 		return false, errCrashed
 	}
@@ -824,9 +822,9 @@ func restartStopsOrphan(t *testing.T, cancelled bool) {
 	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 600`}}
 	var down atomic.Bool
 	down.Store(true)
-	f.reg.RegisterJournal("crash", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+	f.reg.RegisterJournal("crash", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		j, err := f.reg.NewJournal("sqlite", cfg)
-		return crashJournal{Journal: j, down: &down}, err
+		return crashJournal{Journal: fullJournal(j), down: &down}, err
 	})
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = "crash"
@@ -862,7 +860,7 @@ func restartStopsOrphan(t *testing.T, cancelled bool) {
 	down.Store(false)
 	if cancelled {
 		j := f.journal()
-		note := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+		note := runtimekit.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
 		if ok, err := j.ClaimRunCompletion(context.Background(), runs[0].RunID, note); !ok || err != nil {
 			t.Fatal(ok, err)
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -33,8 +34,11 @@ func (fakeVCS) Apply(context.Context, core.Effect) error                   { ret
 type env struct {
 	srv     *Server
 	state   *statekit.StateDir
-	journal core.Journal
-	base    string
+	journal interface {
+		core.DeliveryJournal
+		runtimekit.RunStore
+	}
+	base string
 }
 
 func setup(t *testing.T) env {
@@ -98,14 +102,18 @@ nodes:
 	base := filepath.Join(dir, "factories")
 	sd := statekit.NewStateDirAt(filepath.Join(base, "demo"), "demo")
 	must(t, sd.Init(dir))
-	j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
+	dj, err := reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
 	must(t, err)
-	t.Cleanup(func() { j.Close() })
+	t.Cleanup(func() { dj.Close() })
+	j := dj.(interface {
+		core.DeliveryJournal
+		runtimekit.RunStore
+	})
 
 	writeTask(t, filepath.Join(dir, "tasks"), "T-1", "Slow task", "in-dev", now.Add(-2*time.Hour))
 	writeTask(t, filepath.Join(dir, "tasks"), "T-2", "Fresh task", "in-dev", now.Add(-5*time.Minute))
 
-	ok, err := j.ClaimRun(context.Background(), core.RunRecord{
+	ok, err := j.ClaimRun(context.Background(), runtimekit.RunRecord{
 		RunID: "run-1", Factory: "demo", Environment: "main", Tracker: "md", TaskID: "T-1",
 		Node: "implement", State: core.RunStateRunning, StartedAt: now.Add(-time.Hour),
 	})
@@ -114,8 +122,12 @@ nodes:
 	}
 	return env{
 		srv: NewServer(Options{Engine: eng, Journal: j, StateDir: sd, FactoriesBaseDir: base,
-			JournalOpener: func(name string) (core.Journal, error) {
-				return reg.NewJournal("sqlite", core.JournalConfig{Path: statekit.NewStateDirAt(filepath.Join(base, name), name).File(statekit.DefaultJournalFile)})
+			JournalOpener: func(name string) (RunJournal, error) {
+				j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: statekit.NewStateDirAt(filepath.Join(base, name), name).File(statekit.DefaultJournalFile)})
+				if err != nil {
+					return nil, err
+				}
+				return j.(RunJournal), nil
 			}, Now: func() time.Time { return now }}),
 		state: sd, journal: j, base: base,
 	}

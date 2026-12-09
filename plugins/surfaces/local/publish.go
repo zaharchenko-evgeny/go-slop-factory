@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -19,7 +20,7 @@ type runPublication struct {
 	Body    string        `json:"body,omitempty"`
 }
 
-func (d *driver) runPublication(envName string, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
+func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
 	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
@@ -34,7 +35,7 @@ func (d *driver) runPublication(envName string, repo core.RepoSpec, ws core.Work
 	}, nil
 }
 
-func (d *driver) publish(ctx context.Context, run core.RunRecord, p runPublication) error {
+func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPublication) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

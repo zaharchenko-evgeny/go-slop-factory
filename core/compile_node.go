@@ -48,9 +48,6 @@ func (c *compiler) checkNode(n nodeCtx) error {
 	default:
 		return fmt.Errorf("node %q: invalid output mode %q", n.name, node.Output)
 	}
-	if IsolationRank(node.MinIsolation) == 0 {
-		return fmt.Errorf("node %q: invalid min_isolation %q: want host, container or microvm", n.name, node.MinIsolation)
-	}
 	if node.Schedule != "" {
 		if _, err := ParseSchedule(c.reg, node.Schedule, node.Timezone); err != nil {
 			return fmt.Errorf("node %q: %w", n.name, err)

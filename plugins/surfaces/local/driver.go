@@ -30,6 +30,14 @@ var errTaskLeased = errors.New("task is leased locally")
 // errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
 var errStarted = errors.New("run.start key already ran")
 
+// journal is what the local surface needs from its journal plugin: the delivery inbox and ledger,
+// the run store, and durable run completions.
+type journal interface {
+	core.DeliveryJournal
+	runtimekit.RunStore
+	runtimekit.RunCompletionStore
+}
+
 // driver holds everything one RunTask call or one daemon needs to move tasks along.
 type driver struct {
 	s        *Surface
@@ -38,10 +46,10 @@ type driver struct {
 	eng      *core.Engine
 	obs      core.Observer
 	sd       *statekit.StateDir
-	j        core.Journal
+	j        journal
 	dl       *core.Deliveries
 	rsCloser io.Closer
-	ex       core.Executor
+	ex       runtimekit.Executor
 	exName   string
 	wm       *workspacekit.Manager
 	embedded map[string][]byte
@@ -122,8 +130,8 @@ func (d *driver) checkHalt(ctx context.Context, effectKey string) error {
 	return core.CheckHalt(ctx, d.readHalt, effectKey)
 }
 
-func (d *driver) identify(nodeName string) core.RunIdentity {
-	return core.ResolveRunIdentity(d.def, d.s.cfg.Harness, nodeName)
+func (d *driver) identify(nodeName string) runtimekit.RunIdentity {
+	return runtimekit.ResolveRunIdentity(d.def, d.s.cfg.Harness, nodeName)
 }
 
 // settle ends one attempt of a delivery this driver claimed; see core.Deliveries.Settle.

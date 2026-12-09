@@ -9,7 +9,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -72,9 +71,9 @@ type Surface struct {
 }
 
 var (
-	_ core.ExecutorSurface = (*Surface)(nil)
-	_ core.JournalSurface  = (*Surface)(nil)
-	_ core.HaltSurface     = (*Surface)(nil)
+	_ runtimekit.ExecutorSurface = (*Surface)(nil)
+	_ core.JournalSurface        = (*Surface)(nil)
+	_ core.HaltSurface           = (*Surface)(nil)
 )
 
 // New builds a local surface bound to the registry that supplies trackers, VCS, executors and agents.
@@ -87,29 +86,6 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 		return nil, fmt.Errorf("surface %q: %w", name, err)
 	}
 	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) }}, nil
-}
-
-func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.Journal) (core.RunStatsProvider, io.Closer, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	if s.cfg.RunStats == "" {
-		if !cw.NeedsRunStats() {
-			return nil, nil, nil
-		}
-		stats, _ := journal.(core.RunStatsProvider)
-		return stats, nil, nil
-	}
-	sd, err := s.stateDir(cw.Definition)
-	if err != nil {
-		return nil, nil, err
-	}
-	stats, err := s.reg.NewRunStats(s.cfg.RunStats, core.RunStatsConfig{Path: sd.File(statekit.DefaultJournalFile), Extra: s.cfg.Extra})
-	if err != nil {
-		return nil, nil, err
-	}
-	closer, _ := stats.(io.Closer)
-	return stats, closer, nil
 }
 
 func (s *Surface) Name() string { return s.name }
@@ -147,12 +123,6 @@ func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) 
 	return cw, nil
 }
 
-// defaultJournal is the journal plugin used when the surface config does not name one.
-const defaultJournal = "sqlite"
-
-// DefaultJournal returns the default durable journal plugin name for local surfaces.
-func (s *Surface) DefaultJournal() string { return defaultJournal }
-
 // Halt activates the local kill switch in the factory's state directory.
 func (s *Surface) Halt(_ context.Context, def core.Definition, state core.HaltState) (core.HaltState, error) {
 	sd, err := s.stateDir(def)
@@ -181,21 +151,6 @@ func (s *Surface) ReadHalt(_ context.Context, def core.Definition) (core.HaltSta
 		return core.HaltState{}, err
 	}
 	return sd.ReadHalt()
-}
-
-// openJournal opens the journal plugin the surface is configured with. The delivery guarantee
-// needs a durable journal, so any other journal is refused.
-func (s *Surface) openJournal(sd *statekit.StateDir) (core.Journal, error) {
-	kind := s.cfg.Journal
-	if kind == "" {
-		kind = defaultJournal
-	}
-	j, err := s.reg.NewJournal(kind, core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile), Extra: s.cfg.Extra})
-	if err != nil || j.Durable() {
-		return j, err
-	}
-	_ = j.Close()
-	return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
 }
 
 func (s *Surface) stateDir(def core.Definition) (*statekit.StateDir, error) {
@@ -340,7 +295,7 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 				if protected[filepath.Clean(dir)] {
 					continue
 				}
-				errs = append(errs, wm.Teardown(ctx, core.Workspace{RootDir: dir}))
+				errs = append(errs, wm.Teardown(ctx, runtimekit.Workspace{RootDir: dir}))
 			}
 		}
 	}
@@ -370,7 +325,7 @@ func (s *Surface) cleanExecutor(ctx context.Context, def core.Definition) error 
 }
 
 // newExecutor builds the surface's executor; the factory name labels containers and sandboxes.
-func (s *Surface) newExecutor(def core.Definition) (core.Executor, string, error) {
+func (s *Surface) newExecutor(def core.Definition) (runtimekit.Executor, string, error) {
 	name := s.cfg.Executor
 	cfg := core.ExecutorConfig{Type: "worktree"}
 	if name != "" {
@@ -382,7 +337,7 @@ func (s *Surface) newExecutor(def core.Definition) (core.Executor, string, error
 	} else {
 		name = "worktree"
 	}
-	ex, err := s.reg.NewExecutor(def.Factory.Name, cfg)
+	ex, err := runtimekit.NewExecutor(s.reg, def.Factory.Name, cfg)
 	return ex, name, err
 }
 

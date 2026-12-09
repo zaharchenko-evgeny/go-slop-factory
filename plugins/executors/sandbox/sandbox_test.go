@@ -17,6 +17,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 type fakeSBX struct {
@@ -80,11 +81,11 @@ func bareRepo(t *testing.T, root, name string) string {
 	return bare
 }
 
-func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpec) core.WorkspaceSpec {
+func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpec) runtimekit.WorkspaceSpec {
 	t.Helper()
 	state := t.TempDir()
 	run := filepath.Join(state, "runs", id)
-	return core.WorkspaceSpec{
+	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
@@ -102,7 +103,7 @@ func newExec(t *testing.T, cfg Config, f *fakeSBX) *Executor {
 
 func TestCaps(t *testing.T) {
 	e := newExec(t, Config{}, &fakeSBX{})
-	if want := (core.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}); e.Caps() != want {
+	if want := (runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}); e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
 }
@@ -122,7 +123,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := core.AgentCmd{Binary: "codex", Args: []string{"exec", "-"}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md"), Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+	cmd := runtimekit.AgentCmd{Binary: "codex", Args: []string{"exec", "-"}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md"), Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
 	h, err := e.Start(ctx, ws, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +171,7 @@ func TestOpenNetworkAddsNoPolicy(t *testing.T) {
 	f := &fakeSBX{}
 	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{Mode: "open"}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = e.Collect(ctx, ws)
@@ -185,7 +186,7 @@ func TestNetworkNoneDeniesEverything(t *testing.T) {
 	f := &fakeSBX{}
 	e := newExec(t, Config{Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = e.Collect(ctx, ws)
@@ -203,11 +204,11 @@ func TestCreateAndPolicyFailures(t *testing.T) {
 		return Result{}, nil
 	}}
 	e := newExec(t, Config{}, f)
-	if _, err := e.Start(ctx, core.Workspace{RunID: "x"}, core.AgentCmd{}); err == nil {
+	if _, err := e.Start(ctx, runtimekit.Workspace{RunID: "x"}, runtimekit.AgentCmd{}); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "sandboxd") {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "sandboxd") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, ok := e.book.Get("r"); !ok || e.run("r") != nil {
@@ -221,7 +222,7 @@ func TestCreateAndPolicyFailures(t *testing.T) {
 		return Result{}, nil
 	})
 	ws2, _ := e.Prepare(ctx, spec(t, "r2", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"a.com"}}))
-	if _, err := e.Start(ctx, ws2, core.AgentCmd{Binary: "x"}); err == nil {
+	if _, err := e.Start(ctx, ws2, runtimekit.AgentCmd{Binary: "x"}); err == nil {
 		t.Fatal("want policy error")
 	}
 	if got := f.find("rm"); len(got) != 1 || got[0][2] != "factory-fx-r2" {
@@ -247,7 +248,7 @@ func TestCollectResults(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	out, err := e.Collect(ctx, ws)
@@ -264,7 +265,7 @@ func TestCollectResults(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	out, _ = e.Collect(ctx, ws)
@@ -279,7 +280,7 @@ func TestCollectResults(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	out, _ = e.Collect(ctx, ws)
@@ -300,7 +301,7 @@ func TestStopCancelsRunningExec(t *testing.T) {
 	})
 	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if r := e.run("r"); r == nil {
@@ -312,7 +313,7 @@ func TestStopCancelsRunningExec(t *testing.T) {
 		default:
 		}
 	}
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err == nil {
 		t.Fatal("second start must fail while running")
 	}
 	if err := e.Stop(ctx, "r"); err != nil {
@@ -339,7 +340,7 @@ func TestTimeoutStopsSandbox(t *testing.T) {
 	})
 	e := newExec(t, Config{Config: common.Config{TimeoutSec: 1}}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	out, err := e.Collect(ctx, ws)
@@ -361,7 +362,7 @@ func TestCollectHonoursContext(t *testing.T) {
 	})
 	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(context.Background(), spec(t, "r", core.NetworkPolicy{}))
-	_, _ = e.Start(context.Background(), ws, core.AgentCmd{Binary: "x"})
+	_, _ = e.Start(context.Background(), ws, runtimekit.AgentCmd{Binary: "x"})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := e.Collect(ctx, ws); !errors.Is(err, context.DeadlineExceeded) {
@@ -377,7 +378,7 @@ func TestTeardownAndList(t *testing.T) {
 	f := &fakeSBX{}
 	e := newExec(t, Config{}, f)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Teardown(ctx, "r"); err != nil {
@@ -484,9 +485,9 @@ func TestSandboxKittest(t *testing.T) {
 		})
 		return kittest.Harness{
 			Executor: e,
-			Spec:     func(id core.RunID) core.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
-			RunCmd:   func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "true"} },
-			LongCmd:  func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "sleep"} },
+			Spec:     func(id core.RunID) runtimekit.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
+			RunCmd:   func(runtimekit.Workspace) runtimekit.AgentCmd { return runtimekit.AgentCmd{Binary: "true"} },
+			LongCmd:  func(runtimekit.Workspace) runtimekit.AgentCmd { return runtimekit.AgentCmd{Binary: "sleep"} },
 			ReleaseLong: func(id core.RunID) {
 				name := e.sandboxName(id)
 				mu.Lock()

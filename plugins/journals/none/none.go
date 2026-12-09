@@ -1,5 +1,5 @@
-// Package none is a stateless core.Journal: nothing is stored, every claim succeeds, and it is not
-// durable, so it cannot back the local surface.
+// Package none is a stateless core.DeliveryJournal: nothing is stored and it is not durable, so
+// it cannot back the local surface. It keeps no runs, so it is not a runtimekit.RunStore.
 package none
 
 import (
@@ -20,7 +20,7 @@ func Plugin() core.Plugin { return plugin{} }
 func (plugin) Name() string { return "journal-none" }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterJournal(Name, func(string, core.JournalConfig) (core.Journal, error) { return journal{}, nil })
+	r.RegisterJournal(Name, func(string, core.JournalConfig) (core.DeliveryJournal, error) { return journal{}, nil })
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindJournal, Name: Name,
 		Summary: "Stateless journal (air surface default)", ConfigPath: "factory.yaml: surfaces.<name>.journal", Doc: doc})
 	return nil
@@ -31,39 +31,8 @@ var doc string
 
 type journal struct{}
 
-var _ core.Journal = journal{}
+var _ core.DeliveryJournal = journal{}
 
-func (journal) ClaimRun(context.Context, core.RunRecord) (bool, error) { return true, nil }
-func (journal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
-	return nil
-}
-func (journal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
-	return nil
-}
-func (journal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
-	return true, nil
-}
-func (journal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
-	return nil
-}
-func (journal) ClearRunCompletion(context.Context, core.RunID) error {
-	return nil
-}
-func (journal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
-	return []core.RunRecord{}, nil
-}
-func (journal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
-	return core.RunRecord{}, core.ErrNotFound
-}
-func (journal) ListRuns(context.Context, int) ([]core.RunRecord, error) {
-	return []core.RunRecord{}, nil
-}
-func (journal) ListActiveRuns(context.Context) ([]core.RunRecord, error) {
-	return []core.RunRecord{}, nil
-}
-func (journal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
-	return core.RunCounts{ByNode: map[string]int{}}, nil
-}
 func (journal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
 func (journal) CompleteEvent(context.Context, string) error              { return nil }
 func (journal) FailEvent(context.Context, string, string, int) (bool, error) {

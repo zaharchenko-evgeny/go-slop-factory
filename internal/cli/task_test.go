@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
@@ -397,7 +398,7 @@ func TestLocalLeaseAndHandbackLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	daemonWS, err := wm.Prepare(context.Background(), core.WorkspaceSpec{
+	daemonWS, err := wm.Prepare(context.Background(), runtimekit.WorkspaceSpec{
 		FactoryName: "demo-local",
 		RunID:       "run-after-handback",
 		Environment: def.Factory.Environments["main"],

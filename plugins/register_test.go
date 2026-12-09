@@ -17,6 +17,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -33,8 +34,8 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"trackers", r.ListTrackers(), []string{"exec", "github-issues", "markdown", "sqlite", "youtrack"}},
 		{"journals", r.ListJournals(), []string{"none", "sqlite"}},
 		{"vcs", vcs.ListAdapters(r), []string{"exec", "github", "local-git"}},
-		{"agents", r.ListAgents(), []string{"claude", "codex", "command", "junie", "pi", "shell"}},
-		{"executors", r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}},
+		{"agents", runtimekit.ListAgents(r), []string{"claude", "codex", "command", "junie", "pi", "shell"}},
+		{"executors", runtimekit.ListExecutors(r), []string{"docker", "docker-sandbox", "worktree"}},
 		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "ask", "exec", "jsonl", "notifications", "webhook"}},
 		{"observers", r.ListObservers(), []string{"decisions", "jsonl", "otel"}},
@@ -124,8 +125,8 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 		core.DocKindTracker:             r.ListTrackers(),
 		core.DocKindJournal:             r.ListJournals(),
 		core.DocKindVCS:                 vcs.ListAdapters(r),
-		core.DocKindAgent:               r.ListAgents(),
-		core.DocKindExecutor:            r.ListExecutors(),
+		core.DocKindAgent:               runtimekit.ListAgents(r),
+		core.DocKindExecutor:            runtimekit.ListExecutors(r),
 		core.DocKindSurface:             r.ListSurfaces(),
 		core.DocKindEffectHandler:       r.ListEffectHandlers(),
 		core.DocKindObserver:            r.ListObservers(),
@@ -285,7 +286,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			fail("surface "+name, err)
 		}
 		closeLater(t, s)
-		if es, ok := s.(core.ExecutorSurface); ok && es.ExecutorName() != "" {
+		if es, ok := s.(runtimekit.ExecutorSurface); ok && es.ExecutorName() != "" {
 			if _, ok := fc.Executors[es.ExecutorName()]; !ok {
 				fail("surface "+name, fmt.Errorf("unknown executor %q", es.ExecutorName()))
 			}
@@ -326,14 +327,14 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 	}
 	for name, cfg := range fc.Executors {
 		exercised[core.DocKindExecutor+"/"+cfg.Type] = true
-		ex, err := r.NewExecutor(name, cfg)
+		ex, err := runtimekit.NewExecutor(r, name, cfg)
 		if err != nil {
 			fail("executor "+name, err)
 		}
 		closeLater(t, ex)
 	}
 	if h := fc.Defaults.Harness; h != "" {
-		if _, ok := r.Agent(h); !ok {
+		if _, ok := runtimekit.LookupAgent(r, h); !ok {
 			fail("defaults.harness", fmt.Errorf("unknown harness %q", h))
 		}
 	}
@@ -348,13 +349,13 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 				fail("agent "+name, fmt.Errorf("unknown role %q", ag.Role))
 			}
 		}
-		a, ok := r.Agent(h)
+		a, ok := runtimekit.LookupAgent(r, h)
 		if !ok {
 			fail("agent "+name, fmt.Errorf("unknown harness %q", h))
 			continue
 		}
 		dir := t.TempDir()
-		spec := core.AgentRunSpec{
+		spec := runtimekit.AgentRunSpec{
 			RunID: "doc-run", Node: name, Model: cmp.Or(fc.Models[ag.Model], ag.Model), Reasoning: ag.Reasoning,
 			PromptText: "doc example", WorkDir: dir, SkillsDir: filepath.Join(dir, "skills"),
 			ConfigDir: filepath.Join(dir, "config"), OutDir: filepath.Join(dir, "out"), Settings: ag.Settings,

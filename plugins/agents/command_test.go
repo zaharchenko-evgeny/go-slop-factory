@@ -8,9 +8,10 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func commandSpec(t *testing.T, settings map[string]any) core.AgentRunSpec {
+func commandSpec(t *testing.T, settings map[string]any) runtimekit.AgentRunSpec {
 	spec := baseSpec(t)
 	spec.Settings = settings
 	return spec

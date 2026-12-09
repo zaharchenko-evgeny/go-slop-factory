@@ -303,32 +303,6 @@ trackers:
 	}
 }
 
-func TestCompileValidatesMinIsolation(t *testing.T) {
-	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name:         "f",
-			Environments: map[string]core.EnvironmentSpec{"main": {}},
-			Roles:        map[string]core.RoleSpec{"dev": {}},
-			Agents:       map[string]core.AgentSpec{"opus": {Role: "dev"}},
-		},
-		Workflow: core.WorkflowConfig{
-			Nodes: map[string]core.NodeSpec{"select": {Agent: "opus", Output: "create-pr"}},
-		},
-	}
-	if _, err := core.Compile(def, testRegistry()); err != nil {
-		t.Fatal(err)
-	}
-
-	// min_isolation takes only the isolation tiers, never an executor name.
-	for level, ok := range map[string]bool{"": true, "host": true, "container": true, "microvm": true, "docker": false, "sandbox": false} {
-		iso := def
-		iso.Workflow.Nodes = map[string]core.NodeSpec{"select": {Agent: "opus", MinIsolation: level}}
-		if _, err := core.Compile(iso, testRegistry()); (err == nil) != ok {
-			t.Errorf("Compile with min_isolation %q: err = %v", level, err)
-		}
-	}
-}
-
 func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{

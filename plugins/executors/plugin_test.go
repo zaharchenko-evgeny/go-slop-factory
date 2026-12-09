@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/docker"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/sandbox"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // strictDecode decodes an executor block into the executor's own config, rejecting unknown keys.
@@ -36,17 +37,17 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 	if err := r.Register(executors.Plugin()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.ListExecutors(), []string{"docker", "docker-sandbox", "worktree"}; !reflect.DeepEqual(got, want) {
+	if got, want := runtimekit.ListExecutors(r), []string{"docker", "docker-sandbox", "worktree"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("executors = %v", got)
 	}
-	cases := map[string]core.Caps{
+	cases := map[string]runtimekit.Caps{
 		"worktree":       {Isolation: "host", RestoreWorkspace: true},
 		"docker":         {Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true},
 		"docker-sandbox": {Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true},
 	}
 	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}}
 	for typ, want := range cases {
-		e, err := r.NewExecutor("fx", core.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
+		e, err := runtimekit.NewExecutor(r, "fx", core.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
 		if err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
@@ -75,7 +76,7 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 			}
 		}
 	}
-	if _, err := r.NewExecutor("fx", core.ExecutorConfig{Type: "docker"}); err == nil {
+	if _, err := runtimekit.NewExecutor(r, "fx", core.ExecutorConfig{Type: "docker"}); err == nil {
 		t.Error("docker without image must fail")
 	}
 }

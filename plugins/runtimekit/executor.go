@@ -1,0 +1,165 @@
+package runtimekit
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+// ExecutorSurface is a Surface that runs agents through an executor.
+// ValidateAgainstRegistry checks every node's min_isolation against that executor's caps.
+type ExecutorSurface interface {
+	core.Surface
+	// ExecutorName is the key in executors, or "" for the surface's built-in default.
+	ExecutorName() string
+	// DefaultExecutorType is the registered executor type used when ExecutorName is "".
+	DefaultExecutorType() string
+}
+
+// SkillDirProvider is optionally implemented by an Agent that defines a conventional project-relative
+// directory for installed skills.
+type SkillDirProvider interface {
+	SkillDir() string
+}
+
+// Caps declares what isolation and policy guarantees an Executor enforces.
+type Caps struct {
+	Isolation        string `json:"isolation"` // "host", "container", "microvm"
+	NetworkPolicy    bool   `json:"network_policy"`
+	RestoreWorkspace bool   `json:"restore_workspace,omitempty"`
+	ReadOnlyMount    bool   `json:"read_only_mount"`
+}
+
+// IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
+// value is 0.
+func IsolationRank(level string) int {
+	switch level {
+	case "", "host":
+		return 1
+	case "container":
+		return 2
+	case "microvm":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// WorkspaceSpec describes the multi-repo workspace to prepare for one run.
+type WorkspaceSpec struct {
+	FactoryName string
+	RunID       core.RunID
+	Environment core.EnvironmentSpec
+	Branch      string
+	Restore     bool // require the existing workspace
+	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
+	StateDir    string
+	WorkDirRoot string
+	SkillsDir   string
+	ConfigDir   string
+	OutDir      string
+	ToolBinDirs []string
+	ToolHash    string
+}
+
+// Workspace is a prepared multi-repo execution directory managed by an Executor.
+type Workspace struct {
+	RunID       core.RunID
+	RootDir     string            // <worktree-root>/<factory>/<run-id>
+	WorkDir     string            // agent cwd (<RootDir>/<write-repo>)
+	WriteRepo   string            // name of the single writable repo (empty for read-only envs)
+	RepoDirs    map[string]string // repo name -> path
+	ReadOnlySet map[string]bool
+	OutDir      string
+	SkillsDir   string
+	ConfigDir   string
+	Meta        map[string]string // executor-specific metadata (e.g., container ID)
+}
+
+// AgentCmd is the resolved command, environment, and prompt input for running an Agent.
+type AgentCmd struct {
+	Binary          string
+	Args            []string
+	Env             map[string]string
+	WorkDir         string
+	PromptFile      string
+	ConfigFile      string
+	SessionID       string
+	SessionFromLine func([]byte) string
+	Stdout          io.Writer
+}
+
+// AgentRunSpec holds everything an Agent harness adapter needs to build an AgentCmd.
+type AgentRunSpec struct {
+	RunID           core.RunID
+	Node            string
+	Model           string
+	Reasoning       string
+	TrackSession    bool
+	SessionID       string
+	ResumeSessionID string
+	PromptText      string
+	PromptFile      string
+	WorkDir         string
+	SkillsDir       string
+	ConfigDir       string
+	OutDir          string
+	MCPs            map[string]core.LocalMCPBinding
+	Env             map[string]string
+	Settings        map[string]any
+}
+
+// RunHandle tracks a started run in an Executor.
+type RunHandle struct {
+	RunID      core.RunID
+	ExternalID string // PID, container ID, or sandbox name
+	StartedAt  time.Time
+}
+
+// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
+type RunOutput struct {
+	RunID    core.RunID
+	State    core.RunState
+	ExitCode int
+	Stdout   string
+	Stderr   string
+	Outcome  *core.OutcomeReport
+	Usage    core.RunUsage
+}
+
+// Executor prepares isolated workspaces and runs agent commands inside them.
+type Executor interface {
+	Name() string
+	Caps() Caps
+	Prepare(ctx context.Context, spec WorkspaceSpec) (Workspace, error)
+	Start(ctx context.Context, ws Workspace, cmd AgentCmd) (RunHandle, error)
+	Collect(ctx context.Context, ws Workspace) (RunOutput, error)
+	Stop(ctx context.Context, id core.RunID) error
+	Teardown(ctx context.Context, id core.RunID) error
+	List(ctx context.Context) ([]core.RunID, error)
+}
+
+// Agent translates a neutral AgentRunSpec into a harness-specific CLI command and config files.
+type Agent interface {
+	Name() string
+	BuildCommand(spec AgentRunSpec) (AgentCmd, error)
+}
+
+// UsageParser is optionally implemented by an Agent that extracts token and dollar usage from RunOutput.
+type UsageParser interface {
+	ParseUsage(out RunOutput) (core.RunUsage, bool)
+}
+
+// ExecutorFactory constructs an Executor from its executors.<name> config.
+type ExecutorFactory func(name string, cfg core.ExecutorConfig) (Executor, error)
+
+// CapsMap renders executor Caps as ProviderDoc caps.
+func CapsMap(c Caps) map[string]any {
+	caps := map[string]any{"isolation": c.Isolation, "network_policy": c.NetworkPolicy, "read_only_mount": c.ReadOnlyMount}
+	if c.RestoreWorkspace {
+		caps["restore_workspace"] = true
+	}
+	return caps
+}

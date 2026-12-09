@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -16,11 +17,11 @@ func (m *Manager) LocalRunID(taskID string) core.RunID {
 
 // PrepareLocal prepares, or reuses, the persistent checkout of taskID; nothing tears it down.
 // If a reused checkout had HEAD detached by an earlier ReleaseLocal, HEAD is re-attached to branch.
-func (m *Manager) PrepareLocal(ctx context.Context, factoryName string, env core.EnvironmentSpec, taskID, branch string) (core.Workspace, error) {
+func (m *Manager) PrepareLocal(ctx context.Context, factoryName string, env core.EnvironmentSpec, taskID, branch string) (runtimekit.Workspace, error) {
 	if taskID == "" {
-		return core.Workspace{}, errors.New("local checkout needs a task id")
+		return runtimekit.Workspace{}, errors.New("local checkout needs a task id")
 	}
-	ws, err := m.Prepare(ctx, core.WorkspaceSpec{FactoryName: factoryName, RunID: m.LocalRunID(taskID), Environment: env, Branch: branch})
+	ws, err := m.Prepare(ctx, runtimekit.WorkspaceSpec{FactoryName: factoryName, RunID: m.LocalRunID(taskID), Environment: env, Branch: branch})
 	if err != nil {
 		return ws, err
 	}
@@ -39,7 +40,7 @@ func (m *Manager) PrepareLocal(ctx context.Context, factoryName string, env core
 // automated daemon runs can check out that branch again. Clean, fully pushed checkouts are
 // torn down so a later reopen fetches fresh commits; dirty checkouts or checkouts with
 // unpushed local commits detach HEAD to release the branch lock without losing work.
-func (m *Manager) ReleaseLocal(ctx context.Context, ws core.Workspace) error {
+func (m *Manager) ReleaseLocal(ctx context.Context, ws runtimekit.Workspace) error {
 	if ws.RootDir == "" {
 		return nil
 	}
@@ -68,7 +69,7 @@ func (m *Manager) ReleaseLocal(ctx context.Context, ws core.Workspace) error {
 
 // PushLocal checks hygiene, pushes HEAD of the writable repo to origin's branch (when the repo has
 // an origin) and returns the HEAD sha.
-func (m *Manager) PushLocal(ctx context.Context, ws core.Workspace, branch string) (string, error) {
+func (m *Manager) PushLocal(ctx context.Context, ws runtimekit.Workspace, branch string) (string, error) {
 	if ws.WriteRepo == "" {
 		return "", errors.New("workspace has no writable repo")
 	}

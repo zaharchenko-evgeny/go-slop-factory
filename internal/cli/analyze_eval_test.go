@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -349,13 +350,14 @@ func TestCLIEvalExportReadsTrackerBodyNotRunNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runs := j.(runtimekit.RunStore)
 	for _, rid := range []core.RunID{"r1", "r2"} {
-		if _, err := j.ClaimRun(context.Background(), core.RunRecord{
+		if _, err := runs.ClaimRun(context.Background(), runtimekit.RunRecord{
 			RunID: rid, Factory: "obs-cli-test", Environment: "main", Tracker: "tasks", TaskID: "7", Node: "work",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := j.FinishRun(context.Background(), rid, core.RunStateFailed, "failed", "RAW_STDERR_SHOULD_NOT_LEAK"); err != nil {
+		if err := runs.FinishRun(context.Background(), rid, core.RunStateFailed, "failed", "RAW_STDERR_SHOULD_NOT_LEAK"); err != nil {
 			t.Fatal(err)
 		}
 	}

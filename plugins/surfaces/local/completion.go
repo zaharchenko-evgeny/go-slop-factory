@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -20,14 +21,14 @@ const maxPublishAttempts = 5
 // a superseded run does not count as a failed attempt.
 const publishTimeout = 5 * time.Minute
 
-func hasFinalCompletion(c *core.RunCompletion) bool {
+func hasFinalCompletion(c *runtimekit.RunCompletion) bool {
 	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
 }
 
-func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, meta core.RunMeta, facts core.Facts, out *core.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
+func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, facts core.Facts, out *runtimekit.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
 	bg := context.WithoutCancel(runCtx)
 	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
-	result := core.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
+	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
 	if out != nil {
 		result.ExitCode, result.Usage = out.ExitCode, out.Usage
 	}
@@ -59,7 +60,7 @@ func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, me
 	}
 	defer func() {
 		if err != nil {
-			sess.Interrupt(core.RunResult{State: core.RunStateRunning, Note: "completion deferred", Err: err})
+			sess.Interrupt(runtimekit.RunResult{State: core.RunStateRunning, Note: "completion deferred", Err: err})
 		} else {
 			sess.Interrupt(result)
 		}
@@ -77,7 +78,7 @@ func (d *driver) completeAgent(runCtx context.Context, sess *core.RunSession, me
 		}
 		pubData = raw
 	}
-	record := core.RunCompletion{
+	record := runtimekit.RunCompletion{
 		State:       result.State,
 		Outcome:     result.Outcome,
 		Note:        result.Note,
@@ -153,7 +154,7 @@ func (d *driver) watchRunCancellation(ctx context.Context, id core.RunID, cancel
 
 // finalizeRun persists usage, publication, delivery acceptance, and terminal run status before
 // removing executor/workspace artifacts. Returns the claimed delivery when this call owns it.
-func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record core.RunCompletion) (*core.Delivery, error) {
+func (d *driver) finalizeRun(ctx context.Context, run runtimekit.RunRecord, record runtimekit.RunCompletion) (*core.Delivery, error) {
 	bookkeeping := context.WithoutCancel(ctx)
 	var claimed bool
 	if run.Active() {
@@ -185,7 +186,7 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 				}
 			}
 		}
-		if usage, ok := d.j.(core.UsageRecorder); ok && !record.Usage.IsZero() {
+		if usage, ok := d.j.(runtimekit.UsageRecorder); ok && !record.Usage.IsZero() {
 			if err := usage.RecordRunUsage(bookkeeping, run.RunID, record.Usage); err != nil {
 				return nil, fmt.Errorf("record usage for run %s: %w", run.RunID, err)
 			}
@@ -215,7 +216,7 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 }
 
 // failedPublication turns a succeeded completion whose publication keeps failing into a failed one.
-func (d *driver) failedPublication(ctx context.Context, run core.RunRecord, record core.RunCompletion, cause error) core.RunCompletion {
+func (d *driver) failedPublication(ctx context.Context, run runtimekit.RunRecord, record runtimekit.RunCompletion, cause error) runtimekit.RunCompletion {
 	note := fmt.Sprintf("publication failed after %d attempts: %v", record.PublishAttempts, cause)
 	record.State, record.Outcome, record.Note, record.PublishData = core.RunStateFailed, failedOutcome, note, nil
 	if dl := record.Delivery; dl.Event.Key != "" {
@@ -231,11 +232,11 @@ func (d *driver) failedPublication(ctx context.Context, run core.RunRecord, reco
 	return record
 }
 
-func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core.TaskRef) error {
+func (d *driver) cancelRun(ctx context.Context, run runtimekit.RunRecord, current core.TaskRef) error {
 	if run.TaskID == "" || run.Tracker != current.Tracker || run.TaskID != current.ID {
 		lock, err := d.lockRun(ctx, run)
 		if errors.Is(err, statekit.ErrTaskLocked) {
-			record := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+			record := runtimekit.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
 			claimed, err := d.j.ClaimRunCompletion(ctx, run.RunID, record)
 			if err != nil {
 				return err
@@ -267,7 +268,7 @@ func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core
 			return err
 		}
 	}
-	record := core.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
+	record := runtimekit.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
 	claimed, err := d.j.ClaimRunCompletion(ctx, run.RunID, record)
 	if err != nil {
 		return err
@@ -287,11 +288,11 @@ func (d *driver) cancelRun(ctx context.Context, run core.RunRecord, current core
 	return d.recoverCompletion(ctx, run.RunID)
 }
 
-func (d *driver) cleanupCompletedRun(ctx context.Context, run core.RunRecord) error {
+func (d *driver) cleanupCompletedRun(ctx context.Context, run runtimekit.RunRecord) error {
 	if err := d.ex.Teardown(ctx, run.RunID); err != nil {
 		return fmt.Errorf("tear down execution: %w", err)
 	}
-	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
+	if err := d.wm.Teardown(ctx, runtimekit.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
 	if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
@@ -350,7 +351,7 @@ func (d *driver) recoverCompletions(ctx context.Context, task *core.TaskRef) err
 	return result
 }
 
-func (d *driver) lockRun(ctx context.Context, run core.RunRecord) (*statekit.Lock, error) {
+func (d *driver) lockRun(ctx context.Context, run runtimekit.RunRecord) (*statekit.Lock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -360,7 +361,7 @@ func (d *driver) lockRun(ctx context.Context, run core.RunRecord) (*statekit.Loc
 	return d.sd.AcquireTaskLock(run.Tracker, run.TaskID)
 }
 
-func (d *driver) recoverLockedRun(ctx context.Context, run core.RunRecord) {
+func (d *driver) recoverLockedRun(ctx context.Context, run runtimekit.RunRecord) {
 	lock, err := d.lockRun(ctx, run)
 	if errors.Is(err, statekit.ErrTaskLocked) {
 		return

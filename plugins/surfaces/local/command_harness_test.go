@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -46,7 +47,7 @@ printf '{"outcome":"done","summary":"scripted"}' > "$FACTORY_OUT/outcome.json"
 	if strings.Join(stages, ",") != "in-review,done" {
 		t.Fatalf("stage history = %v", stages)
 	}
-	var dev core.RunRecord
+	var dev runtimekit.RunRecord
 	for _, r := range f.runs() {
 		if r.Node == "dev" {
 			dev = r

@@ -17,6 +17,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 type fakeRunner struct {
@@ -80,11 +81,11 @@ func bareRepo(t *testing.T, root, name string) string {
 	return bare
 }
 
-func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpec) core.WorkspaceSpec {
+func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpec) runtimekit.WorkspaceSpec {
 	t.Helper()
 	state := t.TempDir()
 	run := filepath.Join(state, "runs", id)
-	return core.WorkspaceSpec{
+	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
@@ -108,7 +109,7 @@ func TestNewRequiresImageOrDockerfile(t *testing.T) {
 
 func TestCaps(t *testing.T) {
 	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
-	want := core.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+	want := runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
 	if e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
@@ -129,7 +130,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := core.AgentCmd{Binary: "claude", Args: []string{"-p", "--model", "m"}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
+	cmd := runtimekit.AgentCmd{Binary: "claude", Args: []string{"-p", "--model", "m"}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
 	h, err := e.Start(ctx, ws, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +179,7 @@ func TestStartWithoutConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws.ConfigDir = ""
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Env: map[string]string{"ROLE_TOKEN": "x"}}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "sh", Env: map[string]string{"ROLE_TOKEN": "x"}}); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(fr.last(), " ")
@@ -193,7 +194,7 @@ func TestStartWithoutConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws2.ConfigDir = ""
-	if _, err := e.Start(ctx, ws2, core.AgentCmd{Binary: "sh"}); err == nil || !strings.Contains(err.Error(), "secrets need a config dir") {
+	if _, err := e.Start(ctx, ws2, runtimekit.AgentCmd{Binary: "sh"}); err == nil || !strings.Contains(err.Error(), "secrets need a config dir") {
 		t.Fatalf("Start with secrets and no config dir: %v", err)
 	}
 }
@@ -205,7 +206,7 @@ func TestStartRejectsMultilineEnvValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Env: map[string]string{"BAD": "a\nb"}}); err == nil || !strings.Contains(err.Error(), "env BAD") {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "sh", Env: map[string]string{"BAD": "a\nb"}}); err == nil || !strings.Contains(err.Error(), "env BAD") {
 		t.Fatalf("Start with multiline env: %v", err)
 	}
 }
@@ -218,7 +219,7 @@ func TestStartOmitsOptionalFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := e.Start(ctx, ws, core.AgentCmd{Binary: "sh", Args: []string{"-c", "true"}})
+	h, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", "true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestExecutorNetworkPolicyApplies(t *testing.T) {
 	fr := &fakeRunner{}
 	e := newExec(t, Config{Image: "img", Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, fr)
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
 		t.Fatal(err)
 	}
 	if !contains(fr.last(), "--network=none") {
@@ -270,11 +271,11 @@ func TestStartRequiresPrepareAndPropagatesRunnerErrors(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{fn: func([]string) (Result, error) { return Result{}, errors.New("daemon down") }}
 	e := newExec(t, Config{Image: "img"}, fr)
-	if _, err := e.Start(ctx, core.Workspace{RunID: "x"}, core.AgentCmd{}); err == nil {
+	if _, err := e.Start(ctx, runtimekit.Workspace{RunID: "x"}, runtimekit.AgentCmd{}); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
 	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "daemon down") {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err == nil || !strings.Contains(err.Error(), "daemon down") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -286,7 +287,7 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	e := newExec(t, Config{Dockerfile: df}, fr)
 	for _, id := range []string{"r1", "r2"} {
 		ws, _ := e.Prepare(ctx, spec(t, id, core.NetworkPolicy{}))
-		if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "true"}); err != nil {
+		if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -556,9 +557,9 @@ func TestDockerKittest(t *testing.T) {
 		}
 		return kittest.Harness{
 			Executor: e,
-			Spec:     func(id core.RunID) core.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
-			RunCmd:   func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "true"} },
-			LongCmd:  func(core.Workspace) core.AgentCmd { return core.AgentCmd{Binary: "sleep"} },
+			Spec:     func(id core.RunID) runtimekit.WorkspaceSpec { return spec(t, string(id), core.NetworkPolicy{}) },
+			RunCmd:   func(runtimekit.Workspace) runtimekit.AgentCmd { return runtimekit.AgentCmd{Binary: "true"} },
+			LongCmd:  func(runtimekit.Workspace) runtimekit.AgentCmd { return runtimekit.AgentCmd{Binary: "sleep"} },
 			ReleaseLong: func(id core.RunID) {
 				container := e.containerName(id)
 				mu.Lock()

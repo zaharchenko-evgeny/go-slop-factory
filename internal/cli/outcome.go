@@ -230,7 +230,7 @@ func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfac
 		Harness string `yaml:"harness,omitempty"`
 	}
 	_ = sc.Decode(&sh)
-	id := core.ResolveRunIdentity(def, sh.Harness, rep.Node)
+	id := runtimekit.ResolveRunIdentity(def, sh.Harness, rep.Node)
 	runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
 	if runID == "" {
 		var b [4]byte
@@ -248,7 +248,7 @@ func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfac
 		stage = tick.Facts.Task.Stage
 	}
 	now := time.Now().UTC()
-	sess, err := core.BeginRun(ctx, nil, obs, core.RunMeta{
+	sess, err := runtimekit.BeginRun(ctx, nil, obs, runtimekit.RunMeta{
 		RunID: runID, Factory: def.Factory.Name, Environment: envName, Task: ref,
 		Stage: stage, Node: rep.Node, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: "cli", StartedAt: now,
@@ -258,7 +258,7 @@ func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfac
 		if note == "" {
 			note, _ = rep.Data["summary"].(string)
 		}
-		_ = sess.Finish(ctx, core.RunResult{
+		_ = sess.Finish(ctx, runtimekit.RunResult{
 			State: core.RunStateSucceeded, Outcome: rep.Outcome, Note: note, At: now,
 		})
 	}

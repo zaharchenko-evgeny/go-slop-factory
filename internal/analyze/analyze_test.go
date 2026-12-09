@@ -15,12 +15,13 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 var t0 = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-func jrun(id, task, node string, st core.RunState, outcome string, dur time.Duration) core.RunRecord {
-	return core.RunRecord{RunID: core.RunID(id), Tracker: "gh", TaskID: task, Node: node, Model: "m1",
+func jrun(id, task, node string, st core.RunState, outcome string, dur time.Duration) runtimekit.RunRecord {
+	return runtimekit.RunRecord{RunID: core.RunID(id), Tracker: "gh", TaskID: task, Node: node, Model: "m1",
 		State: st, Outcome: outcome, StartedAt: t0, FinishedAt: t0.Add(dur)}
 }
 
@@ -63,7 +64,7 @@ func TestPercentileNearestRank(t *testing.T) {
 }
 
 func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
-	runs := []core.RunRecord{
+	runs := []runtimekit.RunRecord{
 		// Stale journal row still "running"; telemetry has its end.
 		{RunID: "r1", Tracker: "gh", TaskID: "1", Node: "implement", Agent: "claude", State: core.RunStateRunning, StartedAt: t0},
 		jrun("r2", "1", "implement", core.RunStateFailed, "", 4*time.Second),
@@ -130,7 +131,7 @@ func TestNodeDurationsAndOutcomes(t *testing.T) {
 
 func TestSinceFiltersEverything(t *testing.T) {
 	old, recent := t0.Add(-48*time.Hour), t0.Add(time.Hour)
-	runs := []core.RunRecord{
+	runs := []runtimekit.RunRecord{
 		{RunID: "old", Node: "n", State: core.RunStateFailed, StartedAt: old, FinishedAt: old.Add(time.Second)},
 		{RunID: "new", Node: "n", State: core.RunStateSucceeded, StartedAt: recent, FinishedAt: recent.Add(time.Second)},
 	}
@@ -171,7 +172,7 @@ func TestStageStats(t *testing.T) {
 }
 
 func TestSuggestionTriggers(t *testing.T) {
-	var runs []core.RunRecord
+	var runs []runtimekit.RunRecord
 	add := func(id, task, node string, st core.RunState, outcome string) {
 		runs = append(runs, jrun(id, task, node, st, outcome, time.Second))
 	}
@@ -268,7 +269,7 @@ func TestSuggestionTriggers(t *testing.T) {
 }
 
 func TestTasksCappedButSuggestionsSeeAll(t *testing.T) {
-	var runs []core.RunRecord
+	var runs []runtimekit.RunRecord
 	for task := range 12 {
 		for i := range 4 { // 3 fix rounds each
 			runs = append(runs, jrun(fmt.Sprintf("%d-%d", task, i), fmt.Sprintf("%02d", task), "fix", core.RunStateSucceeded, "", time.Second))
@@ -369,7 +370,7 @@ func TestQueryPrometheusErrors(t *testing.T) {
 }
 
 func TestFormatText(t *testing.T) {
-	runs := []core.RunRecord{
+	runs := []runtimekit.RunRecord{
 		jrun("a", "1", "implement", core.RunStateFailed, "", time.Minute),
 		jrun("b", "2", "implement", core.RunStateFailed, "", time.Minute),
 		jrun("c", "3", "implement", core.RunStateSucceeded, "done", 2*time.Minute),

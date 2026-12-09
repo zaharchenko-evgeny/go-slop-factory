@@ -1,4 +1,4 @@
-// Package kittest is a conformance suite every core.Executor must pass.
+// Package kittest is a conformance suite every runtimekit.Executor must pass.
 package kittest
 
 import (
@@ -9,21 +9,22 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-// Harness supplies an initialized core.Executor plus command/workspace builders for kittest.
+// Harness supplies an initialized runtimekit.Executor plus command/workspace builders for kittest.
 type Harness struct {
-	Executor core.Executor
-	Spec     func(id core.RunID) core.WorkspaceSpec
+	Executor runtimekit.Executor
+	Spec     func(id core.RunID) runtimekit.WorkspaceSpec
 	// RunCmd builds a command expected to finish with ExitCode 0 and RunStateSucceeded.
-	RunCmd func(ws core.Workspace) core.AgentCmd
+	RunCmd func(ws runtimekit.Workspace) runtimekit.AgentCmd
 	// LongCmd builds a command that stays active until cancelled or ReleaseLong is invoked.
-	LongCmd func(ws core.Workspace) core.AgentCmd
+	LongCmd func(ws runtimekit.Workspace) runtimekit.AgentCmd
 	// ReleaseLong unblocks active runs once Collect/Stop verification is ready (optional for mock runners).
 	ReleaseLong func(id core.RunID)
 }
 
-// Run executes the core.Executor conformance suite.
+// Run executes the runtimekit.Executor conformance suite.
 func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 	ctx := context.Background()
 
@@ -35,7 +36,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		if c := h.Executor.Caps(); c.Isolation == "" {
 			t.Fatalf("Caps().Isolation is empty: %+v", c)
 		}
-		if _, err := h.Executor.Start(ctx, core.Workspace{RunID: "unprepared"}, core.AgentCmd{Binary: "true"}); err == nil {
+		if _, err := h.Executor.Start(ctx, runtimekit.Workspace{RunID: "unprepared"}, runtimekit.AgentCmd{Binary: "true"}); err == nil {
 			t.Fatal("Start on unprepared workspace must fail")
 		}
 		ws, err := h.Executor.Prepare(ctx, h.Spec("kt-1"))

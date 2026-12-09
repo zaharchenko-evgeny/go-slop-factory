@@ -1,11 +1,9 @@
-// Package kittest is the behaviour suite every durable core.Journal must pass.
+// Package kittest is the behaviour suite every durable core.DeliveryJournal must pass.
 package kittest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,7 +12,7 @@ import (
 )
 
 // Open opens the journal stored at path; a second Open of the same path sees what the first stored.
-type Open func(t *testing.T, path string) core.Journal
+type Open func(t *testing.T, path string) core.DeliveryJournal
 
 func delivery(key string) core.Delivery {
 	return core.Delivery{Event: core.Event{Key: key, Kind: core.EventManual, Task: core.TaskRef{Tracker: "t", ID: "1"}}}
@@ -23,14 +21,14 @@ func delivery(key string) core.Delivery {
 // Run executes the suite. Each subtest opens a fresh path; the suite closes what it opens.
 func Run(t *testing.T, open Open) {
 	ctx := context.Background()
-	fresh := func(t *testing.T) (core.Journal, string) {
+	fresh := func(t *testing.T) (core.DeliveryJournal, string) {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "journal")
 		j := open(t, p)
 		t.Cleanup(func() { j.Close() })
 		return j, p
 	}
-	reopen := func(t *testing.T, j core.Journal, p string) core.Journal {
+	reopen := func(t *testing.T, j core.DeliveryJournal, p string) core.DeliveryJournal {
 		t.Helper()
 		if err := j.Close(); err != nil {
 			t.Fatal(err)
@@ -197,203 +195,6 @@ func Run(t *testing.T, open Open) {
 
 	t.Run("a stored decision is resumed after reopen", func(t *testing.T) {
 		replayAfterReopen(t, open)
-	})
-
-	t.Run("one active run per task and node", func(t *testing.T) {
-		j, p := fresh(t)
-		a := core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "implement-a"}
-		aDup := core.RunRecord{RunID: "r1b", Tracker: "t", TaskID: "1", Node: "implement-a"}
-		b := core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "implement-b"}
-		other := core.RunRecord{RunID: "r3", Tracker: "t", TaskID: "2", Node: "implement-a"}
-		if ok, err := j.ClaimRun(ctx, a); !ok || err != nil {
-			t.Fatal(ok, err)
-		}
-		if ok, err := j.ClaimRun(ctx, aDup); ok || err != nil {
-			t.Fatal("second active run for same task and node must be refused", ok, err)
-		}
-		if ok, _ := j.ClaimRun(ctx, a); ok {
-			t.Fatal("same run id twice")
-		}
-		if ok, err := j.ClaimRun(ctx, b); !ok || err != nil {
-			t.Fatal("different node on same task must be allowed concurrently", ok, err)
-		}
-		if ok, _ := j.ClaimRun(ctx, other); !ok {
-			t.Fatal("different task is independent")
-		}
-		if err := j.UpdateRun(ctx, "r1", core.RunUpdate{State: core.RunStateRunning, ExternalID: "ext-9"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := j.UpdateRun(ctx, "r1", core.RunUpdate{Recovery: &core.RunRecovery{SessionID: "saved-session"}}); err != nil {
-			t.Fatal(err)
-		}
-		j = reopen(t, j, p)
-		if act, _ := j.ListActiveRuns(ctx); len(act) != 3 {
-			t.Fatalf("active=%d, want 3", len(act))
-		}
-		if err := j.FinishRun(ctx, "r1", core.RunStateSucceeded, "done", "ok"); err != nil {
-			t.Fatal(err)
-		}
-		got, err := j.GetRun(ctx, "r1")
-		if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.Recovery == nil || got.Recovery.SessionID != "saved-session" || got.Outcome != "done" || got.FinishedAt.IsZero() {
-			t.Fatalf("%+v %v", got, err)
-		}
-		if ok, _ := j.ClaimRun(ctx, aDup); !ok {
-			t.Fatal("claim for same node must work after the previous run finished")
-		}
-		if runs, _ := j.ListRuns(ctx, 2); len(runs) != 2 {
-			t.Fatal("limit")
-		}
-		if _, err := j.GetRun(ctx, "nope"); !errors.Is(err, core.ErrNotFound) {
-			t.Fatal(err)
-		}
-		if err := j.FinishRun(ctx, "nope", core.RunStateFailed, "", ""); !errors.Is(err, core.ErrNotFound) {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("one run per start key, released when cancelled or lost", func(t *testing.T) {
-		j, p := fresh(t)
-		claim := func(id, key string) bool {
-			t.Helper()
-			ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: core.RunID(id), Tracker: "t", TaskID: "1", Node: "dev", StartKey: key})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return ok
-		}
-		finish := func(id string, st core.RunState) {
-			t.Helper()
-			if err := j.FinishRun(ctx, core.RunID(id), st, "", ""); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for i, st := range []core.RunState{core.RunStateSucceeded, core.RunStateFailed} {
-			key := fmt.Sprint("run.start:held-", i)
-			if !claim(key+"a", key) {
-				t.Fatal("first claim of a key")
-			}
-			finish(key+"a", st)
-			if claim(key+"b", key) {
-				t.Fatalf("a %s run holds its start key", st)
-			}
-		}
-		for i, st := range []core.RunState{core.RunStateCancelled, core.RunStateLost} {
-			key := fmt.Sprint("run.start:free-", i)
-			claim(key+"a", key)
-			finish(key+"a", st)
-			if !claim(key+"b", key) {
-				t.Fatalf("a %s run releases its start key", st)
-			}
-			finish(key+"b", core.RunStateSucceeded)
-		}
-		taskless := func(id core.RunID) bool {
-			ok, _ := j.ClaimRun(ctx, core.RunRecord{RunID: id, Node: "hook", StartKey: "run.start:main:hook:ev-1"})
-			return ok
-		}
-		if !taskless("h1") {
-			t.Fatal("first taskless claim")
-		}
-		j = reopen(t, j, p)
-		if taskless("h2") {
-			t.Fatal("a taskless start key runs once too, also after reopen")
-		}
-		if got, _ := j.GetRun(ctx, "h1"); got.StartKey != "run.start:main:hook:ev-1" {
-			t.Fatalf("start key round trip = %q", got.StartKey)
-		}
-	})
-
-	t.Run("run counts exclude cancelled runs", func(t *testing.T) {
-		j, _ := fresh(t)
-		for i, r := range []struct {
-			task, node string
-			st         core.RunState
-		}{{"1", "dev", core.RunStateSucceeded}, {"1", "dev", core.RunStateFailed}, {"1", "review", core.RunStateSucceeded},
-			{"1", "dev", core.RunStateCancelled}, {"2", "dev", core.RunStateSucceeded}, {"1", "dev", core.RunStateRunning}} {
-			id := core.RunID("r" + string(rune('a'+i)))
-			if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: id, Tracker: "t", TaskID: r.task, Node: r.node}); !ok || err != nil {
-				t.Fatal(ok, err)
-			}
-			if r.st != core.RunStateRunning {
-				if err := j.FinishRun(ctx, id, r.st, "", ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		c, err := j.CountRuns(ctx, core.TaskRef{Tracker: "t", ID: "1"})
-		if err != nil || c.Total != 4 || c.ByNode["dev"] != 3 || c.ByNode["review"] != 1 {
-			t.Fatalf("counts = %+v, %v", c, err)
-		}
-	})
-
-	t.Run("run completions persist and update cleanly", func(t *testing.T) {
-		j, p := fresh(t)
-		rec := core.RunRecord{RunID: "rc-1", Tracker: "t", TaskID: "1", Node: "dev", State: core.RunStateRunning}
-		if ok, err := j.ClaimRun(ctx, rec); !ok || err != nil {
-			t.Fatal(ok, err)
-		}
-		comp := core.RunCompletion{
-			State:       core.RunStateSucceeded,
-			Outcome:     "done",
-			Note:        "ok",
-			PublishData: json.RawMessage(`{"branch":"b1"}`),
-			Delivery:    core.Delivery{Event: core.Event{Key: "fin:rc-1", Kind: core.EventRunFinished, Task: core.TaskRef{Tracker: "t", ID: "1"}}},
-		}
-		if ok, err := j.ClaimRunCompletion(ctx, "rc-1", comp); !ok || err != nil {
-			t.Fatalf("ClaimRunCompletion: ok=%v err=%v", ok, err)
-		}
-		if ok, err := j.ClaimRunCompletion(ctx, "rc-1", comp); ok || err != nil {
-			t.Fatalf("duplicate ClaimRunCompletion must be refused: ok=%v err=%v", ok, err)
-		}
-		if ok, err := j.ClaimRunCompletion(ctx, "missing", comp); ok || !errors.Is(err, core.ErrNotFound) {
-			t.Fatalf("missing ClaimRunCompletion = %v, %v", ok, err)
-		}
-		comp.PublishAttempts = 2
-		comp.LastPublishErr = "push rejected"
-		if err := j.UpdateRunCompletion(ctx, "rc-1", comp); err != nil {
-			t.Fatal(err)
-		}
-		j = reopen(t, j, p)
-		pending, err := j.ListPendingCompletions(ctx)
-		if err != nil || len(pending) != 1 || pending[0].Completion == nil ||
-			pending[0].Completion.PublishAttempts != 2 || pending[0].Completion.LastPublishErr != "push rejected" ||
-			string(pending[0].Completion.PublishData) != `{"branch":"b1"}` {
-			t.Fatalf("pending completions = %+v, %v", pending, err)
-		}
-		if err := j.ClearRunCompletion(ctx, "rc-1"); err != nil {
-			t.Fatal(err)
-		}
-		if pending, err := j.ListPendingCompletions(ctx); err != nil || len(pending) != 0 {
-			t.Fatalf("after clear: pending=%+v err=%v", pending, err)
-		}
-		if err := j.UpdateRunCompletion(ctx, "rc-1", comp); !errors.Is(err, core.ErrNotFound) {
-			t.Fatalf("update after clear = %v, want ErrNotFound", err)
-		}
-	})
-
-	t.Run("finishing a run keeps its completion until it is cleared", func(t *testing.T) {
-		j, _ := fresh(t)
-		if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "rc-2", Tracker: "t", TaskID: "1", Node: "dev", State: core.RunStateRunning}); !ok || err != nil {
-			t.Fatal(ok, err)
-		}
-		comp := core.RunCompletion{State: core.RunStateSucceeded, Outcome: "done"}
-		if ok, err := j.ClaimRunCompletion(ctx, "rc-2", comp); !ok || err != nil {
-			t.Fatalf("ClaimRunCompletion: ok=%v err=%v", ok, err)
-		}
-		if err := j.FinishRun(ctx, "rc-2", core.RunStateSucceeded, "done", ""); err != nil {
-			t.Fatal(err)
-		}
-		// A crash between FinishRun and the teardown of the run's executor and workspace must leave
-		// a record that recovery can still find.
-		pending, err := j.ListPendingCompletions(ctx)
-		if err != nil || len(pending) != 1 || pending[0].RunID != "rc-2" || pending[0].Active() {
-			t.Fatalf("a finished run lost its completion before cleanup: %+v, %v", pending, err)
-		}
-		if err := j.ClearRunCompletion(ctx, "rc-2"); err != nil {
-			t.Fatal(err)
-		}
-		if pending, err := j.ListPendingCompletions(ctx); err != nil || len(pending) != 0 {
-			t.Fatalf("after clear: pending=%+v err=%v", pending, err)
-		}
 	})
 }
 

@@ -23,18 +23,18 @@ type savedAgentCompletion struct {
 	Publication *runPublication    `json:"publication,omitempty"`
 }
 
-func recoverable(checkpoint *core.RunRecovery) bool {
+func recoverable(checkpoint *runtimekit.RunRecovery) bool {
 	return checkpoint != nil && checkpoint.SessionID != ""
 }
 
-func (d *driver) checkpoint(ctx context.Context, id core.RunID, checkpoint *core.RunRecovery) error {
-	if err := d.j.UpdateRun(ctx, id, core.RunUpdate{Recovery: checkpoint}); err != nil {
+func (d *driver) checkpoint(ctx context.Context, id core.RunID, checkpoint *runtimekit.RunRecovery) error {
+	if err := d.j.UpdateRun(ctx, id, runtimekit.RunUpdate{Recovery: checkpoint}); err != nil {
 		return fmt.Errorf("save recovery checkpoint for %s: %w", id, err)
 	}
 	return nil
 }
 
-func (d *driver) recoveryHash(meta core.RunMeta) (string, error) {
+func (d *driver) recoveryHash(meta runtimekit.RunMeta) (string, error) {
 	factory := d.def.Factory
 	agent := factory.Agents[meta.Agent]
 	data, err := json.Marshal([]any{
@@ -134,7 +134,7 @@ func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) {
 }
 
 // recoverRun cleans up one stale run; see recoverStale.
-func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[string]core.Delivery, reason string) error {
+func (d *driver) recoverRun(bg context.Context, r runtimekit.RunRecord, finished map[string]core.Delivery, reason string) error {
 	fin, done := finished[runFinishedKey(r.RunID)]
 	if !done {
 		// Nobody will collect this run's outcome: end a surviving orphan now, do not wait for it.
@@ -150,7 +150,7 @@ func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[s
 	if done {
 		st, outcome, note := finishedRun(fin)
 		if r.Completion != nil {
-			if recorder, ok := d.j.(core.UsageRecorder); ok {
+			if recorder, ok := d.j.(runtimekit.UsageRecorder); ok {
 				if err := recorder.RecordRunUsage(bg, r.RunID, r.Completion.Usage); err != nil {
 					return fmt.Errorf("restore usage for %s: %w", r.RunID, err)
 				}
@@ -178,7 +178,7 @@ func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[s
 
 func (d *driver) removeStaleWorkspace(ctx context.Context, id core.RunID) {
 	d.cleanupRun(ctx, id)
-	_ = d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)})
+	_ = d.wm.Teardown(ctx, runtimekit.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)})
 	if err := d.j.ClearRunCompletion(ctx, id); err != nil && !errors.Is(err, core.ErrNotFound) {
 		d.s.logf("clear completion of %s: %v", id, err)
 	}
@@ -209,7 +209,7 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 	if err != nil {
 		return false, fmt.Errorf("list runs to recover: %w", err)
 	}
-	var candidates []core.RunRecord
+	var candidates []runtimekit.RunRecord
 	for _, r := range runs {
 		if r.Tracker == ref.Tracker && r.TaskID == ref.ID && r.Environment == envName && r.Recovery != nil {
 			candidates = append(candidates, r)
@@ -230,15 +230,15 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 		return false, err
 	}
 	type resume struct {
-		meta       core.RunMeta
-		checkpoint *core.RunRecovery
+		meta       runtimekit.RunMeta
+		checkpoint *runtimekit.RunRecovery
 	}
 	var ready []resume
 	for _, r := range candidates {
 		if hasFinalCompletion(r.Completion) {
 			continue
 		}
-		meta := core.RunMeta{
+		meta := runtimekit.RunMeta{
 			RunID: r.RunID, Factory: r.Factory, Environment: r.Environment, Task: ref,
 			Stage: r.Stage, Node: r.Node, Agent: r.Agent, Harness: r.Harness, Model: r.Model,
 			Executor: r.Executor, StartKey: r.StartKey, StartedAt: r.StartedAt,

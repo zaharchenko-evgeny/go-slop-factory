@@ -17,16 +17,6 @@ type TaskUsage struct {
 	CostUSD   float64 `json:"cost_usd,omitempty"`
 }
 
-// UsageParser is optionally implemented by local Agent adapters that extract token and dollar usage from RunOutput.
-type UsageParser interface {
-	ParseUsage(out RunOutput) (RunUsage, bool)
-}
-
-// UsageRecorder is optionally implemented by a Journal that persists RunUsage for a finished run.
-type UsageRecorder interface {
-	RecordRunUsage(ctx context.Context, id RunID, usage RunUsage) error
-}
-
 // RunStatsConfig configures a pluggable RunStatsProvider.
 type RunStatsConfig struct {
 	Path  string         // storage path (e.g. sqlite journal path)

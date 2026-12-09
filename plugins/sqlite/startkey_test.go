@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestRunsTableWithoutStartKeyIsMigrated(t *testing.T) {
@@ -24,7 +25,7 @@ func TestRunsTableWithoutStartKeyIsMigrated(t *testing.T) {
 	if got, err := j.GetRun(ctx, "old"); err != nil || got.StartKey != "" {
 		t.Fatalf("old run = %+v, %v", got, err)
 	}
-	rec := core.RunRecord{RunID: "new", Tracker: "t", TaskID: "1", Node: "dev", StartKey: "k"}
+	rec := runtimekit.RunRecord{RunID: "new", Tracker: "t", TaskID: "1", Node: "dev", StartKey: "k"}
 	if ok, err := j.ClaimRun(ctx, rec); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
