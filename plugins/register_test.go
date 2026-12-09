@@ -412,12 +412,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			t.Cleanup(func() { _ = core.CloseObserver(t.Context(), ob) })
 		}
 	}
-	for name, rawEv := range fc.Evaluators {
-		evCfg, err := evalkit.ParseConfig(rawEv)
-		if err != nil {
-			fail("evaluator "+name, err)
-			continue
-		}
+	evaluators, err := evalkit.Evaluators(def)
+	if err != nil {
+		fail("evaluators", err)
+	}
+	for name, evCfg := range evaluators {
 		adapter := cmp.Or(evCfg.Adapter, name)
 		exercised[core.DocKindEvaluator+"/"+adapter] = true
 		ev, err := evalkit.Open(r, name, evCfg)

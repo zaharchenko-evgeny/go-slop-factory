@@ -2,6 +2,7 @@ package evalkit
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -19,30 +20,29 @@ const Slot = "eval.adapter"
 
 type Factory func(name string, cfg EvalConfig) (Evaluator, error)
 
-// ParseConfig decodes a core.EvaluatorConfig into a typed evalkit.EvalConfig.
-func ParseConfig(ec core.EvaluatorConfig) (EvalConfig, error) {
-	cfg := EvalConfig{Adapter: ec.Adapter, Config: ec.Config}
-	if err := ec.Decode(&cfg); err != nil {
-		return EvalConfig{}, err
-	}
-	cfg.Adapter = ec.Adapter
-	return cfg, nil
-}
+// SectionEvaluators is the factory.yaml key this kit owns.
+const SectionEvaluators = "evaluators"
 
-// ParseConfigs decodes every entry from FactoryConfig.Evaluators into typed evalkit.EvalConfig values.
-func ParseConfigs(raw map[string]core.EvaluatorConfig) (map[string]EvalConfig, error) {
-	if len(raw) == 0 {
-		return nil, nil
+// Evaluators decodes the `evaluators` section of def. EvalConfig.Config holds every key of an
+// entry except `adapter`.
+func Evaluators(def core.Definition) (map[string]EvalConfig, error) {
+	var typed map[string]EvalConfig
+	var rest map[string]map[string]any
+	if ok, err := def.Factory.Section(SectionEvaluators, &typed); !ok || err != nil {
+		return nil, err
 	}
-	out := make(map[string]EvalConfig, len(raw))
-	for name, ec := range raw {
-		cfg, err := ParseConfig(ec)
-		if err != nil {
-			return nil, fmt.Errorf("evaluator %q: %w", name, err)
+	if _, err := def.Factory.Section(SectionEvaluators, &rest); err != nil {
+		return nil, err
+	}
+	for name, cfg := range typed {
+		extra := maps.Clone(rest[name])
+		delete(extra, "adapter")
+		if len(extra) > 0 {
+			cfg.Config = extra
 		}
-		out[name] = cfg
+		typed[name] = cfg
 	}
-	return out, nil
+	return typed, nil
 }
 
 func Open(reg *core.Registry, name string, cfg EvalConfig) (Evaluator, error) {

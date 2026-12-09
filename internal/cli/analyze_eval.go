@@ -123,7 +123,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 }
 
 func (a *App) resolveEvaluator(ctx context.Context, def core.Definition, name string, force bool) (string, evalkit.EvalConfig, evalkit.Evaluator, error) {
-	configs, err := evalkit.ParseConfigs(def.Factory.Evaluators)
+	configs, err := evalkit.Evaluators(def)
 	if err != nil {
 		return "", evalkit.EvalConfig{}, nil, err
 	}

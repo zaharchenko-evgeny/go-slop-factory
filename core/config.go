@@ -45,15 +45,6 @@ func decodeValue(v, dst any) error {
 	return nil
 }
 
-// EvaluatorConfig configures an optional evaluation plugin in factory.yaml.
-type EvaluatorConfig struct {
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// Decode unmarshals ec.Config into dst via YAML.
-func (ec EvaluatorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
-
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
 	Name      string                    `yaml:"name" json:"name"`
@@ -65,7 +56,6 @@ type FactoryConfig struct {
 	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
 
 	Effects       map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
-	Evaluators    map[string]EvaluatorConfig    `yaml:"evaluators,omitempty" json:"evaluators,omitempty"`
 	Notifications *NotificationsConfig          `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	Models        map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
 	Defaults      DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`

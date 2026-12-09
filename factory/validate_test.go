@@ -226,7 +226,7 @@ func TestObservabilityAndEvalDefaults(t *testing.T) {
 	if !otelFound || !otelEnabled {
 		t.Fatalf("expected otel observer configured and enabled by default, got %+v", def.Factory.Observers)
 	}
-	evaluators, err := evalkit.ParseConfigs(def.Factory.Evaluators)
+	evaluators, err := evalkit.Evaluators(def)
 	if err != nil {
 		t.Fatal(err)
 	}
