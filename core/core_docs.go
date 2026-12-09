@@ -64,7 +64,6 @@ const factoryGuide = `# factory.yaml
 Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <kind> <name>.
 
 - name: factory name (required); used for state dirs and surface objects.
-- engine: optional engine version pin.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
