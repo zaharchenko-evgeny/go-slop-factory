@@ -56,6 +56,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 	if err := reg.Register(vcs.Plugin()); err != nil {
 		t.Fatal(err)
 	}
+	reg.RegisterDomain(core.Domain{Name: "tracker-comments", Effects: []core.EffectSpec{{Kind: "comment.put"}}})
 	reg.RegisterTracker("fake-tr", func(string, core.ProviderConfig) (core.Tracker, error) { return ft, nil })
 	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return fv, nil })
 
