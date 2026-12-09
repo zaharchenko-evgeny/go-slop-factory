@@ -383,8 +383,9 @@ func NewEventSource(raw map[string]any) (*EventSource, error) {
 func (s *EventSource) Name() string { return adapterName }
 
 // Run polls until ctx ends, then closes the program. The first poll asks for events since Run began,
-// and since advances only after a successful poll, so a failed poll is retried over the same window.
-func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
+// and since advances only after a poll whose events were all stored, so a failed poll or emit is retried
+// over the same window.
+func (s *EventSource) Run(ctx context.Context, emit func(core.Event) error) error {
 	defer s.client.Close()
 	since := time.Now().UTC()
 	t := time.NewTicker(s.pollInterval)
@@ -404,9 +405,16 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
 			log.Printf("event source %s: poll: %v", adapterName, err)
 			continue
 		}
-		since = began
+		stored := true
 		for _, ev := range events {
-			emit(ev)
+			if err := emit(ev); err != nil {
+				log.Printf("event source %s: store event %s: %v", adapterName, ev.Key, err)
+				stored = false
+				break
+			}
+		}
+		if stored {
+			since = began
 		}
 	}
 }

@@ -311,10 +311,11 @@ type EngineExtensionFactory func(cw *CompiledWorkflow, reg *Registry) (Extension
 // EventSourceSlot is the Registry slot name for pluggable event sources (cron, webhooks, VCS pollers).
 const EventSourceSlot = "event.source"
 
-// EventSource produces wake events for a running surface loop.
+// EventSource produces wake events for a running surface loop. emit returns an error when the event
+// was not stored; the source keeps it and offers it again (cron retries the tick, the VCS poll keeps its cursor).
 type EventSource interface {
 	Name() string
-	Run(ctx context.Context, emit func(Event)) error
+	Run(ctx context.Context, emit func(Event) error) error
 }
 
 // EventSourceFactory constructs an EventSource for a factory definition and optional surface config.

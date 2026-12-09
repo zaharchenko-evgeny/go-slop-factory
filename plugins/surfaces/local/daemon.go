@@ -224,29 +224,31 @@ func (l *loop) startSources(ctx context.Context) {
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
-			if err := src.Run(ctx, func(ev core.Event) { l.emit(ctx, ev) }); err != nil && ctx.Err() == nil {
+			if err := src.Run(ctx, func(ev core.Event) error { return l.emit(ctx, ev) }); err != nil && ctx.Err() == nil {
 				s.logf("event source %s: %v", name, err)
 			}
 		}()
 	}
 }
 
-// emit accepts one event from an EventSource as a durable delivery and dispatches it.
-func (l *loop) emit(ctx context.Context, ev core.Event) {
+// emit accepts one event from an EventSource as a durable delivery and dispatches it. It returns the
+// Accept error when the event was not stored; a duplicate is not an error.
+func (l *loop) emit(ctx context.Context, ev core.Event) error {
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
 	}
 	dl := core.Delivery{Event: ev}
-	if fresh, err := l.d.dl.Accept(ctx, dl); err != nil {
-		l.d.s.logf("accept event %s: %v", ev.Key, err)
-		return
-	} else if !fresh {
-		return
+	fresh, err := l.d.dl.Accept(ctx, dl)
+	if err != nil {
+		return fmt.Errorf("accept event %s: %w", ev.Key, err)
 	}
-	l.dispatch(ctx, dl)
+	if fresh {
+		l.dispatch(ctx, dl)
+	}
+	return nil
 }
 
 // recover dispatches the pending deliveries nobody in this process holds: those left by a crash,

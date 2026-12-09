@@ -570,8 +570,8 @@ func TestRunControlCancelDispatch(t *testing.T) {
 
 type stubEventSource struct{ name string }
 
-func (s stubEventSource) Name() string                                { return s.name }
-func (s stubEventSource) Run(context.Context, func(core.Event)) error { return nil }
+func (s stubEventSource) Name() string                                      { return s.name }
+func (s stubEventSource) Run(context.Context, func(core.Event) error) error { return nil }
 
 func TestEventSourceSlot(t *testing.T) {
 	reg := core.NewRegistry()

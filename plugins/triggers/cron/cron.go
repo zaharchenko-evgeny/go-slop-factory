@@ -94,8 +94,12 @@ func NewSource(def core.Definition, reg *core.Registry) (*Source, error) {
 
 func (src *Source) Name() string { return "cron" }
 
-// Run emits ticks until ctx ends. Ticks missed while emit was slow are delivered on catch-up.
-func (src *Source) Run(ctx context.Context, emit func(core.Event)) error {
+// retryDelay paces a tick whose emit failed, so a busy journal is not hammered.
+const retryDelay = time.Second
+
+// Run emits ticks until ctx ends. Ticks missed while emit was slow are delivered on catch-up. A tick
+// whose emit fails is not advanced past: it is emitted again after retryDelay.
+func (src *Source) Run(ctx context.Context, emit func(core.Event) error) error {
 	cursor := src.Now()
 	for {
 		var fire time.Time
@@ -111,16 +115,26 @@ func (src *Source) Run(ctx context.Context, emit func(core.Event)) error {
 		if err := src.Wait(ctx, fire); err != nil || ctx.Err() != nil {
 			return nil
 		}
+		failed := false
 		for _, e := range src.entries {
 			if e.sched.Next(cursor).Equal(fire) {
-				emit(core.Event{
+				if err := emit(core.Event{
 					Key:         core.EffectKey("cron", e.env, e.node, fire.UTC().Format(time.RFC3339)),
 					Kind:        core.EventScheduleTick,
 					Environment: e.env,
 					Data:        map[string]any{"node": e.node, "schedule": e.sched.Expr},
 					At:          fire,
-				})
+				}); err != nil {
+					log.Printf("cron %s %s at %s: %v; retrying", e.node, e.env, fire.UTC().Format(time.RFC3339), err)
+					failed = true
+				}
 			}
+		}
+		if failed {
+			if err := src.Wait(ctx, src.Now().Add(retryDelay)); err != nil || ctx.Err() != nil {
+				return nil
+			}
+			continue // cursor stays put, so the same fire time is emitted again; duplicates are deduped by key
 		}
 		cursor = fire
 	}
