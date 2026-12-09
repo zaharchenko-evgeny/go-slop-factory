@@ -69,7 +69,7 @@ gofmt -l .
 3. Adapters must be safe for concurrent use by several goroutines. This rule covers `core.Tracker`, `core.EffectHandler`, `core.TargetEffectHandler`, `core.FactProvider`, `vcs.VCS`, and `notifications.Channel`.
 4. An adapter guards its own shared state. Do not add a lock around the engine.
 5. `Engine` is read-only after `NewEngine`. Pass per-call dependencies through `ProcessOpts`. Do not add mutable fields to `Engine`. `CompiledWorkflow.NeedsRunStats` inspects CEL AST identifiers so stats providers load only when needed.
-6. Parallel writable nodes in the same wave on `local` automatically disambiguate colliding branch names via `core.DisambiguateNodeBranch` so concurrent worktrees never race over one branch ref.
+6. Parallel writable nodes in the same wave on `local` automatically disambiguate colliding branch names via `vcs.DisambiguateNodeBranch` so concurrent worktrees never race over one branch ref.
 7. Call `Engine.Close` when you discard an engine. It closes adapters that hold processes or connections.
 
 ## Go rules

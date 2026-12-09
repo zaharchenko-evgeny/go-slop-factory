@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // ResolveEnvironment is the one authority that binds a task to an environment and tracker.
@@ -92,69 +91,6 @@ func firstOr(preferred string, list []string) string {
 		return preferred
 	}
 	return list[0]
-}
-
-// EnvSettings merges environment-level settings: defaults -> environment -> workflow.settings.extra.
-func EnvSettings(def Definition, envName string) map[string]any {
-	fc := def.Factory
-	return MergeSettings(
-		fc.Defaults.Settings,
-		fc.Environments[envName].Settings,
-		def.Workflow.Settings.Extra,
-	)
-}
-
-// NodeSettings merges settings in inheritance order:
-// defaults -> environment -> role -> agent -> workflow.settings.extra -> node.
-func NodeSettings(def Definition, envName, nodeName string) map[string]any {
-	fc := def.Factory
-	env := fc.Environments[envName]
-	node := def.Workflow.Nodes[nodeName]
-	ag := fc.Agents[node.Agent]
-	role := fc.Roles[ag.Role]
-	return MergeSettings(
-		fc.Defaults.Settings,
-		env.Settings,
-		role.Settings,
-		ag.Settings,
-		def.Workflow.Settings.Extra,
-		node.Settings,
-	)
-}
-
-// CanonicalBranch resolves the canonical branch for a task in envName from merged environment settings.
-func CanonicalBranch(def Definition, envName string, task TaskFacts) string {
-	pattern, _ := EnvSettings(def, envName)["branch_pattern"].(string)
-	return FormatBranch(pattern, task.ID, task.Title)
-}
-
-// RunBranch resolves the run branch for one node, honoring push-to-new-branch results_branch_prefix
-// and merged per-node branch_pattern with {node}.
-func (e *Engine) RunBranch(envName, nodeName string, task TaskFacts) string {
-	return e.RunBranchForRun(envName, nodeName, task, "")
-}
-
-// RunBranchForRun resolves the run branch for one node execution, using runID as fallback suffix
-// when a taskless push-to-new-branch node runs.
-func (e *Engine) RunBranchForRun(envName, nodeName string, task TaskFacts, runID RunID) string {
-	node := e.workflow.Definition.Workflow.Nodes[nodeName]
-	if node.Output == OutputPushToNewBranch && node.ResultsBranchPrefix != "" {
-		prefix := strings.TrimRight(node.ResultsBranchPrefix, "/")
-		if task.ID != "" {
-			return prefix + "/" + Slugify(task.ID+"-"+task.Title, 48)
-		}
-		if runID != "" {
-			return prefix + "/" + string(runID)
-		}
-		return prefix + "/run"
-	}
-	pattern, _ := NodeSettings(e.workflow.Definition, envName, nodeName)["branch_pattern"].(string)
-	return FormatNodeBranch(pattern, task.ID, task.Title, nodeName)
-}
-
-// DisambiguateNodeBranch scopes a colliding writable branch by nodeName for same-task fan-out.
-func DisambiguateNodeBranch(branch, nodeName string) string {
-	return branch + "--" + Slugify(nodeName, 40)
 }
 
 // ProbeEvents builds one event per kind for a task. When kinds is empty, uses cw's registered

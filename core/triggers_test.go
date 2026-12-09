@@ -129,18 +129,6 @@ func TestTriggerModuleTable(t *testing.T) {
 	if !s.Next(t0).Equal(t0.Add(time.Minute)) {
 		t.Fatalf("slot Next = %v", s.Next(t0))
 	}
-
-	// B7: RunBranch and RunBranchForRun honor push-to-new-branch results_branch_prefix.
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := eng.RunBranch("main", "hook", core.TaskFacts{ID: "T-1", Title: "Add API"}); got != "air/hook/t-1-add-api" {
-		t.Fatalf("B7: RunBranch = %q, want air/hook/t-1-add-api", got)
-	}
-	if got := eng.RunBranchForRun("main", "hook", core.TaskFacts{}, "run-42"); got != "air/hook/run-42" {
-		t.Fatalf("B7: taskless RunBranchForRun = %q, want air/hook/run-42", got)
-	}
 }
 
 func first(effs []core.Effect, _ []core.RuleTrace) []core.Effect { return effs }

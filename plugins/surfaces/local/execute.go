@@ -178,7 +178,7 @@ func (d *driver) execute(ctx context.Context, meta core.RunMeta, facts core.Fact
 	if recovery != nil {
 		branch = recovery.Branch
 	} else if hasWrite {
-		branch = firstNonEmpty(branchOverride, d.eng.RunBranchForRun(envName, nodeName, facts.Task, runID))
+		branch = firstNonEmpty(branchOverride, vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, runID))
 	}
 	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 	for _, p := range []string{outDir, skillsDir, configDir} {
@@ -268,7 +268,7 @@ func (d *driver) executeAgent(ctx context.Context, meta core.RunMeta, facts core
 	roleName := agentSpec.Role
 	role := fc.Roles[roleName]
 	harness, _ := d.s.reg.Agent(meta.Harness)
-	nodeSettings := core.NodeSettings(d.def, envName, nodeName)
+	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
 	var (

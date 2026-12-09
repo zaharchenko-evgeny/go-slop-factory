@@ -278,56 +278,6 @@ const (
 	RunStateLost      RunState = "lost"
 )
 
-// Slugify turns a title or ID into a git-branch-safe slug.
-func Slugify(s string, maxLen int) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var b strings.Builder
-	prevDash := false
-	for _, r := range s {
-		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
-		if isAlnum {
-			b.WriteRune(r)
-			prevDash = false
-		} else if !prevDash && b.Len() > 0 {
-			b.WriteByte('-')
-			prevDash = true
-		}
-		if maxLen > 0 && b.Len() >= maxLen {
-			break
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "task"
-	}
-	return out
-}
-
-// FormatBranch expands a branch_pattern template such as "ez/factory/{ticket}-{slug}".
-func FormatBranch(pattern, ticketID, title string) string {
-	return FormatNodeBranch(pattern, ticketID, title, "")
-}
-
-// FormatNodeBranch expands a branch_pattern template including an optional {node} placeholder.
-func FormatNodeBranch(pattern, ticketID, title, node string) string {
-	if pattern == "" {
-		pattern = "factory/{ticket}-{slug}"
-	}
-	slug := Slugify(title, 32)
-	safeTicket := Slugify(ticketID, 40)
-	safeNode := ""
-	if node != "" {
-		safeNode = Slugify(node, 40)
-	}
-	r := strings.NewReplacer(
-		"{ticket}", safeTicket,
-		"{id}", safeTicket,
-		"{slug}", slug,
-		"{node}", safeNode,
-	)
-	return r.Replace(pattern)
-}
-
 // DerivedEventSpec describes one follow-up domain event emitted when an effect succeeds.
 type DerivedEventSpec struct {
 	Kind     string

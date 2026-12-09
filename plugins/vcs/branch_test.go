@@ -1,0 +1,71 @@
+package vcs_test
+
+import (
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
+)
+
+func TestCanonicalBranchUsesPatternOrDefault(t *testing.T) {
+	task := core.TaskFacts{ID: "LME-7", Title: "Fix it"}
+	withPattern := core.Definition{Factory: core.FactoryConfig{
+		Defaults: core.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/factory/{ticket}-{slug}"}},
+	}}
+	if got := vcs.CanonicalBranch(withPattern, "", task); got != "ez/factory/lme-7-fix-it" {
+		t.Fatalf("CanonicalBranch = %q", got)
+	}
+	if got := vcs.CanonicalBranch(core.Definition{}, "", task); got != "factory/lme-7-fix-it" {
+		t.Fatalf("CanonicalBranch without pattern = %q", got)
+	}
+}
+
+func TestRunBranchResolvesLayersAndNodeSuffix(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "f",
+			Defaults: core.DefaultsConfig{
+				Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}", "a": "def", "b": "def"},
+			},
+			Environments: map[string]core.EnvironmentSpec{
+				"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}", "a": "env", "c": "env"}},
+			},
+			Roles:  map[string]core.RoleSpec{"dev": {Settings: map[string]any{"a": "role"}}},
+			Agents: map[string]core.AgentSpec{"opus": {Role: "dev", Settings: map[string]any{"a": "agent"}}},
+		},
+		Workflow: core.WorkflowConfig{
+			Settings: core.WorkflowSettings{Extra: map[string]any{"a": "wf"}},
+			Nodes: map[string]core.NodeSpec{
+				"impl-opus": {
+					Agent:    "opus",
+					Output:   "push-to-source",
+					Settings: map[string]any{"a": "node", "branch_pattern": "env/{ticket}-{slug}--{node}"},
+				},
+				"select": {Agent: "opus", Output: "create-pr"},
+			},
+		},
+	}
+	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
+
+	if got := vcs.CanonicalBranch(def, "main", task); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("CanonicalBranch(main) = %q", got)
+	}
+	if got := vcs.RunBranchForRun(def, "main", "impl-opus", task, ""); got != "env/t-42-add-parallel-runs--impl-opus" {
+		t.Fatalf("RunBranchForRun(impl-opus) = %q", got)
+	}
+	if got := vcs.RunBranchForRun(def, "main", "select", task, ""); got != "env/t-42-add-parallel-runs" {
+		t.Fatalf("RunBranchForRun(select) = %q", got)
+	}
+}
+
+func TestRunBranchHonorsResultsBranchPrefix(t *testing.T) {
+	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+		"hook": {Agent: "bot", Output: core.OutputPushToNewBranch, ResultsBranchPrefix: "air/hook/"},
+	}}}
+	if got := vcs.RunBranchForRun(def, "main", "hook", core.TaskFacts{ID: "T-1", Title: "Add API"}, ""); got != "air/hook/t-1-add-api" {
+		t.Fatalf("RunBranchForRun with task = %q, want air/hook/t-1-add-api", got)
+	}
+	if got := vcs.RunBranchForRun(def, "main", "hook", core.TaskFacts{}, "run-42"); got != "air/hook/run-42" {
+		t.Fatalf("taskless RunBranchForRun = %q, want air/hook/run-42", got)
+	}
+}

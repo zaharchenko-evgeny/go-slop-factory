@@ -122,7 +122,7 @@ func (a *App) prepareCheckout(ctx context.Context, f *openedFactory, surfaceOver
 	envSpec := f.Def.Factory.Environments[envResolved]
 	branch := ""
 	if _, hasWrite := envSpec.WriteRepo(); hasWrite {
-		branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
+		branch = vcs.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
 	}
 	ws, err := f.Workspaces.PrepareLocal(ctx, f.Def.Factory.Name, envSpec, ref.ID, branch)
 	if err != nil {

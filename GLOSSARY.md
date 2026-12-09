@@ -57,7 +57,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Delivery.** One durable event, `core.Delivery`: the event and the run facts it is decided with. `core.Deliveries` accepts it, processes it through `EffectDispatcher` and the effect ledger, and completes it or records a failed attempt. A pending delivery is replayed after a crash. Each tick of its chain resumes the effects it stored when it first decided, see Stored decision, and effects the ledger holds for it are skipped. After `core.MaxDeliveryAttempts` failed attempts it is retired. On `local`, each consumed `run.finished` delivery settles as soon as all runs launched by its tick complete or are superseded (`waveTracker`). Probe events and reconcile ticks are not deliveries.
 
-**Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. When multiple writable nodes in the same parallel wave on `local` resolve to the same branch, `resolveWaveBranches` automatically scopes colliding branches using `core.DisambiguateNodeBranch`.
+**Fan-out.** Multiple nodes matching the same event and stage for one task so they run concurrently (as separate Air automations or parallel `local` runs), each using its own agent and settings. When multiple writable nodes in the same parallel wave on `local` resolve to the same branch, `resolveWaveBranches` automatically scopes colliding branches using `vcs.DisambiguateNodeBranch`.
 
 **Candidate.** One parallel node run inside a fan-out that writes its result (a label, comment slot, review, or candidate branch) without advancing the canonical PR directly.
 

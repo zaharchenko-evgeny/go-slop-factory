@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
@@ -186,7 +187,7 @@ func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string
 			continue
 		}
 		for _, ref := range refs {
-			if tf, err := tr.ReadTask(ctx, ref); err == nil && core.CanonicalBranch(d.eng.Workflow().Definition, envName, tf) == branch {
+			if tf, err := tr.ReadTask(ctx, ref); err == nil && vcs.CanonicalBranch(d.eng.Workflow().Definition, envName, tf) == branch {
 				return envName, ref, true
 			}
 		}

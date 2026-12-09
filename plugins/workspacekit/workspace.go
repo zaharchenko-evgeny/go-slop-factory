@@ -20,6 +20,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 const markerFile = ".workspace.json" // lives in RootDir, outside every repo dir
@@ -110,7 +111,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 func mirrorName(url string) string {
 	sum := sha256.Sum256([]byte(url))
 	base := filepath.Base(strings.TrimSuffix(strings.TrimRight(url, "/"), ".git"))
-	return core.Slugify(base, 40) + "-" + hex.EncodeToString(sum[:])[:8]
+	return vcs.Slugify(base, 40) + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
 // ensureMirror clones url once as a bare mirror and refreshes refs/remotes/origin/* on reuse.

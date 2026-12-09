@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func TestLocalRunID(t *testing.T) {
 	m, _, _ := fixture(t)
-	if got := m.LocalRunID("ABC-12"); got != core.RunID("local-"+core.Slugify("ABC-12", 48)) || !strings.HasPrefix(string(got), "local-") {
+	if got := m.LocalRunID("ABC-12"); got != core.RunID("local-"+vcs.Slugify("ABC-12", 48)) || !strings.HasPrefix(string(got), "local-") {
 		t.Fatalf("run id = %q", got)
 	}
 }

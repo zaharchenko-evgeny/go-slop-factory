@@ -303,57 +303,20 @@ trackers:
 	}
 }
 
-func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
+func TestCompileValidatesMinIsolation(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
-			Name: "f",
-			Defaults: core.DefaultsConfig{
-				Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}", "a": "def", "b": "def"},
-			},
-			Environments: map[string]core.EnvironmentSpec{
-				"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}", "a": "env", "c": "env"}},
-			},
-			Roles: map[string]core.RoleSpec{
-				"dev": {Settings: map[string]any{"a": "role"}},
-			},
-			Agents: map[string]core.AgentSpec{
-				"opus": {Role: "dev", Settings: map[string]any{"a": "agent"}},
-			},
+			Name:         "f",
+			Environments: map[string]core.EnvironmentSpec{"main": {}},
+			Roles:        map[string]core.RoleSpec{"dev": {}},
+			Agents:       map[string]core.AgentSpec{"opus": {Role: "dev"}},
 		},
 		Workflow: core.WorkflowConfig{
-			Settings: core.WorkflowSettings{Extra: map[string]any{"a": "wf"}},
-			Nodes: map[string]core.NodeSpec{
-				"impl-opus": {
-					Agent:    "opus",
-					Output:   "push-to-source",
-					Settings: map[string]any{"a": "node", "branch_pattern": "env/{ticket}-{slug}--{node}"},
-				},
-				"select": {Agent: "opus", Output: "create-pr"},
-			},
+			Nodes: map[string]core.NodeSpec{"select": {Agent: "opus", Output: "create-pr"}},
 		},
 	}
-	cw, err := core.Compile(def, testRegistry())
-	if err != nil {
+	if _, err := core.Compile(def, testRegistry()); err != nil {
 		t.Fatal(err)
-	}
-	eng, err := core.NewEngine(cw, nil, core.EngineOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task := core.TaskFacts{ID: "T-42", Title: "Add Parallel Runs"}
-
-	if got := core.CanonicalBranch(def, "main", task); got != "env/t-42-add-parallel-runs" {
-		t.Fatalf("CanonicalBranch(main) = %q", got)
-	}
-	if got := eng.RunBranch("main", "impl-opus", task); got != "env/t-42-add-parallel-runs--impl-opus" {
-		t.Fatalf("RunBranch(impl-opus) = %q", got)
-	}
-	if got := eng.RunBranch("main", "select", task); got != "env/t-42-add-parallel-runs" {
-		t.Fatalf("RunBranch(select) = %q", got)
-	}
-	settings := core.NodeSettings(def, "main", "impl-opus")
-	if settings["a"] != "node" || settings["b"] != "def" || settings["c"] != "env" {
-		t.Fatalf("NodeSettings = %+v", settings)
 	}
 
 	// min_isolation takes only the isolation tiers, never an executor name.

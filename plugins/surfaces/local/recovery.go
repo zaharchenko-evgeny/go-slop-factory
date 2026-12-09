@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -40,7 +41,7 @@ func (d *driver) recoveryHash(meta core.RunMeta) (string, error) {
 		d.wm.RunRoot(factory.Name, meta.RunID),
 		factory.Environments[meta.Environment], d.def.Workflow.Nodes[meta.Node],
 		agent, factory.Roles[agent.Role], factory.Defaults, factory.Executors[meta.Executor],
-		core.NodeSettings(d.def, meta.Environment, meta.Node),
+		runtimekit.NodeSettings(d.def, meta.Environment, meta.Node),
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode recovery configuration: %w", err)

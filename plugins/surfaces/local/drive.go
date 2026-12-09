@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func effectSig(effs []core.Effect) string {
@@ -39,7 +40,7 @@ func (d *driver) resolveWaveBranches(envName string, starts []core.Effect, facts
 		if !ok || node.Output == core.OutputReadOnly {
 			continue
 		}
-		base := firstNonEmpty(str(eff.Args["branch"]), d.eng.RunBranch(envName, nodeName, facts.Task))
+		base := firstNonEmpty(str(eff.Args["branch"]), vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, ""))
 		if base != "" {
 			bases[i] = base
 			counts[base]++
@@ -56,7 +57,7 @@ func (d *driver) resolveWaveBranches(envName string, starts []core.Effect, facts
 		if args == nil {
 			args = map[string]any{}
 		}
-		args["branch"] = core.DisambiguateNodeBranch(bases[i], nodeName)
+		args["branch"] = vcs.DisambiguateNodeBranch(bases[i], nodeName)
 		eff.Args = args
 		out[i] = eff
 	}

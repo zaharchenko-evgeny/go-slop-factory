@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
@@ -39,7 +39,7 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	view := TaskShowView{TaskDetail: detail}
 	envSpec := f.Def.Factory.Environments[envResolved]
 	if writeRepo, ok := envSpec.WriteRepo(); ok {
-		view.Branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, detail.Task)
+		view.Branch = vcs.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, detail.Task)
 		if f.StateDir != nil {
 			if lease, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok && lease.WorkDir != "" {
 				view.WorkDir = lease.WorkDir

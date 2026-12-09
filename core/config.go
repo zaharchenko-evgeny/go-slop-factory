@@ -452,21 +452,6 @@ type OutcomeSpec struct {
 	Do   []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
 }
 
-// MergeSettings merges settings maps in inheritance order; a nil value clears a key.
-func MergeSettings(layers ...map[string]any) map[string]any {
-	out := map[string]any{}
-	for _, layer := range layers {
-		for k, v := range layer {
-			if v == nil {
-				delete(out, k)
-				continue
-			}
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // ResolveModel maps a model alias through FactoryConfig.Models, falling back to raw.
 func (f FactoryConfig) ResolveModel(alias string) string {
 	if alias == "" {

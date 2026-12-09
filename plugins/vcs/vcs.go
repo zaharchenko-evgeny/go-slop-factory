@@ -359,40 +359,6 @@ func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []erro
 	return errs
 }
 
-// validateBranchPatterns keeps the canonical branch free of {node} and makes create-pr nodes
-// publish to it, so the PR fact provider observes their branch.
-func validateBranchPatterns(def core.Definition) []error {
-	var errs []error
-	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-		errs = append(errs, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat))
-	}
-	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-		errs = append(errs, fmt.Errorf("workflow settings branch_pattern %q cannot contain {node}", pat))
-	}
-	for envName, env := range def.Factory.Environments {
-		if pat, _ := env.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
-			errs = append(errs, fmt.Errorf("environment %q: branch_pattern %q cannot contain {node}", envName, pat))
-		}
-	}
-	for nodeName, node := range def.Workflow.Nodes {
-		if node.Output != core.OutputCreatePR {
-			continue
-		}
-		envs := def.Workflow.EffectiveEnvironments(node, def.Factory.Environments)
-		if len(envs) == 0 {
-			envs = []string{""}
-		}
-		for _, envName := range envs {
-			prPat, _ := core.EnvSettings(def, envName)["branch_pattern"].(string)
-			runPat, _ := core.NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
-			if strings.Contains(runPat, "{node}") || runPat != prPat {
-				errs = append(errs, fmt.Errorf("node %q (create-pr): branch_pattern %q must match environment PR branch_pattern %q", nodeName, runPat, prPat))
-			}
-		}
-	}
-	return errs
-}
-
 // Runtime is the per-Engine VCS extension: it holds configured VCS adapters, reads PRFacts
 // during Engine.ReadFacts, and handles all effects targeting "pr".
 type Runtime struct {
@@ -502,7 +468,7 @@ func (rt *Runtime) Read(ctx context.Context, envName string, env core.Environmen
 	if !ok {
 		return nil, nil
 	}
-	branch := core.CanonicalBranch(rt.cw.Definition, envName, current.Task)
+	branch := CanonicalBranch(rt.cw.Definition, envName, current.Task)
 	pr, err := v.ReadPR(ctx, wr, branch)
 	if err != nil {
 		return nil, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)

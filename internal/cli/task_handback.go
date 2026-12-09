@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
@@ -163,7 +164,7 @@ func pushHandback(ctx context.Context, f *openedFactory, ws core.Workspace, leas
 	}
 	branch := lease.Branch
 	if branch == "" {
-		branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
+		branch = vcs.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
 	}
 	return f.Workspaces.PushLocal(ctx, ws, branch)
 }

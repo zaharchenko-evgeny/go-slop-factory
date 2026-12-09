@@ -116,7 +116,7 @@ Key architectural rules (enforced by `internal/archtest`):
   `core.ExecutorSurface`, `core.TaskCreator`).
 - **One driver per task & durable recovery:** `Engine` is read-only after `NewEngine`; per-call
   dependencies go in `core.ProcessOpts`. Surfaces lock each task before applying events, disambiguate
-  colliding parallel branches (`core.DisambiguateNodeBranch`), settle waves promptly, and checkpoint
+  colliding parallel branches (`vcs.DisambiguateNodeBranch`), settle waves promptly, and checkpoint
   run completions (`RunCompletion`) inside the durable `Journal`.
 
 ### Packages

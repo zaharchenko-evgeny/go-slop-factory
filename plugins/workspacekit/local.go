@@ -6,11 +6,12 @@ import (
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // LocalRunID is the stable run id of a task's persistent local checkout.
 func (m *Manager) LocalRunID(taskID string) core.RunID {
-	return core.RunID("local-" + core.Slugify(taskID, 48))
+	return core.RunID("local-" + vcs.Slugify(taskID, 48))
 }
 
 // PrepareLocal prepares, or reuses, the persistent checkout of taskID; nothing tears it down.
