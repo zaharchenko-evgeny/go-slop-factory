@@ -271,8 +271,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "approver",
-            "min_isolation": "",
             "node": "automerge",
             "output": "read-only"
           },
@@ -363,8 +361,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev",
-            "min_isolation": "",
             "node": "fix",
             "output": "push-to-source"
           },
@@ -455,8 +451,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev-strong",
-            "min_isolation": "",
             "node": "implement-large",
             "output": "create-pr"
           },
@@ -569,8 +563,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev",
-            "min_isolation": "",
             "node": "implement-medium",
             "output": "create-pr"
           },
@@ -682,8 +674,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev-cheap",
-            "min_isolation": "",
             "node": "implement-small",
             "output": "create-pr"
           },
@@ -923,8 +913,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "router",
-            "min_isolation": "",
             "node": "intake",
             "output": "read-only"
           },
@@ -1016,8 +1004,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "reviewer",
-            "min_isolation": "",
             "node": "knowledge-review",
             "output": "read-only"
           },
@@ -1079,8 +1065,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "notify",
-            "min_isolation": "",
             "node": "notify",
             "output": "read-only"
           },
@@ -1139,8 +1123,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "retro",
-            "min_isolation": "",
             "node": "retro",
             "output": "as-instructed"
           },
@@ -1266,8 +1248,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "reviewer",
-            "min_isolation": "",
             "node": "review-high",
             "output": "read-only"
           },
@@ -1393,8 +1373,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "reviewer-cheap",
-            "min_isolation": "",
             "node": "review-low",
             "output": "read-only"
           },
@@ -1463,8 +1441,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev-cheap",
-            "min_isolation": "",
             "node": "update",
             "output": "push-to-source"
           },

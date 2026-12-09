@@ -133,8 +133,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev",
-            "min_isolation": "",
             "node": "build",
             "output": "create-pr"
           },
@@ -182,8 +180,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev2",
-            "min_isolation": "",
             "node": "followup",
             "output": "read-only"
           },
@@ -209,8 +205,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev2",
-            "min_isolation": "",
             "node": "followup",
             "output": "read-only"
           },
@@ -249,8 +243,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev2",
-            "min_isolation": "",
             "node": "hooked",
             "output": "read-only"
           },
@@ -309,8 +301,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev2",
-            "min_isolation": "",
             "node": "nightly",
             "output": "read-only"
           },

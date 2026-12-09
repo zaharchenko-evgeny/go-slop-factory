@@ -90,8 +90,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "dev",
-            "min_isolation": "",
             "node": "implement",
             "output": "create-pr"
           },
@@ -214,8 +212,6 @@
           "Kind": "run.start",
           "Target": "",
           "Args": {
-            "agent": "reviewer",
-            "min_isolation": "",
             "node": "review",
             "output": "read-only"
           },
