@@ -3,7 +3,6 @@ package air_test
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
@@ -96,47 +95,4 @@ func TestYouTrackMapper(t *testing.T) {
 		{"native updated", air.TriggerRequest{Event: "issueUpdated"}, ev("youtrack", "issueUpdated", nil)},
 		{"pr event", air.TriggerRequest{Event: vcs.EventPROpened}, nil},
 	})
-}
-
-func TestAirIntervalScheduleParser(t *testing.T) {
-	reg := core.NewRegistry()
-	if err := reg.Register(air.Plugin()); err != nil {
-		t.Fatal(err)
-	}
-	utc := func(s string) time.Time {
-		tm, err := time.Parse(time.RFC3339, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tm
-	}
-	fires := func(expr, tz, from string, want ...string) {
-		t.Helper()
-		s, err := core.ParseSchedule(reg, expr, tz)
-		if err != nil {
-			t.Fatalf("ParseSchedule(%q): %v", expr, err)
-		}
-		at := utc(from)
-		for _, w := range want {
-			at = s.Next(at)
-			if !at.Equal(utc(w)) {
-				t.Fatalf("%q after %s: got %s, want %s", expr, from, at.UTC().Format(time.RFC3339), w)
-			}
-		}
-	}
-
-	fires("interval: 30 */6 *", "", "2026-01-01T00:00:00Z", "2026-01-01T00:30:00Z", "2026-01-01T06:30:00Z", "2026-01-01T12:30:00Z")
-	fires("interval: */45 * *", "", "2026-01-01T00:00:00Z", "2026-01-01T00:45:00Z", "2026-01-01T01:30:00Z")
-	// Days count from 1970-01-01: 2026-01-01 is day 20454, so the next multiple of 100 is 2026-02-16.
-	fires("interval: 1 12 */100", "", "2026-01-01T00:00:00Z", "2026-02-16T12:01:00Z", "2026-05-27T12:01:00Z")
-	fires("interval: 0 9 */1", "Europe/Berlin", "2026-01-01T00:00:00Z", "2026-01-01T08:00:00Z")
-
-	for _, bad := range []string{
-		"interval: */0 * *", "interval: * */2 *", "interval: */5 3 *", "interval: 5 6 7",
-		"interval: 5 6 *", "interval: 60 */2 *", "interval: 1 24 */2", "interval: 1 2", "interval: */x * *", "interval:30m",
-	} {
-		if _, err := core.ParseSchedule(reg, bad, ""); err == nil {
-			t.Errorf("ParseSchedule(%q) accepted", bad)
-		}
-	}
 }

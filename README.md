@@ -107,7 +107,7 @@ Key architectural rules (enforced by `internal/archtest`):
 
 - **Strict layers:** `core` imports only the standard library, `cel-go`, and `yaml.v3`. The 12 public
   kits (`trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`,
-  `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`) may import `core`, other kits, and
+  `observerkit`, `statekit`, `workspacekit`, `runtimekit`, `askkit`, `triggerkit`) may import `core`, other kits, and
   `internal` helpers. Concrete plugins import only `core` and kits — never another concrete plugin.
   `plugins/register.go` is the only package that bundles every built-in plugin.
 - **No vendor config or types in `core`:** `ProviderConfig`, `ExecutorConfig`, `SurfaceConfig`, and
@@ -129,6 +129,7 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/vcs` | Code-host / PR domain kit (`vcs.VCS`, `PRFacts`, `Review`, `vcs.adapter` slot, `pr` fact namespace, PR effects, `kittest`). |
 | `plugins/notifications` | `notify` effect handler with redaction/dedup and the `notifications.channel` slot. |
 | `plugins/logs`, `plugins/redact` | Run-log domain kit (`log.put` handlers in `jsonl`/`air`) and secret redaction for messages, URLs, and logs. |
+| `plugins/triggerkit` | Trigger domain kit: schedule grammar (cron and Air `interval:`), node keys `schedule`/`timezone`/`webhook`, the `webhooks` section, `ParseWebhookEvent`, and the native trigger mapper slot. |
 | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit` | Reusable plugin kits for state dir & flock locks/leases, multi-repo workspaces & hygiene, prompt/MCP/skills runtime, and interactive `ask` IPC server. |
 | `plugins/evalkit`, `plugins/observerkit`, `plugins/executors/common` | Shared kits for evaluation adapters, observers (`otel`/`jsonl`/`decisions`), and executor process helpers (`executors/kittest` for executor conformance). |
 | `plugins/github`, `plugins/youtrack` | Trackers `github-issues` and `youtrack`, VCS `github`, and the `github-vcs` event source. |

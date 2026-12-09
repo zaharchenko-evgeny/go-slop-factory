@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 // cmdTrigger fires a webhook declared in factory.yaml: over HTTP when a URL is given, else through the local engine.
@@ -39,9 +40,13 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
-	wh, ok := def.Factory.Webhooks[name]
+	hooks, err := triggerkit.Webhooks(def)
+	if err != nil {
+		return err
+	}
+	wh, ok := hooks[name]
 	if !ok {
-		return unknownWebhook(def, name)
+		return unknownWebhook(hooks, name)
 	}
 	var body any
 	if err := json.Unmarshal([]byte(*payload), &body); err != nil {
@@ -68,7 +73,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		return a.postWebhook(ctx, strings.TrimRight(*baseURL, "/")+path, keyEnv, *payload, name, jsonOut)
 	}
 
-	ev := core.ParseWebhookEvent(name, body, "", time.Now().UTC())
+	ev := triggerkit.ParseWebhookEvent(name, body, "", time.Now().UTC())
 	if *envName != "" {
 		ev.Environment = *envName
 	}
@@ -80,9 +85,9 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 }
 
 // unknownWebhook names the webhook that factory.yaml does not declare and lists the configured ones.
-func unknownWebhook(def core.Definition, name string) error {
-	names := make([]string, 0, len(def.Factory.Webhooks))
-	for k := range def.Factory.Webhooks {
+func unknownWebhook(hooks map[string]triggerkit.WebhookConfig, name string) error {
+	names := make([]string, 0, len(hooks))
+	for k := range hooks {
 		names = append(names, k)
 	}
 	sort.Strings(names)

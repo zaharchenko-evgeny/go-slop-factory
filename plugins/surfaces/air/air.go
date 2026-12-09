@@ -55,7 +55,6 @@ func (plugin) Register(r *core.Registry) error {
 		Kind: core.DocKindRunStats, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>.run_stats",
 		Summary: "Queries task run counts and spend from the Air Cloud usage REST API", Doc: runStatsDoc,
 	})
-	core.ProvideSlot(r, core.ScheduleParserSlot, Type, core.ScheduleParser(parseIntervalSchedule))
 	registerBuiltinMappers(r)
 	return nil
 }

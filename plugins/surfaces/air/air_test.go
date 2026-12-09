@@ -22,6 +22,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -483,7 +484,7 @@ func newEnv(t *testing.T) *env {
 			Rules: []core.RawRule{{ID: "tag", On: []string{core.EventStageChanged}, When: "task.stage == 'todo'",
 				Do: []map[string]any{{"label.set": "seen"}}}},
 			Nodes: map[string]core.NodeSpec{
-				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Schedule: "0 * * * *", Timezone: "Europe/Berlin",
+				"dev": {Agent: "dev", On: []string{core.EventStageChanged}, Config: map[string]any{"schedule": "0 * * * *", "timezone": "Europe/Berlin"},
 					When: "task.stage == 'todo'", Output: "push-to-new-branch", ResultsBranchPrefix: "factory/",
 					Settings: map[string]any{"output_description": "A branch with the change"}},
 				"review": {Agent: "reviewer", On: []string{vcs.EventPRPush}, Output: "read-only", Filters: map[string]string{"is_pr_draft": "false"}},
@@ -492,7 +493,7 @@ func newEnv(t *testing.T) *env {
 		},
 	}
 	e.reg = core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -839,9 +840,9 @@ func TestHumanExecutorOnlyWhenEnabled(t *testing.T) {
 
 func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	e := newEnv(t)
-	e.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 30 */6 *", Webhook: "deploy", Output: "read-only"}
-	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval: 1 12 */100", Timezone: "Europe/Berlin", Output: "as-instructed"}
+	e.def.Factory.Config = map[string]any{"webhooks": map[string]any{"deploy": map[string]any{}}}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval: 30 */6 *", "webhook": "deploy"}, Output: "read-only"}
+	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval: 1 12 */100", "timezone": "Europe/Berlin"}, Output: "as-instructed"}
 	e.apply()
 	if got := strip(e.fake.auto("fx/review@main")["triggers"], "id"); !reflect.DeepEqual(got, []any{
 		obj{"triggerType": "SCHEDULED", "cronExpression": "interval: 30 */6 *", "timezone": "UTC"}, obj{"triggerType": "WEBHOOK"},
@@ -853,7 +854,7 @@ func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	}) {
 		t.Errorf("nightly triggers = %v", got)
 	}
-	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Schedule: "interval:30m"}
+	e.def.Workflow.Nodes["nightly"] = core.NodeSpec{Agent: "reviewer", Config: map[string]any{"schedule": "interval:30m"}}
 	if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "interval:30m") {
 		t.Fatalf("err = %v", err)
 	}

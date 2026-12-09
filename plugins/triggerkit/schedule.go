@@ -1,4 +1,4 @@
-package core
+package triggerkit
 
 import (
 	"fmt"
@@ -7,13 +7,7 @@ import (
 	"time"
 )
 
-// ScheduleParserSlot is the Registry slot for plugin-provided schedule grammars (e.g. Air interval syntax).
-const ScheduleParserSlot = "schedule.parser"
-
-// ScheduleParser parses custom schedule expressions when matched, returning (nil, nil) if expr belongs to another grammar.
-type ScheduleParser func(expr string, loc *time.Location) (*Schedule, error)
-
-// Schedule is a parsed node schedule (5-field UNIX cron or plugin-provided grammar) evaluated in Location.
+// Schedule is a parsed node schedule (5-field UNIX cron or Air `interval:` grammar) evaluated in Location.
 type Schedule struct {
 	Expr     string
 	Location *time.Location
@@ -22,21 +16,13 @@ type Schedule struct {
 	minute, hour, dom, month, dow uint64
 	domStar, dowStar              bool
 
-	// Optional custom Next implementation provided by a ScheduleParser plugin.
+	// Optional custom Next implementation, set by the interval grammar.
 	nextFn func(time.Time) time.Time
 }
 
-// NewSchedule constructs a Schedule backed by a custom Next evaluator in loc (UTC when nil).
-func NewSchedule(expr string, loc *time.Location, next func(time.Time) time.Time) *Schedule {
-	if loc == nil {
-		loc = time.UTC
-	}
-	return &Schedule{Expr: strings.TrimSpace(expr), Location: loc, nextFn: next}
-}
-
-// ParseSchedule parses a 5-field UNIX cron expression or any schedule grammar registered in reg
-// under ScheduleParserSlot, in the named IANA timezone (UTC when empty).
-func ParseSchedule(reg *Registry, expr, timezone string) (*Schedule, error) {
+// ParseSchedule parses a 5-field UNIX cron expression or an `interval:` line, in the named IANA
+// timezone (UTC when empty).
+func ParseSchedule(expr, timezone string) (*Schedule, error) {
 	loc := time.UTC
 	if timezone != "" {
 		l, err := time.LoadLocation(timezone)
@@ -46,23 +32,12 @@ func ParseSchedule(reg *Registry, expr, timezone string) (*Schedule, error) {
 		loc = l
 	}
 	trimmed := strings.TrimSpace(expr)
-	if reg != nil {
-		for _, name := range ListSlot(reg, ScheduleParserSlot) {
-			parser, ok := LookupSlot[ScheduleParser](reg, ScheduleParserSlot, name)
-			if !ok || parser == nil {
-				continue
-			}
-			s, err := parser(trimmed, loc)
-			if err != nil {
-				return nil, fmt.Errorf("schedule %q: %w", expr, err)
-			}
-			if s != nil {
-				if s.Location == nil {
-					s.Location = loc
-				}
-				return s, nil
-			}
+	if strings.HasPrefix(trimmed, "interval:") {
+		s, err := parseInterval(trimmed, loc)
+		if err != nil {
+			return nil, fmt.Errorf("schedule %q: %w", expr, err)
 		}
+		return s, nil
 	}
 	s := &Schedule{Expr: trimmed, Location: loc}
 	if err := s.parseCron(strings.Fields(s.Expr)); err != nil {
@@ -204,54 +179,4 @@ func (s *Schedule) matchDay(t time.Time) bool {
 		return domMatch
 	}
 	return domMatch || dowMatch
-}
-
-// FilterMatcher lets a domain own node filter keys. It reports handled=false for a key it does not own.
-type FilterMatcher func(key, want string, ev Event, facts Facts) (matched bool, handled bool)
-
-// MatchFilters evaluates node filters with the domains' FilterMatchers. A key that no domain
-// handles matches ev.Data[key] exactly. Empty filters always match.
-func MatchFilters(wf *CompiledWorkflow, filters map[string]string, ev Event, facts Facts) bool {
-	for k, want := range filters {
-		if want == "" {
-			continue
-		}
-		if !matchOneFilter(wf, k, want, ev, facts) {
-			return false
-		}
-	}
-	return true
-}
-
-func matchOneFilter(wf *CompiledWorkflow, key, want string, ev Event, facts Facts) bool {
-	for _, match := range wf.FilterMatchers {
-		if matched, handled := match(key, want, ev, facts); handled {
-			return matched
-		}
-	}
-	raw, ok := ev.Data[key]
-	return ok && raw != nil && fmt.Sprint(raw) == want
-}
-
-// ParseWebhookEvent builds a core.Event from a webhook delivery, lifting optional task_id,
-// tracker, and environment keys when payload is a JSON object.
-func ParseWebhookEvent(name string, payload any, key string, at time.Time) Event {
-	ev := Event{
-		Key:  key,
-		Kind: EventWebhook,
-		Data: map[string]any{"webhook": name, "payload": payload},
-		At:   at,
-	}
-	if obj, ok := payload.(map[string]any); ok {
-		if id, ok := obj["task_id"].(string); ok && id != "" {
-			ev.Task.ID = id
-		}
-		if tr, ok := obj["tracker"].(string); ok && tr != "" {
-			ev.Task.Tracker = tr
-		}
-		if env, ok := obj["environment"].(string); ok && env != "" {
-			ev.Environment = env
-		}
-	}
-	return ev
 }

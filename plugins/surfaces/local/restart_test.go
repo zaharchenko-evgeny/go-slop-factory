@@ -19,6 +19,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -368,10 +369,10 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 
 			if mode == "finish" {
 				f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
-					ID: "cancel-checkpointed-run", On: []string{core.EventWebhook}, When: "true",
+					ID: "cancel-checkpointed-run", On: []string{triggerkit.EventWebhook}, When: "true",
 					Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
 				})
-				cancel := core.Delivery{Event: core.Event{Key: "cancel", Kind: core.EventWebhook, Task: f.ref()}}
+				cancel := core.Delivery{Event: core.Event{Key: "cancel", Kind: triggerkit.EventWebhook, Task: f.ref()}}
 				if _, err := f.surf.Submit(ctx, f.def, cancel); err != nil {
 					t.Fatalf("submit cancellation for checkpointed run: %v", err)
 				}
@@ -481,10 +482,10 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 	}
 	cancelDef := f.def
 	cancelDef.Workflow.Rules = append(append([]core.RawRule{}, f.def.Workflow.Rules...), core.RawRule{
-		ID: "cancel-other-task-run", On: []string{core.EventWebhook}, When: "true",
+		ID: "cancel-other-task-run", On: []string{triggerkit.EventWebhook}, When: "true",
 		Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
 	})
-	delivery := core.Delivery{Event: core.Event{Key: "cancel-from-other-task", Kind: core.EventWebhook,
+	delivery := core.Delivery{Event: core.Event{Key: "cancel-from-other-task", Kind: triggerkit.EventWebhook,
 		Task: core.TaskRef{Tracker: "tasks", ID: "T-2"}}}
 	_, err := f.surf.Submit(ctx, cancelDef, delivery)
 	close(resume)

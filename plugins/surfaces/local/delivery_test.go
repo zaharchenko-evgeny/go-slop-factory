@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 func TestJournalThatStoresNothingIsRefused(t *testing.T) {
@@ -192,7 +193,7 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	log := f.logSettles()
 	f.slowPoll()
 	f.writeTask("T-1", "Add main", "done")
-	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
+	f.def.Factory.Config = map[string]any{"webhooks": map[string]any{"deploy": map[string]any{}}}
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
@@ -200,12 +201,12 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes: map[string]core.NodeSpec{
 			// boom has no task to apply to, so processing fast's run.finished fails.
-			"fast": {Agent: "fast", Webhook: "deploy", Output: "read-only",
+			"fast": {Agent: "fast", Config: map[string]any{"webhook": "deploy"}, Output: "read-only",
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
-			"slow": {Agent: "slow", Webhook: "deploy", Output: "read-only"},
+			"slow": {Agent: "slow", Config: map[string]any{"webhook": "deploy"}, Output: "read-only"},
 		},
 	}
-	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", time.Now().UTC())}}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{triggerkit.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", time.Now().UTC())}}
 	key := map[string]string{}
 	runDaemon(t, f, src, "both runs did not settle", func(runs []runtimekit.RunRecord) bool {
 		for _, r := range runs {

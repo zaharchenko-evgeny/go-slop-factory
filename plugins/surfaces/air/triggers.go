@@ -2,12 +2,11 @@ package air
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -131,132 +130,54 @@ func youtrackMapper(req TriggerRequest) ([]Trigger, bool) {
 	return nil, false
 }
 
+// nodeTriggers compiles the start triggers of one node in one environment. An event with no Air
+// trigger comes back as a plan note: the reconcile automation serves it.
+func (s *Surface) nodeTriggers(def core.Definition, envName, nodeName, autoName string, node core.NodeSpec) ([]Trigger, []core.PlanItem, error) {
+	keys, err := triggerkit.OfNode(node)
+	if err != nil {
+		return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
+	}
+	var out []Trigger
+	var notes []core.PlanItem
+	webhook := keys.Webhook != ""
+	for _, ev := range node.On {
+		switch ev {
+		case triggerkit.EventWebhook:
+			webhook = true
+			continue
+		case core.EventScheduleTick:
+			continue // served by the node's schedule
+		}
+		trigs, ok := s.mapEvent(def, envName, node, ev)
+		if !ok {
+			notes = append(notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: autoName,
+				Detail: fmt.Sprintf("event %q has no Air trigger: the reconcile automation serves it", ev)})
+			continue
+		}
+		out = append(out, trigs...)
+	}
+	if keys.Schedule != "" {
+		t, err := scheduled(keys.Schedule, keys.Timezone)
+		if err != nil {
+			return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
+		}
+		out = append(out, t)
+	}
+	if webhook {
+		out = append(out, Trigger{TriggerType: "WEBHOOK"})
+	}
+	return out, notes, nil
+}
+
 // scheduled builds a SCHEDULED trigger; Air accepts both 5-field cron and "interval: <m> <h> <d>" as-is.
-func scheduled(reg *core.Registry, schedule, tz string) (Trigger, error) {
-	if _, err := core.ParseSchedule(reg, schedule, tz); err != nil {
+func scheduled(schedule, tz string) (Trigger, error) {
+	if _, err := triggerkit.ParseSchedule(schedule, tz); err != nil {
 		return Trigger{}, err
 	}
 	if tz == "" {
 		tz = "UTC"
 	}
 	return Trigger{TriggerType: "SCHEDULED", CronExpression: strings.TrimSpace(schedule), Timezone: tz}, nil
-}
-
-type intervalSpec struct {
-	kind   string // "minute", "hour", "day"
-	step   int
-	minute int
-	hour   int
-}
-
-// parseIntervalSchedule implements core.ScheduleParser for Air's "interval: <m> <h> <d>" syntax.
-func parseIntervalSchedule(expr string, loc *time.Location) (*core.Schedule, error) {
-	if !strings.HasPrefix(expr, "interval:") {
-		return nil, nil
-	}
-	rest := strings.TrimSpace(strings.TrimPrefix(expr, "interval:"))
-	fields := strings.Fields(rest)
-	if len(fields) != 3 {
-		return nil, fmt.Errorf("interval requires 3 fields (minute hour day), got %d", len(fields))
-	}
-	spec, err := parseIntervalFields(fields[0], fields[1], fields[2])
-	if err != nil {
-		return nil, err
-	}
-	return core.NewSchedule(expr, loc, func(after time.Time) time.Time {
-		return nextInterval(spec, after, loc)
-	}), nil
-}
-
-func parseIntervalFields(mStr, hStr, dStr string) (intervalSpec, error) {
-	parseInt := func(s string, lo, hi int, name string) (int, error) {
-		v, err := strconv.Atoi(s)
-		if err != nil || v < lo || v > hi {
-			return 0, fmt.Errorf("interval %s %q out of bounds [%d,%d]", name, s, lo, hi)
-		}
-		return v, nil
-	}
-	parseStep := func(s string, name string) (int, bool, error) {
-		if !strings.HasPrefix(s, "*/") {
-			return 0, false, nil
-		}
-		n, err := strconv.Atoi(strings.TrimPrefix(s, "*/"))
-		if err != nil || n < 1 {
-			return 0, true, fmt.Errorf("interval invalid %s step %q", name, s)
-		}
-		return n, true, nil
-	}
-	if step, isStep, err := parseStep(mStr, "minute"); err != nil {
-		return intervalSpec{}, err
-	} else if isStep {
-		if hStr != "*" || dStr != "*" {
-			return intervalSpec{}, fmt.Errorf("interval with minute step requires '* *' for hour and day")
-		}
-		return intervalSpec{kind: "minute", step: step}, nil
-	}
-	m, err := parseInt(mStr, 0, 59, "minute")
-	if err != nil {
-		return intervalSpec{}, err
-	}
-	if step, isStep, err := parseStep(hStr, "hour"); err != nil {
-		return intervalSpec{}, err
-	} else if isStep {
-		if dStr != "*" {
-			return intervalSpec{}, fmt.Errorf("interval with hour step requires '*' for day")
-		}
-		return intervalSpec{kind: "hour", step: step, minute: m}, nil
-	}
-	h, err := parseInt(hStr, 0, 23, "hour")
-	if err != nil {
-		return intervalSpec{}, err
-	}
-	if step, isStep, err := parseStep(dStr, "day"); err != nil {
-		return intervalSpec{}, err
-	} else if isStep {
-		return intervalSpec{kind: "day", step: step, minute: m, hour: h}, nil
-	}
-	return intervalSpec{}, fmt.Errorf("interval requires one */step field (e.g. 'interval: 30 */6 *')")
-}
-
-func nextInterval(spec intervalSpec, after time.Time, loc *time.Location) time.Time {
-	if loc == nil {
-		loc = time.UTC
-	}
-	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	switch spec.kind {
-	case "minute":
-		for range 24 * 60 {
-			if (t.Hour()*60+t.Minute())%spec.step == 0 {
-				return t
-			}
-			t = t.Add(time.Minute)
-		}
-	case "hour":
-		cur := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), spec.minute, 0, 0, loc)
-		if !cur.After(after) {
-			cur = cur.Add(time.Hour)
-		}
-		for range 366 * 24 {
-			if cur.Hour()%spec.step == 0 && cur.Minute() == spec.minute {
-				return cur
-			}
-			cur = time.Date(cur.Year(), cur.Month(), cur.Day(), cur.Hour()+1, spec.minute, 0, 0, loc)
-		}
-	case "day":
-		y, mo, d := t.Date()
-		for i := 0; i < 366*5; i++ {
-			dayDate := time.Date(y, mo, d+i, 0, 0, 0, 0, time.UTC)
-			epochDay := dayDate.Unix() / 86400
-			if epochDay%int64(spec.step) != 0 {
-				continue
-			}
-			cand := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), spec.hour, spec.minute, 0, 0, loc)
-			if cand.After(after) && cand.Hour() == spec.hour && cand.Minute() == spec.minute {
-				return cand
-			}
-		}
-	}
-	return time.Time{}
 }
 
 // chainTrigger fires when the upstream automation finishes.

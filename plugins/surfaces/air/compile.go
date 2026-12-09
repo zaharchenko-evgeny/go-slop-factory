@@ -438,33 +438,12 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
 					AgentID: cmp.Or(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
 			}
-			webhookTrig := node.Webhook != ""
-			for _, ev := range node.On {
-				switch ev {
-				case core.EventWebhook:
-					webhookTrig = true
-					continue
-				case core.EventScheduleTick:
-					continue // served by node.Schedule
-				}
-				trigs, ok := s.mapEvent(def, envName, node, ev)
-				if !ok {
-					d.notes = append(d.notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: name,
-						Detail: fmt.Sprintf("event %q has no Air trigger: the reconcile automation serves it", ev)})
-					continue
-				}
-				a.triggers = append(a.triggers, trigs...)
+			trigs, notes, err := s.nodeTriggers(def, envName, nodeName, name, node)
+			if err != nil {
+				return d, err
 			}
-			if node.Schedule != "" {
-				t, err := scheduled(s.reg, node.Schedule, node.Timezone)
-				if err != nil {
-					return d, fmt.Errorf("node %q: %w", nodeName, err)
-				}
-				a.triggers = append(a.triggers, t)
-			}
-			if webhookTrig {
-				a.triggers = append(a.triggers, Trigger{TriggerType: "WEBHOOK"})
-			}
+			a.triggers = append(a.triggers, trigs...)
+			d.notes = append(d.notes, notes...)
 			for _, up := range node.After {
 				a.after = append(a.after, fmt.Sprintf("%s%s@%s", prefix, up, envName))
 			}
@@ -474,7 +453,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 
 	if envs := slices.Sorted(maps.Keys(fc.Environments)); len(envs) > 0 {
 		cron := cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *")
-		t, err := scheduled(s.reg, cron, "UTC")
+		t, err := scheduled(cron, "UTC")
 		if err != nil {
 			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
 		}

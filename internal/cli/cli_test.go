@@ -21,6 +21,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 func runCLI(t *testing.T, args ...string) (string, string, error) {
@@ -826,7 +827,7 @@ func TestTriggerDryRunProcessesWebhookLocally(t *testing.T) {
 		t.Fatalf("not a tagged local result (err %v):\n%s", err, out)
 	}
 	res := local.Tick
-	if !res.DryRun || res.Event.Kind != core.EventWebhook || res.Event.Environment != "main" || len(res.Effects) != 1 ||
+	if !res.DryRun || res.Event.Kind != triggerkit.EventWebhook || res.Event.Environment != "main" || len(res.Effects) != 1 ||
 		res.Effects[0].Kind != core.EffectRunStart || res.Effects[0].Args["node"] != "ship" {
 		t.Fatalf("unexpected tick result:\n%s", out)
 	}

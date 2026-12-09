@@ -408,13 +408,12 @@ func TestDerivedEventsEmitsOneEventPerDistinctLabel(t *testing.T) {
 	}
 }
 
-func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
+func TestNodeAfterAndOutput(t *testing.T) {
 	baseDef := func() core.Definition {
 		return core.Definition{
 			Factory: core.FactoryConfig{
-				Name:     "trig",
-				Webhooks: map[string]core.WebhookConfig{"ci": {APIKeyEnv: "CI_HOOK_KEY"}},
-				Agents:   map[string]core.AgentSpec{"bot": {Harness: "shell"}},
+				Name:   "trig",
+				Agents: map[string]core.AgentSpec{"bot": {Harness: "shell"}},
 				Environments: map[string]core.EnvironmentSpec{
 					"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
 				},
@@ -422,8 +421,8 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 			Workflow: core.WorkflowConfig{
 				Stages: core.StagesConfig{Final: []string{"done"}},
 				Nodes: map[string]core.NodeSpec{
-					"step-a": {Agent: "bot", Webhook: "ci", Output: "push-to-new-branch", ResultsBranchPrefix: "air/nightly"},
-					"step-b": {Agent: "bot", After: []string{"step-a"}, Schedule: "0 9 * * *", Timezone: "Europe/Berlin", Output: "read-only"},
+					"step-a": {Agent: "bot", On: []string{core.EventManual}, Output: "push-to-new-branch", ResultsBranchPrefix: "air/nightly"},
+					"step-b": {Agent: "bot", After: []string{"step-a"}, Output: "read-only"},
 				},
 			},
 		}
@@ -431,44 +430,24 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 
 	cw, err := core.Compile(baseDef(), testRegistry())
 	if err != nil {
-		t.Fatalf("valid webhook/after/timezone/push-to-new-branch should compile: %v", err)
-	}
-
-	// Webhook event matching "ci" triggers step-a; non-matching webhook does not.
-	facts := core.Facts{Env: core.EnvFacts{Name: "main"}}
-	effs, _ := core.Decide(cw, facts, core.Event{Key: "w1", Kind: core.EventWebhook, Environment: "main", Data: map[string]any{"webhook": "ci"}})
-	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "step-a" {
-		t.Fatalf("webhook ci: got %+v, want run.start step-a", effs)
-	}
-	effs, _ = core.Decide(cw, facts, core.Event{Key: "w2", Kind: core.EventWebhook, Environment: "main", Data: map[string]any{"webhook": "other"}})
-	if len(effs) != 0 {
-		t.Fatalf("webhook other: got %+v, want none", effs)
+		t.Fatalf("valid after/push-to-new-branch should compile: %v", err)
 	}
 
 	// run.finished for step-a triggers step-b via After.
-	effs, _ = core.Decide(cw, facts, core.Event{Key: "f1", Kind: core.EventRunFinished, Environment: "main", Data: map[string]any{"node": "step-a", "outcome": "done"}})
+	facts := core.Facts{Env: core.EnvFacts{Name: "main"}}
+	effs, _ := core.Decide(cw, facts, core.Event{Key: "f1", Kind: core.EventRunFinished, Environment: "main", Data: map[string]any{"node": "step-a", "outcome": "done"}})
 	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "step-b" {
 		t.Fatalf("after step-a: got %+v, want run.start step-b", effs)
 	}
 
-	// Reject unknown webhook, unknown after node, invalid timezone, and invalid output mode.
-	badWebhook := baseDef()
-	badWebhook.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "missing"}
-	if _, err := core.Compile(badWebhook, testRegistry()); err == nil {
-		t.Fatal("expected error for unknown webhook")
-	}
+	// Reject unknown after node and invalid output mode.
 	badAfter := baseDef()
 	badAfter.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", After: []string{"ghost"}}
 	if _, err := core.Compile(badAfter, testRegistry()); err == nil {
 		t.Fatal("expected error for unknown after node")
 	}
-	badTZ := baseDef()
-	badTZ.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", Schedule: "0 9 * * *", Timezone: "Mars/Olympus"}
-	if _, err := core.Compile(badTZ, testRegistry()); err == nil {
-		t.Fatal("expected error for invalid timezone")
-	}
 	badOut := baseDef()
-	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", Webhook: "ci", Output: "force-push"}
+	badOut.Workflow.Nodes["step-a"] = core.NodeSpec{Agent: "bot", On: []string{core.EventManual}, Output: "force-push"}
 	if _, err := core.Compile(badOut, testRegistry()); err == nil {
 		t.Fatal("expected error for invalid output mode")
 	}

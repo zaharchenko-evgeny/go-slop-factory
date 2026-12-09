@@ -26,6 +26,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -89,7 +90,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -1351,11 +1352,11 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 		},
 		Nodes: map[string]core.NodeSpec{
 			// Only the webhook wakes this node: the daemon's own poll and reconcile never start it.
-			"hook": {Agent: "hook", On: []string{core.EventWebhook}, When: `task.stage == "waiting"`, Output: "read-only",
+			"hook": {Agent: "hook", On: []string{triggerkit.EventWebhook}, When: `task.stage == "waiting"`, Output: "read-only",
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: core.EventWebhook, Task: f.ref()}}}
+	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{{Key: "hook-1", Kind: triggerkit.EventWebhook, Task: f.ref()}}}
 	core.RegisterEventSource(f.reg, "fake", func(def core.Definition, cfg map[string]any) (core.EventSource, error) {
 		return src, nil
 	})
@@ -1531,13 +1532,13 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{
-			"hourly": {Agent: "bot", Schedule: "0 * * * *", Output: "read-only"},
-			"daily":  {Agent: "bot", Schedule: "0 0 * * *", Output: "read-only"},
+			"hourly": {Agent: "bot", Config: map[string]any{"schedule": "0 * * * *"}, Output: "read-only"},
+			"daily":  {Agent: "bot", Config: map[string]any{"schedule": "0 0 * * *"}, Output: "read-only"},
 		},
 	}
 	// The first event runs once the startup pass is over; then the task turns active and hourly fires.
 	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
-		{Key: "warmup", Kind: core.EventWebhook, Data: map[string]any{"webhook": "none"}},
+		{Key: "warmup", Kind: triggerkit.EventWebhook, Data: map[string]any{"webhook": "none"}},
 		{Key: "cron-hourly", Kind: core.EventScheduleTick, Data: map[string]any{"node": "hourly", "schedule": "0 * * * *"}},
 	}}
 	started := time.Now()
@@ -1560,16 +1561,16 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done")
-	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
+	f.def.Factory.Config = map[string]any{"webhooks": map[string]any{"deploy": map[string]any{}}}
 	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
-		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Webhook: "deploy", Output: "read-only"}},
+		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Config: map[string]any{"webhook": "deploy"}, Output: "read-only"}},
 	}
 	now := time.Now().UTC()
 	src := &fakeSource{ran: make(chan struct{}), next: make(chan struct{}, 1), evs: []core.Event{
-		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", now),
-		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
+		triggerkit.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", now),
+		triggerkit.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
 	}}
 	sent := false
 	runs := runDaemon(t, f, src, "second webhook did not run", func(r []runtimekit.RunRecord) bool {

@@ -64,7 +64,6 @@ type FactoryConfig struct {
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
 	Surfaces     map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
 	Executors    map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
-	Webhooks     map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
@@ -254,13 +253,6 @@ type EffectPluginConfig struct {
 	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
-// WebhookConfig declares an inbound webhook endpoint.
-type WebhookConfig struct {
-	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	APIKeyEnv   string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
-	Path        string `yaml:"path,omitempty" json:"path,omitempty"`
-}
-
 // WorkflowConfig represents workflow.yaml.
 type WorkflowConfig struct {
 	Stages   StagesConfig        `yaml:"stages" json:"stages"`
@@ -342,9 +334,6 @@ type NodeSpec struct {
 	Environment         string                 `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Environments        []string               `yaml:"environments,omitempty" json:"environments,omitempty"`
 	On                  []string               `yaml:"on,omitempty" json:"on,omitempty"`
-	Schedule            string                 `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	Timezone            string                 `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	Webhook             string                 `yaml:"webhook,omitempty" json:"webhook,omitempty"`
 	After               []string               `yaml:"after,omitempty" json:"after,omitempty"`
 	Filters             map[string]string      `yaml:"filters,omitempty" json:"filters,omitempty"`
 	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
