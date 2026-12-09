@@ -52,6 +52,8 @@ trackers:
   md: { adapter: markdown, path: ` + filepath.Join(dir, "tasks") + ` }
 vcs:
   gh: { adapter: fake-vcs }
+agents:
+  dev: { harness: shell }
 environments:
   main:
     tracker: md
@@ -90,7 +92,7 @@ nodes:
 	def, err := core.LoadDefinition(dir)
 	must(t, err)
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), sqlite.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), sqlite.Plugin()} {
 		must(t, reg.Register(p))
 	}
 	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return fakeVCS{}, nil })

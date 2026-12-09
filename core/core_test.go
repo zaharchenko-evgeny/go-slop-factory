@@ -414,7 +414,6 @@ func TestNodeTriggersWebhookAfterTimezoneOutput(t *testing.T) {
 			Factory: core.FactoryConfig{
 				Name:     "trig",
 				Webhooks: map[string]core.WebhookConfig{"ci": {APIKeyEnv: "CI_HOOK_KEY"}},
-				Agents:   map[string]core.AgentSpec{"bot": {Harness: "shell"}},
 				Environments: map[string]core.EnvironmentSpec{
 					"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
 				},

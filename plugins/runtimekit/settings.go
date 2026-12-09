@@ -21,12 +21,12 @@ func MergeSettings(layers ...map[string]any) map[string]any {
 // defaults -> environment -> role -> agent -> workflow.settings.extra -> node.
 func NodeSettings(def core.Definition, envName, nodeName string) map[string]any {
 	fc := def.Factory
+	d := Config(def)
 	env := fc.Environments[envName]
 	node := def.Workflow.Nodes[nodeName]
-	ag := fc.Agents[node.Agent]
-	role := fc.Roles[ag.Role]
+	ag, role := d.AgentRole(node.Agent)
 	return MergeSettings(
-		fc.Defaults.Settings,
+		d.Defaults.Settings,
 		env.Settings,
 		role.Settings,
 		ag.Settings,

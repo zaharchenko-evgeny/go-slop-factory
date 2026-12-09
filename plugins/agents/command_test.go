@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -87,7 +86,7 @@ func TestCommandWritesMCPConfigWhenFormatSet(t *testing.T) {
 		"args": []any{[]any{"--mcp-config", "{mcp_config}"}},
 	}
 	spec := commandSpec(t, settings)
-	spec.MCPs = map[string]core.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
+	spec.MCPs = map[string]runtimekit.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
 	cmd, err := command{}.BuildCommand(spec)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)

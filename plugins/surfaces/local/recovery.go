@@ -36,11 +36,12 @@ func (d *driver) checkpoint(ctx context.Context, id core.RunID, checkpoint *runt
 
 func (d *driver) recoveryHash(meta runtimekit.RunMeta) (string, error) {
 	factory := d.def.Factory
-	agent := factory.Agents[meta.Agent]
+	rk := runtimekit.Config(d.def)
+	agent := rk.Agents[meta.Agent]
 	data, err := json.Marshal([]any{
 		d.wm.RunRoot(factory.Name, meta.RunID),
 		factory.Environments[meta.Environment], d.def.Workflow.Nodes[meta.Node],
-		agent, factory.Roles[agent.Role], factory.Defaults, factory.Executors[meta.Executor],
+		agent, rk.Roles[agent.Role], rk.Defaults, rk.Executors[meta.Executor],
 		runtimekit.NodeSettings(d.def, meta.Environment, meta.Node),
 	})
 	if err != nil {

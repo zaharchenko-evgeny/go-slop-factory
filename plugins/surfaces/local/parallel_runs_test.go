@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestCompletedWaveSettlesBeforeSiblingWaveFinishes(t *testing.T) {
@@ -28,8 +29,8 @@ done
 test -f %q
 printf '{"outcome":"done","summary":"slow done"}' > "$FACTORY_OUT/outcome.json"`, slowWaitFile, slowWaitFile)
 
-	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fastScript}}
-	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": slowScript}}
+	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fastScript}})
+	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": slowScript}})
 	f.def.Workflow.Nodes = map[string]core.NodeSpec{
 		"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'", Output: core.OutputReadOnly,
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"comment.put": "fast completed"}}}}},
@@ -95,8 +96,8 @@ git add b.txt
 git commit -q -m "feat: b"
 printf '{"outcome":"done","summary":"b done"}' > "$FACTORY_OUT/outcome.json"`
 
-	f.def.Factory.Agents["coder_a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptA}}
-	f.def.Factory.Agents["coder_b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptB}}
+	f.setAgent("coder_a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptA}})
+	f.setAgent("coder_b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptB}})
 	f.def.Workflow.Nodes = map[string]core.NodeSpec{
 		"coder_a": {Agent: "coder_a", On: []string{core.EventStageChanged}, When: "task.stage == 'in-dev'",
 			Output: core.OutputPushToNewBranch, ResultsBranchPrefix: "feat",

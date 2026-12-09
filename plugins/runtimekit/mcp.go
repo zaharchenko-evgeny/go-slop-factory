@@ -21,17 +21,18 @@ func expandVars(s string, lookup func(string) string) string {
 
 // ResolveLocalMCPs merges defaults and role MCP names and resolves their local bindings,
 // expanding ${VAR} in URL, Headers, Args and Env. MCPs without a local binding are skipped.
-func ResolveLocalMCPs(def core.Definition, roleName string, envLookup func(string) string) (map[string]core.LocalMCPBinding, error) {
-	role, ok := def.Factory.Roles[roleName]
+func ResolveLocalMCPs(def core.Definition, roleName string, envLookup func(string) string) (map[string]LocalMCPBinding, error) {
+	d := Config(def)
+	role, ok := d.Roles[roleName]
 	if !ok {
 		return nil, fmt.Errorf("unknown role %q", roleName)
 	}
 	if envLookup == nil {
 		envLookup = os.Getenv
 	}
-	out := map[string]core.LocalMCPBinding{}
-	for _, name := range dedupe(def.Factory.Defaults.MCPs, role.MCPs) {
-		spec, ok := def.Factory.MCPs[name]
+	out := map[string]LocalMCPBinding{}
+	for _, name := range dedupe(d.Defaults.MCPs, role.MCPs) {
+		spec, ok := d.MCPs[name]
 		if !ok {
 			return nil, fmt.Errorf("mcp %q is not defined", name)
 		}
@@ -68,7 +69,7 @@ const (
 )
 
 // WriteHarnessMCPConfig writes <configDir>/mcp-config.json as {"mcpServers": {...}} in format.
-func WriteHarnessMCPConfig(format string, mcps map[string]core.LocalMCPBinding, configDir string) (string, error) {
+func WriteHarnessMCPConfig(format string, mcps map[string]LocalMCPBinding, configDir string) (string, error) {
 	if format != MCPFormatStandard && format != MCPFormatTyped {
 		return "", fmt.Errorf("unsupported MCP config format %q (want %q or %q)", format, MCPFormatStandard, MCPFormatTyped)
 	}

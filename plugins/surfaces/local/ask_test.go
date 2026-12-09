@@ -14,6 +14,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 type spyNotifyChannel struct {
@@ -52,6 +53,7 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 		return ch, nil
 	})
 
+	rk := runtimekit.Config(f.def)
 	f.def.Factory.Config = map[string]any{notifications.Section: notifications.Config{
 		DefaultChannel: "chat",
 		Channels:       map[string]map[string]any{"chat": {}},
@@ -59,14 +61,15 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 	f.def.Factory.Effects = map[string]core.EffectPluginConfig{
 		"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
 	}
-	role := f.def.Factory.Roles["dev"]
+	role := rk.Roles["dev"]
 	role.Settings = map[string]any{
 		"ask": map[string]any{
 			"enabled":          true,
 			"fallback_outcome": "ask",
 		},
 	}
-	f.def.Factory.Roles["dev"] = role
+	rk.Roles["dev"] = role
+	f.def.Factory = runtimekit.Set(f.def.Factory, rk)
 
 	devNode := f.def.Workflow.Nodes["dev"]
 	devNode.Output = core.OutputReadOnly

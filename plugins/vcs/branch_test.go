@@ -4,14 +4,13 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 func TestCanonicalBranchUsesPatternOrDefault(t *testing.T) {
 	task := core.TaskFacts{ID: "LME-7", Title: "Fix it"}
-	withPattern := core.Definition{Factory: core.FactoryConfig{
-		Defaults: core.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/factory/{ticket}-{slug}"}},
-	}}
+	withPattern := core.Definition{Factory: runtimekit.Set(core.FactoryConfig{}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/factory/{ticket}-{slug}"}}})}
 	if got := vcs.CanonicalBranch(withPattern, "", task); got != "ez/factory/lme-7-fix-it" {
 		t.Fatalf("CanonicalBranch = %q", got)
 	}
@@ -22,17 +21,11 @@ func TestCanonicalBranchUsesPatternOrDefault(t *testing.T) {
 
 func TestRunBranchResolvesLayersAndNodeSuffix(t *testing.T) {
 	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name: "f",
-			Defaults: core.DefaultsConfig{
-				Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}", "a": "def", "b": "def"},
-			},
-			Environments: map[string]core.EnvironmentSpec{
-				"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}", "a": "env", "c": "env"}},
-			},
-			Roles:  map[string]core.RoleSpec{"dev": {Settings: map[string]any{"a": "role"}}},
-			Agents: map[string]core.AgentSpec{"opus": {Role: "dev", Settings: map[string]any{"a": "agent"}}},
-		},
+		Factory: runtimekit.Set(core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{
+			"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}", "a": "env", "c": "env"}},
+		}}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{
+			Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}", "a": "def", "b": "def"},
+		}, Roles: map[string]runtimekit.RoleSpec{"dev": {Settings: map[string]any{"a": "role"}}}, Agents: map[string]runtimekit.AgentSpec{"opus": {Role: "dev", Settings: map[string]any{"a": "agent"}}}}),
 		Workflow: core.WorkflowConfig{
 			Settings: core.WorkflowSettings{Extra: map[string]any{"a": "wf"}},
 			Nodes: map[string]core.NodeSpec{

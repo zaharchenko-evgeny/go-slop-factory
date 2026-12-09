@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func utc(s string) time.Time {
@@ -73,7 +74,7 @@ func TestTimezones(t *testing.T) {
 
 func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 	def := core.Definition{
-		Factory: core.FactoryConfig{Agents: map[string]core.AgentSpec{"person": {Harness: "human"}}},
+		Factory: runtimekit.Set(core.FactoryConfig{}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"person": {Harness: "human"}}}),
 		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
 			"nightly": {Agent: "bot", Environment: "prod", Schedule: "0 * * * *"},
 			"halfway": {Agent: "bot", Environment: "prod", Schedule: "30 * * * *"},

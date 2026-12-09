@@ -89,7 +89,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -146,6 +146,21 @@ type fixture struct {
 
 type effects = []map[string]any
 
+// setRuntime applies mutate to the agent runtime sections of the fixture's definition.
+func (f *fixture) setRuntime(mutate func(*runtimekit.Declared)) {
+	rk := runtimekit.Config(f.def)
+	mutate(&rk)
+	f.def.Factory = runtimekit.Set(f.def.Factory, rk)
+}
+
+func (f *fixture) setAgent(name string, spec runtimekit.AgentSpec) {
+	f.setRuntime(func(d *runtimekit.Declared) { d.Agents[name] = spec })
+}
+
+func (f *fixture) setExecutor(name string, cfg runtimekit.ExecutorConfig) {
+	f.setRuntime(func(d *runtimekit.Declared) { d.Executors[name] = cfg })
+}
+
 func newFixture(t *testing.T, dev string) *fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -167,26 +182,16 @@ func newFixture(t *testing.T, dev string) *fixture {
 			t.Fatal(err)
 		}
 	}
-	writeYAML(t, filepath.Join(defDir, "factory.yaml"), core.FactoryConfig{
-		Name:     "testfactory",
-		Defaults: core.DefaultsConfig{Harness: "shell", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}"}},
-		Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}},
-		VCS:      map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}},
-		Roles:    map[string]core.RoleSpec{"dev": {Prompt: "roles/dev/role.md"}, "reviewer": {Prompt: "roles/reviewer/role.md"}},
-		Agents: map[string]core.AgentSpec{
-			"dev":      {Role: "dev", Harness: "shell", Settings: map[string]any{"command": dev}},
-			"reviewer": {Role: "reviewer", Harness: "shell", Settings: map[string]any{"command": reviewScript}},
+	writeYAML(t, filepath.Join(defDir, "factory.yaml"), runtimekit.Set(core.FactoryConfig{Name: "testfactory", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}}, VCS: map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}}, Environments: map[string]core.EnvironmentSpec{"main": {
+		Tracker: "tasks", VCS: "git",
+		Repos: []core.RepoSpec{
+			{Name: "app", URL: app, Branch: "main", Write: true},
+			{Name: "ro-repo", URL: ro, Branch: "main"},
 		},
-		Environments: map[string]core.EnvironmentSpec{"main": {
-			Tracker: "tasks", VCS: "git",
-			Repos: []core.RepoSpec{
-				{Name: "app", URL: app, Branch: "main", Write: true},
-				{Name: "ro-repo", URL: ro, Branch: "main"},
-			},
-		}},
-		Executors: map[string]core.ExecutorConfig{"host": {Type: "worktree"}},
-		Surfaces:  map[string]core.SurfaceConfig{"local": {Type: "local", Config: map[string]any{"executor": "host", "poll_interval": "50ms", "max_parallel": 2}}},
-	})
+	}}, Surfaces: map[string]core.SurfaceConfig{"local": {Type: "local", Config: map[string]any{"executor": "host", "poll_interval": "50ms", "max_parallel": 2}}}}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{Harness: "shell", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}"}}, Roles: map[string]runtimekit.RoleSpec{"dev": {Prompt: "roles/dev/role.md"}, "reviewer": {Prompt: "roles/reviewer/role.md"}}, Agents: map[string]runtimekit.AgentSpec{
+		"dev":      {Role: "dev", Harness: "shell", Settings: map[string]any{"command": dev}},
+		"reviewer": {Role: "reviewer", Harness: "shell", Settings: map[string]any{"command": reviewScript}},
+	}, Executors: map[string]runtimekit.ExecutorConfig{"host": {Type: "worktree"}}}))
 	writeYAML(t, filepath.Join(defDir, "workflow.yaml"), core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -894,11 +899,13 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		"\nprintf '{\"outcome\":\"done\",\"summary\":\"%s\"}' \"$TRACEPARENT\" > \"$FACTORY_OUT/outcome.json\"")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
-	f.def.Factory.Models = map[string]string{"fast": "test-model-1"}
-	dev := f.def.Factory.Agents["dev"]
-	dev.Model = "fast"
-	f.def.Factory.Agents["dev"] = dev
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
+	f.setRuntime(func(d *runtimekit.Declared) {
+		d.Models = map[string]string{"fast": "test-model-1"}
+		dev := d.Agents["dev"]
+		dev.Model = "fast"
+		d.Agents["dev"] = dev
+	})
 
 	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
@@ -949,7 +956,7 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 	f := newFixture(t, "echo boom >&2; exit 3")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
 
 	_, _ = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true})
 
@@ -970,7 +977,7 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	f := newFixture(t, devScript+"\nprintf '{\"type\":\"result\",\"total_cost_usd\":2.50,\"usage\":{\"input_tokens\":500,\"output_tokens\":100}}\\n'\n")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "usage-spy"}}}
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "usage-spy"}}
 	f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
 	f.def.Workflow.Settings.Limits.MaxCostUSDPerTicket = 2.00
 	f.def.Workflow.Settings.Limits.OnExceeded = effects{{"stage.set": "blocked"}}
@@ -1083,9 +1090,9 @@ git add a.txt b.txt
 git commit -q -m 'graft a and b'
 printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/outcome.json"`
 
-	f.def.Factory.Agents["dev-a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("a", "b", "a.txt", "from-a")}}
-	f.def.Factory.Agents["dev-b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("b", "a", "b.txt", "from-b")}}
-	f.def.Factory.Agents["selector"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": selectScript}}
+	f.setAgent("dev-a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("a", "b", "a.txt", "from-a")}})
+	f.setAgent("dev-b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("b", "a", "b.txt", "from-b")}})
+	f.setAgent("selector", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": selectScript}})
 
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
@@ -1157,18 +1164,18 @@ printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/out
 
 func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 	f := newFixture(t, devScript)
-	f.def.Factory.Agents["fast"] = core.AgentSpec{
+	f.setAgent("fast", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
-	}
-	f.def.Factory.Agents["slow"] = core.AgentSpec{
+	})
+	f.setAgent("slow", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
-	}
-	f.def.Factory.Agents["selector"] = core.AgentSpec{
+	})
+	f.setAgent("selector", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
-	}
+	})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final: []string{"done"},
@@ -1234,8 +1241,8 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
 		t.Fatal(err)
 	}
-	f.def.Factory.Agents["a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
-	f.def.Factory.Agents["b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.setAgent("a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+	f.setAgent("b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1290,8 +1297,8 @@ mkdir -p %q
 printf '{"lease_id":"l1","factory":"testfactory","tracker":"tasks","task_id":"T-1"}\n' > %q
 printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leaseFile)
 
-	f.def.Factory.Agents["a"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}}
-	f.def.Factory.Agents["b"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}}
+	f.setAgent("a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}})
+	f.setAgent("b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1342,8 +1349,8 @@ func (s *fakeSource) Run(ctx context.Context, emit func(core.Event) error) error
 func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "waiting")
-	f.def.Factory.Agents["hook"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.setAgent("hook", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1391,12 +1398,12 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 func TestRunCancelEffectCancelsActiveRun(t *testing.T) {
 	f := newFixture(t, devScript)
 	syncDir := t.TempDir()
-	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(
-		`touch %q/slow.started; sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
+	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(
+		`touch %q/slow.started; sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
 	// fast finishes only once slow is running, so run.cancel always hits a live run.
-	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(`i=0
+	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(`i=0
 while [ ! -f %q/slow.started ]; do i=$((i+1)); [ "$i" -lt 200 ] || exit 1; sleep 0.05; done
-printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
+printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1527,7 +1534,7 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.slowPoll()
 	f.writeTask("T-1", "Add main", "done") // not active yet: the startup pass drives nothing
-	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{
@@ -1561,7 +1568,7 @@ func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done")
 	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
-	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes:  map[string]core.NodeSpec{"hook": {Agent: "bot", Webhook: "deploy", Output: "read-only"}},
@@ -1587,7 +1594,7 @@ func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "waiting")
-	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"waiting": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{

@@ -131,14 +131,15 @@ func doctorSkills(report *DoctorReport, def core.Definition) {
 
 // doctorPrompts checks that each role prompt renders and fits the prompt_lines budget.
 func doctorPrompts(report *DoctorReport, def core.Definition) {
-	roleNames := make([]string, 0, len(def.Factory.Roles))
-	for r := range def.Factory.Roles {
+	rk := runtimekit.Config(def)
+	roleNames := make([]string, 0, len(rk.Roles))
+	for r := range rk.Roles {
 		roleNames = append(roleNames, r)
 	}
 	sort.Strings(roleNames)
 	for _, r := range roleNames {
 		if _, err := runtimekit.RenderRolePrompt(def, r, map[string]any{
-			"settings":    def.Factory.Defaults.Settings,
+			"settings":    rk.Defaults.Settings,
 			"environment": map[string]any{"repositories": []any{}},
 			"node":        map[string]any{},
 		}); err != nil {
@@ -164,11 +165,12 @@ func doctorPrompts(report *DoctorReport, def core.Definition) {
 
 // doctorCredentials warns about required env vars that are unset, so an offline doctor stays actionable.
 func doctorCredentials(report *DoctorReport, def core.Definition) {
-	envVars := map[string]core.EnvVarSpec{}
-	for k, v := range def.Factory.Defaults.Env {
+	rk := runtimekit.Config(def)
+	envVars := map[string]runtimekit.EnvVarSpec{}
+	for k, v := range rk.Defaults.Env {
 		envVars[k] = v
 	}
-	for _, role := range def.Factory.Roles {
+	for _, role := range rk.Roles {
 		for k, v := range role.Env {
 			envVars[k] = v
 		}

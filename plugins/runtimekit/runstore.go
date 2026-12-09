@@ -116,18 +116,19 @@ type RunIdentity struct {
 // ResolveRunIdentity resolves a node's agent, model, and harness using one shared precedence rule:
 // agent.harness -> surfaceHarness -> defaults.harness.
 func ResolveRunIdentity(def core.Definition, surfaceHarness, nodeName string) RunIdentity {
+	d := Config(def)
 	node := def.Workflow.Nodes[nodeName]
-	ag := def.Factory.Agents[node.Agent]
+	ag := d.Agents[node.Agent]
 	harness := ag.Harness
 	if harness == "" {
 		harness = surfaceHarness
 	}
 	if harness == "" {
-		harness = def.Factory.Defaults.Harness
+		harness = d.Defaults.Harness
 	}
 	return RunIdentity{
 		Agent:   node.Agent,
-		Model:   def.Factory.ResolveModel(ag.Model),
+		Model:   d.ResolveModel(ag.Model),
 		Harness: harness,
 	}
 }

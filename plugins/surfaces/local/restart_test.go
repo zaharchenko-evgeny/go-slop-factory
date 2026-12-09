@@ -147,10 +147,10 @@ esac
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
 		"binary": script, "args": []any{"start", "{session_id}", "{run_id}"},
 		"resume_args": []any{"resume", "{session_id}", "{run_id}"},
-	}}
+	}})
 	if err := f.journal().Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,11 +279,11 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+devScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
 		"binary": script, "args": []any{"{session_id}"},
 		// If recovery starts the agent again, the second git commit fails.
 		"resume_args": []any{"{session_id}"},
-	}}
+	}})
 	pushing, stop := startPausedDaemon(t, f, true)
 	select {
 	case <-pushing:
@@ -412,12 +412,12 @@ func TestStartupRetriesStoppingAbandonedRun(t *testing.T) {
 	j.Close()
 
 	var calls atomic.Int32
-	runtimekit.RegisterExecutor(f.reg, "transient-stop", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "transient-stop", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
 		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return transientStopExecutor{Executor: e, calls: &calls}, err
 	})
-	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "transient-stop"}
+	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "transient-stop"})
 	stop := startDaemon(t, f)
 	waitFor(t, "startup did not retry the abandoned run", func() bool {
 		runs := f.runs()
@@ -458,12 +458,12 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 	prepared := make(chan core.RunID, 1)
 	resume := make(chan struct{})
 	var starts atomic.Int32
-	runtimekit.RegisterExecutor(f.reg, "prepare-barrier", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "prepare-barrier", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
 		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return prepareBarrier{Executor: e, prepared: prepared, resume: resume, starts: &starts}, err
 	})
-	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "prepare-barrier"}
+	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "prepare-barrier"})
 	f.writeTask("T-2", "A different task", "in-review")
 
 	caller := make(chan error, 1)
@@ -628,12 +628,12 @@ func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
 	j.Close()
 
 	torn := make(chan core.RunID, 8)
-	runtimekit.RegisterExecutor(f.reg, "teardown-recorder", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "teardown-recorder", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
 		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return teardownRecorder{Executor: e, torn: torn}, err
 	})
-	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "teardown-recorder"}
+	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "teardown-recorder"})
 	stop := startDaemon(t, f)
 	defer stop()
 	waitFor(t, "recovery did not tear the terminal run down", func() bool {
@@ -732,10 +732,10 @@ esac
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
 		"binary": script, "args": []any{"start", "{session_id}", "{run_id}"},
 		"resume_args": []any{"resume", "{session_id}", "{run_id}"},
-	}}
+	}})
 	if err := f.journal().Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +819,7 @@ func TestRestartStopsOrphanOfRunThatCannotResume(t *testing.T) {
 
 func restartStopsOrphan(t *testing.T, cancelled bool) {
 	f := newFixture(t, devScript)
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 600`}}
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 600`}})
 	var down atomic.Bool
 	down.Store(true)
 	f.reg.RegisterJournal("crash", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
@@ -917,12 +917,12 @@ printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
 		t.Fatal(err)
 	}
 	delete(f.def.Workflow.Nodes, "review")
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
 		"binary":        script,
 		"session_regex": `^(sess-\S+)$`,
 		"args":          []any{"start"},
 		"resume_args":   []any{"{session_id}"},
-	}}
+	}})
 
 	stop := startDaemon(t, f)
 	waitFor(t, "agent did not start", func() bool {

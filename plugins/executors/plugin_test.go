@@ -47,7 +47,7 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 	}
 	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}}
 	for typ, want := range cases {
-		e, err := runtimekit.NewExecutor(r, "fx", core.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
+		e, err := runtimekit.NewExecutor(r, "fx", runtimekit.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
 		if err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
@@ -69,14 +69,14 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 			var fc core.FactoryConfig
 			if err := dec.Decode(&fc); err != nil {
 				t.Errorf("%s example: %v", typ, err)
-			} else if ex := fc.Executors[fmt.Sprint(fc.Surfaces[fc.Surface].Config["executor"])]; ex.Type != typ {
+			} else if ex := runtimekit.Config(core.Definition{Factory: fc}).Executors[fmt.Sprint(fc.Surfaces[fc.Surface].Config["executor"])]; ex.Type != typ {
 				t.Errorf("%s example uses executor type %q", typ, ex.Type)
 			} else if err := strictDecode(ex.Config, configs[typ]); err != nil {
 				t.Errorf("%s example: %v", typ, err)
 			}
 		}
 	}
-	if _, err := runtimekit.NewExecutor(r, "fx", core.ExecutorConfig{Type: "docker"}); err == nil {
+	if _, err := runtimekit.NewExecutor(r, "fx", runtimekit.ExecutorConfig{Type: "docker"}); err == nil {
 		t.Error("docker without image must fail")
 	}
 }

@@ -1,0 +1,100 @@
+package runtimekit
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+)
+
+// Plugin registers the agent runtime domain: it owns the models, defaults, skills, mcps, tools,
+// roles, agents and executors sections, starts no node run by a human, and checks that nodes and
+// environments name declared agents, roles, skills, MCP servers and tools.
+func Plugin() core.Plugin { return plugin{} }
+
+type plugin struct{}
+
+func (plugin) Name() string { return "runtimekit" }
+
+func (plugin) Register(r *core.Registry) error {
+	r.RegisterDomain(core.Domain{Name: "runtime", Sections: SectionNames(), Node: nodeHook, Validate: validate})
+	return nil
+}
+
+// nodeHook rejects a node whose agent is not declared and drops the start rules of a node run by a human.
+func nodeHook(def core.Definition, _ string, node core.NodeSpec) (core.NodePlan, error) {
+	if err := Check(def); err != nil {
+		return core.NodePlan{}, err
+	}
+	d := Config(def)
+	if _, ok := d.Agents[node.Agent]; !ok {
+		return core.NodePlan{}, fmt.Errorf("unknown agent %q", node.Agent)
+	}
+	return core.NodePlan{Manual: d.IsHuman(node.Agent)}, nil
+}
+
+// validate reports references from environments, roles and agents to names that are not declared.
+func validate(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
+	if err := Check(cw.Definition); err != nil {
+		return []error{err}
+	}
+	d := Config(cw.Definition)
+	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
+	errs = append(errs, checkRoles(d)...)
+	return append(errs, checkAgents(d)...)
+}
+
+func checkEnvironments(envs map[string]core.EnvironmentSpec, d Declared) []error {
+	var errs []error
+	for _, envName := range slices.Sorted(maps.Keys(envs)) {
+		for _, t := range envs[envName].Tools {
+			if _, ok := d.Tools[t]; !ok {
+				errs = append(errs, fmt.Errorf("environment %q: unknown tool %q", envName, t))
+			}
+		}
+		for _, r := range envs[envName].Roles {
+			if _, ok := d.Roles[r]; !ok {
+				errs = append(errs, fmt.Errorf("environment %q: unknown standalone role %q", envName, r))
+			}
+		}
+	}
+	return errs
+}
+
+func checkRoles(d Declared) []error {
+	var errs []error
+	for _, roleName := range slices.Sorted(maps.Keys(d.Roles)) {
+		role := d.Roles[roleName]
+		for _, sk := range role.Skills {
+			if _, ok := d.Skills[sk]; !ok {
+				errs = append(errs, fmt.Errorf("role %q: unknown skill %q", roleName, sk))
+			}
+		}
+		for _, m := range role.MCPs {
+			if _, ok := d.MCPs[m]; !ok {
+				errs = append(errs, fmt.Errorf("role %q: unknown mcp %q", roleName, m))
+			}
+		}
+		for _, t := range role.Tools {
+			if _, ok := d.Tools[t]; !ok {
+				errs = append(errs, fmt.Errorf("role %q: unknown tool %q", roleName, t))
+			}
+		}
+	}
+	return errs
+}
+
+func checkAgents(d Declared) []error {
+	var errs []error
+	for _, agentName := range slices.Sorted(maps.Keys(d.Agents)) {
+		ag := d.Agents[agentName]
+		if ag.Harness == HarnessHuman {
+			continue
+		}
+		if _, ok := d.Roles[ag.Role]; ag.Role != "" && !ok {
+			errs = append(errs, fmt.Errorf("agent %q: unknown role %q", agentName, ag.Role))
+		}
+	}
+	return errs
+}

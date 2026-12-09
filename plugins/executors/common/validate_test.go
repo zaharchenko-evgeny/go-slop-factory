@@ -20,18 +20,25 @@ func (fakeSurface) ExecutorName() string        { return "" }
 func (fakeSurface) DefaultExecutorType() string { return "host" }
 func (fakeSurface) SupportedEffects() []string  { return nil }
 
-func validate(t *testing.T, minIsolation string, executors map[string]core.ExecutorConfig) []error {
-	t.Helper()
+func build(minIsolation string, executors map[string]runtimekit.ExecutorConfig) (*core.CompiledWorkflow, *core.Registry, error) {
 	reg := core.NewRegistry()
+	if err := reg.Register(runtimekit.Plugin()); err != nil {
+		return nil, nil, err
+	}
 	reg.RegisterDomain(common.Domain())
-	runtimekit.RegisterExecutor(reg, "host", func(string, core.ExecutorConfig) (runtimekit.Executor, error) { return fakeExecutor{}, nil })
+	runtimekit.RegisterExecutor(reg, "host", func(string, runtimekit.ExecutorConfig) (runtimekit.Executor, error) { return fakeExecutor{}, nil })
 	reg.RegisterSurface("fake", func(string, core.SurfaceConfig, *core.Registry) (core.Surface, error) { return fakeSurface{}, nil })
 	def := core.Definition{
-		Factory: core.FactoryConfig{Name: "f", Executors: executors, Surface: "fake",
-			Environments: map[string]core.EnvironmentSpec{"main": {}}},
-		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"select": {Agent: "opus", MinIsolation: minIsolation}}},
+		Factory:  runtimekit.Set(core.FactoryConfig{Name: "f", Surface: "fake", Environments: map[string]core.EnvironmentSpec{"main": {}}}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"opus": {}}, Executors: executors}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"select": {Agent: "opus", Config: map[string]any{"min_isolation": minIsolation}}}},
 	}
 	cw, err := core.Compile(def, reg)
+	return cw, reg, err
+}
+
+func validate(t *testing.T, minIsolation string, executors map[string]runtimekit.ExecutorConfig) []error {
+	t.Helper()
+	cw, reg, err := build(minIsolation, executors)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +57,8 @@ func contains(errs []error, sub string) bool {
 // min_isolation takes only the isolation tiers, never an executor name.
 func TestMinIsolationTiers(t *testing.T) {
 	for level, ok := range map[string]bool{"": true, "host": true, "container": true, "microvm": true, "docker": false, "sandbox": false} {
-		if got := contains(validate(t, level, nil), "invalid min_isolation"); got == ok {
-			t.Errorf("min_isolation %q: invalid reported = %v", level, got)
+		if _, _, err := build(level, nil); (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "invalid min_isolation") {
+			t.Errorf("min_isolation %q: compile error = %v", level, err)
 		}
 	}
 }
@@ -66,7 +73,7 @@ func TestNodeNeedsMoreIsolationThanExecutorProvides(t *testing.T) {
 }
 
 func TestUnknownExecutorType(t *testing.T) {
-	errs := validate(t, "", map[string]core.ExecutorConfig{"x": {Type: "nope"}})
+	errs := validate(t, "", map[string]runtimekit.ExecutorConfig{"x": {Type: "nope"}})
 	if !contains(errs, `executor "x": unknown type "nope"`) {
 		t.Fatalf("errs = %v", errs)
 	}

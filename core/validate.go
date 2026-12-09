@@ -4,15 +4,13 @@ import (
 	"fmt"
 )
 
-// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, roles, skills, MCPs, tools, effects, and plugin hooks.
+// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, effects, environments, the surface, and plugin hooks.
 func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName string) []error {
 	fc := cw.Definition.Factory
 	errs := checkProviders(fc, reg)
 	pluginKinds, effErrs := checkEffectPlugins(fc, reg)
 	errs = append(errs, effErrs...)
 	errs = append(errs, checkEnvironments(fc)...)
-	errs = append(errs, checkRoles(fc)...)
-	errs = append(errs, checkAgents(fc, reg)...)
 	if surfaceName == "" {
 		surfaceName = fc.Surface
 	}
@@ -69,51 +67,6 @@ func checkEnvironments(fc FactoryConfig) []error {
 	for envName, env := range fc.Environments {
 		if _, ok := fc.Trackers[env.Tracker]; env.Tracker != "" && !ok {
 			errs = append(errs, fmt.Errorf("environment %q: unknown tracker %q", envName, env.Tracker))
-		}
-		for _, t := range env.Tools {
-			if _, ok := fc.Tools[t]; !ok {
-				errs = append(errs, fmt.Errorf("environment %q: unknown tool %q", envName, t))
-			}
-		}
-		for _, r := range env.Roles {
-			if _, ok := fc.Roles[r]; !ok {
-				errs = append(errs, fmt.Errorf("environment %q: unknown standalone role %q", envName, r))
-			}
-		}
-	}
-	return errs
-}
-
-func checkRoles(fc FactoryConfig) []error {
-	var errs []error
-	for roleName, role := range fc.Roles {
-		for _, sk := range role.Skills {
-			if _, ok := fc.Skills[sk]; !ok {
-				errs = append(errs, fmt.Errorf("role %q: unknown skill %q", roleName, sk))
-			}
-		}
-		for _, m := range role.MCPs {
-			if _, ok := fc.MCPs[m]; !ok {
-				errs = append(errs, fmt.Errorf("role %q: unknown mcp %q", roleName, m))
-			}
-		}
-		for _, t := range role.Tools {
-			if _, ok := fc.Tools[t]; !ok {
-				errs = append(errs, fmt.Errorf("role %q: unknown tool %q", roleName, t))
-			}
-		}
-	}
-	return errs
-}
-
-func checkAgents(fc FactoryConfig, reg *Registry) []error {
-	var errs []error
-	for agentName, ag := range fc.Agents {
-		if ag.Harness == HarnessHuman {
-			continue
-		}
-		if _, ok := fc.Roles[ag.Role]; ag.Role != "" && !ok {
-			errs = append(errs, fmt.Errorf("agent %q: unknown role %q", agentName, ag.Role))
 		}
 	}
 	return errs

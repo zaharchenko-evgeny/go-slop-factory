@@ -25,8 +25,6 @@ func limitsTestWorkflow(t *testing.T, limits core.LimitsConfig) *core.CompiledWo
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name:         "limits-test",
-			Roles:        map[string]core.RoleSpec{"dev": {Prompt: "dev.md"}},
-			Agents:       map[string]core.AgentSpec{"dev": {Role: "dev", Model: "m", Harness: "shell"}},
 			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "lme"}},
 		},
 		Workflow: core.WorkflowConfig{

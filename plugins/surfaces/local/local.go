@@ -204,7 +204,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		add("update", "tracker-stages", n, strings.Join(stageNames(cw), ","))
 	}
 	pinned := 0
-	for _, sk := range def.Factory.Skills {
+	for _, sk := range runtimekit.Config(def).Skills {
 		if sk.SHA256 != "" {
 			pinned++
 		}
@@ -327,9 +327,9 @@ func (s *Surface) cleanExecutor(ctx context.Context, def core.Definition) error 
 // newExecutor builds the surface's executor; the factory name labels containers and sandboxes.
 func (s *Surface) newExecutor(def core.Definition) (runtimekit.Executor, string, error) {
 	name := s.cfg.Executor
-	cfg := core.ExecutorConfig{Type: "worktree"}
+	cfg := runtimekit.ExecutorConfig{Type: "worktree"}
 	if name != "" {
-		c, ok := def.Factory.Executors[name]
+		c, ok := runtimekit.Config(def).Executors[name]
 		if !ok {
 			return nil, "", fmt.Errorf("surface %q: unknown executor %q", s.name, name)
 		}

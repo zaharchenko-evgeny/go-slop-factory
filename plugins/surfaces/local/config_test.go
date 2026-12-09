@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestNewDecodesEveryConfigKey(t *testing.T) {
@@ -45,19 +46,14 @@ project_id: not-read
 
 func TestValidateChecksMinIsolationAgainstTheSurfaceExecutor(t *testing.T) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{Plugin(), executors.Plugin()} {
+	for _, p := range []core.Plugin{Plugin(), executors.Plugin(), runtimekit.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
 	}
 	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name:      "f",
-			Agents:    map[string]core.AgentSpec{"a": {}},
-			Executors: map[string]core.ExecutorConfig{"wt": {Type: "worktree"}},
-			Surfaces:  map[string]core.SurfaceConfig{"local": {Type: Type, Config: map[string]any{"executor": "wt"}}},
-		},
-		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"n": {Agent: "a", MinIsolation: "microvm"}}},
+		Factory:  runtimekit.Set(core.FactoryConfig{Name: "f", Surfaces: map[string]core.SurfaceConfig{"local": {Type: Type, Config: map[string]any{"executor": "wt"}}}}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"a": {}}, Executors: map[string]runtimekit.ExecutorConfig{"wt": {Type: "worktree"}}}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"n": {Agent: "a", Config: map[string]any{"min_isolation": "microvm"}}}},
 	}
 	cw, err := core.Compile(def, reg)
 	if err != nil {
@@ -71,18 +67,14 @@ func TestValidateChecksMinIsolationAgainstTheSurfaceExecutor(t *testing.T) {
 
 func TestValidateChecksMinIsolationAgainstDefaultExecutor(t *testing.T) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{Plugin(), executors.Plugin()} {
+	for _, p := range []core.Plugin{Plugin(), executors.Plugin(), runtimekit.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
 	}
 	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name:     "f",
-			Agents:   map[string]core.AgentSpec{"a": {}},
-			Surfaces: map[string]core.SurfaceConfig{"local": {Type: Type}},
-		},
-		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"n": {Agent: "a", MinIsolation: "container"}}},
+		Factory:  runtimekit.Set(core.FactoryConfig{Name: "f", Surfaces: map[string]core.SurfaceConfig{"local": {Type: Type}}}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"a": {}}}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"n": {Agent: "a", Config: map[string]any{"min_isolation": "container"}}}},
 	}
 	cw, err := core.Compile(def, reg)
 	if err != nil {

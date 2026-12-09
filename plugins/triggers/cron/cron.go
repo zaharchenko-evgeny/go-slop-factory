@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 //go:embed doc.md
@@ -67,8 +68,9 @@ type Source struct {
 // NewSource parses the schedule of every non-human node in def using reg (when non-nil), skipping (and recording) bad ones.
 func NewSource(def core.Definition, reg *core.Registry) (*Source, error) {
 	src := &Source{Now: time.Now, Wait: wait}
+	rk := runtimekit.Config(def)
 	for name, node := range def.Workflow.Nodes {
-		if node.Schedule == "" || def.Factory.Agents[node.Agent].Harness == core.HarnessHuman {
+		if node.Schedule == "" || rk.IsHuman(node.Agent) {
 			continue
 		}
 		sched, err := ParseSchedule(reg, node.Schedule, node.Timezone)

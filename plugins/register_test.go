@@ -164,7 +164,8 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 			}
 			exercised := map[string]bool{}
 			// stub collects what the doc's factory examples declare, so its workflow examples compile against them.
-			stub := core.FactoryConfig{Name: "stub", Agents: map[string]core.AgentSpec{}}
+			stub := core.FactoryConfig{Name: "stub"}
+			stubAgents := map[string]runtimekit.AgentSpec{}
 			for i, src := range factoryBlocks {
 				label := fmt.Sprintf("%s/%s factory example #%d", kind, name, i+1)
 				var fc core.FactoryConfig
@@ -175,7 +176,7 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 					continue
 				}
 				constructExample(t, r, label, core.Definition{Factory: fc}, exercised)
-				maps.Copy(stub.Agents, fc.Agents)
+				maps.Copy(stubAgents, runtimekit.Config(core.Definition{Factory: fc}).Agents)
 				if len(fc.Webhooks) > 0 {
 					if stub.Webhooks == nil {
 						stub.Webhooks = map[string]core.WebhookConfig{}
@@ -198,14 +199,13 @@ func TestEveryRegisteredProviderHasValidDocAndExamples(t *testing.T) {
 					t.Errorf("%s invalid: %v\n%s", label, err, src)
 					continue
 				}
-				fc := stub
-				fc.Agents = maps.Clone(stub.Agents)
+				agents := maps.Clone(stubAgents)
 				for _, n := range wc.Nodes {
-					if _, ok := fc.Agents[n.Agent]; !ok && n.Agent != "" {
-						fc.Agents[n.Agent] = core.AgentSpec{Harness: "shell"}
+					if _, ok := agents[n.Agent]; !ok && n.Agent != "" {
+						agents[n.Agent] = runtimekit.AgentSpec{Harness: "shell"}
 					}
 				}
-				def := core.Definition{Factory: fc, Workflow: wc}
+				def := core.Definition{Factory: runtimekit.Set(stub, runtimekit.Declared{Agents: agents}), Workflow: wc}
 				if _, err := core.Compile(def, r); err != nil {
 					t.Errorf("%s does not compile: %v\n%s", label, err, src)
 					continue
@@ -289,7 +289,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, s)
 		if es, ok := s.(runtimekit.ExecutorSurface); ok && es.ExecutorName() != "" {
-			if _, ok := fc.Executors[es.ExecutorName()]; !ok {
+			if _, ok := runtimekit.Config(def).Executors[es.ExecutorName()]; !ok {
 				fail("surface "+name, fmt.Errorf("unknown executor %q", es.ExecutorName()))
 			}
 		}
@@ -327,7 +327,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 			fail("surface", fmt.Errorf("unknown surface %q", fc.Surface))
 		}
 	}
-	for name, cfg := range fc.Executors {
+	for name, cfg := range runtimekit.Config(def).Executors {
 		exercised[core.DocKindExecutor+"/"+cfg.Type] = true
 		ex, err := runtimekit.NewExecutor(r, name, cfg)
 		if err != nil {
@@ -335,19 +335,20 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, ex)
 	}
-	if h := fc.Defaults.Harness; h != "" {
+	rk := runtimekit.Config(def)
+	if h := rk.Defaults.Harness; h != "" {
 		if _, ok := runtimekit.LookupAgent(r, h); !ok {
 			fail("defaults.harness", fmt.Errorf("unknown harness %q", h))
 		}
 	}
-	for name, ag := range fc.Agents {
-		h := cmp.Or(ag.Harness, fc.Defaults.Harness)
-		if h == "" || h == core.HarnessHuman {
+	for name, ag := range rk.Agents {
+		h := cmp.Or(ag.Harness, rk.Defaults.Harness)
+		if h == "" || h == runtimekit.HarnessHuman {
 			continue
 		}
 		exercised[core.DocKindAgent+"/"+h] = true
 		if ag.Role != "" {
-			if _, ok := fc.Roles[ag.Role]; !ok {
+			if _, ok := rk.Roles[ag.Role]; !ok {
 				fail("agent "+name, fmt.Errorf("unknown role %q", ag.Role))
 			}
 		}
@@ -358,7 +359,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		dir := t.TempDir()
 		spec := runtimekit.AgentRunSpec{
-			RunID: "doc-run", Node: name, Model: cmp.Or(fc.Models[ag.Model], ag.Model), Reasoning: ag.Reasoning,
+			RunID: "doc-run", Node: name, Model: cmp.Or(rk.Models[ag.Model], ag.Model), Reasoning: ag.Reasoning,
 			PromptText: "doc example", WorkDir: dir, SkillsDir: filepath.Join(dir, "skills"),
 			ConfigDir: filepath.Join(dir, "config"), OutDir: filepath.Join(dir, "out"), Settings: ag.Settings,
 		}

@@ -27,7 +27,7 @@ func RegisterAgent(r *core.Registry, a Agent) {
 }
 
 // NewExecutor builds the executor of cfg.Type, named name.
-func NewExecutor(r *core.Registry, name string, cfg core.ExecutorConfig) (Executor, error) {
+func NewExecutor(r *core.Registry, name string, cfg ExecutorConfig) (Executor, error) {
 	fn, ok := core.LookupSlot[ExecutorFactory](r, ExecutorSlot, cfg.Type)
 	if !ok {
 		return nil, fmt.Errorf("unknown executor type %q (registered: %v)", cfg.Type, core.ListSlot(r, ExecutorSlot))

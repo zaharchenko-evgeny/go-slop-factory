@@ -30,9 +30,7 @@ func write(t *testing.T, root, rel, content string) {
 
 func newDef(t *testing.T) core.Definition {
 	dir := t.TempDir()
-	return core.Definition{Dir: dir, Factory: core.FactoryConfig{
-		Roles: map[string]core.RoleSpec{"dev": {}},
-	}}
+	return core.Definition{Dir: dir, Factory: Set(core.FactoryConfig{}, Declared{Roles: map[string]RoleSpec{"dev": {}}})}
 }
 
 func TestRenderRolePromptIncludeAndCycle(t *testing.T) {
@@ -83,9 +81,11 @@ func TestMaterializeSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	def.Factory.Skills = map[string]core.SkillSpec{"s1": {Path: "skills/s1", SHA256: sum}}
-	def.Factory.Defaults.Skills = []string{"s1"}
-	def.Factory.Roles["dev"] = core.RoleSpec{Skills: []string{"s1"}}
+	def.Factory = Set(def.Factory, Declared{
+		Skills:   map[string]SkillSpec{"s1": {Path: "skills/s1", SHA256: sum}},
+		Defaults: DefaultsConfig{Skills: []string{"s1"}},
+		Roles:    map[string]RoleSpec{"dev": {Skills: []string{"s1"}}},
+	})
 	dest := filepath.Join(t.TempDir(), "out")
 	if _, err := MaterializeSkills(def, "dev", "", dest, map[string][]byte{"emb/SKILL.md": []byte("emb")}); err != nil {
 		t.Fatal(err)
@@ -135,13 +135,15 @@ func TestEmbeddedSkillFiles(t *testing.T) {
 
 func TestMCPResolveAndWrite(t *testing.T) {
 	def := newDef(t)
-	def.Factory.MCPs = map[string]core.MCPSpec{
-		"gh":  {Local: &core.LocalMCPBinding{URL: "https://${HOST}/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}},
-		"fs":  {Local: &core.LocalMCPBinding{Command: "npx", Args: []string{"srv", "${ROOT}"}, Env: []string{"TOKEN"}}},
+	rk := Config(def)
+	rk.MCPs = map[string]MCPSpec{
+		"gh":  {Local: &LocalMCPBinding{URL: "https://${HOST}/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}},
+		"fs":  {Local: &LocalMCPBinding{Command: "npx", Args: []string{"srv", "${ROOT}"}, Env: []string{"TOKEN"}}},
 		"air": {Bindings: map[string]any{"air": map[string]any{"connector": "c"}}},
 	}
-	def.Factory.Defaults.MCPs = []string{"gh", "air"}
-	def.Factory.Roles["dev"] = core.RoleSpec{MCPs: []string{"fs", "gh"}}
+	rk.Defaults.MCPs = []string{"gh", "air"}
+	rk.Roles["dev"] = RoleSpec{MCPs: []string{"fs", "gh"}}
+	def.Factory = Set(def.Factory, rk)
 	vars := map[string]string{"HOST": "h.io", "TOKEN": "tok", "ROOT": "/r"}
 	got, err := ResolveLocalMCPs(def, "dev", func(k string) string { return vars[k] })
 	if err != nil {
@@ -174,7 +176,8 @@ func TestMCPResolveAndWrite(t *testing.T) {
 	if _, err := WriteHarnessMCPConfig("claude", got, t.TempDir()); err == nil {
 		t.Fatal("want unsupported format error")
 	}
-	def.Factory.Roles["dev"] = core.RoleSpec{MCPs: []string{"missing"}}
+	rk.Roles["dev"] = RoleSpec{MCPs: []string{"missing"}}
+	def.Factory = Set(def.Factory, rk)
 	if _, err := ResolveLocalMCPs(def, "dev", nil); err == nil {
 		t.Fatal("want undefined mcp error")
 	}
@@ -187,13 +190,22 @@ func TestToolsHashAndEnsureHostTools(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	platform := goruntime.GOOS + "/" + goruntime.GOARCH
 	write(t, def.Dir, "setup.sh", "touch \"$FACTORY_TOOLS_BIN/from-script\"\n")
-	def.Factory.Tools = map[string]core.ToolSpec{
-		"a": {Bin: []core.BinToolSpec{{Name: "mytool", URL: "file://" + filepath.Join(def.Dir, "dl/mytool"),
+	tools := map[string]ToolSpec{
+		"a": {Bin: []BinToolSpec{{Name: "mytool", URL: "file://" + filepath.Join(def.Dir, "dl/mytool"),
 			SHA256: map[string]string{platform: hex.EncodeToString(sum[:])}}}, Script: "setup.sh", Config: map[string]any{"uv": []string{"ruff"}}},
 		"b": {Config: map[string]any{"npm": []string{"left-pad"}}},
 	}
+	withTools := func(d core.Definition, tools map[string]ToolSpec) core.Definition {
+		rk := Config(d)
+		rk.Tools = tools
+		d.Factory = Set(d.Factory, rk)
+		return d
+	}
+	def = withTools(def, tools)
 	def.Factory.Environments = map[string]core.EnvironmentSpec{"e": {Tools: []string{"b"}}}
-	def.Factory.Roles["dev"] = core.RoleSpec{Tools: []string{"a"}}
+	rk := Config(def)
+	rk.Roles["dev"] = RoleSpec{Tools: []string{"a"}}
+	def.Factory = Set(def.Factory, rk)
 
 	h1, h2 := ToolsHash(def, "e", "dev"), ToolsHash(def, "e", "dev")
 	if h1 != h2 || len(h1) != 16 {
@@ -203,8 +215,7 @@ func TestToolsHashAndEnsureHostTools(t *testing.T) {
 		t.Fatal("hash should depend on environment tools")
 	}
 	// uv/npm need network; use a host-installable subset.
-	hostDef := def
-	hostDef.Factory.Tools = map[string]core.ToolSpec{"a": {Bin: def.Factory.Tools["a"].Bin, Script: "setup.sh"}}
+	hostDef := withTools(def, map[string]ToolSpec{"a": {Bin: tools["a"].Bin, Script: "setup.sh"}})
 	hostDef.Factory.Environments = nil
 	base := t.TempDir()
 	bin, err := EnsureHostTools(context.Background(), hostDef, "", "dev", base)
@@ -227,10 +238,10 @@ func TestToolsHashAndEnsureHostTools(t *testing.T) {
 	}
 
 	// bad checksum fails and leaves no marker.
-	bad := hostDef
-	spec := bad.Factory.Tools["a"]
-	spec.Bin = []core.BinToolSpec{{Name: "mytool", URL: spec.Bin[0].URL, SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}
-	bad.Factory.Tools = map[string]core.ToolSpec{"a": spec}
+	spec := tools["a"]
+	spec.Bin = []BinToolSpec{{Name: "mytool", URL: spec.Bin[0].URL, SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}
+	spec.Config, spec.Script = nil, "setup.sh"
+	bad := withTools(hostDef, map[string]ToolSpec{"a": spec})
 	if _, err := EnsureHostTools(context.Background(), bad, "", "dev", t.TempDir()); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("want mismatch, got %v", err)
 	}

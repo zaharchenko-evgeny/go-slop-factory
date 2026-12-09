@@ -45,7 +45,7 @@ func decodeValue(v, dst any) error {
 	return nil
 }
 
-// FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
+// FactoryConfig represents factory.yaml: providers, environments and surfaces. Every other top-level key belongs to a domain (see Section).
 type FactoryConfig struct {
 	Name     string                    `yaml:"name" json:"name"`
 	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
@@ -54,16 +54,8 @@ type FactoryConfig struct {
 	VCS      map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
-	Models       map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
-	Defaults     DefaultsConfig                `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Skills       map[string]SkillSpec          `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs         map[string]MCPSpec            `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools        map[string]ToolSpec           `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Roles        map[string]RoleSpec           `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Agents       map[string]AgentSpec          `yaml:"agents,omitempty" json:"agents,omitempty"`
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
 	Surfaces     map[string]SurfaceConfig      `yaml:"surfaces,omitempty" json:"surfaces,omitempty"`
-	Executors    map[string]ExecutorConfig     `yaml:"executors,omitempty" json:"executors,omitempty"`
 	Webhooks     map[string]WebhookConfig      `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 	// Config holds the top-level keys that a domain claims in Domain.Sections; read them with Section.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
@@ -79,109 +71,6 @@ func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
 		return true, fmt.Errorf("factory.yaml %s: %w", key, err)
 	}
 	return true, nil
-}
-
-// EnvVarSpec declares a required or optional environment variable/secret.
-type EnvVarSpec struct {
-	Required    bool   `yaml:"required,omitempty" json:"required,omitempty"`
-	Secret      bool   `yaml:"secret,omitempty" json:"secret,omitempty"`
-	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	Value       string `yaml:"value,omitempty" json:"value,omitempty"`
-}
-
-// DefaultsConfig holds factory-wide defaults inherited down the config merge chain.
-type DefaultsConfig struct {
-	Model    string                `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness  string                `yaml:"harness,omitempty" json:"harness,omitempty"`
-	Env      map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
-	MCPs     []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Skills   []string              `yaml:"skills,omitempty" json:"skills,omitempty"`
-	Tools    []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Settings map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
-}
-
-// SkillSpec declares a local or pinned external skill.
-type SkillSpec struct {
-	Source string `yaml:"source,omitempty" json:"source,omitempty"`
-	Path   string `yaml:"path,omitempty" json:"path,omitempty"`
-	SHA256 string `yaml:"sha256,omitempty" json:"sha256,omitempty"`
-}
-
-// LocalMCPBinding configures a local stdio or HTTP MCP server.
-type LocalMCPBinding struct {
-	Command string            `yaml:"command,omitempty" json:"command,omitempty"`
-	Args    []string          `yaml:"args,omitempty" json:"args,omitempty"`
-	Env     []string          `yaml:"env,omitempty" json:"env,omitempty"`
-	URL     string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Headers map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-}
-
-// MCPSpec declares a portable MCP server. Local is the server agent harnesses start. Every other
-// key is a binding for the surface type of the same name, which decodes it with DecodeBinding.
-type MCPSpec struct {
-	Local    *LocalMCPBinding `yaml:"local,omitempty" json:"local,omitempty"`
-	ReadOnly bool             `yaml:"read_only,omitempty" json:"read_only,omitempty"`
-	Bindings map[string]any   `yaml:",inline" json:"bindings,omitempty"`
-}
-
-// DecodeBinding unmarshals the binding under key into dst via YAML. It reports false when the
-// spec has no such binding.
-func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
-	v, ok := m.Bindings[key]
-	if !ok || v == nil {
-		return false, nil
-	}
-	raw, err := yaml.Marshal(v)
-	if err != nil {
-		return true, fmt.Errorf("encode mcp binding %q: %w", key, err)
-	}
-	if err := yaml.Unmarshal(raw, dst); err != nil {
-		return true, fmt.Errorf("decode mcp binding %q: %w", key, err)
-	}
-	return true, nil
-}
-
-// BinToolSpec declares a checksum-pinned downloadable binary tool.
-type BinToolSpec struct {
-	Name    string            `yaml:"name" json:"name"`
-	Version string            `yaml:"version" json:"version"`
-	URL     string            `yaml:"url" json:"url"`
-	Member  string            `yaml:"member,omitempty" json:"member,omitempty"`
-	SHA256  map[string]string `yaml:"sha256,omitempty" json:"sha256,omitempty"` // key: "os/arch"
-}
-
-// ToolSpec declares a reusable custom tool bundle.
-// Package-manager keys live in Config and are decoded by the host runtime kit.
-type ToolSpec struct {
-	Bin    []BinToolSpec  `yaml:"bin,omitempty" json:"bin,omitempty"`
-	Script string         `yaml:"script,omitempty" json:"script,omitempty"`
-	Config map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// Decode unmarshals t.Config into dst via YAML.
-func (t ToolSpec) Decode(dst any) error { return decodeInline(t.Config, dst) }
-
-// RoleSpec defines a role's prompt template, skills, MCPs, tools, and role-scoped env/secrets.
-type RoleSpec struct {
-	Description string                `yaml:"description,omitempty" json:"description,omitempty"`
-	Prompt      string                `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Skills      []string              `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs        []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools       []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Env         map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
-	Settings    map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
-}
-
-// HarnessHuman is the harness of agents that are people: their nodes never start automatically.
-const HarnessHuman = "human"
-
-// AgentSpec binds a Role to a model alias, harness, and reasoning budget.
-type AgentSpec struct {
-	Role      string         `yaml:"role,omitempty" json:"role,omitempty"`
-	Model     string         `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // a registered agent, or HarnessHuman
-	Reasoning string         `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
-	Settings  map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
 // RepoSpec declares one repository checkout inside a multi-repo environment.
@@ -237,16 +126,6 @@ type SurfaceConfig struct {
 
 // Decode unmarshals sc.Config into dst via YAML.
 func (sc SurfaceConfig) Decode(dst any) error { return decodeInline(sc.Config, dst) }
-
-// ExecutorConfig configures a named executor. Type picks the executor plugin, which decodes every
-// other key of the block (Config) into its own struct.
-type ExecutorConfig struct {
-	Type   string         `yaml:"type" json:"type"`
-	Config map[string]any `yaml:",inline" json:"config,omitempty"`
-}
-
-// Decode unmarshals ec.Config into dst via YAML.
-func (ec ExecutorConfig) Decode(dst any) error { return decodeInline(ec.Config, dst) }
 
 // EffectPluginConfig configures a custom or external EffectHandler plugin in factory.yaml.
 type EffectPluginConfig struct {
@@ -350,7 +229,6 @@ type NodeSpec struct {
 	When                string                 `yaml:"when,omitempty" json:"when,omitempty"`
 	Output              OutputMode             `yaml:"output,omitempty" json:"output,omitempty"`
 	ResultsBranchPrefix string                 `yaml:"results_branch_prefix,omitempty" json:"results_branch_prefix,omitempty"`
-	MinIsolation        string                 `yaml:"min_isolation,omitempty" json:"min_isolation,omitempty"`
 	Settings            map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes            map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
 	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
@@ -376,17 +254,6 @@ type OutcomeSpec struct {
 	If   string           `yaml:"if,omitempty" json:"if,omitempty"`
 	Else string           `yaml:"else,omitempty" json:"else,omitempty"`
 	Do   []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
-}
-
-// ResolveModel maps a model alias through FactoryConfig.Models, falling back to raw.
-func (f FactoryConfig) ResolveModel(alias string) string {
-	if alias == "" {
-		alias = f.Defaults.Model
-	}
-	if m, ok := f.Models[alias]; ok {
-		return m
-	}
-	return alias
 }
 
 // EffectiveEnvironments resolves which environments a node applies to.

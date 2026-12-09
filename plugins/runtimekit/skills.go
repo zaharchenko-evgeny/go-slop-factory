@@ -70,14 +70,14 @@ func HashPath(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func skillPath(def core.Definition, name string, spec core.SkillSpec) (string, error) {
+func skillPath(def core.Definition, name string, spec SkillSpec) (string, error) {
 	if spec.Path == "" {
 		return "", fmt.Errorf("skill %q has no local path (source %q is not fetched here)", name, spec.Source)
 	}
 	return safeJoin(def.Dir, spec.Path)
 }
 
-func verifySkill(def core.Definition, name string, spec core.SkillSpec) error {
+func verifySkill(def core.Definition, name string, spec SkillSpec) error {
 	if spec.SHA256 == "" {
 		return nil
 	}
@@ -98,14 +98,15 @@ func verifySkill(def core.Definition, name string, spec core.SkillSpec) error {
 
 // VerifySkillChecksums checks every skill that pins a SHA256.
 func VerifySkillChecksums(def core.Definition) []error {
-	names := make([]string, 0, len(def.Factory.Skills))
-	for n := range def.Factory.Skills {
+	d := Config(def)
+	names := make([]string, 0, len(d.Skills))
+	for n := range d.Skills {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	var errs []error
 	for _, n := range names {
-		if err := verifySkill(def, n, def.Factory.Skills[n]); err != nil {
+		if err := verifySkill(def, n, d.Skills[n]); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -140,11 +141,30 @@ func copyTree(src, dst string) error {
 	})
 }
 
+// copyCachedSkill copies the pinned external skill from <cacheDir>/<name> to dst after checking its checksum.
+func copyCachedSkill(cacheDir, name string, spec SkillSpec, dst string) error {
+	cached := filepath.Join(cacheDir, name)
+	if _, err := os.Stat(cached); err != nil {
+		return fmt.Errorf("skill %q: not in cache %s", name, cacheDir)
+	}
+	if spec.SHA256 != "" {
+		got, err := HashPath(cached)
+		if err != nil {
+			return err
+		}
+		if got != strings.ToLower(strings.TrimPrefix(spec.SHA256, "sha256:")) {
+			return fmt.Errorf("skill %q: sha256 mismatch: got %s", name, got)
+		}
+	}
+	return copyTree(cached, dst)
+}
+
 // MaterializeSkills copies the role's skills into destDir/<skill>/ and returns destDir.
 // embeddedFS maps "<skill>/<relative file>" to contents; embedded skills come first.
 // cacheDir is where pinned external skills (Source without Path) are expected as <cacheDir>/<skill>.
 func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir string, embeddedFS map[string][]byte) (string, error) {
-	role, ok := def.Factory.Roles[roleName]
+	d := Config(def)
+	role, ok := d.Roles[roleName]
 	if !ok {
 		return "", fmt.Errorf("unknown role %q", roleName)
 	}
@@ -158,7 +178,7 @@ func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir s
 		}
 	}
 	sort.Strings(embeddedNames)
-	names := dedupe(embeddedNames, def.Factory.Defaults.Skills, role.Skills)
+	names := dedupe(embeddedNames, d.Defaults.Skills, role.Skills)
 
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", err
@@ -171,22 +191,9 @@ func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir s
 		if err := os.RemoveAll(dst); err != nil {
 			return "", err
 		}
-		if spec, ok := def.Factory.Skills[name]; ok {
+		if spec, ok := d.Skills[name]; ok {
 			if spec.Path == "" && spec.Source != "" && cacheDir != "" {
-				cached := filepath.Join(cacheDir, name)
-				if _, err := os.Stat(cached); err != nil {
-					return "", fmt.Errorf("skill %q: not in cache %s", name, cacheDir)
-				}
-				if spec.SHA256 != "" {
-					got, err := HashPath(cached)
-					if err != nil {
-						return "", err
-					}
-					if got != strings.ToLower(strings.TrimPrefix(spec.SHA256, "sha256:")) {
-						return "", fmt.Errorf("skill %q: sha256 mismatch: got %s", name, got)
-					}
-				}
-				if err := copyTree(cached, dst); err != nil {
+				if err := copyCachedSkill(cacheDir, name, spec, dst); err != nil {
 					return "", err
 				}
 				continue

@@ -131,7 +131,7 @@ func TestBuildCommandKeepsObserverEnv(t *testing.T) {
 
 func TestClaudeMCPConfig(t *testing.T) {
 	spec := baseSpec(t)
-	spec.MCPs = map[string]core.LocalMCPBinding{
+	spec.MCPs = map[string]runtimekit.LocalMCPBinding{
 		"youtrack": {Command: "npx", Args: []string{"-y", "yt-mcp"}, Env: []string{"TOKEN=abc"}},
 	}
 	cmd, err := claude.BuildCommand(spec)
@@ -168,7 +168,7 @@ func TestClaudeMCPConfig(t *testing.T) {
 
 func TestCodexWritesMCPConfigWithoutFlag(t *testing.T) {
 	spec := baseSpec(t)
-	spec.MCPs = map[string]core.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
+	spec.MCPs = map[string]runtimekit.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
 	cmd, err := codex.BuildCommand(spec)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
@@ -187,7 +187,7 @@ func TestCodexWritesMCPConfigWithoutFlag(t *testing.T) {
 func TestMCPWithoutConfigDirFails(t *testing.T) {
 	spec := baseSpec(t)
 	spec.ConfigDir = ""
-	spec.MCPs = map[string]core.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
+	spec.MCPs = map[string]runtimekit.LocalMCPBinding{"docs": {URL: "https://example.com/mcp"}}
 	if _, err := claude.BuildCommand(spec); err == nil {
 		t.Fatal("BuildCommand succeeded without ConfigDir, want error")
 	}

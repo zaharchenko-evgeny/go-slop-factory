@@ -8,38 +8,33 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 func TestResolveAskPolicyInheritance(t *testing.T) {
 	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name: "f",
-			Effects: map[string]core.EffectPluginConfig{
-				"ask": {Config: map[string]any{
-					"channels":         []any{"slack", "tracker"},
-					"wait_timeout":     "20m",
-					"poll_interval":    "4m",
-					"fallback_outcome": "ask",
-				}},
-			},
-			Roles: map[string]core.RoleSpec{
-				"developer": {Settings: map[string]any{
-					"ask": map[string]any{
-						"enabled":      true,
-						"wait_timeout": "30m",
-					},
-				}},
-				"reviewer": {},
-			},
-			Agents: map[string]core.AgentSpec{
-				"dev": {Role: "developer"},
-				"rev": {Role: "reviewer"},
-			},
-			Environments: map[string]core.EnvironmentSpec{
-				"main": {},
-			},
-		},
+		Factory: runtimekit.Set(core.FactoryConfig{Name: "f", Effects: map[string]core.EffectPluginConfig{
+			"ask": {Config: map[string]any{
+				"channels":         []any{"slack", "tracker"},
+				"wait_timeout":     "20m",
+				"poll_interval":    "4m",
+				"fallback_outcome": "ask",
+			}},
+		}, Environments: map[string]core.EnvironmentSpec{
+			"main": {},
+		}}, runtimekit.Declared{Roles: map[string]runtimekit.RoleSpec{
+			"developer": {Settings: map[string]any{
+				"ask": map[string]any{
+					"enabled":      true,
+					"wait_timeout": "30m",
+				},
+			}},
+			"reviewer": {},
+		}, Agents: map[string]runtimekit.AgentSpec{
+			"dev": {Role: "developer"},
+			"rev": {Role: "reviewer"},
+		}}),
 		Workflow: core.WorkflowConfig{
 			Nodes: map[string]core.NodeSpec{
 				"implement": {Agent: "dev"},

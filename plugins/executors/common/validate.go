@@ -9,14 +9,34 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-// Domain contributes the executor and isolation checks to core.ValidateAgainstRegistry.
+// NodeKeyMinIsolation is the workflow node key that names the weakest isolation tier a node may run in.
+const NodeKeyMinIsolation = "min_isolation"
+
+// Domain claims the node key min_isolation and contributes the executor and isolation checks to
+// core.ValidateAgainstRegistry.
 func Domain() core.Domain {
-	return core.Domain{Name: "executors", Validate: validate}
+	return core.Domain{Name: "executors", NodeKeys: []string{NodeKeyMinIsolation}, Node: nodeHook, Validate: validate}
+}
+
+// MinIsolation returns the min_isolation of node: host, container, microvm or "" when it sets none.
+func MinIsolation(node core.NodeSpec) string {
+	var k struct {
+		MinIsolation string `yaml:"min_isolation"`
+	}
+	_ = node.Decode(&k)
+	return k.MinIsolation
+}
+
+// nodeHook rejects a min_isolation that is not an isolation tier.
+func nodeHook(_ core.Definition, _ string, node core.NodeSpec) (core.NodePlan, error) {
+	if level := MinIsolation(node); runtimekit.IsolationRank(level) == 0 {
+		return core.NodePlan{}, fmt.Errorf("invalid min_isolation %q: want host, container or microvm", level)
+	}
+	return core.NodePlan{}, nil
 }
 
 func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
-	errs := checkExecutorTypes(cw.Definition.Factory, reg)
-	errs = append(errs, checkMinIsolation(cw.Definition.Workflow)...)
+	errs := checkExecutorTypes(runtimekit.Config(cw.Definition), reg)
 	if es := executorSurface(cw.Definition.Factory, reg, surfaceName); es != nil {
 		errs = append(errs, checkIsolation(cw, reg, es.ExecutorName(), es.DefaultExecutorType())...)
 	}
@@ -24,22 +44,11 @@ func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string)
 }
 
 // checkExecutorTypes reports executors whose type is not registered.
-func checkExecutorTypes(fc core.FactoryConfig, reg *core.Registry) []error {
+func checkExecutorTypes(rk runtimekit.Declared, reg *core.Registry) []error {
 	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(fc.Executors)) {
-		if ec := fc.Executors[name]; !runtimekit.HasExecutor(reg, ec.Type) {
+	for _, name := range slices.Sorted(maps.Keys(rk.Executors)) {
+		if ec := rk.Executors[name]; !runtimekit.HasExecutor(reg, ec.Type) {
 			errs = append(errs, fmt.Errorf("executor %q: unknown type %q", name, ec.Type))
-		}
-	}
-	return errs
-}
-
-// checkMinIsolation reports nodes whose min_isolation is not an isolation tier.
-func checkMinIsolation(wf core.WorkflowConfig) []error {
-	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(wf.Nodes)) {
-		if level := wf.Nodes[name].MinIsolation; runtimekit.IsolationRank(level) == 0 {
-			errs = append(errs, fmt.Errorf("node %q: invalid min_isolation %q: want host, container or microvm", name, level))
 		}
 	}
 	return errs
@@ -67,16 +76,16 @@ func executorSurface(fc core.FactoryConfig, reg *core.Registry, surfaceName stri
 
 // checkIsolation reports nodes whose min_isolation is above the caps of the surface's executor.
 func checkIsolation(cw *core.CompiledWorkflow, reg *core.Registry, exName, defaultType string) []error {
-	var ec core.ExecutorConfig
+	var ec runtimekit.ExecutorConfig
 	switch {
 	case exName != "":
 		var ok bool
-		if ec, ok = cw.Definition.Factory.Executors[exName]; !ok {
+		if ec, ok = runtimekit.Config(cw.Definition).Executors[exName]; !ok {
 			return nil
 		}
 	case defaultType != "" && runtimekit.HasExecutor(reg, defaultType):
 		exName = defaultType
-		ec = core.ExecutorConfig{Type: defaultType}
+		ec = runtimekit.ExecutorConfig{Type: defaultType}
 	default:
 		return nil
 	}
@@ -88,9 +97,9 @@ func checkIsolation(cw *core.CompiledWorkflow, reg *core.Registry, exName, defau
 	capRank := runtimekit.IsolationRank(ex.Caps().Isolation)
 	nodes := cw.Definition.Workflow.Nodes
 	for _, nodeName := range slices.Sorted(maps.Keys(nodes)) {
-		if node := nodes[nodeName]; node.MinIsolation != "" && runtimekit.IsolationRank(node.MinIsolation) > capRank {
+		if minIso := MinIsolation(nodes[nodeName]); minIso != "" && runtimekit.IsolationRank(minIso) > capRank {
 			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
-				nodeName, node.MinIsolation, exName, ex.Caps().Isolation))
+				nodeName, minIso, exName, ex.Caps().Isolation))
 		}
 	}
 	return errs

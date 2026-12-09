@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -17,7 +18,7 @@ import (
 func domainRegistry(t *testing.T) *core.Registry {
 	t.Helper()
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}

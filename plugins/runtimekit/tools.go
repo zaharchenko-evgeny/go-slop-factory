@@ -22,8 +22,8 @@ import (
 )
 
 type namedTool struct {
-	Name string        `json:"name"`
-	Spec core.ToolSpec `json:"spec"`
+	Name string   `json:"name"`
+	Spec ToolSpec `json:"spec"`
 }
 
 type packageToolSpec struct {
@@ -33,17 +33,18 @@ type packageToolSpec struct {
 
 // resolveTools returns the ordered, deduped tools of defaults + environment + role.
 func resolveTools(def core.Definition, envName, roleName string) []namedTool {
+	d := Config(def)
 	var names []string
-	names = append(names, def.Factory.Defaults.Tools...)
+	names = append(names, d.Defaults.Tools...)
 	if env, ok := def.Factory.Environments[envName]; ok {
 		names = append(names, env.Tools...)
 	}
-	if role, ok := def.Factory.Roles[roleName]; ok {
+	if role, ok := d.Roles[roleName]; ok {
 		names = append(names, role.Tools...)
 	}
 	var out []namedTool
 	for _, n := range dedupe(names) {
-		if spec, ok := def.Factory.Tools[n]; ok {
+		if spec, ok := d.Tools[n]; ok {
 			out = append(out, namedTool{n, spec})
 		}
 	}
@@ -149,7 +150,7 @@ func fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-func installBin(ctx context.Context, b core.BinToolSpec, binDir string) error {
+func installBin(ctx context.Context, b BinToolSpec, binDir string) error {
 	if b.Name == "" || strings.ContainsAny(b.Name, `/\`) {
 		return fmt.Errorf("invalid bin name %q", b.Name)
 	}

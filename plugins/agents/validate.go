@@ -16,16 +16,16 @@ func domain() core.Domain {
 
 // checkHarnesses reports agents whose harness, or the default harness, is not registered.
 func checkHarnesses(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []error {
-	fc := cw.Definition.Factory
+	rk := runtimekit.Config(cw.Definition)
 	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(fc.Agents)) {
-		ag := fc.Agents[name]
-		if ag.Harness == core.HarnessHuman {
+	for _, name := range slices.Sorted(maps.Keys(rk.Agents)) {
+		ag := rk.Agents[name]
+		if ag.Harness == runtimekit.HarnessHuman {
 			continue
 		}
 		h := ag.Harness
 		if h == "" {
-			h = fc.Defaults.Harness
+			h = rk.Defaults.Harness
 		}
 		if h == "" {
 			continue

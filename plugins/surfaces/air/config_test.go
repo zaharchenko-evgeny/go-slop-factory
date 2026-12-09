@@ -7,6 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestNewDecodesEveryConfigKey(t *testing.T) {
@@ -48,7 +49,7 @@ mcps:
 `), &fc); err != nil {
 		t.Fatal(err)
 	}
-	if gh := fc.MCPs["gh"]; gh.Local == nil || gh.Local.URL != "https://example.com/mcp" || !gh.ReadOnly {
+	if gh := runtimekit.Config(core.Definition{Factory: fc}).MCPs["gh"]; gh.Local == nil || gh.Local.URL != "https://example.com/mcp" || !gh.ReadOnly {
 		t.Fatalf("gh = %+v", gh)
 	}
 	got, err := mcpConnectors(core.Definition{Factory: fc}, "dev")
@@ -58,7 +59,9 @@ mcps:
 	if want := []string{"github", "slack"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("connectors = %v, want %v", got, want)
 	}
-	fc.MCPs["slack"] = core.MCPSpec{Bindings: map[string]any{"air": "slack"}}
+	rk := runtimekit.Config(core.Definition{Factory: fc})
+	rk.MCPs["slack"] = runtimekit.MCPSpec{Bindings: map[string]any{"air": "slack"}}
+	fc = runtimekit.Set(fc, rk)
 	if _, err := mcpConnectors(core.Definition{Factory: fc}, "dev"); err == nil {
 		t.Fatal("a scalar air binding must fail")
 	}

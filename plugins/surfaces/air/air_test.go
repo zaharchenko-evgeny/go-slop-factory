@@ -20,6 +20,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -440,43 +441,32 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(srv.Close)
 	e := &env{t: t, fake: fake, srv: srv, stages: &[][]string{}, mu: &sync.Mutex{}, tasks: filepath.Join(t.TempDir(), "tasks")}
 	e.def = core.Definition{Dir: t.TempDir(),
-		Factory: core.FactoryConfig{
-			Name: "fx",
-			Defaults: core.DefaultsConfig{Harness: "claude", Model: "fast", MCPs: []string{"slack"},
-				Env: map[string]core.EnvVarSpec{"LOG_LEVEL": {Value: "debug"}, "API_KEY": {Secret: true, Description: "api"}, "UNSET_SECRET": {Secret: true}}},
-			Models:   map[string]string{"fast": "model-fast-1"},
-			Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}},
-			MCPs: map[string]core.MCPSpec{
-				"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
-				"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
-				"local": {Local: &core.LocalMCPBinding{Command: "x"}},
-			},
-			Roles: map[string]core.RoleSpec{
-				"dev":      {Prompt: "roles/dev/role.md", MCPs: []string{"gh", "local", "slack"}, Env: map[string]core.EnvVarSpec{"GOFLAGS": {Value: "-mod=mod"}}},
-				"reviewer": {},
-			},
-			Agents: map[string]core.AgentSpec{
-				"dev":      {Role: "dev", Model: "fast", Harness: "claude", Reasoning: "high"},
-				"reviewer": {Role: "reviewer", Harness: "codex"},
-				"human":    {Harness: "human"},
-			},
-			Environments: map[string]core.EnvironmentSpec{
-				"main": {Tracker: "tasks", Config: map[string]any{"vm": "large"},
-					Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
-					Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
-			},
-			Config: map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{
-				"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
-				"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
-			}}},
-			Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
-				"project_id":        "p1",
-				"reconcile_cron":    "*/5 * * * *",
-				"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
-				"environments":      map[string]any{"main": map[string]any{"exposedPorts": []any{8080}, "agentImage": "img:1"}},
-				"extra":             map[string]any{"base_url": srv.URL},
-			}}},
-		},
+		Factory: runtimekit.Set(core.FactoryConfig{Name: "fx", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}}, Environments: map[string]core.EnvironmentSpec{
+			"main": {Tracker: "tasks", Config: map[string]any{"vm": "large"},
+				Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
+				Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
+		}, Config: map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{
+			"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
+			"relay": {"type": "webhook", "url": "https://hooks/c", "air_outbound": true},
+		}}}, Surfaces: map[string]core.SurfaceConfig{"air": {Type: "air", Config: map[string]any{
+			"project_id":        "p1",
+			"reconcile_cron":    "*/5 * * * *",
+			"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
+			"environments":      map[string]any{"main": map[string]any{"exposedPorts": []any{8080}, "agentImage": "img:1"}},
+			"extra":             map[string]any{"base_url": srv.URL},
+		}}}}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{Harness: "claude", Model: "fast", MCPs: []string{"slack"},
+			Env: map[string]runtimekit.EnvVarSpec{"LOG_LEVEL": {Value: "debug"}, "API_KEY": {Secret: true, Description: "api"}, "UNSET_SECRET": {Secret: true}}}, Models: map[string]string{"fast": "model-fast-1"}, MCPs: map[string]runtimekit.MCPSpec{
+			"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
+			"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
+			"local": {Local: &runtimekit.LocalMCPBinding{Command: "x"}},
+		}, Roles: map[string]runtimekit.RoleSpec{
+			"dev":      {Prompt: "roles/dev/role.md", MCPs: []string{"gh", "local", "slack"}, Env: map[string]runtimekit.EnvVarSpec{"GOFLAGS": {Value: "-mod=mod"}}},
+			"reviewer": {},
+		}, Agents: map[string]runtimekit.AgentSpec{
+			"dev":      {Role: "dev", Model: "fast", Harness: "claude", Reasoning: "high"},
+			"reviewer": {Role: "reviewer", Harness: "codex"},
+			"human":    {Harness: "human"},
+		}}),
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"in-review": {Wait: "false"}},
 				Working: map[string]core.WorkingStageSpec{"todo": {Node: "dev", Timeout: "1h"}}},
@@ -492,7 +482,7 @@ func newEnv(t *testing.T) *env {
 		},
 	}
 	e.reg = core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -908,7 +898,9 @@ func TestUpdateDeleteAndForeignResourcesUntouched(t *testing.T) {
 	}
 	devID := e.fake.auto("fx/dev@main")["automationId"]
 
-	e.def.Factory.Models["fast"] = "model-fast-2"
+	rk := runtimekit.Config(e.def)
+	rk.Models["fast"] = "model-fast-2"
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
 	delete(e.def.Workflow.Nodes, "review")
 	env := e.def.Factory.Environments["main"]
 	env.Network.Mode = "open"
@@ -1201,7 +1193,8 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 
 func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 	e := newEnv(t)
-	role := e.def.Factory.Roles["dev"]
+	rk := runtimekit.Config(e.def)
+	role := rk.Roles["dev"]
 	role.Settings = map[string]any{
 		"ask": map[string]any{
 			"enabled":          true,
@@ -1210,7 +1203,8 @@ func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 			"fallback_outcome": "blocked",
 		},
 	}
-	e.def.Factory.Roles["dev"] = role
+	rk.Roles["dev"] = role
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
 
 	plan, err := e.surf.Plan(context.Background(), e.def)
 	if err != nil {
@@ -1234,9 +1228,11 @@ func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
 	for _, h := range []string{"shell", "command"} {
 		e := newEnv(t)
-		a := e.def.Factory.Agents["dev"]
+		rk := runtimekit.Config(e.def)
+		a := rk.Agents["dev"]
 		a.Harness = h
-		e.def.Factory.Agents["dev"] = a
+		rk.Agents["dev"] = a
+		e.def.Factory = runtimekit.Set(e.def.Factory, rk)
 		if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), h) {
 			t.Fatalf("harness %q: expected Plan error naming harness, got %v", h, err)
 		}

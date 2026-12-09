@@ -102,7 +102,7 @@ func newExec(t *testing.T, cfg Config, fr *fakeRunner) *Executor {
 }
 
 func TestNewRequiresImageOrDockerfile(t *testing.T) {
-	if _, err := New("x", core.ExecutorConfig{Type: Type}); err == nil {
+	if _, err := New("x", runtimekit.ExecutorConfig{Type: Type}); err == nil {
 		t.Fatal("want error without image")
 	}
 }
@@ -464,7 +464,7 @@ func TestStopTeardownAndList(t *testing.T) {
 }
 
 func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var ec core.ExecutorConfig
+	var ec runtimekit.ExecutorConfig
 	if err := yaml.Unmarshal([]byte(`
 type: docker
 image: factory/agent:1

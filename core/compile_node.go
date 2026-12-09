@@ -36,8 +36,7 @@ func (c *compiler) node(name string) error {
 	if err != nil {
 		return err
 	}
-	agent, ok := c.def.Factory.Agents[spec.Agent]
-	if !plan.Manual && !(ok && agent.Harness == HarnessHuman) {
+	if !plan.Manual {
 		if err := c.startRules(n, plan); err != nil {
 			return err
 		}

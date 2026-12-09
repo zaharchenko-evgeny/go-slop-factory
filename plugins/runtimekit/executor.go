@@ -106,7 +106,7 @@ type AgentRunSpec struct {
 	SkillsDir       string
 	ConfigDir       string
 	OutDir          string
-	MCPs            map[string]core.LocalMCPBinding
+	MCPs            map[string]LocalMCPBinding
 	Env             map[string]string
 	Settings        map[string]any
 }
@@ -153,7 +153,7 @@ type UsageParser interface {
 }
 
 // ExecutorFactory constructs an Executor from its executors.<name> config.
-type ExecutorFactory func(name string, cfg core.ExecutorConfig) (Executor, error)
+type ExecutorFactory func(name string, cfg ExecutorConfig) (Executor, error)
 
 // CapsMap renders executor Caps as ProviderDoc caps.
 func CapsMap(c Caps) map[string]any {

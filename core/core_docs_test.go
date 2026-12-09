@@ -71,7 +71,7 @@ func docRegistry() *Registry {
 	r := NewRegistry()
 	r.RegisterDomain(Domain{
 		Name:                "doc",
-		Sections:            []string{"logs"},
+		Sections:            []string{"logs", "models", "defaults", "skills", "mcps", "tools", "roles", "agents", "executors"},
 		FactNamespaces:      []string{"pr"},
 		PreconditionAliases: map[string]string{"head": "pr.head"},
 		Effects: []EffectSpec{

@@ -82,7 +82,7 @@ func TestValidateAgainstRegistry(t *testing.T) {
 
 func TestRuntimeChecks(t *testing.T) {
 	def, _ := load(t)
-	for name := range def.Factory.Roles {
+	for name := range runtimekit.Config(def).Roles {
 		if out, err := runtimekit.RenderRolePrompt(def, name, map[string]any{}); err != nil || out == "" {
 			t.Errorf("render role %q: %q, %v", name, out, err)
 		}
@@ -90,7 +90,7 @@ func TestRuntimeChecks(t *testing.T) {
 	for _, err := range runtimekit.VerifySkillChecksums(def) {
 		t.Errorf("skill checksum: %v", err)
 	}
-	for name, sk := range def.Factory.Skills {
+	for name, sk := range runtimekit.Config(def).Skills {
 		if sk.SHA256 == "" {
 			t.Errorf("skill %q is not pinned", name)
 		}

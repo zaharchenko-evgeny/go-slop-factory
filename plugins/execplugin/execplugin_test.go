@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -99,7 +100,7 @@ func helperConfig(t *testing.T, recordFile string) map[string]any {
 
 func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), notifications.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), notifications.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}

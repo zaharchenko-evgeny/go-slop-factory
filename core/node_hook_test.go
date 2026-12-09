@@ -18,7 +18,6 @@ func seamDef(factoryCfg map[string]any, node core.NodeSpec) core.Definition {
 	return core.Definition{
 		Factory: core.FactoryConfig{
 			Name:   "seam",
-			Agents: map[string]core.AgentSpec{"bot": {Harness: "shell"}},
 			Config: factoryCfg,
 		},
 		Workflow: core.WorkflowConfig{

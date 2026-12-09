@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -316,7 +317,7 @@ func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error 
 	if _, err := askkit.ResolveFactoryAskPolicy(def); err != nil {
 		errs = append(errs, err)
 	}
-	for roleName := range def.Factory.Roles {
+	for roleName := range runtimekit.Config(def).Roles {
 		if _, err := askkit.ResolveRoleAskPolicy(def, roleName); err != nil {
 			errs = append(errs, err)
 		}

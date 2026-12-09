@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"maps"
 	"slices"
@@ -129,27 +130,6 @@ func nodeEnvs(def core.Definition, node core.NodeSpec) []string {
 	return envs
 }
 
-// envRoles lists the roles of the agents whose nodes run in envName, plus its standalone roles.
-func envRoles(def core.Definition, envName string) []string {
-	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
-	for _, n := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
-		node := def.Workflow.Nodes[n]
-		for _, e := range nodeEnvs(def, node) {
-			if e == envName {
-				roles = append(roles, def.Factory.Agents[node.Agent].Role)
-			}
-		}
-	}
-	var out []string
-	for _, r := range dedupe(roles) {
-		if _, ok := def.Factory.Roles[r]; ok {
-			out = append(out, r)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // parseRepo turns https://host/owner/repo(.git) or git@host:owner/repo(.git) into Air's repository shape.
 func parseRepo(raw string) (repository, error) {
 	scheme, host, path := "https", "", ""
@@ -202,32 +182,6 @@ var envPassthrough = map[string]bool{
 	"predefinedDomainLists": true, "exposedPorts": true, "agentImage": true, "airWorkspaceImageUrl": true,
 	"shallowClone": true, "teamcityBuildConfigurationId": true, "startupScriptTimeoutSeconds": true,
 	"repositoryStartupScripts": true, "externalSecrets": true,
-}
-
-func (s *Surface) variables(def core.Definition, envName string) []object {
-	specs := core.CloneMap(def.Factory.Defaults.Env)
-	if specs == nil {
-		specs = map[string]core.EnvVarSpec{}
-	}
-	for _, r := range envRoles(def, envName) {
-		for k, v := range def.Factory.Roles[r].Env {
-			specs[k] = v
-		}
-	}
-	var out []object
-	for _, k := range slices.Sorted(maps.Keys(specs)) {
-		spec := specs[k]
-		value := cmp.Or(spec.Value, s.getenv(k))
-		if value == "" && spec.Secret {
-			continue // never blank a secret Air already holds
-		}
-		v := object{"key": k, "value": value, "isSecret": spec.Secret}
-		if spec.Description != "" {
-			v["description"] = spec.Description
-		}
-		out = append(out, v)
-	}
-	return out
 }
 
 func (s *Surface) envConfig(def core.Definition, envName string) (object, error) {
@@ -286,32 +240,6 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 	return toObject(body), nil
 }
 
-// mcpBinding is the air binding of an MCP: mcps.<name>.air.
-type mcpBinding struct {
-	Connector string `yaml:"connector"`
-}
-
-// mcpConnectors lists the Air connector slugs of the default and role MCPs.
-func mcpConnectors(def core.Definition, role string) ([]string, error) {
-	out := []string{}
-	for _, m := range dedupe(def.Factory.Defaults.MCPs, def.Factory.Roles[role].MCPs) {
-		spec, ok := def.Factory.MCPs[m]
-		if !ok {
-			continue
-		}
-		var b mcpBinding
-		if _, err := spec.DecodeBinding(Type, &b); err != nil {
-			return nil, fmt.Errorf("mcps.%s.%s: %w", m, Type, err)
-		}
-		if b.Connector != "" {
-			out = append(out, b.Connector)
-		}
-	}
-	out = dedupe(out)
-	sort.Strings(out)
-	return out, nil
-}
-
 func outboundWebhooks(def core.Definition, raw []any) []webhook {
 	var urls []string
 	for _, w := range raw {
@@ -342,7 +270,8 @@ func outboundWebhooks(def core.Definition, raw []any) []webhook {
 }
 
 func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec) string {
-	role := def.Factory.Roles[def.Factory.Agents[node.Agent].Role]
+	rk := runtimekit.Config(def)
+	role := rk.Roles[rk.Agents[node.Agent].Role]
 	var outcomes []string
 	for _, o := range slices.Sorted(maps.Keys(node.Outcomes)) {
 		outcomes = append(outcomes, o)
@@ -375,6 +304,7 @@ func reconcilePrompt(def core.Definition, surface string) string {
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
 func (s *Surface) desired(def core.Definition) (desired, error) {
 	fc := def.Factory
+	rk := runtimekit.Config(def)
 	prefix := fc.Name + "/"
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
 	all := map[string]*autoSpec{}
@@ -409,21 +339,12 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
 	for _, nodeName := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[nodeName]
-		agent := fc.Agents[node.Agent]
-		harnessName := cmp.Or(agent.Harness, fc.Defaults.Harness)
-		if agent.Harness != core.HarnessHuman && (harnessName == "shell" || harnessName == "command") {
-			return d, fmt.Errorf("node %q uses harness %q which is not supported on Air surface %q", nodeName, harnessName, s.name)
-		}
-		executor := "AGENT"
-		if agent.Harness == core.HarnessHuman {
-			if !s.cfg.HumanAutomations {
-				continue
-			}
-			executor = "HUMAN"
-		}
-		connectors, err := mcpConnectors(def, agent.Role)
+		na, ok, err := s.agentOf(def, rk, nodeName, node)
 		if err != nil {
 			return d, err
+		}
+		if !ok {
+			continue
 		}
 		outDesc, _ := node.Settings["output_description"].(string)
 		for _, envName := range nodeEnvs(def, node) {
@@ -432,11 +353,11 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(node.Output), ResultsBranchPrefix: node.ResultsBranchPrefix},
 				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node),
-					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: executor,
-					OutputDescription: outDesc, MCPConnectors: connectors, OutboundWebhooks: hooks}}
-			if executor == "AGENT" {
-				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
-					AgentID: cmp.Or(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
+					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: na.executor,
+					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
+			if na.executor == "AGENT" {
+				a.req.AgentAndModel = &agentAndModel{ID: rk.ResolveModel(na.spec.Model), Name: node.Agent,
+					AgentID: na.harness, ReasoningEffort: na.spec.Reasoning}
 			}
 			webhookTrig := node.Webhook != ""
 			for _, ev := range node.On {
@@ -483,7 +404,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(core.OutputReadOnly)},
 			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
 				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
-				AgentAndModel: &agentAndModel{ID: fc.ResolveModel(""), Name: "reconcile", AgentID: fc.Defaults.Harness},
+				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
 				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
 	}
 

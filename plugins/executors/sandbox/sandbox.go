@@ -89,7 +89,7 @@ type Config struct {
 }
 
 // New builds a sandbox executor that shells out to sbx from its executors.<name> block.
-func New(name string, cfg core.ExecutorConfig) (*Executor, error) {
+func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	var c Config
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)

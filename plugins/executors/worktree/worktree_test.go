@@ -331,7 +331,7 @@ func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 }
 
 func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var ec core.ExecutorConfig
+	var ec runtimekit.ExecutorConfig
 	if err := yaml.Unmarshal([]byte(`
 type: worktree
 timeout: 600

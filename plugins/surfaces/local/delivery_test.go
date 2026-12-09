@@ -91,12 +91,12 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.reg.RegisterDomain(core.Domain{Name: "test-boom", Effects: []core.EffectSpec{{Kind: "boom", DefaultTarget: "task"}}})
 	log := f.logSettles()
-	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
 	// slow finishes only after fast's completion failed, so slow's stage.set can never supersede fast.
 	gate := filepath.Join(t.TempDir(), "fast-settled")
-	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
 	go func() {
 		for i := 0; i < 600; i++ {
 			log.mu.Lock()
@@ -152,7 +152,7 @@ func TestSubmitLeavesRunStartPendingForRunTask(t *testing.T) {
 	f := newFixture(t, devScript)
 	log := f.logSettles()
 	f.writeTask("T-1", "Add main", "idle")
-	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Rules:  []core.RawRule{{ID: "seen", On: []string{core.EventManual}, When: `true`, Do: effects{{"label.set": "seen"}}}},
@@ -193,9 +193,9 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f.slowPoll()
 	f.writeTask("T-1", "Add main", "done")
 	f.def.Factory.Webhooks = map[string]core.WebhookConfig{"deploy": {}}
-	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
-	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}
+	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
+	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes: map[string]core.NodeSpec{
@@ -228,7 +228,7 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 // An agent without a role is a scripted node: it runs with no prompt, skills or MCP servers.
 func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 	f := newFixture(t, devScript)
-	f.def.Factory.Agents["script"] = core.AgentSpec{Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("script", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "script", Timeout: "1h"}}},
 		Nodes: map[string]core.NodeSpec{"script": {Agent: "script", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Output: "read-only",
@@ -248,9 +248,9 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 	f := newFixture(t, devScript)
 	log := f.logSettles()
 	gate := filepath.Join(t.TempDir(), "lease-taken")
-	f.def.Factory.Agents["first"] = core.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; ` + doneScript}}
-	f.def.Factory.Agents["second"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("first", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; ` + doneScript}})
+	f.setAgent("second", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{
 			"in-dev": {Node: "first", Timeout: "1h"}, "in-review": {Node: "second", Timeout: "1h"}}},
@@ -332,7 +332,7 @@ func (j *settleAfterRecover) PendingEvents(ctx context.Context) ([]core.Delivery
 func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "idle")
-	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
 		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",

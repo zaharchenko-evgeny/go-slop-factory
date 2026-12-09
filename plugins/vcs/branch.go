@@ -37,7 +37,7 @@ func Slugify(s string, maxLen int) string {
 func envSettings(def core.Definition, envName string) map[string]any {
 	fc := def.Factory
 	return runtimekit.MergeSettings(
-		fc.Defaults.Settings,
+		runtimekit.Config(def).Defaults.Settings,
 		fc.Environments[envName].Settings,
 		def.Workflow.Settings.Extra,
 	)
@@ -97,7 +97,7 @@ func expandBranch(pattern, ticketID, title, node string) string {
 // publish to it, so the PR fact provider observes their branch.
 func validateBranchPatterns(def core.Definition) []error {
 	var errs []error
-	if pat, _ := def.Factory.Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
+	if pat, _ := runtimekit.Config(def).Defaults.Settings["branch_pattern"].(string); strings.Contains(pat, "{node}") {
 		errs = append(errs, fmt.Errorf("defaults.settings.branch_pattern %q cannot contain {node}", pat))
 	}
 	if pat, _ := def.Workflow.Settings.Extra["branch_pattern"].(string); strings.Contains(pat, "{node}") {

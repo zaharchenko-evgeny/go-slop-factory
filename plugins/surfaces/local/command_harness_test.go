@@ -28,10 +28,10 @@ printf '{"outcome":"done","summary":"scripted"}' > "$FACTORY_OUT/outcome.json"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
 		"binary": script, "stdin": true,
 		"args": []any{"{run_id}", []any{"--model", "{model}"}},
-	}}
+	}})
 
 	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)

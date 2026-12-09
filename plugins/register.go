@@ -23,6 +23,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/decisions"
 	obsjsonl "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/jsonl"
 	obsotel "github.com/zaharchenko-evgeny/go-slop-factory/plugins/observers/otel"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/slack"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	surfaceair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
@@ -38,7 +39,7 @@ import (
 // All returns every built-in plugin. Registration order does not matter.
 func All() []core.Plugin {
 	return []core.Plugin{
-		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(), evalkit.Plugin(), observerkit.Plugin(),
+		trackerkit.Plugin(), vcs.Plugin(), logs.Plugin(), evalkit.Plugin(), observerkit.Plugin(), runtimekit.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
 		agents.Plugin(), notifications.Plugin(), ask.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),

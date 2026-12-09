@@ -33,7 +33,7 @@ func (plugin) Name() string { return "executors" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(common.Domain())
-	runtimekit.RegisterExecutor(r, worktree.Type, func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(r, worktree.Type, func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		return worktree.New(name, cfg)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
@@ -42,7 +42,7 @@ func (plugin) Register(r *core.Registry) error {
 		Caps:    runtimekit.CapsMap((&worktree.Executor{}).Caps()),
 		Doc:     docWorktree,
 	})
-	runtimekit.RegisterExecutor(r, docker.Type, func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(r, docker.Type, func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		return docker.New(name, cfg)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
@@ -51,7 +51,7 @@ func (plugin) Register(r *core.Registry) error {
 		Caps:    runtimekit.CapsMap((&docker.Executor{}).Caps()),
 		Doc:     docDocker,
 	})
-	runtimekit.RegisterExecutor(r, sandbox.Type, func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
+	runtimekit.RegisterExecutor(r, sandbox.Type, func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		return sandbox.New(name, cfg)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{

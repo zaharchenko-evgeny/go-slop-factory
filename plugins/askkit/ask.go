@@ -22,6 +22,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -174,7 +175,7 @@ func ResolveFactoryAskPolicy(def core.Definition) (AskPolicy, error) {
 			return AskPolicy{}, fmt.Errorf("effects.ask: %w", err)
 		}
 	}
-	if raw, ok := asMap(def.Factory.Defaults.Settings["ask"]); ok {
+	if raw, ok := asMap(runtimekit.Config(def).Defaults.Settings["ask"]); ok {
 		if p, err = ParseAskPolicy(raw, p); err != nil {
 			return AskPolicy{}, fmt.Errorf("defaults.settings.ask: %w", err)
 		}
@@ -188,7 +189,7 @@ func ResolveRoleAskPolicy(def core.Definition, roleName string) (AskPolicy, erro
 	if err != nil {
 		return AskPolicy{}, err
 	}
-	if role, ok := def.Factory.Roles[roleName]; ok {
+	if role, ok := runtimekit.Config(def).Roles[roleName]; ok {
 		if raw, ok := asMap(role.Settings["ask"]); ok {
 			if p, err = ParseAskPolicy(raw, p); err != nil {
 				return AskPolicy{}, fmt.Errorf("roles.%s.settings.ask: %w", roleName, err)
@@ -208,16 +209,15 @@ func ResolveAskPolicy(def core.Definition, envName, nodeName string) (AskPolicy,
 			return AskPolicy{}, fmt.Errorf("effects.ask: %w", err)
 		}
 	}
-	fc := def.Factory
-	env := fc.Environments[envName]
+	rk := runtimekit.Config(def)
+	env := def.Factory.Environments[envName]
 	node := def.Workflow.Nodes[nodeName]
-	ag := fc.Agents[node.Agent]
-	role := fc.Roles[ag.Role]
+	ag, role := rk.AgentRole(node.Agent)
 	layers := []struct {
 		name string
 		m    map[string]any
 	}{
-		{"defaults.settings.ask", fc.Defaults.Settings},
+		{"defaults.settings.ask", rk.Defaults.Settings},
 		{"environments." + envName + ".settings.ask", env.Settings},
 		{"roles." + ag.Role + ".settings.ask", role.Settings},
 		{"agents." + node.Agent + ".settings.ask", ag.Settings},
@@ -232,7 +232,7 @@ func ResolveAskPolicy(def core.Definition, envName, nodeName string) (AskPolicy,
 		}
 	}
 	if len(p.Channels) == 0 {
-		nc, err := notifications.Of(fc)
+		nc, err := notifications.Of(def.Factory)
 		if err != nil {
 			return AskPolicy{}, err
 		}

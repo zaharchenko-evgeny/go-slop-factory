@@ -69,9 +69,13 @@ func withLabel(t core.TaskFacts, l string) core.TaskFacts {
 	return t
 }
 
+// runtimeStandIn claims the agent runtime sections of the sample definitions, which core cannot parse.
+var runtimeStandIn = core.Domain{Name: "runtime", Sections: []string{"models", "defaults", "skills", "mcps", "tools", "roles", "agents", "executors"}}
+
 // testRegistry registers a tiny domain through the pure core extension seams only.
 func testRegistry() *core.Registry {
 	reg := core.NewRegistry()
+	reg.RegisterDomain(runtimeStandIn)
 
 	labelKey := func(eff core.Effect, _ core.Facts, _ core.Event) string {
 		return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, eff.Args["value"].(string))

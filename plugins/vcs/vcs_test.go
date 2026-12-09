@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -148,8 +149,10 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 func vcsWorkflow(t *testing.T, def core.Definition) (*core.CompiledWorkflow, *core.Registry) {
 	t.Helper()
 	reg := core.NewRegistry()
-	if err := reg.Register(vcs.Plugin()); err != nil {
-		t.Fatal(err)
+	for _, p := range []core.Plugin{vcs.Plugin(), runtimekit.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cw, err := core.Compile(def, reg)
 	if err != nil {
@@ -190,11 +193,7 @@ func TestVCSDomainFilterMatchesPRKeys(t *testing.T) {
 func TestVCSValidateBranchPatterns(t *testing.T) {
 	base := func() core.Definition {
 		return core.Definition{
-			Factory: core.FactoryConfig{
-				Name:         "f",
-				Defaults:     core.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}"}},
-				Environments: map[string]core.EnvironmentSpec{"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}"}}},
-			},
+			Factory: runtimekit.Set(core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}"}}}}, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"a": {}}, Defaults: runtimekit.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/{ticket}-{slug}"}}}),
 			Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
 				"impl":   {Agent: "a", Output: "push-to-source", Settings: map[string]any{"branch_pattern": "env/{ticket}-{slug}--{node}"}},
 				"select": {Agent: "a", Output: "create-pr"},
@@ -216,7 +215,7 @@ func TestVCSValidateBranchPatterns(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*core.Definition){
 		"defaults {node}": func(d *core.Definition) {
-			d.Factory.Defaults.Settings["branch_pattern"] = "ez/{ticket}--{node}"
+			d.Factory = runtimekit.Set(d.Factory, runtimekit.Declared{Agents: map[string]runtimekit.AgentSpec{"a": {}}, Defaults: runtimekit.DefaultsConfig{Settings: map[string]any{"branch_pattern": "ez/{ticket}--{node}"}}})
 		},
 		"workflow {node}": func(d *core.Definition) {
 			d.Workflow.Settings.Extra = map[string]any{"branch_pattern": "wf/{ticket}--{node}"}

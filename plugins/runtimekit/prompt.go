@@ -28,7 +28,7 @@ func safeJoin(dir, rel string) (string, error) {
 // RenderRolePrompt renders a role's prompt template with data.
 // Template functions: include (recursive, cycle-checked), join, default.
 func RenderRolePrompt(def core.Definition, roleName string, data map[string]any) (string, error) {
-	role, ok := def.Factory.Roles[roleName]
+	role, ok := Config(def).Roles[roleName]
 	if !ok {
 		return "", fmt.Errorf("unknown role %q", roleName)
 	}

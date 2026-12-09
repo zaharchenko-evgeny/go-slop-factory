@@ -1,0 +1,113 @@
+package air
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+)
+
+// envRoles lists the roles of the agents whose nodes run in envName, plus its standalone roles.
+func envRoles(def core.Definition, envName string) []string {
+	rk := runtimekit.Config(def)
+	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
+	for _, n := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
+		node := def.Workflow.Nodes[n]
+		for _, e := range nodeEnvs(def, node) {
+			if e == envName {
+				roles = append(roles, rk.Agents[node.Agent].Role)
+			}
+		}
+	}
+	var out []string
+	for _, r := range dedupe(roles) {
+		if _, ok := rk.Roles[r]; ok {
+			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Surface) variables(def core.Definition, envName string) []object {
+	rk := runtimekit.Config(def)
+	specs := core.CloneMap(rk.Defaults.Env)
+	if specs == nil {
+		specs = map[string]runtimekit.EnvVarSpec{}
+	}
+	for _, r := range envRoles(def, envName) {
+		for k, v := range rk.Roles[r].Env {
+			specs[k] = v
+		}
+	}
+	var out []object
+	for _, k := range slices.Sorted(maps.Keys(specs)) {
+		spec := specs[k]
+		value := cmp.Or(spec.Value, s.getenv(k))
+		if value == "" && spec.Secret {
+			continue // never blank a secret Air already holds
+		}
+		v := object{"key": k, "value": value, "isSecret": spec.Secret}
+		if spec.Description != "" {
+			v["description"] = spec.Description
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// mcpBinding is the air binding of an MCP: mcps.<name>.air.
+type mcpBinding struct {
+	Connector string `yaml:"connector"`
+}
+
+// mcpConnectors lists the Air connector slugs of the default and role MCPs.
+func mcpConnectors(def core.Definition, role string) ([]string, error) {
+	rk := runtimekit.Config(def)
+	out := []string{}
+	for _, m := range dedupe(rk.Defaults.MCPs, rk.Roles[role].MCPs) {
+		spec, ok := rk.MCPs[m]
+		if !ok {
+			continue
+		}
+		var b mcpBinding
+		if _, err := spec.DecodeBinding(Type, &b); err != nil {
+			return nil, fmt.Errorf("mcps.%s.%s: %w", m, Type, err)
+		}
+		if b.Connector != "" {
+			out = append(out, b.Connector)
+		}
+	}
+	out = dedupe(out)
+	sort.Strings(out)
+	return out, nil
+}
+
+// nodeAgent is the Air view of the agent that runs one workflow node.
+type nodeAgent struct {
+	executor   string // AGENT or HUMAN
+	harness    string
+	spec       runtimekit.AgentSpec
+	connectors []string
+}
+
+// agentOf resolves the agent of a node. It reports false for a node run by a human when human
+// automations are off, and fails for a harness that only runs locally.
+func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, nodeName string, node core.NodeSpec) (nodeAgent, bool, error) {
+	na := nodeAgent{executor: "AGENT", harness: rk.HarnessOf(node.Agent), spec: rk.Agents[node.Agent]}
+	if rk.IsHuman(node.Agent) {
+		na.executor = "HUMAN"
+	} else if na.harness == "shell" || na.harness == "command" {
+		return na, false, fmt.Errorf("node %q uses harness %q which is not supported on Air surface %q", nodeName, na.harness, s.name)
+	}
+	if na.executor == "HUMAN" && !s.cfg.HumanAutomations {
+		return na, false, nil
+	}
+	var err error
+	na.connectors, err = mcpConnectors(def, na.spec.Role)
+	return na, err == nil, err
+}

@@ -13,7 +13,6 @@ func TestTriggerModuleTable(t *testing.T) {
 		Factory: core.FactoryConfig{
 			Name:     "trig-deep",
 			Webhooks: map[string]core.WebhookConfig{"ci": {APIKeyEnv: "K"}},
-			Agents:   map[string]core.AgentSpec{"bot": {Harness: "shell"}},
 			Environments: map[string]core.EnvironmentSpec{
 				"main": {Repos: []core.RepoSpec{{Name: "app", URL: "https://git/app.git", Write: true}}},
 			},

@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/ask"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -82,6 +83,7 @@ func (f *fakeChannel) Send(_ context.Context, msg notifications.Message) error {
 func testRegistry(tr core.Tracker, ch notifications.Channel) *core.Registry {
 	reg := core.NewRegistry()
 	_ = reg.Register(trackerkit.Plugin())
+	_ = reg.Register(runtimekit.Plugin())
 	_ = reg.Register(notifications.Plugin())
 	_ = reg.Register(ask.Plugin())
 	reg.RegisterTracker("mem", func(string, core.ProviderConfig) (core.Tracker, error) { return tr, nil })
@@ -217,23 +219,16 @@ func TestValidateAskRejectsBadRoleConfig(t *testing.T) {
 	reg := testRegistry(tr, ch)
 
 	def := core.Definition{
-		Factory: core.FactoryConfig{
-			Name:     "demo",
-			Trackers: map[string]core.ProviderConfig{"issues": {Adapter: "mem"}},
-			Config:   map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{"chat": {}}}},
-			Roles: map[string]core.RoleSpec{
-				"dev": {Settings: map[string]any{
-					"ask": map[string]any{
-						"enabled":          true,
-						"channels":         []any{"unknown-ch"},
-						"wait_timeout":     "30m",
-						"fallback_outcome": "missing",
-					},
-				}},
-			},
-			Agents:       map[string]core.AgentSpec{"dev": {Role: "dev"}},
-			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "issues"}},
-		},
+		Factory: runtimekit.Set(core.FactoryConfig{Name: "demo", Trackers: map[string]core.ProviderConfig{"issues": {Adapter: "mem"}}, Config: map[string]any{notifications.Section: notifications.Config{Channels: map[string]map[string]any{"chat": {}}}}, Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "issues"}}}, runtimekit.Declared{Roles: map[string]runtimekit.RoleSpec{
+			"dev": {Settings: map[string]any{
+				"ask": map[string]any{
+					"enabled":          true,
+					"channels":         []any{"unknown-ch"},
+					"wait_timeout":     "30m",
+					"fallback_outcome": "missing",
+				},
+			}},
+		}, Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev"}}}),
 		Workflow: core.WorkflowConfig{
 			Stages: core.StagesConfig{Final: []string{"done"}},
 			Nodes: map[string]core.NodeSpec{

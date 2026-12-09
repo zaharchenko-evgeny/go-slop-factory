@@ -149,27 +149,13 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown node %q", nodeName)
 	}
-	agentSpec, ok := fc.Agents[node.Agent]
-	if !ok {
-		return nil, nil, fmt.Errorf("node %q: unknown agent %q", nodeName, node.Agent)
-	}
-	harnessName := meta.Harness
-	if harnessName == core.HarnessHuman {
-		return nil, nil, fmt.Errorf("node %q is run by a human", nodeName)
-	}
-	_, ok = runtimekit.LookupAgent(d.s.reg, harnessName)
-	if !ok {
-		return nil, nil, fmt.Errorf("node %q: unknown harness %q", nodeName, harnessName)
-	}
-	// An agent without a role is a scripted node: it gets no prompt, skills or MCP servers.
-	roleName := agentSpec.Role
-	_, ok = fc.Roles[roleName]
-	if !ok && roleName != "" {
-		return nil, nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, roleName)
+	roleName, err := d.checkAgent(meta, node)
+	if err != nil {
+		return nil, nil, err
 	}
 	caps := d.ex.Caps()
-	if node.MinIsolation != "" && runtimekit.IsolationRank(node.MinIsolation) > runtimekit.IsolationRank(caps.Isolation) {
-		return nil, nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, node.MinIsolation, d.exName, caps.Isolation)
+	if minIso := common.MinIsolation(node); minIso != "" && runtimekit.IsolationRank(minIso) > runtimekit.IsolationRank(caps.Isolation) {
+		return nil, nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, minIso, d.exName, caps.Isolation)
 	}
 
 	envSpec := fc.Environments[envName]
@@ -264,16 +250,16 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
 	envSpec := fc.Environments[envName]
-	agentSpec := fc.Agents[meta.Agent]
+	rk := runtimekit.Config(d.def)
+	agentSpec, role := rk.AgentRole(meta.Agent)
 	roleName := agentSpec.Role
-	role := fc.Roles[roleName]
 	harness, _ := runtimekit.LookupAgent(d.s.reg, meta.Harness)
 	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
 	var (
 		prompt string
-		mcps   map[string]core.LocalMCPBinding
+		mcps   map[string]runtimekit.LocalMCPBinding
 	)
 	if recovery != nil {
 		prompt = "Continue the interrupted Factory run in this workspace. Check the existing work and follow the original task and outcome instructions."
@@ -325,7 +311,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return out, recovery, err
 	}
-	env, err := agentEnv(fc, role)
+	env, err := agentEnv(rk.Defaults, role)
 	if err != nil {
 		return out, recovery, err
 	}
@@ -455,7 +441,7 @@ func tail(s string, n int) string {
 
 // agentEnv resolves the env declared on defaults and the role (a value, else the host variable)
 // on top of a git identity, so commits work under the filtered environment of the executors.
-func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, error) {
+func agentEnv(defaults runtimekit.DefaultsConfig, role runtimekit.RoleSpec) (map[string]string, error) {
 	env := map[string]string{
 		"GIT_TERMINAL_PROMPT": "0",
 		"GIT_AUTHOR_NAME":     "factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
@@ -464,7 +450,7 @@ func agentEnv(fc core.FactoryConfig, role core.RoleSpec) (map[string]string, err
 	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
 		env["FACTORY_STATE"] = fs
 	}
-	for _, layer := range []map[string]core.EnvVarSpec{fc.Defaults.Env, role.Env} {
+	for _, layer := range []map[string]runtimekit.EnvVarSpec{defaults.Env, role.Env} {
 		for name, spec := range layer {
 			v := spec.Value
 			if v == "" {
