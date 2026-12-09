@@ -4,13 +4,32 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
+	"os"
 	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
+
+func (a *App) cmdMCP(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	outDir := fs.String("out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
+	if err := fs.Parse(args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	statusFn := func() (any, error) {
+		return map[string]any{
+			"run_id": os.Getenv("FACTORY_RUN_ID"),
+			"node":   os.Getenv("FACTORY_NODE"),
+			"out":    *outDir,
+		}, nil
+	}
+	return serveStdioMCP(ctx, a.Stdin, a.Stdout, *outDir, statusFn)
+}
 
 type mcpRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`

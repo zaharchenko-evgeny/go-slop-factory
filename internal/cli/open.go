@@ -13,6 +13,26 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
+func (a *App) resolveSurface(def core.Definition, override string) (core.Surface, string, error) {
+	name, sc := resolveSurfaceConfig(def, override)
+	surf, err := a.Reg.NewSurface(name, sc)
+	if err != nil {
+		return nil, name, err
+	}
+	return surf, name, nil
+}
+
+// openJournal opens the journal plugin the factory's surface declares when its
+// storage already exists; the UI and read commands never create one.
+func (a *App) openJournal(def core.Definition, sd *statekit.StateDir) (core.Journal, error) {
+	surf, _, err := a.resolveSurface(def, "")
+	if err != nil {
+		return nil, err
+	}
+	_, sc := resolveSurfaceConfig(def, "")
+	return a.openExistingJournal(surf, sc, nil, sd)
+}
+
 // openedFactory is the canonical loaded handle for one factory directory + effective surface,
 // unifying Definition, CompiledWorkflow, SurfaceConfig, Engine, StateDir, Journal, and Workspace Manager.
 type openedFactory struct {
