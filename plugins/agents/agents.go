@@ -23,13 +23,14 @@ func (plugin) Name() string { return "agents" }
 
 func (plugin) Register(r *core.Registry) error {
 	for _, a := range []harness{claude, codex, pi, junie, shell} {
-		r.RegisterAgent(a)
+		runtimekit.RegisterAgent(r, a)
 		core.RegisterProviderDoc(r, core.ProviderDoc{
 			Kind: core.DocKindAgent, Name: a.name, ConfigPath: "factory.yaml: agents.<name>",
 			Summary: a.summary, Doc: a.doc,
 		})
 	}
-	r.RegisterAgent(command{})
+	runtimekit.RegisterAgent(r, command{})
+	r.RegisterDomain(domain())
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindAgent, Name: "command", ConfigPath: "factory.yaml: agents.<name>",
 		Summary: "any CLI declared in settings: binary, args with placeholders, prompt mode, MCP format", Doc: docCommand,
@@ -56,8 +57,8 @@ type harness struct {
 	binary    string
 	skillDir  string
 	stdin     bool
-	session   func(core.AgentRunSpec) (string, func([]byte) string)
-	args      func(spec core.AgentRunSpec) ([]string, error)
+	session   func(runtimekit.AgentRunSpec) (string, func([]byte) string)
+	args      func(spec runtimekit.AgentRunSpec) ([]string, error)
 	mcpFormat string                     // runtimekit.MCPFormat*; empty when the harness writes no MCP config
 	mcpFlag   func(path string) []string // nil when the CLI has no MCP config flag
 	summary   string                     // one-line ProviderDoc summary
@@ -71,7 +72,7 @@ var (
 		skillDir: ".claude/skills",
 		stdin:    true,
 		session:  assignedSession,
-		args: func(s core.AgentRunSpec) ([]string, error) {
+		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			// Claude Code has no reasoning flag in this adapter; --effort is passed when set.
 			args := []string{"-p"}
 			args = appendFlag(args, "--model", s.Model)
@@ -92,13 +93,13 @@ var (
 		binary:   "codex",
 		skillDir: ".codex/skills",
 		stdin:    true,
-		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
+		session: func(s runtimekit.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
 				return s.ResumeSessionID, nil
 			}
 			return "", codexSessionID
 		},
-		args: func(s core.AgentRunSpec) ([]string, error) {
+		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			args := []string{"exec"}
 			if s.ResumeSessionID != "" {
 				args = append(args, "resume")
@@ -126,7 +127,7 @@ var (
 		skillDir: ".pi/skills",
 		stdin:    true,
 		session:  assignedSession,
-		args: func(s core.AgentRunSpec) ([]string, error) {
+		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			args := []string{"-p"}
 			args = appendFlag(args, "--model", s.Model)
 			args = appendFlag(args, "--thinking", s.Reasoning)
@@ -145,13 +146,13 @@ var (
 		name:     "junie",
 		binary:   "junie",
 		skillDir: ".junie/skills",
-		session: func(s core.AgentRunSpec) (string, func([]byte) string) {
+		session: func(s runtimekit.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
 				return s.ResumeSessionID, nil
 			}
 			return "", junieSessionID
 		},
-		args: func(s core.AgentRunSpec) ([]string, error) {
+		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			if s.PromptText == "" {
 				return nil, errors.New("junie takes the prompt as --task text; PromptText is empty")
 			}
@@ -172,7 +173,7 @@ var (
 	shell = harness{
 		name:   "shell",
 		binary: "sh",
-		args: func(s core.AgentRunSpec) ([]string, error) {
+		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			cmd, _ := s.Settings["command"].(string)
 			if cmd == "" {
 				return nil, errors.New(`settings.command is required`)
@@ -191,16 +192,16 @@ func (h harness) Name() string { return h.name }
 func (h harness) SkillDir() string { return h.skillDir }
 
 // BuildCommand assembles the command, env, and config files for one run.
-func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
+func (h harness) BuildCommand(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {
 	var sessionFromLine func([]byte) string
 	if spec.TrackSession && h.session != nil {
 		spec.SessionID, sessionFromLine = h.session(spec)
 	}
 	args, err := h.args(spec)
 	if err != nil {
-		return core.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
+		return runtimekit.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
 	}
-	cmd := core.AgentCmd{
+	cmd := runtimekit.AgentCmd{
 		Binary:          h.binary,
 		SessionID:       spec.SessionID,
 		SessionFromLine: sessionFromLine,
@@ -213,7 +214,7 @@ func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	if len(spec.MCPs) > 0 && h.mcpFormat != "" {
 		path, err := writeMCPConfig(spec, h.mcpFormat)
 		if err != nil {
-			return core.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
+			return runtimekit.AgentCmd{}, fmt.Errorf("%s: %w", h.name, err)
 		}
 		cmd.ConfigFile = path
 		if h.mcpFlag != nil {
@@ -225,7 +226,7 @@ func (h harness) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
 }
 
 // runEnv copies spec.Env and sets the FACTORY_* variables, which win on conflict.
-func runEnv(spec core.AgentRunSpec) map[string]string {
+func runEnv(spec runtimekit.AgentRunSpec) map[string]string {
 	env := make(map[string]string, len(spec.Env)+4)
 	maps.Copy(env, spec.Env)
 	env["FACTORY_OUT"] = spec.OutDir
@@ -243,14 +244,14 @@ func appendFlag(args []string, flag, value string) []string {
 }
 
 // writeMCPConfig writes the run's MCP servers into ConfigDir; runtime owns the file format.
-func writeMCPConfig(spec core.AgentRunSpec, format string) (string, error) {
+func writeMCPConfig(spec runtimekit.AgentRunSpec, format string) (string, error) {
 	if spec.ConfigDir == "" {
 		return "", errors.New("MCP servers require ConfigDir")
 	}
 	return runtimekit.WriteHarnessMCPConfig(format, spec.MCPs, spec.ConfigDir)
 }
 
-func assignedSession(spec core.AgentRunSpec) (string, func([]byte) string) {
+func assignedSession(spec runtimekit.AgentRunSpec) (string, func([]byte) string) {
 	if spec.ResumeSessionID != "" {
 		return spec.ResumeSessionID, nil
 	}

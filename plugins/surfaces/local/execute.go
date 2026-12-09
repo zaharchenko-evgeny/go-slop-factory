@@ -142,7 +142,7 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 // A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
 // returned once the agent was collected, also on a later failure, so the exit code and usage are known.
 // obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
-func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string, recovery *runtimekit.RunRecovery) (*core.RunOutput, *runPublication, error) {
+func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string, recovery *runtimekit.RunRecovery) (*runtimekit.RunOutput, *runPublication, error) {
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
@@ -157,7 +157,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if harnessName == core.HarnessHuman {
 		return nil, nil, fmt.Errorf("node %q is run by a human", nodeName)
 	}
-	_, ok = d.s.reg.Agent(harnessName)
+	_, ok = runtimekit.LookupAgent(d.s.reg, harnessName)
 	if !ok {
 		return nil, nil, fmt.Errorf("node %q: unknown harness %q", nodeName, harnessName)
 	}
@@ -168,7 +168,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return nil, nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, roleName)
 	}
 	caps := d.ex.Caps()
-	if node.MinIsolation != "" && core.IsolationRank(node.MinIsolation) > core.IsolationRank(caps.Isolation) {
+	if node.MinIsolation != "" && runtimekit.IsolationRank(node.MinIsolation) > runtimekit.IsolationRank(caps.Isolation) {
 		return nil, nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, node.MinIsolation, d.exName, caps.Isolation)
 	}
 
@@ -196,7 +196,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		}
 		toolDirs = []string{bin}
 	}
-	ws, err := d.ex.Prepare(ctx, core.WorkspaceSpec{
+	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: node.Output == core.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, envName, roleName),
@@ -213,10 +213,10 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			}
 		}
 	}
-	var out core.RunOutput
+	var out runtimekit.RunOutput
 	var publish bool
 	if savedCompletion != nil {
-		out = core.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: &savedPub.Outcome, Usage: savedCompletion.Usage}
+		out = runtimekit.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: &savedPub.Outcome, Usage: savedCompletion.Usage}
 		publish = savedPub.Publish
 	} else {
 		var checkpoint *runtimekit.RunRecovery
@@ -258,8 +258,8 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	return &out, nil, nil
 }
 
-func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws core.Workspace, branch string) (core.RunOutput, *runtimekit.RunRecovery, error) {
-	var out core.RunOutput
+func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
+	var out runtimekit.RunOutput
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
@@ -267,7 +267,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	agentSpec := fc.Agents[meta.Agent]
 	roleName := agentSpec.Role
 	role := fc.Roles[roleName]
-	harness, _ := d.s.reg.Agent(meta.Harness)
+	harness, _ := runtimekit.LookupAgent(d.s.reg, meta.Harness)
 	nodeSettings := core.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
@@ -312,7 +312,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 		sessionID = recovery.SessionID
 		if rep, err := common.ReadOutcome(outDir); err == nil && rep != nil {
 			// The orphan finished while the daemon was down: collect its outcome, do not run it again.
-			out = core.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: rep}
+			out = runtimekit.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: rep}
 			if rep.Usage != nil {
 				out.Usage = *rep.Usage
 			}
@@ -362,7 +362,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	}
 	maps.Copy(env, obsEnv)
 	trackSession := meta.Task.ID != "" && d.ex.Caps().RestoreWorkspace
-	cmd, err := harness.BuildCommand(core.AgentRunSpec{
+	cmd, err := harness.BuildCommand(runtimekit.AgentRunSpec{
 		RunID: runID, Node: nodeName, Model: meta.Model, TrackSession: trackSession, ResumeSessionID: sessionID, Reasoning: agentSpec.Reasoning,
 		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		MCPs: mcps, Env: env,
@@ -431,7 +431,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	}
 	if out.Outcome != nil && out.Outcome.Usage != nil {
 		out.Usage = *out.Outcome.Usage
-	} else if parser, ok := harness.(core.UsageParser); ok && out.Usage.IsZero() {
+	} else if parser, ok := harness.(runtimekit.UsageParser); ok && out.Usage.IsZero() {
 		if parsed, ok := parser.ParseUsage(out); ok {
 			out.Usage = parsed
 		}

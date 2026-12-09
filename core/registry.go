@@ -45,8 +45,6 @@ const (
 	kindPlugin   = "plugin"
 	kindTracker  = "tracker"
 	kindSurface  = "surface"
-	kindExecutor = "executor"
-	kindAgent    = "agent"
 	kindEffect   = "effect handler"
 	kindJournal  = "journal"
 	kindObserver = "observer"
@@ -234,18 +232,7 @@ func ListSlot(r *Registry, slot string) []string { return r.list(kindSlot + slot
 func (r *Registry) RegisterTracker(adapter string, fn TrackerFactory) {
 	r.put(kindTracker, adapter, fn)
 }
-func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory)   { r.put(kindSurface, kind, fn) }
-func (r *Registry) RegisterExecutor(kind string, fn ExecutorFactory) { r.put(kindExecutor, kind, fn) }
-
-func (r *Registry) RegisterAgent(a Agent) {
-	if a == nil {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.conflict("agent is nil")
-		return
-	}
-	r.put(kindAgent, a.Name(), a)
-}
+func (r *Registry) RegisterSurface(kind string, fn SurfaceFactory) { r.put(kindSurface, kind, fn) }
 
 func (r *Registry) RegisterEffectHandler(name string, fn EffectHandlerFactory) {
 	r.put(kindEffect, name, fn)
@@ -298,16 +285,6 @@ func (r *Registry) NewSurface(name string, cfg SurfaceConfig) (Surface, error) {
 	return fn(name, cfg, r)
 }
 
-func (r *Registry) NewExecutor(name string, cfg ExecutorConfig) (Executor, error) {
-	fn, err := lookup[ExecutorFactory](r, kindExecutor, "executor type", cfg.Type)
-	if err != nil {
-		return nil, err
-	}
-	return fn(name, cfg)
-}
-
-func (r *Registry) Agent(name string) (Agent, bool) { return get[Agent](r, kindAgent, name) }
-
 func (r *Registry) NewEffectHandler(name string, cfg map[string]any) (EffectHandler, error) {
 	fn, err := lookup[EffectHandlerFactory](r, kindEffect, "effect handler", name)
 	if err != nil {
@@ -338,15 +315,12 @@ func (r *Registry) NewRunStats(name string, cfg RunStatsConfig) (RunStatsProvide
 func (r *Registry) HasJournal(name string) bool       { return r.has(kindJournal, name) }
 func (r *Registry) HasTracker(adapter string) bool    { return r.has(kindTracker, adapter) }
 func (r *Registry) HasSurface(kind string) bool       { return r.has(kindSurface, kind) }
-func (r *Registry) HasExecutor(kind string) bool      { return r.has(kindExecutor, kind) }
 func (r *Registry) HasEffectHandler(name string) bool { return r.has(kindEffect, name) }
 func (r *Registry) HasObserver(adapter string) bool   { return r.has(kindObserver, adapter) }
 func (r *Registry) HasRunStats(adapter string) bool   { return r.has(kindRunStats, adapter) }
 
 func (r *Registry) ListTrackers() []string       { return r.list(kindTracker) }
 func (r *Registry) ListSurfaces() []string       { return r.list(kindSurface) }
-func (r *Registry) ListExecutors() []string      { return r.list(kindExecutor) }
-func (r *Registry) ListAgents() []string         { return r.list(kindAgent) }
 func (r *Registry) ListEffectHandlers() []string { return r.list(kindEffect) }
 func (r *Registry) ListJournals() []string       { return r.list(kindJournal) }
 func (r *Registry) ListObservers() []string      { return r.list(kindObserver) }

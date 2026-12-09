@@ -18,6 +18,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // Type is the executor type name in factory.yaml.
@@ -42,7 +43,7 @@ func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
 	return res, nil
 }
 
-// Executor implements core.Executor with Docker containers.
+// Executor implements runtimekit.Executor with Docker containers.
 type Executor struct {
 	name   string
 	cfg    Config
@@ -57,7 +58,7 @@ type Executor struct {
 	built   bool
 }
 
-var _ core.Executor = (*Executor)(nil)
+var _ runtimekit.Executor = (*Executor)(nil)
 
 // Config is the docker executor's executors.<name> block.
 type Config struct {
@@ -92,8 +93,8 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 
 func (e *Executor) Name() string { return e.name }
 
-func (e *Executor) Caps() core.Caps {
-	return core.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+func (e *Executor) Caps() runtimekit.Caps {
+	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
 }
 
 func (e *Executor) containerName(id core.RunID) string {
@@ -122,9 +123,9 @@ func (e *Executor) image(ctx context.Context) (string, error) {
 }
 
 // Prepare builds the host worktrees. An allowlist cannot be enforced by plain docker, so it is refused.
-func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
-		return core.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
 	}
 	return e.book.Prepare(ctx, spec)
 }
@@ -132,7 +133,7 @@ func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.W
 func mount(path, mode string) []string { return []string{"-v", path + ":" + path + ":" + mode} }
 
 // runArgs builds the exact `docker run` argument list for a run.
-func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, cmd core.AgentCmd, envFile string, envFlags []string) []string {
+func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
 	args := []string{"run", "-d",
 		"--name", e.containerName(ws.RunID),
 		"--label", "factory.name=" + e.name,
@@ -175,10 +176,10 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws core.Workspace, 
 
 // writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.
 // Without a config dir it returns them as -e flags instead, which is refused when secrets are set.
-func (e *Executor) writeEnv(ws core.Workspace, cmd core.AgentCmd) (envFile string, envFlags []string, err error) {
+func (e *Executor) writeEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (envFile string, envFlags []string, err error) {
 	lines := common.FormatEnv(common.ExplicitEnv(e.cfg.Config, cmd, e.getenv))
 	if ws.ConfigDir == "" {
-		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, core.AgentCmd{}, e.getenv)) > 0 {
+		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, runtimekit.AgentCmd{}, e.getenv)) > 0 {
 			return "", nil, errors.New("secrets need a config dir")
 		}
 		return "", lines, nil
@@ -202,15 +203,15 @@ func (e *Executor) writeEnv(ws core.Workspace, cmd core.AgentCmd) (envFile strin
 	return p, nil, nil
 }
 
-func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	entry, ok := e.book.Get(ws.RunID)
 	if !ok {
-		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
+		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
 	e.mu.Lock()
 	if e.running[ws.RunID] {
 		e.mu.Unlock()
-		return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+		return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
 	}
 	e.running[ws.RunID] = true
 	e.mu.Unlock()
@@ -223,17 +224,17 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	image, err := e.image(ctx)
 	if err != nil {
 		releaseRunning()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	envFile, envFlags, err := e.writeEnv(ws, cmd)
 	if err != nil {
 		releaseRunning()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	res, err := e.run(ctx, e.runArgs(image, entry, ws, cmd, envFile, envFlags)...)
 	if err != nil {
 		releaseRunning()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	now := time.Now()
 	e.mu.Lock()
@@ -243,7 +244,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if id == "" {
 		id = e.containerName(ws.RunID)
 	}
-	return core.RunHandle{RunID: ws.RunID, ExternalID: id, StartedAt: now}, nil
+	return runtimekit.RunHandle{RunID: ws.RunID, ExternalID: id, StartedAt: now}, nil
 }
 
 func isNoSuch(err error) bool {
@@ -251,8 +252,8 @@ func isNoSuch(err error) bool {
 }
 
 // Collect waits for the container, then fetches its logs and outcome.json.
-func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
-	out := core.RunOutput{RunID: ws.RunID}
+func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
+	out := runtimekit.RunOutput{RunID: ws.RunID}
 	name := e.containerName(ws.RunID)
 	waitCtx := ctx
 	if e.cfg.TimeoutSec > 0 {

@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -27,8 +28,8 @@ func (a *App) pluginCategories() []pluginCategory {
 		{"vcs", core.DocKindVCS, func() []string { return vcs.ListAdapters(a.Reg) }},
 		{"surfaces", core.DocKindSurface, a.Reg.ListSurfaces},
 		{"journals", core.DocKindJournal, a.Reg.ListJournals},
-		{"executors", core.DocKindExecutor, a.Reg.ListExecutors},
-		{"agents", core.DocKindAgent, a.Reg.ListAgents},
+		{"executors", core.DocKindExecutor, func() []string { return runtimekit.ListExecutors(a.Reg) }},
+		{"agents", core.DocKindAgent, func() []string { return runtimekit.ListAgents(a.Reg) }},
 		{"effect_handlers", core.DocKindEffectHandler, a.Reg.ListEffectHandlers},
 		{"observers", core.DocKindObserver, a.Reg.ListObservers},
 		{"evaluators", core.DocKindEvaluator, func() []string { return core.ListSlot(a.Reg, evalkit.Slot) }},

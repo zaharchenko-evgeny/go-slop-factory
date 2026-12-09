@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestLocalRunID(t *testing.T) {
@@ -110,7 +111,7 @@ func TestReleaseLocalPreservesUnpushedCommitsAndReattachesBranch(t *testing.T) {
 	}
 
 	// Daemon Prepare on the same branch must succeed because HEAD is detached.
-	daemonWS, err := m.Prepare(ctx, core.WorkspaceSpec{
+	daemonWS, err := m.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: "f",
 		RunID:       "run-daemon-10",
 		Environment: spec.Environment,

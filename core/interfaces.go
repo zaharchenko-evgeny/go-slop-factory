@@ -96,16 +96,6 @@ type RunStatsSurface interface {
 	OpenRunStats(context.Context, *CompiledWorkflow, DeliveryJournal) (RunStatsProvider, io.Closer, error)
 }
 
-// ExecutorSurface is a Surface that runs agents through an executor.
-// ValidateAgainstRegistry checks every node's min_isolation against that executor's caps.
-type ExecutorSurface interface {
-	Surface
-	// ExecutorName is the key in executors, or "" for the surface's built-in default.
-	ExecutorName() string
-	// DefaultExecutorType is the registered executor type used when ExecutorName is "".
-	DefaultExecutorType() string
-}
-
 // JournalSurface is optionally implemented by a Surface that declares a default journal plugin.
 type JournalSurface interface {
 	DefaultJournal() string
@@ -116,135 +106,6 @@ type HaltSurface interface {
 	Halt(ctx context.Context, def Definition, state HaltState) (HaltState, error)
 	Resume(ctx context.Context, def Definition) error
 	ReadHalt(ctx context.Context, def Definition) (HaltState, error)
-}
-
-// SkillDirProvider is optionally implemented by an Agent that defines a conventional project-relative
-// directory for installed skills.
-type SkillDirProvider interface {
-	SkillDir() string
-}
-
-// Caps declares what isolation and policy guarantees an Executor enforces.
-type Caps struct {
-	Isolation        string `json:"isolation"` // "host", "container", "microvm"
-	NetworkPolicy    bool   `json:"network_policy"`
-	RestoreWorkspace bool   `json:"restore_workspace,omitempty"`
-	ReadOnlyMount    bool   `json:"read_only_mount"`
-}
-
-// IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
-// value is 0.
-func IsolationRank(level string) int {
-	switch level {
-	case "", "host":
-		return 1
-	case "container":
-		return 2
-	case "microvm":
-		return 3
-	default:
-		return 0
-	}
-}
-
-// WorkspaceSpec describes the multi-repo workspace to prepare for one run.
-type WorkspaceSpec struct {
-	FactoryName string
-	RunID       RunID
-	Environment EnvironmentSpec
-	Branch      string
-	Restore     bool // require the existing workspace
-	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
-	StateDir    string
-	WorkDirRoot string
-	SkillsDir   string
-	ConfigDir   string
-	OutDir      string
-	ToolBinDirs []string
-	ToolHash    string
-}
-
-// Workspace is a prepared multi-repo execution directory managed by an Executor.
-type Workspace struct {
-	RunID       RunID
-	RootDir     string            // <worktree-root>/<factory>/<run-id>
-	WorkDir     string            // agent cwd (<RootDir>/<write-repo>)
-	WriteRepo   string            // name of the single writable repo (empty for read-only envs)
-	RepoDirs    map[string]string // repo name -> path
-	ReadOnlySet map[string]bool
-	OutDir      string
-	SkillsDir   string
-	ConfigDir   string
-	Meta        map[string]string // executor-specific metadata (e.g., container ID)
-}
-
-// AgentCmd is the resolved command, environment, and prompt input for running an Agent.
-type AgentCmd struct {
-	Binary          string
-	Args            []string
-	Env             map[string]string
-	WorkDir         string
-	PromptFile      string
-	ConfigFile      string
-	SessionID       string
-	SessionFromLine func([]byte) string
-	Stdout          io.Writer
-}
-
-// AgentRunSpec holds everything an Agent harness adapter needs to build an AgentCmd.
-type AgentRunSpec struct {
-	RunID           RunID
-	Node            string
-	Model           string
-	Reasoning       string
-	TrackSession    bool
-	SessionID       string
-	ResumeSessionID string
-	PromptText      string
-	PromptFile      string
-	WorkDir         string
-	SkillsDir       string
-	ConfigDir       string
-	OutDir          string
-	MCPs            map[string]LocalMCPBinding
-	Env             map[string]string
-	Settings        map[string]any
-}
-
-// RunHandle tracks a started run in an Executor.
-type RunHandle struct {
-	RunID      RunID
-	ExternalID string // PID, container ID, or sandbox name
-	StartedAt  time.Time
-}
-
-// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
-type RunOutput struct {
-	RunID    RunID
-	State    RunState
-	ExitCode int
-	Stdout   string
-	Stderr   string
-	Outcome  *OutcomeReport
-	Usage    RunUsage
-}
-
-// Executor prepares isolated workspaces and runs agent commands inside them.
-type Executor interface {
-	Name() string
-	Caps() Caps
-	Prepare(ctx context.Context, spec WorkspaceSpec) (Workspace, error)
-	Start(ctx context.Context, ws Workspace, cmd AgentCmd) (RunHandle, error)
-	Collect(ctx context.Context, ws Workspace) (RunOutput, error)
-	Stop(ctx context.Context, id RunID) error
-	Teardown(ctx context.Context, id RunID) error
-	List(ctx context.Context) ([]RunID, error)
-}
-
-// Agent translates a neutral AgentRunSpec into a harness-specific CLI command and config files.
-type Agent interface {
-	Name() string
-	BuildCommand(spec AgentRunSpec) (AgentCmd, error)
 }
 
 // EffectHandler applies one or more effect kinds (e.g. log.put, notify, custom plugins).
@@ -346,7 +207,6 @@ type Plugin interface {
 type (
 	TrackerFactory       func(name string, cfg ProviderConfig) (Tracker, error)
 	SurfaceFactory       func(name string, cfg SurfaceConfig, reg *Registry) (Surface, error)
-	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
 	JournalFactory       func(name string, cfg JournalConfig) (DeliveryJournal, error)
 	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)

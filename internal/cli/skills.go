@@ -6,18 +6,18 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func (a *App) skillAgents() map[string]string {
 	dirs := map[string]string{}
-	for _, name := range a.Reg.ListAgents() {
-		ag, ok := a.Reg.Agent(name)
+	for _, name := range runtimekit.ListAgents(a.Reg) {
+		ag, ok := runtimekit.LookupAgent(a.Reg, name)
 		if !ok {
 			continue
 		}
-		if sdp, ok := ag.(core.SkillDirProvider); ok && sdp.SkillDir() != "" {
+		if sdp, ok := ag.(runtimekit.SkillDirProvider); ok && sdp.SkillDir() != "" {
 			dirs[name] = sdp.SkillDir()
 		}
 	}

@@ -20,7 +20,7 @@ type runPublication struct {
 	Body    string        `json:"body,omitempty"`
 }
 
-func (d *driver) runPublication(envName string, repo core.RepoSpec, ws core.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
+func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
 	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)

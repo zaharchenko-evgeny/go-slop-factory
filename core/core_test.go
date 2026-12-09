@@ -303,7 +303,7 @@ trackers:
 	}
 }
 
-func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
+func TestCanonicalBranchRunBranch(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "f",
@@ -356,14 +356,6 @@ func TestCanonicalBranchRunBranchAndCompileValidation(t *testing.T) {
 		t.Fatalf("NodeSettings = %+v", settings)
 	}
 
-	// min_isolation takes only the isolation tiers, never an executor name.
-	for level, ok := range map[string]bool{"": true, "host": true, "container": true, "microvm": true, "docker": false, "sandbox": false} {
-		iso := def
-		iso.Workflow.Nodes = map[string]core.NodeSpec{"select": {Agent: "opus", MinIsolation: level}}
-		if _, err := core.Compile(iso, testRegistry()); (err == nil) != ok {
-			t.Errorf("Compile with min_isolation %q: err = %v", level, err)
-		}
-	}
 }
 
 func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {

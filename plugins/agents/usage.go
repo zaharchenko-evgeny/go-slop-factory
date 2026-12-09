@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-var _ core.UsageParser = harness{}
-var _ core.UsageParser = command{}
+var _ runtimekit.UsageParser = harness{}
+var _ runtimekit.UsageParser = command{}
 
-func parseRunUsage(out core.RunOutput, checkStderr bool) (core.RunUsage, bool) {
+func parseRunUsage(out runtimekit.RunOutput, checkStderr bool) (core.RunUsage, bool) {
 	if !out.Usage.IsZero() {
 		return out.Usage, true
 	}
@@ -23,13 +24,13 @@ func parseRunUsage(out core.RunOutput, checkStderr bool) (core.RunUsage, bool) {
 	return core.RunUsage{}, false
 }
 
-func (command) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
+func (command) ParseUsage(out runtimekit.RunOutput) (core.RunUsage, bool) {
 	return parseRunUsage(out, true)
 }
 
 // ParseUsage extracts token counts and dollar spend from JSON or JSONL CLI output.
 // A final summary envelope (type == "result") wins over streamed turn events so usage is not double-counted.
-func (h harness) ParseUsage(out core.RunOutput) (core.RunUsage, bool) {
+func (h harness) ParseUsage(out runtimekit.RunOutput) (core.RunUsage, bool) {
 	return parseRunUsage(out, h.name != "shell")
 }
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -46,13 +47,13 @@ func TestConcurrentPrepareSharesMirrorLock(t *testing.T) {
 	const n = 6
 	var wg sync.WaitGroup
 	errs := make([]error, n)
-	wss := make([]core.Workspace, n)
+	wss := make([]runtimekit.Workspace, n)
 	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var book Book // a fresh book per executor
-			wss[i], errs[i] = book.Prepare(context.Background(), core.WorkspaceSpec{
+			wss[i], errs[i] = book.Prepare(context.Background(), runtimekit.WorkspaceSpec{
 				FactoryName: "f", RunID: core.RunID(fmt.Sprintf("run%d", i)), Branch: fmt.Sprintf("factory/%d-x", i),
 				StateDir: stateDir, WorkDirRoot: filepath.Join(base, "wt"),
 				Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: remote, Write: true}}},

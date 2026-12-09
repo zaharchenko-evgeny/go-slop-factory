@@ -7,6 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestProviderDocRegistry(t *testing.T) {
@@ -57,7 +58,7 @@ func TestProviderDocRegistry(t *testing.T) {
 }
 
 func TestCapsMap(t *testing.T) {
-	got := core.CapsMap(core.Caps{Isolation: "container", NetworkPolicy: true})
+	got := runtimekit.CapsMap(runtimekit.Caps{Isolation: "container", NetworkPolicy: true})
 	want := map[string]any{"isolation": "container", "network_policy": true, "read_only_mount": false}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CapsMap = %v, want %v", got, want)

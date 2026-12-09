@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -160,7 +161,7 @@ type marker struct {
 }
 
 // Prepare builds (or returns the existing) workspace for spec.RunID.
-func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core.Workspace, err error) {
+func (m *Manager) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (ws runtimekit.Workspace, err error) {
 	if m == nil || m.state == nil {
 		return ws, errors.New("workspace manager is nil")
 	}
@@ -168,7 +169,7 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 		return ws, errors.New("workspace spec needs factory name and run id")
 	}
 	root := m.RunRoot(spec.FactoryName, spec.RunID)
-	ws = core.Workspace{
+	ws = runtimekit.Workspace{
 		RunID: spec.RunID, RootDir: root,
 		RepoDirs: map[string]string{}, ReadOnlySet: map[string]bool{}, Meta: map[string]string{},
 		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
@@ -285,7 +286,7 @@ func (m *Manager) Prepare(ctx context.Context, spec core.WorkspaceSpec) (ws core
 }
 
 // fill derives paths and the work dir from spec; it fails if a repo dir is missing.
-func (m *Manager) fill(ws *core.Workspace, spec core.WorkspaceSpec) error {
+func (m *Manager) fill(ws *runtimekit.Workspace, spec runtimekit.WorkspaceSpec) error {
 	for _, r := range spec.Environment.Repos {
 		dir := filepath.Join(ws.RootDir, r.Name)
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
@@ -309,7 +310,7 @@ func (m *Manager) fill(ws *core.Workspace, spec core.WorkspaceSpec) error {
 }
 
 // VerifyHygiene fails on a .factory entry in any repo, or on a modified/moved read-only repo.
-func (m *Manager) VerifyHygiene(ctx context.Context, ws core.Workspace) error {
+func (m *Manager) VerifyHygiene(ctx context.Context, ws runtimekit.Workspace) error {
 	var problems []string
 	for name, dir := range ws.RepoDirs {
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -358,7 +359,7 @@ func (m *Manager) VerifyHygiene(ctx context.Context, ws core.Workspace) error {
 }
 
 // Teardown detaches every worktree from its mirror and deletes ws.RootDir.
-func (m *Manager) Teardown(ctx context.Context, ws core.Workspace) error {
+func (m *Manager) Teardown(ctx context.Context, ws runtimekit.Workspace) error {
 	if m == nil || ws.RootDir == "" {
 		return nil
 	}

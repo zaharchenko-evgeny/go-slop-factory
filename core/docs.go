@@ -39,15 +39,6 @@ type ProviderDoc struct {
 	CapsFunc func(*Registry) map[string]any `json:"-"`
 }
 
-// CapsMap renders executor Caps as ProviderDoc caps.
-func CapsMap(c Caps) map[string]any {
-	caps := map[string]any{"isolation": c.Isolation, "network_policy": c.NetworkPolicy, "read_only_mount": c.ReadOnlyMount}
-	if c.RestoreWorkspace {
-		caps["restore_workspace"] = true
-	}
-	return caps
-}
-
 // DescribeProviderDoc returns the doc for kind and name with CapsFunc merged into a copy of Caps
 // and CapsFunc cleared; the stored doc is not changed.
 func DescribeProviderDoc(r *Registry, kind, name string) (ProviderDoc, bool) {

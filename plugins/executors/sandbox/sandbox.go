@@ -19,6 +19,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // Type is the executor type name in factory.yaml.
@@ -65,7 +66,7 @@ type execRun struct {
 	mu       sync.Mutex
 }
 
-// Executor implements core.Executor with Docker Sandboxes.
+// Executor implements runtimekit.Executor with Docker Sandboxes.
 type Executor struct {
 	name   string
 	cfg    Config
@@ -77,7 +78,7 @@ type Executor struct {
 	runs map[core.RunID]*execRun
 }
 
-var _ core.Executor = (*Executor)(nil)
+var _ runtimekit.Executor = (*Executor)(nil)
 
 // Config is the docker-sandbox executor's executors.<name> block.
 type Config struct {
@@ -103,15 +104,15 @@ func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 
 func (e *Executor) Name() string { return e.name }
 
-func (e *Executor) Caps() core.Caps {
-	return core.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}
+func (e *Executor) Caps() runtimekit.Caps {
+	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}
 }
 
 func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name) + "-" }
 
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
-func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	return e.book.Prepare(ctx, spec)
 }
 
@@ -128,7 +129,7 @@ func (e *Executor) authFiles() []string {
 
 // createArgs builds `sbx create`: the writable repo is the primary workspace, everything else
 // is an extra path, read-only unless it must be written (out dir).
-func (e *Executor) createArgs(entry common.Entry, ws core.Workspace) []string {
+func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace) []string {
 	args := []string{"create", "--name", e.sandboxName(ws.RunID)}
 	if e.cfg.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(e.cfg.CPUs))
@@ -171,10 +172,10 @@ func sortPrimary(m []common.RepoMount, primary string) {
 
 // writeEnvFile writes explicit env vars and secrets into a 0600 shell file inside ws.ConfigDir so
 // secret values do not appear in sbx exec CLI flags. Without ConfigDir, plain env uses -e and secrets error.
-func (e *Executor) writeEnvFile(ws core.Workspace, cmd core.AgentCmd) (envFile string, envFlags []string, err error) {
+func (e *Executor) writeEnvFile(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (envFile string, envFlags []string, err error) {
 	vars := common.ExplicitEnv(e.cfg.Config, cmd, e.getenv)
 	if ws.ConfigDir == "" {
-		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, core.AgentCmd{}, e.getenv)) > 0 {
+		if len(common.ExplicitEnv(common.Config{Secrets: e.cfg.Secrets}, runtimekit.AgentCmd{}, e.getenv)) > 0 {
 			return "", nil, errors.New("secrets need a config dir")
 		}
 		return "", common.FormatEnv(vars), nil
@@ -199,7 +200,7 @@ func (e *Executor) writeEnvFile(ws core.Workspace, cmd core.AgentCmd) (envFile s
 }
 
 // execArgs builds `sbx exec` for the agent command.
-func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd, envFile string, envFlags []string) []string {
+func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
 	workDir := cmd.WorkDir
 	if workDir == "" {
 		workDir = ws.WorkDir
@@ -220,10 +221,10 @@ func (e *Executor) execArgs(ws core.Workspace, cmd core.AgentCmd, envFile string
 	return append(args, common.WrapPrompt(cmd)...)
 }
 
-func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	entry, ok := e.book.Get(ws.RunID)
 	if !ok {
-		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
+		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &execRun{cancel: cancel, done: make(chan struct{})}
@@ -234,7 +235,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		default:
 			e.mu.Unlock()
 			cancel()
-			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+			return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
 		}
 	}
 	e.runs[ws.RunID] = r
@@ -251,18 +252,18 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	envFile, envFlags, err := e.writeEnvFile(ws, cmd)
 	if err != nil {
 		releaseRun()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	name := e.sandboxName(ws.RunID)
 	if _, err := e.sbx(ctx, e.createArgs(entry, ws)...); err != nil {
 		releaseRun()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	if p := common.NetworkMode(entry.Spec, e.cfg.Config); p.Mode == "allowlist" && len(p.Allow) > 0 {
 		if _, err := e.sbx(ctx, "policy", "allow", "network", "--sandbox", name, strings.Join(p.Allow, ",")); err != nil {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
 			releaseRun()
-			return core.RunHandle{}, err
+			return runtimekit.RunHandle{}, err
 		}
 	}
 
@@ -288,7 +289,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 			stopCancel()
 		}
 	}()
-	return core.RunHandle{RunID: ws.RunID, ExternalID: name, StartedAt: time.Now()}, nil
+	return runtimekit.RunHandle{RunID: ws.RunID, ExternalID: name, StartedAt: time.Now()}, nil
 }
 
 func (e *Executor) run(id core.RunID) *execRun {
@@ -310,8 +311,8 @@ func (r *execRun) state() core.RunState {
 	return core.RunStateSucceeded
 }
 
-func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
-	out := core.RunOutput{RunID: ws.RunID}
+func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
+	out := runtimekit.RunOutput{RunID: ws.RunID}
 	r := e.run(ws.RunID)
 	if r == nil {
 		out.State = core.RunStateLost

@@ -30,8 +30,8 @@ type Config struct {
 
 // Entry is one prepared run: the spec it was prepared from and the resulting workspace.
 type Entry struct {
-	Spec core.WorkspaceSpec
-	WS   core.Workspace
+	Spec runtimekit.WorkspaceSpec
+	WS   runtimekit.Workspace
 }
 
 // Book prepares workspaces through workspace.Manager and remembers them by run id,
@@ -48,14 +48,14 @@ func ManagerFor(stateDir, worktreeRoot string) *workspacekit.Manager {
 }
 
 // Manager returns the workspace manager that serves spec.
-func Manager(spec core.WorkspaceSpec) *workspacekit.Manager {
+func Manager(spec runtimekit.WorkspaceSpec) *workspacekit.Manager {
 	return ManagerFor(spec.StateDir, spec.WorkDirRoot)
 }
 
 // Prepare builds the multi-repo workspace and records it. Tool bin dirs travel in Meta["tool_path"].
-func (b *Book) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (b *Book) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	if spec.StateDir == "" {
-		return core.Workspace{}, fmt.Errorf("workspace spec for run %q has no state dir", spec.RunID)
+		return runtimekit.Workspace{}, fmt.Errorf("workspace spec for run %q has no state dir", spec.RunID)
 	}
 	ws, err := Manager(spec).Prepare(ctx, spec)
 	if err != nil {
@@ -175,7 +175,7 @@ func (l *LimitedBuffer) String() string {
 // ExplicitEnv is the environment an executor adds on purpose: cfg.Env pass-through entries
 // ("NAME" copies the host value, "NAME=value" sets it), cfg.Secrets (NAME -> host variable),
 // then the agent command's own env, which wins.
-func ExplicitEnv(cfg Config, cmd core.AgentCmd, getenv func(string) string) map[string]string {
+func ExplicitEnv(cfg Config, cmd runtimekit.AgentCmd, getenv func(string) string) map[string]string {
 	out := map[string]string{}
 	for _, e := range cfg.Env {
 		if k, v, ok := strings.Cut(e, "="); ok {
@@ -238,7 +238,7 @@ func FormatEnv(m map[string]string) []string {
 }
 
 // NetworkMode resolves the effective policy: the environment's wins, else the executor's.
-func NetworkMode(spec core.WorkspaceSpec, cfg Config) core.NetworkPolicy {
+func NetworkMode(spec runtimekit.WorkspaceSpec, cfg Config) core.NetworkPolicy {
 	if spec.Environment.Network.Mode != "" {
 		return spec.Environment.Network
 	}
@@ -266,7 +266,7 @@ type RepoMount struct {
 }
 
 // Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs.
-func Mounts(ws core.Workspace) []RepoMount {
+func Mounts(ws runtimekit.Workspace) []RepoMount {
 	names := make([]string, 0, len(ws.RepoDirs))
 	for n := range ws.RepoDirs {
 		names = append(names, n)
@@ -285,13 +285,13 @@ func Mounts(ws core.Workspace) []RepoMount {
 }
 
 // MirrorsDir is where git object stores of the worktrees live; containers need it for git to work.
-func MirrorsDir(spec core.WorkspaceSpec) string {
+func MirrorsDir(spec runtimekit.WorkspaceSpec) string {
 	return statekit.NewStateDirAt(spec.StateDir, spec.FactoryName).MirrorsDir()
 }
 
 // WrapPrompt builds the command line that feeds promptFile to the agent's stdin without a pipe:
 // sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>.
-func WrapPrompt(cmd core.AgentCmd) []string {
+func WrapPrompt(cmd runtimekit.AgentCmd) []string {
 	if cmd.PromptFile == "" {
 		return append([]string{cmd.Binary}, cmd.Args...)
 	}

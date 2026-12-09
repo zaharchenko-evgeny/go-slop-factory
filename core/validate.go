@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, roles, skills, MCPs, tools, isolation, effects, and plugin hooks.
+// ValidateAgainstRegistry performs load-time checks (R3, R18, R19): providers, roles, skills, MCPs, tools, effects, and plugin hooks.
 func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName string) []error {
 	fc := cw.Definition.Factory
 	errs := checkProviders(fc, reg)
@@ -25,17 +25,12 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 	return errs
 }
 
-// checkProviders reports trackers, executors and observers whose adapter is not registered.
+// checkProviders reports trackers and observers whose adapter is not registered.
 func checkProviders(fc FactoryConfig, reg *Registry) []error {
 	var errs []error
 	for name, tc := range fc.Trackers {
 		if !reg.HasTracker(tc.Adapter) {
 			errs = append(errs, fmt.Errorf("tracker %q: unknown adapter %q", name, tc.Adapter))
-		}
-	}
-	for name, ec := range fc.Executors {
-		if !reg.HasExecutor(ec.Type) {
-			errs = append(errs, fmt.Errorf("executor %q: unknown type %q", name, ec.Type))
 		}
 	}
 	for _, obs := range fc.Observers {
@@ -126,20 +121,11 @@ func checkAgents(fc FactoryConfig, reg *Registry) []error {
 		if _, ok := fc.Roles[ag.Role]; ag.Role != "" && !ok {
 			errs = append(errs, fmt.Errorf("agent %q: unknown role %q", agentName, ag.Role))
 		}
-		h := ag.Harness
-		if h == "" {
-			h = fc.Defaults.Harness
-		}
-		if h != "" {
-			if _, ok := reg.Agent(h); !ok {
-				errs = append(errs, fmt.Errorf("agent %q: unknown harness %q", agentName, h))
-			}
-		}
 	}
 	return errs
 }
 
-// checkSurface validates the surface config, its journal and run_stats names, the effects it supports and its executor isolation.
+// checkSurface validates the surface config, its journal and run_stats names and the effects it supports.
 func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, pluginKinds map[string]bool) []error {
 	var errs []error
 	sc, ok := cw.Definition.Factory.Surfaces[surfaceName]
@@ -164,9 +150,6 @@ func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, plugi
 		return append(errs, err)
 	}
 	errs = append(errs, checkSupportedEffects(cw, surf, surfaceName, pluginKinds)...)
-	if es, ok := surf.(ExecutorSurface); ok {
-		errs = append(errs, checkIsolation(cw, reg, es.ExecutorName(), es.DefaultExecutorType())...)
-	}
 	return errs
 }
 
@@ -180,36 +163,6 @@ func checkSupportedEffects(cw *CompiledWorkflow, surf Surface, surfaceName strin
 	for kind := range cw.EffectKinds {
 		if !supported[kind] && !pluginKinds[kind] {
 			errs = append(errs, fmt.Errorf("effect %q is not supported on surface %q", kind, surfaceName))
-		}
-	}
-	return errs
-}
-
-// checkIsolation reports nodes whose min_isolation is above the caps of the surface's executor.
-func checkIsolation(cw *CompiledWorkflow, reg *Registry, exName, defaultType string) []error {
-	var ec ExecutorConfig
-	switch {
-	case exName != "":
-		var ok bool
-		if ec, ok = cw.Definition.Factory.Executors[exName]; !ok {
-			return nil
-		}
-	case defaultType != "" && reg.HasExecutor(defaultType):
-		exName = defaultType
-		ec = ExecutorConfig{Type: defaultType}
-	default:
-		return nil
-	}
-	ex, err := reg.NewExecutor(exName, ec)
-	if err != nil {
-		return nil
-	}
-	var errs []error
-	capRank := IsolationRank(ex.Caps().Isolation)
-	for nodeName, node := range cw.Definition.Workflow.Nodes {
-		if node.MinIsolation != "" && IsolationRank(node.MinIsolation) > capRank {
-			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
-				nodeName, node.MinIsolation, exName, ex.Caps().Isolation))
 		}
 	}
 	return errs

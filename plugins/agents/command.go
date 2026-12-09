@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 //go:embed doc_command.md
@@ -22,24 +22,24 @@ type command struct{}
 func (command) Name() string { return "command" }
 
 // BuildCommand reads settings.binary, settings.args, settings.stdin and settings.mcp_format.
-func (command) BuildCommand(spec core.AgentRunSpec) (core.AgentCmd, error) {
+func (command) BuildCommand(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {
 	cmd, err := buildCustom(spec)
 	if err != nil {
-		return core.AgentCmd{}, fmt.Errorf("command: %w", err)
+		return runtimekit.AgentCmd{}, fmt.Errorf("command: %w", err)
 	}
 	return cmd, nil
 }
 
-func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
+func buildCustom(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {
 	binary, _ := spec.Settings["binary"].(string)
 	if binary == "" {
-		return core.AgentCmd{}, errors.New("settings.binary is required")
+		return runtimekit.AgentCmd{}, errors.New("settings.binary is required")
 	}
-	cmd := core.AgentCmd{Binary: binary, WorkDir: spec.WorkDir}
+	cmd := runtimekit.AgentCmd{Binary: binary, WorkDir: spec.WorkDir}
 	if rawEnv, ok := spec.Settings["env"]; ok {
 		envMap, ok := rawEnv.(map[string]any)
 		if !ok {
-			return core.AgentCmd{}, fmt.Errorf("settings.env: want map, got %T", rawEnv)
+			return runtimekit.AgentCmd{}, fmt.Errorf("settings.env: want map, got %T", rawEnv)
 		}
 		merged := make(map[string]string, len(spec.Env)+len(envMap))
 		for k, v := range spec.Env {
@@ -57,14 +57,14 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	if format, _ := spec.Settings["mcp_format"].(string); format != "" && len(spec.MCPs) > 0 {
 		path, err := writeMCPConfig(spec, format)
 		if err != nil {
-			return core.AgentCmd{}, err
+			return runtimekit.AgentCmd{}, err
 		}
 		cmd.ConfigFile = path
 	}
 	if rawRegex, ok := spec.Settings["session_regex"].(string); ok && rawRegex != "" {
 		re, err := regexp.Compile(rawRegex)
 		if err != nil {
-			return core.AgentCmd{}, fmt.Errorf("settings.session_regex: %w", err)
+			return runtimekit.AgentCmd{}, fmt.Errorf("settings.session_regex: %w", err)
 		}
 		if spec.TrackSession {
 			cmd.SessionFromLine = func(line []byte) string {
@@ -82,7 +82,7 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	key := "args"
 	if raw, enabled := spec.Settings["resume_args"]; spec.TrackSession && enabled {
 		if items, ok := raw.([]any); !ok || len(items) == 0 {
-			return core.AgentCmd{}, errors.New("settings.resume_args must be a non-empty argument list")
+			return runtimekit.AgentCmd{}, errors.New("settings.resume_args must be a non-empty argument list")
 		}
 		if cmd.SessionFromLine == nil {
 			cmd.SessionID, _ = assignedSession(spec)
@@ -107,14 +107,14 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 	}
 	items, ok := rawItems.([]any)
 	if !ok {
-		return core.AgentCmd{}, fmt.Errorf("settings.%s: want argument list, got %T", key, rawItems)
+		return runtimekit.AgentCmd{}, fmt.Errorf("settings.%s: want argument list, got %T", key, rawItems)
 	}
 	for i, item := range items {
 		switch v := item.(type) {
 		case string:
 			s, _, err := expand(v, values)
 			if err != nil {
-				return core.AgentCmd{}, fmt.Errorf("settings.%s[%d]: %w", key, i, err)
+				return runtimekit.AgentCmd{}, fmt.Errorf("settings.%s[%d]: %w", key, i, err)
 			}
 			cmd.Args = append(cmd.Args, s)
 		case []any: // an optional group: dropped whole when any placeholder in it is empty
@@ -122,11 +122,11 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 			for j, g := range v {
 				gs, ok := g.(string)
 				if !ok {
-					return core.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: want a string, got %T", key, i, j, g)
+					return runtimekit.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: want a string, got %T", key, i, j, g)
 				}
 				s, empty, err := expand(gs, values)
 				if err != nil {
-					return core.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: %w", key, i, j, err)
+					return runtimekit.AgentCmd{}, fmt.Errorf("settings.%s[%d][%d]: %w", key, i, j, err)
 				}
 				group, drop = append(group, s), drop || empty
 			}
@@ -134,7 +134,7 @@ func buildCustom(spec core.AgentRunSpec) (core.AgentCmd, error) {
 				cmd.Args = append(cmd.Args, group...)
 			}
 		default:
-			return core.AgentCmd{}, fmt.Errorf("settings.%s[%d]: want a string or a list of strings, got %T", key, i, item)
+			return runtimekit.AgentCmd{}, fmt.Errorf("settings.%s[%d]: want a string or a list of strings, got %T", key, i, item)
 		}
 	}
 	return cmd, nil

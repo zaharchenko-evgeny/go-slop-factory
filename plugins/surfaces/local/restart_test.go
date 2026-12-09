@@ -390,7 +390,7 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 }
 
 type transientStopExecutor struct {
-	core.Executor
+	runtimekit.Executor
 	calls *atomic.Int32
 }
 
@@ -412,9 +412,9 @@ func TestStartupRetriesStoppingAbandonedRun(t *testing.T) {
 	j.Close()
 
 	var calls atomic.Int32
-	f.reg.RegisterExecutor("transient-stop", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "transient-stop", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return transientStopExecutor{Executor: e, calls: &calls}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "transient-stop"}
@@ -430,23 +430,23 @@ func TestStartupRetriesStoppingAbandonedRun(t *testing.T) {
 }
 
 type prepareBarrier struct {
-	core.Executor
+	runtimekit.Executor
 	prepared chan<- core.RunID
 	resume   <-chan struct{}
 	starts   *atomic.Int32
 }
 
-func (e prepareBarrier) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (e prepareBarrier) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	e.prepared <- spec.RunID
 	select {
 	case <-ctx.Done():
-		return core.Workspace{}, ctx.Err()
+		return runtimekit.Workspace{}, ctx.Err()
 	case <-e.resume:
 		return e.Executor.Prepare(ctx, spec)
 	}
 }
 
-func (e prepareBarrier) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+func (e prepareBarrier) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	e.starts.Add(1)
 	return e.Executor.Start(ctx, ws, cmd)
 }
@@ -458,9 +458,9 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 	prepared := make(chan core.RunID, 1)
 	resume := make(chan struct{})
 	var starts atomic.Int32
-	f.reg.RegisterExecutor("prepare-barrier", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "prepare-barrier", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return prepareBarrier{Executor: e, prepared: prepared, resume: resume, starts: &starts}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "prepare-barrier"}
@@ -593,7 +593,7 @@ func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
 }
 
 type teardownRecorder struct {
-	core.Executor
+	runtimekit.Executor
 	torn chan<- core.RunID
 }
 
@@ -628,9 +628,9 @@ func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
 	j.Close()
 
 	torn := make(chan core.RunID, 8)
-	f.reg.RegisterExecutor("teardown-recorder", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(f.reg, "teardown-recorder", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		cfg.Type = "worktree"
-		e, err := f.reg.NewExecutor(name, cfg)
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
 		return teardownRecorder{Executor: e, torn: torn}, err
 	})
 	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "teardown-recorder"}

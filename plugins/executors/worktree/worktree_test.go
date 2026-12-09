@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -47,19 +48,19 @@ func bareRepo(t *testing.T, root, name string) string {
 	return bare
 }
 
-func newSpec(t *testing.T, id string, repos ...core.RepoSpec) core.WorkspaceSpec {
+func newSpec(t *testing.T, id string, repos ...core.RepoSpec) runtimekit.WorkspaceSpec {
 	t.Helper()
 	state := t.TempDir()
 	run := filepath.Join(state, "runs", id)
-	return core.WorkspaceSpec{
+	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 	}
 }
 
-func shell(script string, env map[string]string) core.AgentCmd {
-	return core.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Env: env}
+func shell(script string, env map[string]string) runtimekit.AgentCmd {
+	return runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Env: env}
 }
 
 func mustNew(t *testing.T, cfg Config) *Executor {
@@ -195,7 +196,7 @@ func TestPromptFileIsStdin(t *testing.T) {
 	if err := os.WriteFile(pf, []byte("hello prompt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := core.AgentCmd{Binary: "cat", PromptFile: pf}
+	cmd := runtimekit.AgentCmd{Binary: "cat", PromptFile: pf}
 	if _, err := e.Start(ctx, ws, cmd); err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +209,11 @@ func TestPromptFileIsStdin(t *testing.T) {
 func TestStartErrors(t *testing.T) {
 	ctx := context.Background()
 	e := mustNew(t, Config{})
-	if _, err := e.Start(ctx, core.Workspace{RunID: "nope"}, shell("true", nil)); err == nil {
+	if _, err := e.Start(ctx, runtimekit.Workspace{RunID: "nope"}, shell("true", nil)); err == nil {
 		t.Fatal("want error for unprepared run")
 	}
 	ws, _ := e.Prepare(ctx, newSpec(t, "r6"))
-	if _, err := e.Start(ctx, ws, core.AgentCmd{Binary: "definitely-not-a-binary-xyz"}); err == nil {
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "definitely-not-a-binary-xyz"}); err == nil {
 		t.Fatal("want error for missing binary")
 	}
 	if _, err := e.Start(ctx, ws, shell("sleep 5", nil)); err != nil {
@@ -358,15 +359,15 @@ func TestWorktreeKittest(t *testing.T) {
 		outDirs := map[core.RunID]string{}
 		return kittest.Harness{
 			Executor: e,
-			Spec: func(id core.RunID) core.WorkspaceSpec {
+			Spec: func(id core.RunID) runtimekit.WorkspaceSpec {
 				sp := newSpec(t, string(id))
 				mu.Lock()
 				outDirs[id] = sp.OutDir
 				mu.Unlock()
 				return sp
 			},
-			RunCmd: func(core.Workspace) core.AgentCmd { return shell("true", nil) },
-			LongCmd: func(ws core.Workspace) core.AgentCmd {
+			RunCmd: func(runtimekit.Workspace) runtimekit.AgentCmd { return shell("true", nil) },
+			LongCmd: func(ws runtimekit.Workspace) runtimekit.AgentCmd {
 				return shell(`while [ ! -f "$FACTORY_OUT/go" ]; do sleep 0.02; done`, map[string]string{"FACTORY_OUT": ws.OutDir})
 			},
 			ReleaseLong: func(id core.RunID) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestAgentsParseUsageAcrossFormats(t *testing.T) {
@@ -14,13 +15,13 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	getParser := func(name string) core.UsageParser {
+	getParser := func(name string) runtimekit.UsageParser {
 		t.Helper()
-		a, ok := reg.Agent(name)
+		a, ok := runtimekit.LookupAgent(reg, name)
 		if !ok {
 			t.Fatalf("missing agent %q", name)
 		}
-		p, ok := a.(core.UsageParser)
+		p, ok := a.(runtimekit.UsageParser)
 		if !ok {
 			t.Fatalf("agent %q does not implement UsageParser", name)
 		}
@@ -29,7 +30,7 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 
 	t.Run("claude single JSON result", func(t *testing.T) {
 		p := getParser("claude")
-		u, ok := p.ParseUsage(core.RunOutput{
+		u, ok := p.ParseUsage(runtimekit.RunOutput{
 			Stdout: `{"type":"result","total_cost_usd":0.42,"usage":{"input_tokens":1200,"output_tokens":300,"cache_read_input_tokens":500}}`,
 		})
 		if !ok || u.InputTokens != 1200 || u.OutputTokens != 300 || u.CacheTokens != 500 || math.Abs(u.CostUSD-0.42) > 1e-9 {
@@ -41,7 +42,7 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 		p := getParser("codex")
 		stdout := "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":50},\"cost_usd\":0.10}\n" +
 			"{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":200,\"cached_input_tokens\":30,\"output_tokens\":75},\"cost_usd\":0.15}\n"
-		u, ok := p.ParseUsage(core.RunOutput{Stdout: stdout})
+		u, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: stdout})
 		if !ok || u.InputTokens != 300 || u.CacheTokens != 50 || u.OutputTokens != 125 || math.Abs(u.CostUSD-0.25) > 1e-9 {
 			t.Fatalf("unexpected usage: ok=%v u=%+v", ok, u)
 		}
@@ -50,7 +51,7 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 	t.Run("pi JSONL with nested cost total", func(t *testing.T) {
 		p := getParser("pi")
 		stdout := `{"type":"message","message":{"usage":{"input":400,"output":90,"cacheRead":1000,"cost":{"total":0.035}}}}`
-		u, ok := p.ParseUsage(core.RunOutput{Stdout: stdout})
+		u, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: stdout})
 		if !ok || u.InputTokens != 400 || u.OutputTokens != 90 || u.CacheTokens != 1000 || math.Abs(u.CostUSD-0.035) > 1e-9 {
 			t.Fatalf("unexpected usage: ok=%v u=%+v", ok, u)
 		}
@@ -60,7 +61,7 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 		p := getParser("claude")
 		stdout := "{\"type\":\"assistant\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}\n" +
 			"{\"type\":\"result\",\"total_cost_usd\":0.50,\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}\n"
-		u, ok := p.ParseUsage(core.RunOutput{Stdout: stdout})
+		u, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: stdout})
 		if !ok || u.InputTokens != 100 || u.OutputTokens != 20 || math.Abs(u.CostUSD-0.50) > 1e-9 {
 			t.Fatalf("summary must not double-count earlier events: ok=%v u=%+v", ok, u)
 		}
@@ -68,17 +69,17 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 
 	t.Run("plain text returns false", func(t *testing.T) {
 		p := getParser("claude")
-		if _, ok := p.ParseUsage(core.RunOutput{Stdout: "all tests passed\n"}); ok {
+		if _, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: "all tests passed\n"}); ok {
 			t.Fatal("expected false for plain text output")
 		}
 	})
 
 	t.Run("command honors existing usage and stderr", func(t *testing.T) {
 		p := getParser("command")
-		if u, ok := p.ParseUsage(core.RunOutput{Usage: core.RunUsage{InputTokens: 12, CostUSD: 0.01}}); !ok || u.InputTokens != 12 {
+		if u, ok := p.ParseUsage(runtimekit.RunOutput{Usage: core.RunUsage{InputTokens: 12, CostUSD: 0.01}}); !ok || u.InputTokens != 12 {
 			t.Fatalf("existing usage: ok=%v u=%+v", ok, u)
 		}
-		if u, ok := p.ParseUsage(core.RunOutput{Stderr: `{"type":"result","total_cost_usd":0.15,"usage":{"input_tokens":50,"output_tokens":10}}`}); !ok || u.InputTokens != 50 || math.Abs(u.CostUSD-0.15) > 1e-9 {
+		if u, ok := p.ParseUsage(runtimekit.RunOutput{Stderr: `{"type":"result","total_cost_usd":0.15,"usage":{"input_tokens":50,"output_tokens":10}}`}); !ok || u.InputTokens != 50 || math.Abs(u.CostUSD-0.15) > 1e-9 {
 			t.Fatalf("stderr usage: ok=%v u=%+v", ok, u)
 		}
 	})

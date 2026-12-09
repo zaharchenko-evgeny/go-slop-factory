@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -119,9 +120,9 @@ func activeLease(f *openedFactory, ref core.TaskRef) (statekit.Lease, bool) {
 }
 
 // handbackWorkspace locates the local checkout. It prefers the paths recorded on the active lease, so handback works even if --surface changed.
-func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.TaskRef, lease statekit.Lease, hasLease bool) core.Workspace {
+func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.TaskRef, lease statekit.Lease, hasLease bool) runtimekit.Workspace {
 	if f.Workspaces == nil {
-		return core.Workspace{}
+		return runtimekit.Workspace{}
 	}
 	writeRepo, hasWrite := envSpec.WriteRepo()
 	localID := f.Workspaces.LocalRunID(ref.ID)
@@ -139,7 +140,7 @@ func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.
 			repoDirs[r.Name] = filepath.Join(rootDir, r.Name)
 		}
 	}
-	ws := core.Workspace{
+	ws := runtimekit.Workspace{
 		RunID:     localID,
 		RootDir:   rootDir,
 		WriteRepo: writeRepo.Name,
@@ -154,7 +155,7 @@ func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.
 }
 
 // pushHandback pushes the checkout's branch and returns the head it pushed.
-func pushHandback(ctx context.Context, f *openedFactory, ws core.Workspace, lease statekit.Lease, envResolved string, facts core.Facts, hasWrite bool) (string, error) {
+func pushHandback(ctx context.Context, f *openedFactory, ws runtimekit.Workspace, lease statekit.Lease, envResolved string, facts core.Facts, hasWrite bool) (string, error) {
 	if !hasWrite {
 		return "", errors.New("--push requested on read-only environment")
 	}

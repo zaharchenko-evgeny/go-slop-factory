@@ -48,7 +48,7 @@ type driver struct {
 	j        journal
 	dl       *core.Deliveries
 	rsCloser io.Closer
-	ex       core.Executor
+	ex       runtimekit.Executor
 	exName   string
 	wm       *workspacekit.Manager
 	embedded map[string][]byte

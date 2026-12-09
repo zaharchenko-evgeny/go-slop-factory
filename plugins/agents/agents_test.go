@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func baseSpec(t *testing.T) core.AgentRunSpec {
+func baseSpec(t *testing.T) runtimekit.AgentRunSpec {
 	t.Helper()
-	return core.AgentRunSpec{
+	return runtimekit.AgentRunSpec{
 		RunID:      "run-1",
 		Node:       "implement",
 		Model:      "claude-sonnet-5-5",
@@ -34,14 +35,14 @@ func TestPluginRegistersAllHarnesses(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	want := []string{"claude", "codex", "command", "junie", "pi", "shell"}
-	if got := r.ListAgents(); !slices.Equal(got, want) {
+	if got := runtimekit.ListAgents(r); !slices.Equal(got, want) {
 		t.Fatalf("agents = %v, want %v", got, want)
 	}
 }
 
 func TestBuildCommandPerHarness(t *testing.T) {
 	tests := []struct {
-		agent      core.Agent
+		agent      runtimekit.Agent
 		wantBinary string
 		wantArgs   []string
 	}{
@@ -111,7 +112,7 @@ func TestBuildCommandEnv(t *testing.T) {
 }
 
 func TestBuildCommandKeepsObserverEnv(t *testing.T) {
-	for _, h := range []core.Agent{claude, codex, pi, junie, shell} {
+	for _, h := range []runtimekit.Agent{claude, codex, pi, junie, shell} {
 		spec := baseSpec(t)
 		spec.Settings = map[string]any{"command": "true"}
 		spec.Env["TRACEPARENT"] = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -220,7 +221,7 @@ func TestShellRequiresCommand(t *testing.T) {
 
 func TestSessionCommands(t *testing.T) {
 	for _, tt := range []struct {
-		agent        core.Agent
+		agent        runtimekit.Agent
 		startFlag    string
 		resumeFlag   string
 		sessionEvent string

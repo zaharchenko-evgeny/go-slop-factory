@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // cmdTrigger fires a webhook declared in factory.yaml: over HTTP when a URL is given, else through the local engine.
@@ -51,7 +52,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 	}
 	// Non-executor (remote) surfaces have no local daemon loop to receive the event.
 	if surf, surfName, err := a.resolveSurface(def, surfaceOverride); err == nil {
-		if _, isExec := surf.(core.ExecutorSurface); !isExec && *baseURL == "" && !*local {
+		if _, isExec := surf.(runtimekit.ExecutorSurface); !isExec && *baseURL == "" && !*local {
 			return &ExitError{Code: 2, Err: fmt.Errorf("surface %q requires --url (or pass --local to evaluate against the local engine)", surfName)}
 		}
 	}

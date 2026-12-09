@@ -17,6 +17,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 const (
@@ -26,7 +27,7 @@ const (
 	maxCapture = 1 << 20
 )
 
-// Executor implements core.Executor on the host.
+// Executor implements runtimekit.Executor on the host.
 type Executor struct {
 	name   string
 	cfg    Config
@@ -38,7 +39,7 @@ type Executor struct {
 	procs map[core.RunID]*proc
 }
 
-var _ core.Executor = (*Executor)(nil)
+var _ runtimekit.Executor = (*Executor)(nil)
 
 type proc struct {
 	cmd      *exec.Cmd
@@ -72,15 +73,17 @@ func newExecutor(name string, cfg Config) *Executor {
 
 func (e *Executor) Name() string { return e.name }
 
-func (e *Executor) Caps() core.Caps { return core.Caps{Isolation: "host", RestoreWorkspace: true} }
+func (e *Executor) Caps() runtimekit.Caps {
+	return runtimekit.Caps{Isolation: "host", RestoreWorkspace: true}
+}
 
-func (e *Executor) Prepare(ctx context.Context, spec core.WorkspaceSpec) (core.Workspace, error) {
+func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	return e.book.Prepare(ctx, spec)
 }
 
 // buildEnv is the child environment: allowlisted host variables, explicit config, then the
 // agent's own env, with the tool bin dirs in front of PATH.
-func (e *Executor) buildEnv(ws core.Workspace, cmd core.AgentCmd) map[string]string {
+func (e *Executor) buildEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) map[string]string {
 	env := common.HostEnv(e.env())
 	for k, v := range common.ExplicitEnv(e.cfg, cmd, e.getenv) {
 		env[k] = v
@@ -103,10 +106,10 @@ func lookPath(binary, path string) (string, error) {
 	return "", fmt.Errorf("executable %q not found in PATH", binary)
 }
 
-func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentCmd) (core.RunHandle, error) {
+func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	entry, ok := e.book.Get(ws.RunID)
 	if !ok {
-		return core.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
+		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
 	p := &proc{
 		done:   make(chan struct{}),
@@ -119,7 +122,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		case <-existing.done:
 		default:
 			e.mu.Unlock()
-			return core.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+			return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
 		}
 	}
 	e.procs[ws.RunID] = p
@@ -135,19 +138,19 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	processLock, err := common.LockAgentProcess(ctx, entry.Spec.StateDir, ws.RunID)
 	if err != nil {
 		releaseProc()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	defer processLock.Close()
 	env := e.buildEnv(ws, cmd)
 	bin, err := lookPath(cmd.Binary, env["PATH"])
 	if err != nil {
 		releaseProc()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	logFile, err := common.OpenLog(entry.Spec.StateDir, ws.RunID)
 	if err != nil {
 		releaseProc()
-		return core.RunHandle{}, err
+		return runtimekit.RunHandle{}, err
 	}
 	p.logFile = logFile
 	log := common.NewSafeWriter(logFile)
@@ -170,7 +173,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		if err != nil {
 			logFile.Close()
 			releaseProc()
-			return core.RunHandle{}, fmt.Errorf("open prompt file: %w", err)
+			return runtimekit.RunHandle{}, fmt.Errorf("open prompt file: %w", err)
 		}
 		defer in.Close() // the child has its own descriptor once started
 		c.Stdin = in
@@ -178,7 +181,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 	if err := c.Start(); err != nil {
 		logFile.Close()
 		releaseProc()
-		return core.RunHandle{}, fmt.Errorf("start %s: %w", cmd.Binary, err)
+		return runtimekit.RunHandle{}, fmt.Errorf("start %s: %w", cmd.Binary, err)
 	}
 	_ = common.WriteAgentPID(entry.Spec.StateDir, ws.RunID, c.Process.Pid)
 	p.mu.Lock()
@@ -206,7 +209,7 @@ func (e *Executor) Start(ctx context.Context, ws core.Workspace, cmd core.AgentC
 		logFile.Close()
 		close(p.done)
 	}()
-	return core.RunHandle{RunID: ws.RunID, ExternalID: fmt.Sprint(c.Process.Pid), StartedAt: p.started}, nil
+	return runtimekit.RunHandle{RunID: ws.RunID, ExternalID: fmt.Sprint(c.Process.Pid), StartedAt: p.started}, nil
 }
 
 type teeWriter struct {
@@ -245,8 +248,8 @@ func (p *proc) state() core.RunState {
 }
 
 // Collect waits for the run to finish, then returns its exit status, captured output and outcome.json.
-func (e *Executor) Collect(ctx context.Context, ws core.Workspace) (core.RunOutput, error) {
-	out := core.RunOutput{RunID: ws.RunID}
+func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
+	out := runtimekit.RunOutput{RunID: ws.RunID}
 	p := e.proc(ws.RunID)
 	if p == nil {
 		out.State = core.RunStateLost

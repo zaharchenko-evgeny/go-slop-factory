@@ -20,6 +20,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func runCLI(t *testing.T, args ...string) (string, string, error) {
@@ -934,7 +935,7 @@ func TestPluginsKindAndName(t *testing.T) {
 	}
 
 	// Registered without a doc: a clean fallback, not an error.
-	app.Reg.RegisterExecutor("undocumented-stub", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+	runtimekit.RegisterExecutor(app.Reg, "undocumented-stub", func(name string, cfg core.ExecutorConfig) (runtimekit.Executor, error) {
 		return nil, errors.New("stub")
 	})
 	text = runApp(t, app, out, "plugins", "executor", "undocumented-stub")

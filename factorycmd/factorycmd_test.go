@@ -8,20 +8,21 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 type acmeAgent struct{}
 
 func (acmeAgent) Name() string { return "acme" }
-func (acmeAgent) BuildCommand(core.AgentRunSpec) (core.AgentCmd, error) {
-	return core.AgentCmd{Binary: "acme"}, nil
+func (acmeAgent) BuildCommand(runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {
+	return runtimekit.AgentCmd{Binary: "acme"}, nil
 }
 
 type acmePlugin struct{}
 
 func (acmePlugin) Name() string { return "acme-plugin" }
 func (acmePlugin) Register(r *core.Registry) error {
-	r.RegisterAgent(acmeAgent{})
+	runtimekit.RegisterAgent(r, acmeAgent{})
 	core.RegisterProviderDoc(r, core.ProviderDoc{
 		Kind: core.DocKindAgent, Name: "acme", ConfigPath: "factory.yaml: agents.<name>",
 		Summary: "acme test agent", Doc: "# acme\n",

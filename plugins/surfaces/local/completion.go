@@ -25,7 +25,7 @@ func hasFinalCompletion(c *runtimekit.RunCompletion) bool {
 	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
 }
 
-func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, facts core.Facts, out *core.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
+func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, facts core.Facts, out *runtimekit.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
 	bg := context.WithoutCancel(runCtx)
 	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
 	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
@@ -292,7 +292,7 @@ func (d *driver) cleanupCompletedRun(ctx context.Context, run runtimekit.RunReco
 	if err := d.ex.Teardown(ctx, run.RunID); err != nil {
 		return fmt.Errorf("tear down execution: %w", err)
 	}
-	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
+	if err := d.wm.Teardown(ctx, runtimekit.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
 	if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
