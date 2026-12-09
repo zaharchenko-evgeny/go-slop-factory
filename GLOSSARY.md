@@ -41,11 +41,11 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Executor.** Prepares a `Workspace` and runs agent commands in it, `core.Executor`. Its `Caps()` report the isolation it enforces (`host`, `container`, `microvm`). Built-in executors (`worktree`, `docker`, `docker-sandbox`) are verified by `plugins/executors/kittest`.
 
-**Agent (Harness).** In config, `AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `core.Agent` turns an `AgentRunSpec` into an `AgentCmd`, and optionally exposes a repo skill path via `core.SkillDirProvider`. Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
+**Agent (Harness).** In config, `runtimekit.AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, and a reasoning budget. The harness is the CLI adapter that runs it: `runtimekit.Agent` turns an `AgentRunSpec` into an `AgentCmd`, and optionally exposes a repo skill path via `runtimekit.SkillDirProvider`. Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
 
-**Role.** A prompt and its permissions, `RoleSpec`. It names a `prompt` template (default `roles/<name>/role.md`), plus `skills`, `mcps`, `tools`, and role-scoped `env`.
+**Role.** A prompt and its permissions, `runtimekit.RoleSpec`. It names a `prompt` template (default `roles/<name>/role.md`), plus `skills`, `mcps`, `tools`, and role-scoped `env`.
 
-**Skill.** A file package the agent can read, `SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
+**Skill.** A file package the agent can read, `runtimekit.SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 
 **MCP.** A Model Context Protocol server, `MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).
 
