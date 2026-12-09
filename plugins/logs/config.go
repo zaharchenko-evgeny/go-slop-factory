@@ -2,6 +2,7 @@ package logs
 
 import (
 	"fmt"
+	"maps"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,6 +36,16 @@ func (s *Sink) UnmarshalYAML(n *yaml.Node) error {
 	delete(m, "name")
 	*s = Sink{Name: name, Config: m}
 	return nil
+}
+
+// MarshalYAML writes the mapping form, so a Sink stored in FactoryConfig.Config decodes back unchanged.
+func (s Sink) MarshalYAML() (any, error) {
+	m := maps.Clone(s.Config)
+	if m == nil {
+		m = map[string]any{}
+	}
+	m["name"] = s.Name
+	return m, nil
 }
 
 // Sinks decodes the logs section of fc.

@@ -47,12 +47,11 @@ func decodeValue(v, dst any) error {
 
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
-	Name      string                    `yaml:"name" json:"name"`
-	Owner     string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface   string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers  map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS       map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
+	Name     string                    `yaml:"name" json:"name"`
+	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface  string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
+	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	VCS      map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Models       map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`
@@ -80,59 +79,6 @@ func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
 		return true, fmt.Errorf("factory.yaml %s: %w", key, err)
 	}
 	return true, nil
-}
-
-// ObserverSpec configures one optional telemetry observer:
-// `observers: [otel, jsonl]` or `observers: [{name: otel, adapter: otel, enabled: true, endpoint: ...}]`.
-// Enabled defaults to true when omitted.
-type ObserverSpec struct {
-	Name    string         `yaml:"name" json:"name"`
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Enabled *bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Config  map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
-}
-
-// EffectiveAdapter returns Adapter when set, else Name.
-func (o ObserverSpec) EffectiveAdapter() string {
-	if o.Adapter != "" {
-		return o.Adapter
-	}
-	return o.Name
-}
-
-// IsEnabled reports whether the observer is enabled (true when omitted).
-func (o ObserverSpec) IsEnabled() bool {
-	return o.Enabled == nil || *o.Enabled
-}
-
-// UnmarshalYAML accepts the shorthand string and the mapping form.
-func (o *ObserverSpec) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*o = ObserverSpec{Name: n.Value}
-		return nil
-	}
-	var m map[string]any
-	if err := n.Decode(&m); err != nil {
-		return fmt.Errorf("observer: want a name or a mapping with a name: %w", err)
-	}
-	name, _ := m["name"].(string)
-	if name == "" {
-		return fmt.Errorf("line %d: observer needs a name", n.Line)
-	}
-	adapter, _ := m["adapter"].(string)
-	var enabled *bool
-	if raw, ok := m["enabled"]; ok {
-		b, ok := raw.(bool)
-		if !ok {
-			return fmt.Errorf("line %d: observer %q enabled must be a boolean", n.Line, name)
-		}
-		enabled = &b
-	}
-	delete(m, "name")
-	delete(m, "adapter")
-	delete(m, "enabled")
-	*o = ObserverSpec{Name: name, Adapter: adapter, Enabled: enabled, Config: m}
-	return nil
 }
 
 // EnvVarSpec declares a required or optional environment variable/secret.

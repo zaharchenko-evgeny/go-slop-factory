@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 )
@@ -445,7 +446,7 @@ func (s *Surface) openTickEngine(ctx context.Context, def core.Definition) (*cor
 	if err != nil {
 		return nil, nil, err
 	}
-	obs, err := core.OpenObserver(ctx, def, s.reg)
+	obs, err := observerkit.Open(ctx, def, s.reg)
 	if err != nil {
 		return nil, nil, err
 	}

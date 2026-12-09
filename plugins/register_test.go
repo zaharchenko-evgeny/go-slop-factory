@@ -18,6 +18,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -409,7 +410,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, h)
 	}
-	for _, obs := range fc.Observers {
+	observers, err := observerkit.Observers(fc)
+	if err != nil {
+		fail("observers", err)
+	}
+	for _, obs := range observers {
 		adapter := obs.EffectiveAdapter()
 		exercised[core.DocKindObserver+"/"+adapter] = true
 		cfg := tempPath(t, obs.Config, "path")

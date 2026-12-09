@@ -39,18 +39,20 @@ func (s *stubTracker) Poll(context.Context, map[string]string, time.Time) ([]cor
 func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "decisions.sqlite")
 	reg := core.NewRegistry()
-	if err := reg.Register(decisions.Plugin()); err != nil {
-		t.Fatalf("Register: %v", err)
+	for _, p := range []core.Plugin{observerkit.Plugin(), decisions.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
 	}
 
 	makeDef := func(targetStage string) core.Definition {
 		return core.Definition{
 			Factory: core.FactoryConfig{
 				Name: "replay-demo",
-				Observers: []core.ObserverSpec{{
+				Config: map[string]any{observerkit.Section: []observerkit.Spec{{
 					Name:   "decisions",
 					Config: map[string]any{"path": dbPath},
-				}},
+				}}},
 				Environments: map[string]core.EnvironmentSpec{
 					"main": {Tracker: "t"},
 				},
@@ -76,7 +78,7 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile v1: %v", err)
 	}
-	obs, err := core.OpenObserver(context.Background(), cwV1.Definition, reg)
+	obs, err := observerkit.Open(context.Background(), cwV1.Definition, reg)
 	if err != nil {
 		t.Fatalf("OpenObserver: %v", err)
 	}
@@ -171,13 +173,15 @@ func TestDecisionsObserverRecordsRedactedTicksAndReplaysDiffs(t *testing.T) {
 func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	reg := core.NewRegistry()
-	if err := reg.Register(decisions.Plugin()); err != nil {
-		t.Fatal(err)
+	for _, p := range []core.Plugin{observerkit.Plugin(), decisions.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	def := core.Definition{
 		Factory: core.FactoryConfig{
 			Name:         "default-path-demo",
-			Observers:    []core.ObserverSpec{{Name: "decisions"}},
+			Config:       map[string]any{observerkit.Section: []observerkit.Spec{{Name: "decisions"}}},
 			Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}},
 		},
 		Workflow: core.WorkflowConfig{
@@ -197,7 +201,7 @@ func TestDecisionsDefaultPathMatchesResolvePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := core.OpenObserver(context.Background(), def, reg)
+	obs, err := observerkit.Open(context.Background(), def, reg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -217,14 +218,18 @@ func TestDecideApprovedCIFailed(t *testing.T) {
 func TestObservabilityAndEvalDefaults(t *testing.T) {
 	def, _ := load(t)
 	var otelFound, otelEnabled bool
-	for _, obs := range def.Factory.Observers {
+	observers, err := observerkit.Observers(def.Factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, obs := range observers {
 		if obs.EffectiveAdapter() == "otel" {
 			otelFound = true
 			otelEnabled = obs.IsEnabled()
 		}
 	}
 	if !otelFound || !otelEnabled {
-		t.Fatalf("expected otel observer configured and enabled by default, got %+v", def.Factory.Observers)
+		t.Fatalf("expected otel observer configured and enabled by default, got %+v", observers)
 	}
 	evaluators, err := evalkit.Evaluators(def)
 	if err != nil {

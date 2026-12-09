@@ -20,6 +20,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
@@ -87,7 +88,7 @@ func writeYAML(t *testing.T, path string, v any) {
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), local.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), localgit.Plugin(), agents.Plugin(), executors.Plugin(), sqlite.Plugin(), observerkit.Plugin(), local.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			return nil, err
 		}
@@ -901,7 +902,7 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		"\nprintf '{\"outcome\":\"done\",\"summary\":\"%s\"}' \"$TRACEPARENT\" > \"$FACTORY_OUT/outcome.json\"")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Observers = []core.ObserverSpec{{Name: "recorder"}}
+	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
 	f.def.Factory.Models = map[string]string{"fast": "test-model-1"}
 	dev := f.def.Factory.Agents["dev"]
 	dev.Model = "fast"
@@ -959,7 +960,7 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 	f := newFixture(t, "echo boom >&2; exit 3")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Observers = []core.ObserverSpec{{Name: "recorder"}}
+	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
 
 	_, _ = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true})
 
@@ -980,7 +981,7 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	f := newFixture(t, devScript+"\nprintf '{\"type\":\"result\",\"total_cost_usd\":2.50,\"usage\":{\"input_tokens\":500,\"output_tokens\":100}}\\n'\n")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Observers = []core.ObserverSpec{{Name: "usage-spy"}}
+	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "usage-spy"}}}
 	f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
 	f.def.Workflow.Settings.Limits.MaxCostUSDPerTicket = 2.00
 	f.def.Workflow.Settings.Limits.OnExceeded = effects{{"stage.set": "blocked"}}
