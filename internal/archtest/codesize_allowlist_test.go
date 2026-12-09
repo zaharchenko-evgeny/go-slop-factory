@@ -5,8 +5,6 @@ package archtest
 // oversizedFiles maps a non-test .go file over 450 lines to its current line count.
 var oversizedFiles = map[string]int{
 	"core/config.go":                        507,
-	"core/decide.go":                        496,
-	"core/engine.go":                        981,
 	"internal/analyze/analyze.go":           530,
 	"internal/cli/analyze_eval.go":          487,
 	"internal/cli/cli.go":                   1542,
@@ -33,11 +31,6 @@ var oversizedFiles = map[string]int{
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.
 var oversizedFuncs = map[string]int{
-	"core/decide.go:ReconcileDecide":                            93,
-	"core/engine.go:Engine.ProcessEvent":                        91,
-	"core/engine.go:Engine.applyEffects":                        125,
-	"core/engine.go:Engine.tick":                                83,
-	"core/engine.go:NewEngine":                                  93,
 	"internal/analyze/analyze.go:FromData":                      226,
 	"internal/analyze/analyze.go:suggest":                       97,
 	"internal/cli/analyze_eval.go:App.cmdEvalRun":               118,

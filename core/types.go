@@ -245,6 +245,10 @@ type Effect struct {
 	Target Ref            `json:"target"`
 	Args   map[string]any `json:"args,omitempty"`
 	Expect map[string]any `json:"expect,omitempty"`
+	// DecidedStage is the stage the task was in when a stored stage.set was decided. A replay reads
+	// fresh facts, so without it a move cannot be told from a no-op. Only stored decisions carry it;
+	// it is nil, not empty, when unset because a task can be decided in the empty stage.
+	DecidedStage *string `json:"decided_stage,omitempty"`
 }
 
 // EffectKey builds a stable natural idempotency key from non-empty parts.

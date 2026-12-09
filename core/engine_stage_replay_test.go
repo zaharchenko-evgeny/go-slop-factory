@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -90,11 +91,16 @@ func TestReplayOfMovingStageSetStillReportsTheMove(t *testing.T) {
 		{ID: "move", On: []string{core.EventManual}, Do: []map[string]any{{core.EffectStageSet: "review"}}},
 		{ID: "note", On: []string{core.EventStageChanged}, Do: []map[string]any{{effCommentPut: "moved"}}},
 	}, nil)
-	q := core.NewDeliveries(newMemJournal())
+	j := newMemJournal()
+	q := core.NewDeliveries(j)
 	dl := manualDelivery("ev")
 
 	if _, err := q.Process(ctx, eng, dl, core.ProcessOpts{}); err == nil {
 		t.Fatal("first attempt must fail in the derived tick")
+	}
+	stored, ok, _ := j.Decision(ctx, "ev", "main|ev")
+	if !ok || len(stored) != 1 || stored[0].DecidedStage == nil || *stored[0].DecidedStage != "open" {
+		t.Fatalf("stored decision = %+v, want the stage.set with DecidedStage open", stored)
 	}
 	pr, err := q.Process(ctx, eng, dl, core.ProcessOpts{})
 	if err != nil {
@@ -102,6 +108,34 @@ func TestReplayOfMovingStageSetStillReportsTheMove(t *testing.T) {
 	}
 	if !pr.StageChanged || pr.NewStage != "review" {
 		t.Fatalf("replay lost the stage move: %+v", pr)
+	}
+	for _, eff := range append(append([]core.Effect{}, stored...), append(tr.applied, pr.Tick.Effects...)...) {
+		if _, leaked := eff.Args["decided_stage"]; leaked {
+			t.Fatalf("decided_stage leaked into Args of %s: %v", eff.Key, eff.Args)
+		}
+	}
+	for _, eff := range pr.Tick.Effects {
+		if eff.DecidedStage != nil {
+			t.Fatalf("reported effect %s carries the replay-only DecidedStage", eff.Key)
+		}
+	}
+}
+
+// The stored decision is JSON, so DecidedStage must survive it, also when the stage is empty.
+func TestDecidedStageRoundTripsThroughJSON(t *testing.T) {
+	for _, stage := range []string{"open", ""} {
+		in := []core.Effect{{Key: "k", Kind: core.EffectStageSet, DecidedStage: &stage}, {Key: "n", Kind: "comment.put"}}
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []core.Effect
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out[0].DecidedStage == nil || *out[0].DecidedStage != stage || out[1].DecidedStage != nil {
+			t.Fatalf("round trip of %q gave %s", stage, raw)
+		}
 	}
 }
 
