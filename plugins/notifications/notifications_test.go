@@ -116,3 +116,33 @@ func TestOfDecodesSection(t *testing.T) {
 		t.Fatal("want decode error for a list")
 	}
 }
+
+func TestDecodeBinding(t *testing.T) {
+	type target struct {
+		ID   string `yaml:"id"`
+		Flag bool   `yaml:"flag"`
+	}
+
+	var got target
+	if ok, err := notifications.DecodeBinding(nil, "air", &got); ok || err != nil {
+		t.Fatalf("nil channel = %v, %v", ok, err)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"type": "slack"}, "air", &got); ok || err != nil {
+		t.Fatalf("absent binding = %v, %v", ok, err)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"air": nil}, "air", &got); ok || err != nil {
+		t.Fatalf("nil binding = %v, %v", ok, err)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"air": map[string]any{}}, "air", &got); !ok || err != nil || got != (target{}) {
+		t.Fatalf("empty binding = %v, %v, %+v", ok, err, got)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"air": map[string]any{"id": "C1", "flag": true}}, "air", &got); !ok || err != nil || got != (target{ID: "C1", Flag: true}) {
+		t.Fatalf("valid binding = %v, %v, %+v", ok, err, got)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"air": "scalar"}, "air", &got); !ok || err == nil {
+		t.Fatalf("scalar binding = %v, %v; want error", ok, err)
+	}
+	if ok, err := notifications.DecodeBinding(map[string]any{"air": map[string]any{"unknown": 1}}, "air", &got); !ok || err == nil {
+		t.Fatalf("unknown field = %v, %v; want error", ok, err)
+	}
+}
