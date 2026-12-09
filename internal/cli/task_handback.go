@@ -42,91 +42,30 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	if err != nil {
 		return err
 	}
-
-	// Validate outcome upfront before pushing or mutating lease state.
-	targetNode := ""
-	if *outcome != "" {
-		targetNode = *nodeName
-		if targetNode == "" {
-			targetNode, _ = probeEligibleNode(f.Workflow, envResolved, ref, facts)
-		}
-		if targetNode == "" {
-			return errors.New("--outcome requires an eligible workflow node or explicit --node")
-		}
-		if err := core.ValidateOutcome(f.Workflow, targetNode, *outcome); err != nil {
-			return err
-		}
+	targetNode, err := handbackOutcomeNode(f, envResolved, ref, facts, *outcome, *nodeName)
+	if err != nil {
+		return err
 	}
 
 	envSpec := f.Def.Factory.Environments[envResolved]
+	_, hasWrite := envSpec.WriteRepo()
 	res := HandbackResult{}
-
-	// Prefer paths recorded on the active lease so handback works even if --surface changed.
-	var lease statekit.Lease
-	hasLease := false
-	if f.StateDir != nil {
-		if l, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok {
-			lease = l
-			hasLease = true
-		}
-	}
-	writeRepo, hasWrite := envSpec.WriteRepo()
-	var ws core.Workspace
-	if f.Workspaces != nil {
-		localID := f.Workspaces.LocalRunID(ref.ID)
-		rootDir := f.Workspaces.RunRoot(f.Def.Factory.Name, localID)
-		repoDirs := map[string]string{}
-		if hasLease && lease.RootDir != "" {
-			rootDir = lease.RootDir
-		}
-		if hasLease && len(lease.RepoDirs) > 0 {
-			for k, v := range lease.RepoDirs {
-				repoDirs[k] = v
-			}
-		} else {
-			for _, r := range envSpec.Repos {
-				repoDirs[r.Name] = filepath.Join(rootDir, r.Name)
-			}
-		}
-		ws = core.Workspace{
-			RunID:     localID,
-			RootDir:   rootDir,
-			WriteRepo: writeRepo.Name,
-			RepoDirs:  repoDirs,
-		}
-		if hasLease && lease.WorkDir != "" {
-			ws.WorkDir = lease.WorkDir
-		} else if hasWrite {
-			ws.WorkDir = repoDirs[writeRepo.Name]
-		}
-	}
-
+	lease, hasLease := activeLease(f, ref)
+	ws := handbackWorkspace(f, envSpec, ref, lease, hasLease)
 	if *push {
-		if !hasWrite {
-			return errors.New("--push requested on read-only environment")
-		}
-		if f.Workspaces == nil {
-			return errors.New("cannot resolve workspace manager for --push")
-		}
-		branch := lease.Branch
-		if branch == "" {
-			branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
-		}
-		sha, err := f.Workspaces.PushLocal(ctx, ws, branch)
+		sha, err := pushHandback(ctx, f, ws, lease, envResolved, facts, hasWrite)
 		if err != nil {
 			return err
 		}
 		res.Pushed = true
 		res.HeadSHA = sha
 	}
-
 	// Free the branch held by the local checkout so automated daemon runs can use it again.
 	if f.Workspaces != nil && ws.RootDir != "" {
 		if err := f.Workspaces.ReleaseLocal(ctx, ws); err != nil {
 			return fmt.Errorf("release local checkout: %w", err)
 		}
 	}
-
 	if f.StateDir != nil {
 		released, err := f.StateDir.ReleaseLease(ref.Tracker, ref.ID)
 		if err != nil {
@@ -134,37 +73,127 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 		}
 		res.Released = released
 	}
-	if surf, _, err := a.resolveSurface(f.Def, surfaceOverride); err == nil {
-		nonce := lease.LeaseID
-		if nonce == "" {
-			nonce = fmt.Sprint(time.Now().UTC().UnixNano())
-		}
-		_, _ = surf.Submit(ctx, f.Def, core.Delivery{Event: core.Event{
-			Key:         core.EffectKey("local.lease.unset", ref.Tracker, ref.ID, nonce),
-			Kind:        trackerkit.EventLabelUnsetRequested,
-			Environment: envResolved,
-			Task:        ref,
-			At:          time.Now().UTC(),
-			Data:        map[string]any{"value": localLeaseLabel},
-		}})
-	}
-
+	a.unsetLeaseLabel(ctx, f, surfaceOverride, envResolved, ref, lease)
 	if *outcome != "" {
-		surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
-		if err != nil {
-			return err
-		}
-		rep := core.OutcomeReport{Node: targetNode, Outcome: *outcome, Note: *note}
-		sub, err := surf.Submit(ctx, f.Def, core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC()))
+		sub, err := a.submitHandbackOutcome(ctx, f, surfaceOverride, envResolved, ref, targetNode, *outcome, *note)
 		if err != nil {
 			return err
 		}
 		res.Tick, res.Queued = sub.Tick, sub.Queued
 	}
-
 	if jsonOut {
 		return writeJSON(a.Stdout, res)
 	}
 	fmt.Fprintf(a.Stdout, "handed back %s:%s (released=%t pushed=%t)\n", ref.Tracker, ref.ID, res.Released, res.Pushed)
 	return nil
+}
+
+// handbackOutcomeNode validates the outcome before any push or lease change and returns the node it applies to.
+func handbackOutcomeNode(f *openedFactory, envResolved string, ref core.TaskRef, facts core.Facts, outcome, nodeName string) (string, error) {
+	if outcome == "" {
+		return "", nil
+	}
+	targetNode := nodeName
+	if targetNode == "" {
+		targetNode, _ = probeEligibleNode(f.Workflow, envResolved, ref, facts)
+	}
+	if targetNode == "" {
+		return "", errors.New("--outcome requires an eligible workflow node or explicit --node")
+	}
+	if err := core.ValidateOutcome(f.Workflow, targetNode, outcome); err != nil {
+		return "", err
+	}
+	return targetNode, nil
+}
+
+// activeLease returns the lease that the local checkout holds for the task, if any.
+func activeLease(f *openedFactory, ref core.TaskRef) (statekit.Lease, bool) {
+	if f.StateDir == nil {
+		return statekit.Lease{}, false
+	}
+	lease, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID)
+	if err != nil || !ok {
+		return statekit.Lease{}, false
+	}
+	return lease, true
+}
+
+// handbackWorkspace locates the local checkout. It prefers the paths recorded on the active lease, so handback works even if --surface changed.
+func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.TaskRef, lease statekit.Lease, hasLease bool) core.Workspace {
+	if f.Workspaces == nil {
+		return core.Workspace{}
+	}
+	writeRepo, hasWrite := envSpec.WriteRepo()
+	localID := f.Workspaces.LocalRunID(ref.ID)
+	rootDir := f.Workspaces.RunRoot(f.Def.Factory.Name, localID)
+	repoDirs := map[string]string{}
+	if hasLease && lease.RootDir != "" {
+		rootDir = lease.RootDir
+	}
+	if hasLease && len(lease.RepoDirs) > 0 {
+		for k, v := range lease.RepoDirs {
+			repoDirs[k] = v
+		}
+	} else {
+		for _, r := range envSpec.Repos {
+			repoDirs[r.Name] = filepath.Join(rootDir, r.Name)
+		}
+	}
+	ws := core.Workspace{
+		RunID:     localID,
+		RootDir:   rootDir,
+		WriteRepo: writeRepo.Name,
+		RepoDirs:  repoDirs,
+	}
+	if hasLease && lease.WorkDir != "" {
+		ws.WorkDir = lease.WorkDir
+	} else if hasWrite {
+		ws.WorkDir = repoDirs[writeRepo.Name]
+	}
+	return ws
+}
+
+// pushHandback pushes the checkout's branch and returns the head it pushed.
+func pushHandback(ctx context.Context, f *openedFactory, ws core.Workspace, lease statekit.Lease, envResolved string, facts core.Facts, hasWrite bool) (string, error) {
+	if !hasWrite {
+		return "", errors.New("--push requested on read-only environment")
+	}
+	if f.Workspaces == nil {
+		return "", errors.New("cannot resolve workspace manager for --push")
+	}
+	branch := lease.Branch
+	if branch == "" {
+		branch = core.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, facts.Task)
+	}
+	return f.Workspaces.PushLocal(ctx, ws, branch)
+}
+
+// unsetLeaseLabel clears the local-lease label on the tracker task, when the surface is reachable.
+func (a *App) unsetLeaseLabel(ctx context.Context, f *openedFactory, surfaceOverride, envResolved string, ref core.TaskRef, lease statekit.Lease) {
+	surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
+	if err != nil {
+		return
+	}
+	nonce := lease.LeaseID
+	if nonce == "" {
+		nonce = fmt.Sprint(time.Now().UTC().UnixNano())
+	}
+	_, _ = surf.Submit(ctx, f.Def, core.Delivery{Event: core.Event{
+		Key:         core.EffectKey("local.lease.unset", ref.Tracker, ref.ID, nonce),
+		Kind:        trackerkit.EventLabelUnsetRequested,
+		Environment: envResolved,
+		Task:        ref,
+		At:          time.Now().UTC(),
+		Data:        map[string]any{"value": localLeaseLabel},
+	}})
+}
+
+// submitHandbackOutcome applies the handback outcome to the task through the surface.
+func (a *App) submitHandbackOutcome(ctx context.Context, f *openedFactory, surfaceOverride, envResolved string, ref core.TaskRef, targetNode, outcome, note string) (core.SubmitResult, error) {
+	surf, _, err := a.resolveSurface(f.Def, surfaceOverride)
+	if err != nil {
+		return core.SubmitResult{}, err
+	}
+	rep := core.OutcomeReport{Node: targetNode, Outcome: outcome, Note: note}
+	return surf.Submit(ctx, f.Def, core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC()))
 }

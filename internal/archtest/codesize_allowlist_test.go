@@ -47,7 +47,6 @@ var oversizedFuncs = map[string]int{
 	"internal/cli/eval_run.go:App.harvestTasksFromJournal":      86,
 	"internal/cli/mcp.go:serveStdioMCP":                         84,
 	"internal/cli/task_attach.go:App.cmdTaskAttach":             81,
-	"internal/cli/task_handback.go:App.cmdTaskHandback":         155,
 	"plugins/agents/command.go:buildCustom":                     109,
 	"plugins/eval/harbor/harbor.go:evaluator.Run":               83,
 	"plugins/execplugin/rpc.go:Client.Call":                     95,
