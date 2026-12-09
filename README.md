@@ -439,7 +439,8 @@ reconcile hooks, register one `core.Domain` instead of modifying `core`:
 ```go
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
-		Name: "deploy",
+		Name:     "deploy",
+		Sections: []string{"deploy"}, // factory.yaml `deploy:` block, read with FactoryConfig.Section
 		Events: []core.EventSpec{{
 			Kind:        "deploy.failed",
 			Description: "a deployment failed",
@@ -464,7 +465,7 @@ func (plugin) Register(r *core.Registry) error {
 			}, nil
 		},
 	})
-	core.RegisterEventSource(r, "deploy", newDeploySource)        // local surface: emits deploy.failed
+	core.RegisterEventSource(r, "deploy", newDeploySource)        // local surface: emits deploy.failed; emit returns an error when the event was not stored (answer 503 / keep the cursor)
 	triggerkit.Register(r, "deploy", "", newDeployAirMapper)      // Air surface, keyed by owning domain
 	return nil
 }
@@ -579,6 +580,8 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore` + `runtimekit.RunCompletionStore`) via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
 | Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Compiled trigger plan (`CompiledWorkflow.Triggers`) mapped to Air triggers via `triggerkit.MapperSlot` (node starts native-only; pollable rules bridged via reconcile) |
 | MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
+| Notification bindings | Channel plugins (`slack`, `webhook`) | `notifications.channels.<name>.air` (`slack_channel_id`, `slack_user_id`, `outbound_webhook`) |
+| Node heartbeats (`schedule.tick` in `on:` without `schedule:`) | Sent by the daemon pass | Only with `surfaces.<name>.heartbeat: "<cron>"` (one Air session per node per tick); otherwise `validate` fails |
 | Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
 
 All mutating CLI commands (`outcome --apply`, `task handback --outcome`, `tick`, and local `trigger`)
@@ -589,7 +592,8 @@ driver already holds the task lock, `Submit` stores the delivery as pending and 
 ### Integrate a plugin with existing surfaces
 
 - **Wake the `local` daemon from a new source:** register a `core.EventSource` with
-  `core.RegisterEventSource(r, "my-source", factory)`. The `local` daemon starts every registered event
+  `core.RegisterEventSource(r, "my-source", factory)`. `Run(ctx, emit)` gets `emit func(core.Event) error`: a
+  non-nil error means the event was not stored, so a webhook answers 503 and a poller keeps its cursor. The `local` daemon starts every registered event
   source alongside tracker polling and passes `surfaces.<name>.extra` as `cfg`. Emit events with stable,
   non-empty `Event.Key` values so `Deliveries` deduplicates retries.
 - **Map triggers for a domain, tracker, or VCS on `air`:** register a mapper with
