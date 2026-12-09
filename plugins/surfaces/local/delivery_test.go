@@ -193,7 +193,7 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	log := f.logSettles()
 	f.slowPoll()
 	f.writeTask("T-1", "Add main", "done")
-	f.def.Factory.Config = map[string]any{"webhooks": map[string]any{"deploy": map[string]any{}}}
+	f.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
 	f.def.Factory.Agents["fast"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Factory.Agents["slow"] = core.AgentSpec{Role: "dev", Harness: "shell",
 		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}}

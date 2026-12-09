@@ -1,6 +1,7 @@
 package triggerkit
 
 import (
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 func registry(t *testing.T) *core.Registry {
 	t.Helper()
 	reg := core.NewRegistry()
-	if err := reg.Register(Plugin()); err != nil {
-		t.Fatal(err)
+	for _, p := range []core.Plugin{Plugin(), vcs.Plugin()} { // vcs owns the output key the fixtures set
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return reg
 }

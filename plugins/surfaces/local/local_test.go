@@ -1561,7 +1561,7 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done")
-	f.def.Factory.Config = map[string]any{"webhooks": map[string]any{"deploy": map[string]any{}}}
+	f.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
 	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
