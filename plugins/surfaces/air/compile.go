@@ -8,9 +8,12 @@ import (
 	"sort"
 	"strings"
 
+	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"maps"
+	"slices"
 )
 
 // ---- Air wire types (CreateAutomationRequest and its parts) ----
@@ -105,15 +108,6 @@ func toObject(v any) object {
 	return o
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func dedupe(lists ...[]string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -137,7 +131,7 @@ func nodeEnvs(def core.Definition, node core.NodeSpec) []string {
 // envRoles lists the roles of the agents whose nodes run in envName, plus its standalone roles.
 func envRoles(def core.Definition, envName string) []string {
 	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
-	for _, n := range sortedKeys(def.Workflow.Nodes) {
+	for _, n := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[n]
 		for _, e := range nodeEnvs(def, node) {
 			if e == envName {
@@ -220,9 +214,9 @@ func (s *Surface) variables(def core.Definition, envName string) []object {
 		}
 	}
 	var out []object
-	for _, k := range sortedKeys(specs) {
+	for _, k := range slices.Sorted(maps.Keys(specs)) {
 		spec := specs[k]
-		value := firstNonEmpty(spec.Value, s.getenv(k))
+		value := cmp.Or(spec.Value, s.getenv(k))
 		if value == "" && spec.Secret {
 			continue // never blank a secret Air already holds
 		}
@@ -281,7 +275,7 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 		body["variables"] = vars
 	}
 	if extra := s.cfg.Environments[envName]; len(extra) > 0 {
-		for _, k := range sortedKeys(extra) {
+		for _, k := range slices.Sorted(maps.Keys(extra)) {
 			if !envPassthrough[k] {
 				return nil, fmt.Errorf("surfaces.%s.environments.%s: unknown Air field %q", s.name, envName, k)
 			}
@@ -330,7 +324,7 @@ func outboundWebhooks(def core.Definition, raw []any) []webhook {
 		}
 	}
 	if n := def.Factory.Notifications; n != nil {
-		for _, name := range sortedKeys(n.Channels) {
+		for _, name := range slices.Sorted(maps.Keys(n.Channels)) {
 			ch := n.Channels[name]
 			// Only opted-in channels: Air posts its own envelope, not the local webhook plugin's payload.
 			if t, _ := ch["type"].(string); t == "webhook" && ch["air_outbound"] == true {
@@ -350,7 +344,7 @@ func outboundWebhooks(def core.Definition, raw []any) []webhook {
 func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec) string {
 	role := def.Factory.Roles[def.Factory.Agents[node.Agent].Role]
 	var outcomes []string
-	for _, o := range sortedKeys(node.Outcomes) {
+	for _, o := range slices.Sorted(maps.Keys(node.Outcomes)) {
 		outcomes = append(outcomes, o)
 	}
 	var b strings.Builder
@@ -390,7 +384,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		others  []repository
 		branch  string
 	}{}
-	for _, envName := range sortedKeys(fc.Environments) {
+	for _, envName := range slices.Sorted(maps.Keys(fc.Environments)) {
 		body, err := s.envConfig(def, envName)
 		if err != nil {
 			return d, err
@@ -408,15 +402,15 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			}
 			r.others = append(r.others, or)
 		}
-		r.branch = firstNonEmpty(primary.Branch, "main")
+		r.branch = cmp.Or(primary.Branch, "main")
 		repos[envName] = r
 	}
 
 	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
-	for _, nodeName := range sortedKeys(def.Workflow.Nodes) {
+	for _, nodeName := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[nodeName]
 		agent := fc.Agents[node.Agent]
-		harnessName := firstNonEmpty(agent.Harness, fc.Defaults.Harness)
+		harnessName := cmp.Or(agent.Harness, fc.Defaults.Harness)
 		if agent.Harness != core.HarnessHuman && (harnessName == "shell" || harnessName == "command") {
 			return d, fmt.Errorf("node %q uses harness %q which is not supported on Air surface %q", nodeName, harnessName, s.name)
 		}
@@ -442,7 +436,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 					OutputDescription: outDesc, MCPConnectors: connectors, OutboundWebhooks: hooks}}
 			if executor == "AGENT" {
 				a.req.AgentAndModel = &agentAndModel{ID: fc.ResolveModel(agent.Model), Name: node.Agent,
-					AgentID: firstNonEmpty(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
+					AgentID: cmp.Or(agent.Harness, fc.Defaults.Harness), ReasoningEffort: agent.Reasoning}
 			}
 			webhookTrig := node.Webhook != ""
 			for _, ev := range node.On {
@@ -478,8 +472,8 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 		}
 	}
 
-	if envs := sortedKeys(fc.Environments); len(envs) > 0 {
-		cron := firstNonEmpty(s.cfg.ReconcileCron, "*/15 * * * *")
+	if envs := slices.Sorted(maps.Keys(fc.Environments)); len(envs) > 0 {
+		cron := cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *")
 		t, err := scheduled(s.reg, cron, "UTC")
 		if err != nil {
 			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
@@ -511,7 +505,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			}
 		}
 	}
-	for _, name := range sortedKeys(all) {
+	for _, name := range slices.Sorted(maps.Keys(all)) {
 		if _, ok := d.autos[name]; !ok {
 			d.notes = append(d.notes, core.PlanItem{Action: "noop", Kind: "automation", Name: name, Detail: "skipped: no Air trigger"})
 		}
@@ -523,7 +517,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 			return d, fmt.Errorf("surfaces.%s.bots needs the surface project_id", s.name)
 		}
 		d.bots = map[string]object{}
-		for _, n := range sortedKeys(s.cfg.Bots) {
+		for _, n := range slices.Sorted(maps.Keys(s.cfg.Bots)) {
 			spec := s.cfg.Bots[n]
 			body := toObject(spec)
 			if body == nil {
@@ -582,7 +576,7 @@ func upstreamsFirst(autos map[string]*autoSpec) []string {
 			out = append(out, n)
 		}
 	}
-	for _, n := range sortedKeys(autos) {
+	for _, n := range slices.Sorted(maps.Keys(autos)) {
 		visit(n)
 	}
 	return out
@@ -642,7 +636,7 @@ func comparable(want object) object {
 
 func changedKeys(want, have object) string {
 	var out []string
-	for _, k := range sortedKeys(want) {
+	for _, k := range slices.Sorted(maps.Keys(want)) {
 		if !subset(want[k], have[k]) {
 			out = append(out, k)
 		}
@@ -659,7 +653,7 @@ func diffItems(kind string, want, have map[string]object) []core.PlanItem {
 		names[n] = true
 	}
 	var items []core.PlanItem
-	for _, n := range sortedKeys(names) {
+	for _, n := range slices.Sorted(maps.Keys(names)) {
 		w, wok := want[n]
 		h, hok := have[n]
 		switch {

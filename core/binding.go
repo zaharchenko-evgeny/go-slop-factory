@@ -3,20 +3,10 @@ package core
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
-
-// sortedEnvNames lists environment names in a stable order.
-func (e *Engine) sortedEnvNames() []string {
-	envs := e.workflow.Definition.Factory.Environments
-	names := make([]string, 0, len(envs))
-	for n := range envs {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
 
 // ResolveEnvironment is the one authority that binds a task to an environment and tracker.
 //
@@ -41,9 +31,9 @@ func (e *Engine) ResolveEnvironment(ctx context.Context, preferredEnv, preferred
 		}
 		return preferredEnv, spec, preferredTracker, nil
 	}
-	names := e.sortedEnvNames()
+	names := slices.Sorted(maps.Keys(e.workflow.Definition.Factory.Environments))
 	if len(names) == 0 {
-		return "", EnvironmentSpec{}, firstOr(preferredTracker, sortedKeysOf(fc.Trackers)), nil
+		return "", EnvironmentSpec{}, firstOr(preferredTracker, slices.Sorted(maps.Keys(fc.Trackers))), nil
 	}
 	var candidates []string
 	for _, n := range names {
@@ -95,15 +85,6 @@ func (e *Engine) ResolveEnvironment(ctx context.Context, preferredEnv, preferred
 		return pick(unscoped)
 	}
 	return "", EnvironmentSpec{}, "", fmt.Errorf("task %s matches the scope of none of the environments %v", taskID, candidates)
-}
-
-func sortedKeysOf[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func firstOr(preferred string, list []string) string {

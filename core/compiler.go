@@ -5,13 +5,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"cel.dev/cel-go/cel"
 	celast "cel.dev/cel-go/common/ast"
 	"gopkg.in/yaml.v3"
+	"slices"
 )
 
 // CompiledEffect is an authored effect template ready for Decide interpolation.
@@ -348,11 +348,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	}
 
 	// 3. Compile agent nodes in deterministic name order into flat start + outcome rules.
-	nodeNames := make([]string, 0, len(def.Workflow.Nodes))
-	for name := range def.Workflow.Nodes {
-		nodeNames = append(nodeNames, name)
-	}
-	sort.Strings(nodeNames)
+	nodeNames := slices.Sorted(maps.Keys(def.Workflow.Nodes))
 
 	for _, nodeName := range nodeNames {
 		node := def.Workflow.Nodes[nodeName]
@@ -484,11 +480,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 
 		// Outcome rules (deterministic sorted order).
-		outcomeNames := make([]string, 0, len(node.Outcomes))
-		for oname := range node.Outcomes {
-			outcomeNames = append(outcomeNames, oname)
-		}
-		sort.Strings(outcomeNames)
+		outcomeNames := slices.Sorted(maps.Keys(node.Outcomes))
 
 		for _, outcomeName := range outcomeNames {
 			spec := node.Outcomes[outcomeName]

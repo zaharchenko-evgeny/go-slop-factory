@@ -630,9 +630,7 @@ func sortedKeys[V any](mu *sync.RWMutex, m map[string]V) []string {
 	return keysOf(m)
 }
 
-// keysOf returns the sorted keys of m, never nil.
+// keysOf returns the sorted keys of m, never nil: `factory plugins --json` prints nil as null.
 func keysOf[V any](m map[string]V) []string {
-	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
-	sort.Strings(keys)
-	return keys
+	return append([]string{}, slices.Sorted(maps.Keys(m))...)
 }

@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
+	"maps"
 )
 
 // Type is the surface type name in factory.yaml.
@@ -172,7 +174,7 @@ func ids(m map[string]object, id func(object) string) map[string]string {
 	return out
 }
 
-func stageNames(cw *core.CompiledWorkflow) []string { return sortedKeys(cw.Stages) }
+func stageNames(cw *core.CompiledWorkflow) []string { return slices.Sorted(maps.Keys(cw.Stages)) }
 
 // Plan diffs the desired env-configs, automations and bots against Air. Ids Air has not issued
 // yet (a new env-config or upstream automation) show up as an update of their dependants.
@@ -208,7 +210,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		plan.Items = append(plan.Items, diffItems("bot", want.bots, cur.bots)...)
 	}
 	plan.Items = append(plan.Items, want.notes...)
-	for _, t := range sortedKeys(def.Factory.Trackers) {
+	for _, t := range slices.Sorted(maps.Keys(def.Factory.Trackers)) {
 		plan.Items = append(plan.Items, core.PlanItem{Action: "update", Kind: "tracker-stages", Name: t, Detail: strings.Join(stageNames(cw), ",")})
 	}
 	return plan, nil
@@ -249,7 +251,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	}
 
 	envIDs := map[string]string{}
-	for _, n := range sortedKeys(want.envs) {
+	for _, n := range slices.Sorted(maps.Keys(want.envs)) {
 		w := want.envs[n]
 		if h, ok := cur.envs[n]; ok {
 			envIDs[n] = str(h, "id")
@@ -308,14 +310,14 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		}
 	}
 
-	for _, n := range sortedKeys(cur.autos) {
+	for _, n := range slices.Sorted(maps.Keys(cur.autos)) {
 		if _, ok := want.autos[n]; !ok {
 			if err := c.deleteAutomation(ctx, automationID(cur.autos[n])); err != nil {
 				return err
 			}
 		}
 	}
-	for _, n := range sortedKeys(cur.envs) {
+	for _, n := range slices.Sorted(maps.Keys(cur.envs)) {
 		if _, ok := want.envs[n]; !ok {
 			if err := c.deleteEnvConfig(ctx, str(cur.envs[n], "id")); err != nil {
 				return err
@@ -373,7 +375,7 @@ func (s *Surface) setPaused(ctx context.Context, def core.Definition, paused boo
 	if len(cur.autos) == 0 && !paused {
 		return fmt.Errorf("factory %q has no automations in Air: run deploy first", def.Factory.Name)
 	}
-	for _, n := range sortedKeys(cur.autos) {
+	for _, n := range slices.Sorted(maps.Keys(cur.autos)) {
 		a := cur.autos[n]
 		if a["paused"] == paused {
 			continue
@@ -403,17 +405,17 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, _ bool) error
 	if err != nil {
 		return err
 	}
-	for _, n := range sortedKeys(cur.autos) {
+	for _, n := range slices.Sorted(maps.Keys(cur.autos)) {
 		if err := c.deleteAutomation(ctx, automationID(cur.autos[n])); err != nil {
 			return err
 		}
 	}
-	for _, n := range sortedKeys(cur.envs) {
+	for _, n := range slices.Sorted(maps.Keys(cur.envs)) {
 		if err := c.deleteEnvConfig(ctx, str(cur.envs[n], "id")); err != nil {
 			return err
 		}
 	}
-	for _, n := range sortedKeys(cur.bots) {
+	for _, n := range slices.Sorted(maps.Keys(cur.bots)) {
 		if err := c.deleteBot(ctx, botID(cur.bots[n])); err != nil {
 			return err
 		}
@@ -598,8 +600,8 @@ func (s *Surface) runNow(ctx context.Context, def core.Definition, envName strin
 			return err
 		}
 		_, err = c.runNow(ctx, automationID(a), object{
-			"outputBehaviour": firstNonEmpty(stringOf(eff.Args["output"]), string(core.OutputReadOnly)),
-			"sourceBranch":    firstNonEmpty(primary.Branch, "main"),
+			"outputBehaviour": cmp.Or(stringOf(eff.Args["output"]), string(core.OutputReadOnly)),
+			"sourceBranch":    cmp.Or(primary.Branch, "main"),
 			"taskId":          facts.Task.ID, "tracker": facts.Task.Tracker,
 		})
 		return err
