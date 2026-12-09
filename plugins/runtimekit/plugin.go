@@ -34,15 +34,17 @@ func nodeHook(def core.Definition, _ string, node core.NodeSpec) (core.NodePlan,
 	return core.NodePlan{Manual: d.IsHuman(node.Agent)}, nil
 }
 
-// validate reports references from environments, roles and agents to names that are not declared.
-func validate(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
+// validate reports references from environments, roles and agents to names that are not declared,
+// and checks agent-node harness compatibility against the selected surface.
+func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
 	if err := Check(cw.Definition); err != nil {
 		return []error{err}
 	}
 	d := Config(cw.Definition)
 	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
 	errs = append(errs, checkRoles(d)...)
-	return append(errs, checkAgents(d)...)
+	errs = append(errs, checkAgents(d)...)
+	return append(errs, checkSurfaceRuntime(cw, reg, surfaceName, d)...)
 }
 
 func checkEnvironments(envs map[string]core.EnvironmentSpec, d Declared) []error {

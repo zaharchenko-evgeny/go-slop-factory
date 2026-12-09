@@ -19,7 +19,10 @@ var placeholderRe = regexp.MustCompile(`\{[a-z_]+\}`)
 // command is a harness declared entirely in settings: binary, args with placeholders, prompt mode, MCP format.
 type command struct{}
 
-func (command) Name() string { return "command" }
+var _ runtimekit.LocalOnlyAgent = command{}
+
+func (command) Name() string    { return "command" }
+func (command) LocalOnly() bool { return true }
 
 // BuildCommand reads settings.binary, settings.args, settings.stdin and settings.mcp_format.
 func (command) BuildCommand(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {

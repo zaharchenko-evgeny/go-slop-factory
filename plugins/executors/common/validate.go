@@ -36,11 +36,13 @@ func nodeHook(_ core.Definition, _ string, node core.NodeSpec) (core.NodePlan, e
 }
 
 func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
-	errs := checkExecutorTypes(runtimekit.Config(cw.Definition), reg)
-	if es := executorSurface(cw.Definition.Factory, reg, surfaceName); es != nil {
-		errs = append(errs, checkIsolation(cw, reg, es.ExecutorName(), es.DefaultExecutorType())...)
+	rk := runtimekit.Config(cw.Definition)
+	errs := checkExecutorTypes(rk, reg)
+	surf, surfType, ok := runtimekit.ResolveSurface(cw.Definition.Factory, reg, surfaceName)
+	if !ok {
+		return errs
 	}
-	return errs
+	return append(errs, checkIsolation(cw, rk, surfaceName, surfType, surf)...)
 }
 
 // checkExecutorTypes reports executors whose type is not registered.
@@ -54,52 +56,43 @@ func checkExecutorTypes(rk runtimekit.Declared, reg *core.Registry) []error {
 	return errs
 }
 
-// executorSurface returns the surface when it runs agents through an executor, or nil.
-func executorSurface(fc core.FactoryConfig, reg *core.Registry, surfaceName string) runtimekit.ExecutorSurface {
-	sc, ok := fc.Surfaces[surfaceName]
+// checkIsolation reports nodes whose min_isolation exceeds the tier reported by the surface's
+// RuntimeSurface. Fails closed if isolation cannot be determined or a human-only workflow sets
+// min_isolation on a surface that does not implement RuntimeSurface.
+func checkIsolation(cw *core.CompiledWorkflow, rk runtimekit.Declared, surfaceName, surfType string, surf core.Surface) []error {
+	nodes := cw.Definition.Workflow.Nodes
+	var constrained []string
+	for _, nodeName := range slices.Sorted(maps.Keys(nodes)) {
+		if MinIsolation(nodes[nodeName]) != "" {
+			constrained = append(constrained, nodeName)
+		}
+	}
+	hasAgents := runtimekit.HasAgentNodes(cw, rk)
+	rs, ok := surf.(runtimekit.RuntimeSurface)
 	if !ok {
-		if !reg.HasSurface(surfaceName) {
-			return nil
+		if !hasAgents && len(constrained) > 0 {
+			return []error{fmt.Errorf("surface %q (type %q) does not implement RuntimeSurface; cannot check min_isolation",
+				surfaceName, surfType)}
 		}
-		sc = core.SurfaceConfig{Type: surfaceName}
-	}
-	if sc.Type == "" {
 		return nil
 	}
-	surf, err := reg.NewSurface(surfaceName, sc)
+	if len(constrained) == 0 && !hasAgents {
+		return nil
+	}
+	iso, err := rs.Isolation(cw.Definition)
 	if err != nil {
-		return nil
+		return []error{fmt.Errorf("surface %q isolation: %w", surfaceName, err)}
 	}
-	es, _ := surf.(runtimekit.ExecutorSurface)
-	return es
-}
-
-// checkIsolation reports nodes whose min_isolation is above the caps of the surface's executor.
-func checkIsolation(cw *core.CompiledWorkflow, reg *core.Registry, exName, defaultType string) []error {
-	var ec runtimekit.ExecutorConfig
-	switch {
-	case exName != "":
-		var ok bool
-		if ec, ok = runtimekit.Config(cw.Definition).Executors[exName]; !ok {
-			return nil
-		}
-	case defaultType != "" && runtimekit.HasExecutor(reg, defaultType):
-		exName = defaultType
-		ec = runtimekit.ExecutorConfig{Type: defaultType}
-	default:
-		return nil
-	}
-	ex, err := runtimekit.NewExecutor(reg, exName, ec)
-	if err != nil {
-		return nil
+	capRank := runtimekit.IsolationRank(iso)
+	if iso == "" || capRank == 0 {
+		return []error{fmt.Errorf("surface %q reported invalid isolation tier %q: want host, container or microvm",
+			surfaceName, iso)}
 	}
 	var errs []error
-	capRank := runtimekit.IsolationRank(ex.Caps().Isolation)
-	nodes := cw.Definition.Workflow.Nodes
-	for _, nodeName := range slices.Sorted(maps.Keys(nodes)) {
-		if minIso := MinIsolation(nodes[nodeName]); minIso != "" && runtimekit.IsolationRank(minIso) > capRank {
-			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but executor %q provides %q",
-				nodeName, minIso, exName, ex.Caps().Isolation))
+	for _, nodeName := range constrained {
+		if minIso := MinIsolation(nodes[nodeName]); runtimekit.IsolationRank(minIso) > capRank {
+			errs = append(errs, fmt.Errorf("node %q requires isolation %q, but surface %q provides %q",
+				nodeName, minIso, surfaceName, iso))
 		}
 	}
 	return errs

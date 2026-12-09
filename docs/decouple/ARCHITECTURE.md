@@ -168,49 +168,45 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 | `factory ask [channels] "q"` | plugin command | moves to the command slot: planned W3d |
 | per-run node skill | node, stage, outcomes, effects, commands | generated: planned W3d |
 
-## 7. Surfaces and capabilities (planned W3b)
+## 7. Surfaces and runtime requirements
 
 A factory may declare several surfaces (`surfaces:` = deployment targets, `surface:` = default, `--surface` picks).
 `workflow.yaml` and plugin config stay surface-neutral: no per-surface node overrides, no `if surface`.
-Where surfaces differ, the difference is a capability check or a bridge, decided at `doctor` / `deploy --plan`.
+Where surfaces differ, `factory validate`, `doctor`, and `deploy` (`core.ValidateAgainstRegistry`) check
+the three requirements that actually vary across `local` and `air` today, one fail-closed check each:
 
-Capabilities of one surface instance are an open, namespaced string set:
+| Requirement | Interface / declaration | `local` | `air` | Fail-closed rule |
+|---|---|---|---|---|
+| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` | `native` (mapped trigger), `bridged` (pollable via reconcile), or `unsupported` | any `unsupported` placement fails validation |
+| Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
+| Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | any node whose harness `RunsHarness` rejects fails validation |
 
-```
-capabilities = built-in   (surface type: what its code can do)
-             ∪ configured (instance config: air ingress: true, local executor: sbx → isolation:microvm)
-             ∪ contributed(bindings other plugins register for this surface type)
+Fail-closed contract for `runtimekit.RuntimeSurface`: when a workflow has agent-running (non-human)
+nodes and the selected surface does not implement `runtimekit.RuntimeSurface`, validation fails closed
+naming the surface and its type rather than silently skipping isolation or harness checks. (A human-only
+workflow with `min_isolation` also fails closed when `RuntimeSurface` is absent.)
 
-effect:<kind>   trigger:<kind>   ingress   poll   durable   isolation:<tier>   notify:<channel>   tool:mcp
-```
+Per-surface plugin bindings (such as `mcps.<name>.air`) stay pull-style: the owning plugin carries a
+`<surface-type>:` block that only that surface decodes.
 
-Requirements use the same names and come from contributions:
-`EventSpec{Kind, Delivery: push|poll}` needs `trigger:<kind>` (or a bridge), `EffectSpec.Needs` (`secret:X`,
-`egress:host`), node keys such as `min_isolation` (`isolation:<tier>`).
+### Rejected: general capability-string algebra
 
-Placement, one generic check in `plugins/surfacekit`, per selected surface:
+The earlier §7 proposal — an open namespaced capability set (`built-in ∪ configured ∪ contributed`,
+`surfacekit.Capable`, `effect:*`, `durable`, `notify:*`, `tool:mcp`, `secret:*`, `egress:*`) and
+push-style `surfacekit.Provide(..., Binding{Deploy})` — was rejected in review-1 (candidates 5 and 6):
 
-```
-requirement R:  surface has R        → native
-                a bridge covers R    → bridged   (push → ingress webhook → Submit; poll → scheduled tick)
-                otherwise            → error naming the node/effect and the three ways to fix it
-```
+- `effect:*` does not vary across surfaces today (both apply every declared effect kind).
+- `durable` has no workflow requirement today.
+- `notify:*` and `tool:mcp` are per-surface binding shapes, better handled by pull-style `<surface>:` blocks.
+- Push-style `Binding{Deploy}` would couple every plugin to a surface's wire format.
 
-Reused patterns (no new mechanism):
+Keep the three direct checks above until a fourth varying requirement with at least two surface
+implementations exists.
 
-| Pattern | Today | Becomes |
-|---|---|---|
-| string set of supported things | `Surface.SupportedEffects()` | the `effect:*` part of the capability set |
-| capability vs requirement at validate | executor `Caps` vs `min_isolation` | `isolation:*` in the set |
-| optional interface by type assertion | `HaltSurface`, `JournalSurface`, `RunStatsSurface` | `surfacekit.Capable` |
-| per-surface binding block | `mcps.<n>.air` + `DecodeBinding` | every plugin config element may carry `<surface-type>:`; only that surface decodes it |
-| registry slot keyed by name | triggerkit mapper slot (keyed by tracker/VCS adapter) | `surfacekit.Provide(r, surfaceType, Binding{Capability, Deploy})` |
-| surface-aware validation | `Domain.Validate(cw, reg, surfaceName)` | placement check |
-| conformance suite | tracker/journal/vcs/executor kittests | `surfaces/kittest` |
-
-Adding a surface: implement `core.Surface` + `surfacekit.Capable`, reuse runtimekit (agents, executors),
-triggerkit (schedule grammar), `core.Deliveries` + a journal plugin (if it wants the guarantee), vcs (publication);
-pass `surfaces/kittest`. No core or plugin change; plugins may add native bindings for it later.
+Adding a surface: implement `core.Surface`, `runtimekit.RuntimeSurface` (if it runs agents), and
+`core.PlacementSurface` (if it cannot fire every declared trigger kind natively). Reuse `runtimekit`
+(agents, executors), `triggerkit` (schedule grammar), `core.Deliveries` + a journal plugin (for the
+delivery guarantee), and `vcs` (publication).
 
 ## 8. Writing a plugin that adds effects and triggers
 

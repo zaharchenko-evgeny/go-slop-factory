@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -60,7 +61,7 @@ func TestValidateChecksMinIsolationAgainstTheSurfaceExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...)
-	if err == nil || !strings.Contains(err.Error(), `node "n" requires isolation "microvm", but executor "wt" provides "host"`) {
+	if err == nil || !strings.Contains(err.Error(), `node "n" requires isolation "microvm", but surface "local" provides "host"`) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -81,7 +82,39 @@ func TestValidateChecksMinIsolationAgainstDefaultExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...)
-	if err == nil || !strings.Contains(err.Error(), `node "n" requires isolation "container", but executor "worktree" provides "host"`) {
+	if err == nil || !strings.Contains(err.Error(), `node "n" requires isolation "container", but surface "local" provides "host"`) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestValidatePassesLocalHarnessesAndSandboxIsolation(t *testing.T) {
+	reg := core.NewRegistry()
+	for _, p := range []core.Plugin{Plugin(), executors.Plugin(), agents.Plugin(), runtimekit.Plugin()} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def := core.Definition{
+		Factory: runtimekit.Set(
+			core.FactoryConfig{Name: "f", Surfaces: map[string]core.SurfaceConfig{"local-sbx": {Type: Type, Config: map[string]any{"executor": "sbx"}}}},
+			runtimekit.Declared{
+				Agents: map[string]runtimekit.AgentSpec{
+					"sh":  {Harness: "shell"},
+					"cmd": {Harness: "command"},
+				},
+				Executors: map[string]runtimekit.ExecutorConfig{"sbx": {Type: "docker-sandbox"}},
+			},
+		),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+			"n1": {Agent: "sh", Config: map[string]any{"min_isolation": "microvm"}},
+			"n2": {Agent: "cmd", Config: map[string]any{"min_isolation": "container"}},
+		}},
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := core.ValidateAgainstRegistry(cw, reg, "local-sbx"); len(errs) != 0 {
+		t.Fatalf("local-sbx must accept shell/command harnesses and microvm isolation, got %v", errs)
 	}
 }
