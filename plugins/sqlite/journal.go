@@ -375,10 +375,11 @@ func (j *Journal) ListPendingCompletions(ctx context.Context) ([]core.RunRecord,
 	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE completion_json != '' ORDER BY started_at, rowid`)
 }
 
-// FinishRun records a terminal state, outcome, and finish time.
+// FinishRun records a terminal state, outcome, and finish time. It keeps the completion so that
+// recovery can still tear down the run's executor and workspace; ClearRunCompletion drops it.
 func (j *Journal) FinishRun(ctx context.Context, id core.RunID, st core.RunState, outcome, note string) error {
 	res, err := j.db.ExecContext(ctx,
-		`UPDATE runs SET state = ?, outcome = ?, note = ?, finished_at = ?, completion_json = '' WHERE run_id = ?`,
+		`UPDATE runs SET state = ?, outcome = ?, note = ?, finished_at = ? WHERE run_id = ?`,
 		string(st), outcome, note, ts(time.Now()), string(id))
 	return checkAffected(res, err)
 }

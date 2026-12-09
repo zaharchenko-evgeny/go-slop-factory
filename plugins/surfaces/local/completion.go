@@ -262,10 +262,8 @@ func (d *driver) cleanupCompletedRun(ctx context.Context, run core.RunRecord) er
 	if err := d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
-	if run.Completion != nil {
-		if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
-			return fmt.Errorf("clear run completion: %w", err)
-		}
+	if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {
+		return fmt.Errorf("clear run completion: %w", err)
 	}
 	return nil
 }

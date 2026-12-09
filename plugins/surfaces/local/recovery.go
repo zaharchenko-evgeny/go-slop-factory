@@ -167,6 +167,9 @@ func (d *driver) recoverRun(bg context.Context, r core.RunRecord, finished map[s
 func (d *driver) removeStaleWorkspace(ctx context.Context, id core.RunID) {
 	d.cleanupRun(ctx, id)
 	_ = d.wm.Teardown(ctx, core.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)})
+	if err := d.j.ClearRunCompletion(ctx, id); err != nil && !errors.Is(err, core.ErrNotFound) {
+		d.s.logf("clear completion of %s: %v", id, err)
+	}
 }
 
 // finishedRun reads the journal state of a run back from its run.finished delivery.

@@ -561,3 +561,63 @@ func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
 		t.Fatalf("stage %q and runs %+v, want the accepted completion applied", f.task().Stage, runs)
 	}
 }
+
+type teardownRecorder struct {
+	core.Executor
+	torn chan<- core.RunID
+}
+
+func (e teardownRecorder) Teardown(ctx context.Context, id core.RunID) error {
+	err := e.Executor.Teardown(ctx, id)
+	select {
+	case e.torn <- id:
+	default:
+	}
+	return err
+}
+
+// A crash after FinishRun and before the teardown leaves a terminal run with its completion.
+// Startup recovery must still tear the run's execution down and then drop the completion.
+func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
+	f := newFixture(t, devScript)
+	ctx := context.Background()
+	f.writeTask("T-1", "Finished task", "done")
+	j := f.journal()
+	run := core.RunRecord{RunID: "crashed", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}
+	if ok, err := j.ClaimRun(ctx, run); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	comp := core.RunCompletion{State: core.RunStateSucceeded, Outcome: "done", Delivery: core.Delivery{Event: core.Event{
+		Key: core.EffectKey(core.EventRunFinished, "crashed"), Kind: core.EventRunFinished, Environment: "main", Task: f.ref()}}}
+	if ok, err := j.ClaimRunCompletion(ctx, "crashed", comp); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := j.FinishRun(ctx, "crashed", core.RunStateSucceeded, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	torn := make(chan core.RunID, 8)
+	f.reg.RegisterExecutor("teardown-recorder", func(name string, cfg core.ExecutorConfig) (core.Executor, error) {
+		cfg.Type = "worktree"
+		e, err := f.reg.NewExecutor(name, cfg)
+		return teardownRecorder{Executor: e, torn: torn}, err
+	})
+	f.def.Factory.Executors["host"] = core.ExecutorConfig{Type: "teardown-recorder"}
+	stop := startDaemon(t, f)
+	defer stop()
+	waitFor(t, "recovery did not tear the terminal run down", func() bool {
+		select {
+		case id := <-torn:
+			return id == "crashed"
+		default:
+			return false
+		}
+	})
+	waitFor(t, "recovery did not clear the completion", func() bool {
+		j := f.journal()
+		defer j.Close()
+		pending, err := j.ListPendingCompletions(ctx)
+		return err == nil && len(pending) == 0
+	})
+}

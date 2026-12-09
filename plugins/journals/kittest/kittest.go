@@ -369,6 +369,32 @@ func Run(t *testing.T, open Open) {
 			t.Fatalf("update after clear = %v, want ErrNotFound", err)
 		}
 	})
+
+	t.Run("finishing a run keeps its completion until it is cleared", func(t *testing.T) {
+		j, _ := fresh(t)
+		if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "rc-2", Tracker: "t", TaskID: "1", Node: "dev", State: core.RunStateRunning}); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		comp := core.RunCompletion{State: core.RunStateSucceeded, Outcome: "done"}
+		if ok, err := j.ClaimRunCompletion(ctx, "rc-2", comp); !ok || err != nil {
+			t.Fatalf("ClaimRunCompletion: ok=%v err=%v", ok, err)
+		}
+		if err := j.FinishRun(ctx, "rc-2", core.RunStateSucceeded, "done", ""); err != nil {
+			t.Fatal(err)
+		}
+		// A crash between FinishRun and the teardown of the run's executor and workspace must leave
+		// a record that recovery can still find.
+		pending, err := j.ListPendingCompletions(ctx)
+		if err != nil || len(pending) != 1 || pending[0].RunID != "rc-2" || pending[0].Active() {
+			t.Fatalf("a finished run lost its completion before cleanup: %+v, %v", pending, err)
+		}
+		if err := j.ClearRunCompletion(ctx, "rc-2"); err != nil {
+			t.Fatal(err)
+		}
+		if pending, err := j.ListPendingCompletions(ctx); err != nil || len(pending) != 0 {
+			t.Fatalf("after clear: pending=%+v err=%v", pending, err)
+		}
+	})
 }
 
 // stageTracker applies stage.set to its one task and fails the first merge.
