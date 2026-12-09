@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -304,5 +305,59 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 	}
 	if f.task().Stage != "done" || succeeded(f.runs(), "second", "T-1") != 1 {
 		t.Fatalf("stage %q, runs %+v: the released task must run the second node", f.task().Stage, f.runs())
+	}
+}
+
+// settleAfterRecover settles every pending delivery right after the first Recover reads them,
+// as another process would between the daemon's Recover and its task lock.
+type settleAfterRecover struct {
+	core.Journal
+	once atomic.Bool
+}
+
+func (j *settleAfterRecover) PendingEvents(ctx context.Context) ([]core.Delivery, error) {
+	pending, err := j.Journal.PendingEvents(ctx)
+	if err != nil || len(pending) == 0 || !j.once.CompareAndSwap(false, true) {
+		return pending, err
+	}
+	for _, dl := range pending {
+		if err := j.Journal.CompleteEvent(ctx, dl.Event.Key); err != nil {
+			return nil, err
+		}
+	}
+	return pending, nil
+}
+
+func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Factory.Agents["bot"] = core.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}}
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventManual}, When: `task.stage == "idle"`, Output: "read-only",
+			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
+	}
+	ctx := context.Background()
+	if res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err != nil || !res.Queued {
+		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
+	}
+	f.reg.RegisterJournal("settle-after-recover", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+		j, err := f.reg.NewJournal("sqlite", cfg)
+		return &settleAfterRecover{Journal: j}, err
+	})
+	cfg := f.def.Factory.Surfaces["local"]
+	cfg.Journal = "settle-after-recover"
+	f.def.Factory.Surfaces["local"] = cfg
+	surf, err := f.reg.NewSurface("local", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.surf = surf
+	f.slowPoll()
+	stop := startDaemon(t, f)
+	time.Sleep(2 * time.Second)
+	stop()
+	if runs := f.runs(); len(runs) != 0 {
+		t.Fatalf("the daemon drove a delivery that another process had settled: %+v", runs)
 	}
 }

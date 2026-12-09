@@ -446,6 +446,10 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 	go func() {
 		defer l.wg.Done()
 		for dl := first; ; {
+			if dl != nil && !l.d.stillPending(ctx, dl.Event.Key) {
+				l.d.dl.Release(dl.Event.Key)
+				dl = nil
+			}
 			_, err := l.d.drive(ctx, envName, ref, false, dl)
 			if err != nil && ctx.Err() == nil {
 				l.d.s.logf("drive %s: %v", ref, err)
