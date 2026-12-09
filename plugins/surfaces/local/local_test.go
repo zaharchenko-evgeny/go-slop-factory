@@ -651,9 +651,6 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()
 
-	if got := f.surf.SupportedEffects(); len(got) != len(f.reg.ListEffectKinds()) || len(got) < 18 {
-		t.Fatalf("effects = %v", got)
-	}
 	if st, err := f.surf.Status(ctx, f.def); err != nil || st.Deployed {
 		t.Fatalf("status before apply = %+v, %v", st, err)
 	}

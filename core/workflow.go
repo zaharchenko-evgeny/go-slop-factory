@@ -60,7 +60,6 @@ type CompiledWorkflow struct {
 	Definition          Definition
 	Stages              map[string]CompiledStage
 	Rules               []CompiledRule
-	EffectKinds         map[string]bool
 	EffectSpecs         map[string]EffectSpec
 	EventSpecs          map[string]EventSpec
 	TargetResolvers     map[string]TargetResolver

@@ -1,10 +1,41 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 )
+
+// checkEffects rejects an effect kind that neither the engine, a domain's EffectSpec nor an effects: plugin's kinds declares.
+func (c *compiler) checkEffects() error {
+	if c.reg == nil {
+		return nil
+	}
+	declared := map[string]bool{}
+	for _, k := range c.reg.ListEffectKinds() {
+		declared[k] = true
+	}
+	for _, ep := range c.def.Factory.Effects {
+		for _, k := range ep.Kinds {
+			declared[k] = true
+		}
+	}
+	names := slices.Sorted(maps.Keys(declared))
+	var errs []error
+	check := func(what string, effects []CompiledEffect) {
+		for _, ef := range effects {
+			if !declared[ef.Kind] {
+				errs = append(errs, fmt.Errorf("%s: unknown effect %q%s", what, ef.Kind, suggestName(ef.Kind, names)))
+			}
+		}
+	}
+	for _, r := range c.cw.Rules {
+		check(fmt.Sprintf("rule %q", r.ID), r.Do)
+	}
+	check("limits.on_exceeded", c.cw.limitEffects)
+	return errors.Join(errs...)
+}
 
 // compileEffects parses the concise YAML map form, e.g. `- stage.set: approved` or `- review.put: { verdict: approve, expect: { head: $pr.head } }`.
 func compileEffects(raw []map[string]any) ([]CompiledEffect, error) {

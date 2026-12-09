@@ -19,7 +19,6 @@ func (c *compiler) limits() error {
 		if eff.Kind == EffectRunStart {
 			return fmt.Errorf("limits.on_exceeded cannot start a run")
 		}
-		c.cw.EffectKinds[eff.Kind] = true
 	}
 	return nil
 }

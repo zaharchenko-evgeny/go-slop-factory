@@ -37,9 +37,8 @@ type irStage struct {
 }
 
 type irDump struct {
-	Rules       []irRule
-	Stages      []irStage
-	EffectKinds []string
+	Rules  []irRule
+	Stages []irStage
 }
 
 func sortedTrue(m map[string]bool) []string {
@@ -55,7 +54,7 @@ func sortedTrue(m map[string]bool) []string {
 
 // dumpIR renders the compiled rule IR as sorted, comparable data. Rules sort by ID.
 func dumpIR(cw *core.CompiledWorkflow) irDump {
-	d := irDump{Rules: []irRule{}, Stages: []irStage{}, EffectKinds: sortedTrue(cw.EffectKinds)}
+	d := irDump{Rules: []irRule{}, Stages: []irStage{}}
 	for _, r := range cw.Rules {
 		ir := irRule{ID: r.ID, On: sortedTrue(r.On), Environments: sortedTrue(r.Environments),
 			Filters: r.Filters, When: r.WhenSource, Do: []irEffect{}}

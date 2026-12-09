@@ -478,11 +478,5 @@
       "Evidence": "",
       "NextOnEvidence": ""
     }
-  ],
-  "EffectKinds": [
-    "comment.put",
-    "label.set",
-    "run.start",
-    "stage.set"
   ]
 }

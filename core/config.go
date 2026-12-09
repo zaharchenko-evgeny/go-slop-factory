@@ -127,8 +127,10 @@ func (sc SurfaceConfig) Decode(dst any) error { return decodeInline(sc.Config, d
 
 // EffectPluginConfig configures a custom or external EffectHandler plugin in factory.yaml.
 type EffectPluginConfig struct {
-	Adapter string         `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
+	Adapter string `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	// Kinds are the effect kinds the plugin serves: Compile accepts them and the engine routes them here.
+	Kinds  []string       `yaml:"kinds,omitempty" json:"kinds,omitempty"`
+	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // WorkflowConfig represents workflow.yaml.

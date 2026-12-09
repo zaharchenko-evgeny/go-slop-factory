@@ -11,12 +11,11 @@ func ValidateAgainstRegistry(cw *CompiledWorkflow, reg *Registry, surfaceName st
 }
 
 // ValidateWithPlacement is ValidateAgainstRegistry that also returns the placement of every trigger
-// and effect on the surface (nil when no surface is selected). An unsupported placement is an error.
+// on the surface (nil when no surface is selected). An unsupported placement is an error.
 func ValidateWithPlacement(cw *CompiledWorkflow, reg *Registry, surfaceName string) ([]Placement, []error) {
 	fc := cw.Definition.Factory
 	errs := checkProviders(fc, reg)
-	pluginKinds, effErrs := checkEffectPlugins(fc, reg)
-	errs = append(errs, effErrs...)
+	errs = append(errs, checkEffectPlugins(fc, reg)...)
 	errs = append(errs, checkEnvironments(fc)...)
 	if surfaceName == "" {
 		surfaceName = fc.Surface
@@ -24,7 +23,7 @@ func ValidateWithPlacement(cw *CompiledWorkflow, reg *Registry, surfaceName stri
 	var placements []Placement
 	if surfaceName != "" {
 		var surfErrs []error
-		placements, surfErrs = checkSurface(cw, reg, surfaceName, pluginKinds)
+		placements, surfErrs = checkSurface(cw, reg, surfaceName)
 		errs = append(errs, surfErrs...)
 	}
 	for _, hook := range reg.validateHooks() {
@@ -44,10 +43,9 @@ func checkProviders(fc FactoryConfig, reg *Registry) []error {
 	return errs
 }
 
-// checkEffectPlugins reports unknown effect adapters and returns the effect kinds the plugins declare in their config.
-func checkEffectPlugins(fc FactoryConfig, reg *Registry) (map[string]bool, []error) {
+// checkEffectPlugins reports effect plugins whose adapter is not registered.
+func checkEffectPlugins(fc FactoryConfig, reg *Registry) []error {
 	var errs []error
-	kinds := map[string]bool{}
 	for name, ep := range fc.Effects {
 		adapter := ep.Adapter
 		if adapter == "" {
@@ -56,20 +54,8 @@ func checkEffectPlugins(fc FactoryConfig, reg *Registry) (map[string]bool, []err
 		if !reg.HasEffectHandler(adapter) {
 			errs = append(errs, fmt.Errorf("effect plugin %q: unknown adapter %q", name, adapter))
 		}
-		switch ks := ep.Config["kinds"].(type) {
-		case []string:
-			for _, k := range ks {
-				kinds[k] = true
-			}
-		case []any:
-			for _, k := range ks {
-				if s, ok := k.(string); ok && s != "" {
-					kinds[s] = true
-				}
-			}
-		}
 	}
-	return kinds, errs
+	return errs
 }
 
 func checkEnvironments(fc FactoryConfig) []error {
@@ -82,8 +68,8 @@ func checkEnvironments(fc FactoryConfig) []error {
 	return errs
 }
 
-// checkSurface validates the surface config, its journal and run_stats names, and places the triggers and effects on it.
-func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, pluginKinds map[string]bool) ([]Placement, []error) {
+// checkSurface validates the surface config, its journal and run_stats names, and places the triggers on it.
+func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string) ([]Placement, []error) {
 	var errs []error
 	sc, ok := cw.Definition.Factory.Surfaces[surfaceName]
 	if !ok {
@@ -106,6 +92,6 @@ func checkSurface(cw *CompiledWorkflow, reg *Registry, surfaceName string, plugi
 	if err != nil {
 		return nil, append(errs, err)
 	}
-	placements := placeSurface(cw, surf, pluginKinds)
+	placements := TriggerPlacements(cw, surf)
 	return placements, append(errs, placementErrors(placements, surfaceName)...)
 }

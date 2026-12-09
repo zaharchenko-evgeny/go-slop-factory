@@ -1200,11 +1200,8 @@ func TestRunTaskGatewayInvoke(t *testing.T) {
 	}
 }
 
-func TestSupportedEffectsAndPlugin(t *testing.T) {
+func TestAirSurfaceIsRegistered(t *testing.T) {
 	e := newEnv(t)
-	if got := e.surf.SupportedEffects(); !reflect.DeepEqual(got, e.reg.ListEffectKinds()) || len(got) < 18 || e.surf.Name() != "air" {
-		t.Fatalf("effects = %v", got)
-	}
 	s, err := e.reg.NewSurface("air", e.def.Factory.Surfaces["air"])
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)

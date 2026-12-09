@@ -29,7 +29,6 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	c := &compiler{def: def, reg: reg, env: celEnv, cw: &CompiledWorkflow{
 		Definition:          def,
 		Stages:              map[string]CompiledStage{},
-		EffectKinds:         map[string]bool{},
 		EffectSpecs:         map[string]EffectSpec{},
 		TargetResolvers:     map[string]TargetResolver{},
 		PreconditionAliases: map[string]string{},
@@ -38,7 +37,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	if reg != nil {
 		reg.bindDomains(c.cw)
 	}
-	for _, step := range []func() error{c.sections, c.stages, c.rules, c.nodes, c.checkEvents, c.limits} {
+	for _, step := range []func() error{c.sections, c.stages, c.rules, c.nodes, c.checkEvents, c.limits, c.checkEffects} {
 		if err := step(); err != nil {
 			return nil, err
 		}
@@ -78,13 +77,8 @@ func (c *compiler) expr(src string) (cel.Program, error) {
 	return prg, nil
 }
 
-// addRule appends r; track records its effect kinds in EffectKinds.
-func (c *compiler) addRule(r CompiledRule, track bool) {
-	if track {
-		for _, ef := range r.Do {
-			c.cw.EffectKinds[ef.Kind] = true
-		}
-	}
+// addRule appends r.
+func (c *compiler) addRule(r CompiledRule) {
 	c.cw.Rules = append(c.cw.Rules, r)
 }
 
@@ -148,8 +142,7 @@ func (c *compiler) claimStage(name string) error {
 	return nil
 }
 
-// rules compiles the authored flat rules, then the domain-contributed ones. Only authored
-// rules record their effect kinds in EffectKinds.
+// rules compiles the authored flat rules, then the domain-contributed ones.
 func (c *compiler) rules() error {
 	rawRules := append([]RawRule(nil), c.def.Workflow.Rules...)
 	authored := len(rawRules)
@@ -180,7 +173,7 @@ func (c *compiler) rules() error {
 			WhenProg:     prg,
 			Do:           effects,
 			Authored:     i < authored,
-		}, i < authored)
+		})
 	}
 	return nil
 }

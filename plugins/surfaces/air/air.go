@@ -59,7 +59,7 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
-// docCaps reports the effects and the trigger mappers whose adapter is a registered tracker or VCS.
+// docCaps reports the trigger mappers whose adapter is a registered tracker or VCS.
 func docCaps(r *core.Registry) map[string]any {
 	adapters := append(r.ListTrackers(), vcs.ListAdapters(r)...)
 	mappers := []string{}
@@ -68,7 +68,7 @@ func docCaps(r *core.Registry) map[string]any {
 			mappers = append(mappers, m)
 		}
 	}
-	return map[string]any{"effects": r.ListEffectKinds(), "trigger_mappers": mappers}
+	return map[string]any{"trigger_mappers": mappers}
 }
 
 // Config is the Air surface's surfaces.<name> block.
@@ -116,12 +116,6 @@ func (s *Surface) Name() string { return s.name }
 func (s *Surface) DefaultJournal() string { return "none" }
 
 func (s *Surface) extra(k string) string { v, _ := s.cfg.Extra[k].(string); return v }
-
-// SupportedEffects lists every standard effect kind: in Air the engine runs inside the session,
-// run.start is served by the automations and run.cancel stops the Air run.
-func (s *Surface) SupportedEffects() []string {
-	return s.reg.ListEffectKinds()
-}
 
 func (s *Surface) validate(def core.Definition) (*core.CompiledWorkflow, error) {
 	cw, err := core.Compile(def, s.reg)

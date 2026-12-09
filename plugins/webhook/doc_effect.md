@@ -9,7 +9,7 @@ Set under `effects.<name>` with `adapter: webhook` (or name the entry `webhook`)
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
 | `adapter` | string | no | entry name | Set to `webhook`. |
-| `kinds` | list of strings | yes | none | Must include `webhook.post`, or the surface rejects the effect at compile time. |
+| `kinds` | list of strings | yes | none | Must include `webhook.post`, or Compile rejects the effect. |
 | `url` | string | no | none | Default target URL. An effect `url` arg overrides it. |
 | `token_env` | string | no | none | Name of an env var holding a bearer token. Sent as `Authorization: Bearer <token>`. |
 | `headers` | map string -> string | no | none | Extra request headers. |

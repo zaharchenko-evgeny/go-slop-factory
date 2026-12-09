@@ -591,8 +591,6 @@ custom CI platform):
    - `RunTask(ctx, def, ref, opts)`: drive one task once (supporting `opts.Step` and `opts.DryRun`).
    - `Submit(ctx, def, delivery)`: apply one externally submitted event under the same lock and delivery
      rules as the surface's own loop; never start an agent directly from `Submit`.
-   - `SupportedEffects()`: return the effect kinds the surface supports (use `reg.ListEffectKinds()` if
-     your surface runs the full engine).
 2. **Implement `core.ExecutorSurface` (optional):** if your surface runs agents through a `core.Executor`,
    also implement `ExecutorName()` and `DefaultExecutorType()` so `factory doctor` enforces every node's
    `min_isolation` against executor `Caps`.
@@ -656,7 +654,7 @@ type Surface struct {
 	name string
 	cfg  Config
 	reg  *core.Registry
-	// Implement core.Surface methods (Name, SupportedEffects, Plan, Apply, Remove,
+	// Implement core.Surface methods (Name, Plan, Apply, Remove,
 	// Start, Stop, Status, RunTask, Submit) on *Surface.
 }
 

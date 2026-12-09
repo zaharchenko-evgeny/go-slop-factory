@@ -18,7 +18,6 @@ type fakeSurface struct{ core.Surface }
 
 func (fakeSurface) ExecutorName() string        { return "" }
 func (fakeSurface) DefaultExecutorType() string { return "host" }
-func (fakeSurface) SupportedEffects() []string  { return nil }
 
 func build(minIsolation string, executors map[string]runtimekit.ExecutorConfig) (*core.CompiledWorkflow, *core.Registry, error) {
 	reg := core.NewRegistry()

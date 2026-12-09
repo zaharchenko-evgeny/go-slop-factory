@@ -19,13 +19,10 @@ const (
 	VerdictUnsupported Verdict = "unsupported"
 )
 
-// Placement parts.
-const (
-	PartTrigger = "trigger"
-	PartEffect  = "effect"
-)
+// PartTrigger is the part of a Placement for a trigger kind.
+const PartTrigger = "trigger"
 
-// Placement is the verdict of one surface for one trigger kind or effect kind of one node (or rule) in one environment.
+// Placement is the verdict of one surface for one trigger kind of one node (or rule) in one environment.
 type Placement struct {
 	Node        string  `json:"node"` // a node name, "rule:<id>" for a workflow rule
 	Environment string  `json:"environment"`
@@ -37,7 +34,7 @@ type Placement struct {
 
 // PlacementSurface is the optional interface of a surface that can say which triggers it serves.
 // Place returns one Placement per element of TriggerSites with the verdict set. A surface without
-// it serves every trigger natively. Effects are placed by core from SupportedEffects.
+// it serves every trigger natively. Effects are not placed: they run wherever the engine runs.
 type PlacementSurface interface {
 	Place(cw *CompiledWorkflow) []Placement
 }
@@ -94,12 +91,6 @@ func TriggerPlacements(cw *CompiledWorkflow, surf Surface) []Placement {
 	return NativePlacements(cw, "")
 }
 
-// placeSurface places the triggers (by the surface) and the effects (by SupportedEffects) of cw.
-func placeSurface(cw *CompiledWorkflow, surf Surface, pluginKinds map[string]bool) []Placement {
-	out := TriggerPlacements(cw, surf)
-	return append(out, effectPlacements(cw, toSet(surf.SupportedEffects()), pluginKinds)...)
-}
-
 // BridgedProbes builds the wake events a periodic pass sends for one task so that the triggers a
 // surface bridges still fire: for each node whose placement in env is bridged, the node's own probe
 // events of the bridged kinds, and for each workflow rule one plain probe per kind. The pass sends
@@ -148,45 +139,6 @@ func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef
 	return out
 }
 
-// effectPlacements places the effect kinds of every node outcome and workflow rule. A surface that
-// lists no supported effects accepts all; an effect plugin that declares a kind in its config serves it.
-func effectPlacements(cw *CompiledWorkflow, supported, pluginKinds map[string]bool) []Placement {
-	var out []Placement
-	seen := map[Placement]bool{}
-	place := func(owner, env, kind string) {
-		p := Placement{Node: owner, Environment: env, Part: PartEffect, Kind: kind, Verdict: VerdictNative}
-		if len(supported) > 0 && !supported[kind] && !pluginKinds[kind] {
-			p.Verdict = VerdictUnsupported
-		}
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
-	covered := map[string]bool{}
-	for _, r := range cw.Rules {
-		owner := r.Node
-		if owner == "" {
-			if !r.Authored {
-				continue
-			}
-			owner = "rule:" + r.ID
-		}
-		for _, env := range ruleEnvironments(cw, r) {
-			for _, e := range r.Do {
-				covered[e.Kind] = true
-				place(owner, env, e.Kind)
-			}
-		}
-	}
-	for _, kind := range slices.Sorted(maps.Keys(cw.EffectKinds)) {
-		if !covered[kind] {
-			place("(workflow)", "", kind)
-		}
-	}
-	return out
-}
-
 // placementErrors turns every unsupported placement into an error, one per node, part and kind.
 func placementErrors(ps []Placement, surfaceName string) []error {
 	type key struct{ node, part, kind, detail string }
@@ -212,10 +164,6 @@ func placementErrors(ps []Placement, surfaceName string) []error {
 		}
 		if e := envs[k]; len(e) > 0 {
 			where += fmt.Sprintf(" (environment %s)", strings.Join(e, ", "))
-		}
-		if k.part == PartEffect {
-			errs = append(errs, fmt.Errorf("%s: effect %q is not supported on surface %q; fix: use a surface that supports it, or declare the kind in the `kinds` of an effect plugin", where, k.kind, surfaceName))
-			continue
 		}
 		errs = append(errs, fmt.Errorf("%s: event %q is not supported on surface %q (%s); fix: add a native trigger mapper for it, make the kind pollable so the reconcile pass can probe it, or add schedule.tick to the node's on:", where, k.kind, surfaceName, k.detail))
 	}

@@ -70,7 +70,7 @@ func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 		AgentRunsPerTicket: 5,
 		FixNodes:           []string{"repair"},
 		OnExceeded: []map[string]any{
-			{"comment.upsert": map[string]any{"slot": "limit", "body": "$extras.limit.reason"}},
+			{"comment.put": map[string]any{"slot": "limit", "body": "$extras.limit.reason"}},
 			{"stage.set": "budget-paused"},
 		},
 		FixRounds:           2,
@@ -102,8 +102,8 @@ func TestDecideEnforcesSpendRunAndFixRoundCaps(t *testing.T) {
 				t.Fatalf("run.start must be blocked when over cost cap: %+v", effs)
 			}
 		}
-		if len(effs) != 2 || effs[0].Kind != "comment.upsert" || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "budget-paused" {
-			t.Fatalf("want comment.upsert + stage.set(budget-paused), got %+v", effs)
+		if len(effs) != 2 || effs[0].Kind != "comment.put" || effs[1].Kind != core.EffectStageSet || effs[1].Args["value"] != "budget-paused" {
+			t.Fatalf("want comment.put + stage.set(budget-paused), got %+v", effs)
 		}
 		foundTrace := false
 		for _, tr := range traces {

@@ -893,14 +893,14 @@ func TestPluginsKindAndName(t *testing.T) {
 	app, out := docApp(t)
 
 	text := runApp(t, app, out, "plugins", "surfaces")
-	if !strings.Contains(text, "local  ") || !strings.Contains(text, ", stage.set") || !strings.Contains(text, "trigger_mappers:") {
+	if !strings.Contains(text, "local  ") || !strings.Contains(text, "trigger_mappers:") || strings.Contains(text, "effects:") {
 		t.Errorf("plugins surfaces:\n%s", text)
 	}
 	var surfaces []core.ProviderDoc
 	if err := json.Unmarshal([]byte(runApp(t, app, out, "--json", "plugins", "surface")), &surfaces); err != nil {
 		t.Fatal(err)
 	}
-	if len(surfaces) < 2 || surfaces[0].Name != "air" || surfaces[0].Caps["effects"] == nil || surfaces[0].Caps["trigger_mappers"] == nil {
+	if len(surfaces) < 2 || surfaces[0].Name != "air" || surfaces[0].Caps["trigger_mappers"] == nil || surfaces[0].Caps["effects"] != nil {
 		t.Errorf("surfaces json = %+v", surfaces)
 	}
 	// Mappers are named by the adapter that registers them: no gitlab or jira plugin is built in.

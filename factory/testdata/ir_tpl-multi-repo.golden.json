@@ -358,10 +358,5 @@
       "Evidence": "pr != null \u0026\u0026 pr.approved_at_head",
       "NextOnEvidence": "done"
     }
-  ],
-  "EffectKinds": [
-    "review.put",
-    "run.start",
-    "stage.set"
   ]
 }

@@ -113,7 +113,6 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 	chRecord := filepath.Join(t.TempDir(), "ch.txt")
 
 	effCfg := helperConfig(t, effRecord)
-	effCfg["kinds"] = []string{"custom.ping"}
 
 	def := core.Definition{
 		Factory: core.FactoryConfig{
@@ -122,7 +121,7 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 				"ext": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
 			},
 			Effects: map[string]core.EffectPluginConfig{
-				"ping": {Adapter: "exec", Config: effCfg},
+				"ping": {Adapter: "exec", Kinds: []string{"custom.ping"}, Config: effCfg},
 			},
 			Config: map[string]any{"vcs": map[string]core.ProviderConfig{
 				"extvcs": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
