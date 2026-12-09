@@ -50,27 +50,7 @@ func (a *App) cmdRegistry(args []string, jsonOut bool) error {
 	}
 	switch args[0] {
 	case "list":
-		reg, err := state.LoadRegistry(path)
-		if err != nil {
-			return err
-		}
-		if jsonOut {
-			return writeJSON(a.Stdout, reg)
-		}
-		if len(reg.Factories) == 0 {
-			fmt.Fprintln(a.Stdout, "no registered factories")
-			return nil
-		}
-		names := make([]string, 0, len(reg.Factories))
-		for n := range reg.Factories {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			r := reg.Factories[n]
-			fmt.Fprintf(a.Stdout, "%s\tsurface=%s\tdir=%s\n", r.Name, r.DefaultSurface, r.Dir)
-		}
-		return nil
+		return a.printRegistryList(path, jsonOut)
 	case "add":
 		if len(args) < 2 {
 			return &ExitError{Code: 2, Err: errors.New("usage: factory registry add <dir>")}
@@ -108,6 +88,31 @@ func (a *App) cmdRegistry(args []string, jsonOut bool) error {
 	}
 }
 
+// printRegistryList writes the registered factories as JSON, or as one line each.
+func (a *App) printRegistryList(path string, jsonOut bool) error {
+	reg, err := state.LoadRegistry(path)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, reg)
+	}
+	if len(reg.Factories) == 0 {
+		fmt.Fprintln(a.Stdout, "no registered factories")
+		return nil
+	}
+	names := make([]string, 0, len(reg.Factories))
+	for n := range reg.Factories {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		r := reg.Factories[n]
+		fmt.Fprintf(a.Stdout, "%s\tsurface=%s\tdir=%s\n", r.Name, r.DefaultSurface, r.Dir)
+	}
+	return nil
+}
+
 func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
 	path, err := state.RegistryPath()
 	if err != nil {
@@ -135,25 +140,7 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 		}
 	}
 
-	inputs := make([]ui.OverviewInput, 0, len(records))
-	for _, rec := range records {
-		rec := rec
-		surfName := surfaceOverride
-		if surfName == "" {
-			surfName = rec.DefaultSurface
-		}
-		if surfName == "" {
-			surfName = "local"
-		}
-		inputs = append(inputs, ui.OverviewInput{
-			Name:    rec.Name,
-			Dir:     rec.Dir,
-			Surface: surfName,
-			Load: func(ctx context.Context) (core.SurfaceStatus, ui.TasksInfo, error) {
-				return a.loadFactorySnapshot(ctx, rec.Dir, surfaceOverride)
-			},
-		})
-	}
+	inputs := a.overviewInputs(records, surfaceOverride)
 	ov := ui.CollectOverview(ctx, func() time.Time { return time.Now().UTC() }, inputs)
 	if jsonOut {
 		return writeJSON(a.Stdout, ov)
@@ -175,6 +162,30 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 			f.Name, f.Surface, stateLabel, f.Tasks.Total, f.Tasks.Overdue)
 	}
 	return nil
+}
+
+// overviewInputs makes one overview input per factory record, loading each through the surface.
+func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride string) []ui.OverviewInput {
+	inputs := make([]ui.OverviewInput, 0, len(records))
+	for _, rec := range records {
+		rec := rec
+		surfName := surfaceOverride
+		if surfName == "" {
+			surfName = rec.DefaultSurface
+		}
+		if surfName == "" {
+			surfName = "local"
+		}
+		inputs = append(inputs, ui.OverviewInput{
+			Name:    rec.Name,
+			Dir:     rec.Dir,
+			Surface: surfName,
+			Load: func(ctx context.Context) (core.SurfaceStatus, ui.TasksInfo, error) {
+				return a.loadFactorySnapshot(ctx, rec.Dir, surfaceOverride)
+			},
+		})
+	}
+	return inputs
 }
 
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
