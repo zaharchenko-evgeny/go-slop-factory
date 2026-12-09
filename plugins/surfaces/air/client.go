@@ -2,6 +2,7 @@ package air
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,16 +41,16 @@ type client struct {
 }
 
 func (s *Surface) newClient() *client {
-	base := firstNonEmpty(s.extra("base_url"), s.getenv("AIR_API_URL"), defaultBaseURL)
+	base := cmp.Or(s.extra("base_url"), s.getenv("AIR_API_URL"), defaultBaseURL)
 	return &client{base: strings.TrimRight(base, "/"), hc: s.client, token: s.token}
 }
 
 // token resolves the per-service token (extra.<svc>_token_env or AIR_<SVC>_TOKEN) and falls back
 // to the unified token (extra.token_env or AIR_API_TOKEN).
 func (s *Surface) token(svc service) (string, error) {
-	own := firstNonEmpty(s.extra(svc.extraKey), svc.tokenEnv)
-	unified := firstNonEmpty(s.extra("token_env"), defaultTokenEnv)
-	if t := firstNonEmpty(s.getenv(own), s.getenv(unified)); t != "" {
+	own := cmp.Or(s.extra(svc.extraKey), svc.tokenEnv)
+	unified := cmp.Or(s.extra("token_env"), defaultTokenEnv)
+	if t := cmp.Or(s.getenv(own), s.getenv(unified)); t != "" {
 		return t, nil
 	}
 	return "", fmt.Errorf("surface %q: no token for %s: set %s or %s", s.name, svc.label, own, unified)
@@ -222,12 +223,3 @@ func snapshotID(o object) string {
 }
 
 func botID(o object) string { return str(o, "botId", "id") }
-
-func firstNonEmpty(ss ...string) string {
-	for _, s := range ss {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}

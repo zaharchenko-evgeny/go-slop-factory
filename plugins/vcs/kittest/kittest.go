@@ -19,8 +19,6 @@ type Harness struct {
 	// CommitOn commits content on branch (creating branch from Repo.Branch if needed)
 	// and pushes/publishes it so ReadPR observes the new head SHA.
 	CommitOn func(branch, file, content string) (sha string)
-
-	SkipBranchUpdate bool
 }
 
 // Run executes the vcs.VCS conformance suite against fresh harnesses.
@@ -85,14 +83,12 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 				t.Fatalf("pr.mirror_stage %d: %v", i, err)
 			}
 		}
-		if !h.SkipBranchUpdate {
-			err := h.VCS.Apply(ctx, eff(h, vcs.EffectBranchUpdate, "feat-2", nil, map[string]any{"head": "stale-sha"}))
-			if !errors.As(err, &pe) {
-				t.Fatalf("stale branch.update err = %v, want PreconditionError", err)
-			}
-			if err := h.VCS.Apply(ctx, eff(h, vcs.EffectBranchUpdate, "feat-2", nil, map[string]any{"head": sha})); err != nil {
-				t.Fatalf("branch.update: %v", err)
-			}
+		err = h.VCS.Apply(ctx, eff(h, vcs.EffectBranchUpdate, "feat-2", nil, map[string]any{"head": "stale-sha"}))
+		if !errors.As(err, &pe) {
+			t.Fatalf("stale branch.update err = %v, want PreconditionError", err)
+		}
+		if err := h.VCS.Apply(ctx, eff(h, vcs.EffectBranchUpdate, "feat-2", nil, map[string]any{"head": sha})); err != nil {
+			t.Fatalf("branch.update: %v", err)
 		}
 	})
 

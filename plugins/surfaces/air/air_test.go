@@ -859,7 +859,7 @@ func TestCustomTriggerMapperIsUsed(t *testing.T) {
 		if req.Event != core.EventStageChanged {
 			return nil, false
 		}
-		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Node}}, true
+		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Spec.Agent}}, true
 	})
 	e.apply()
 	first := e.fake.auto("fx/dev@main")["triggers"].([]any)[0].(obj)
@@ -1185,18 +1185,8 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)
 	}
-	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "jira", "youtrack"}) {
+	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "youtrack"}) {
 		t.Fatalf("mappers = %v", got)
-	}
-}
-
-func TestApplyResolvesConfiguredJournal(t *testing.T) {
-	e := newEnv(t)
-	cfg := e.def.Factory.Surfaces["air"]
-	cfg.Journal = "missing"
-	s, _ := air.New("air", cfg, e.reg)
-	if err := s.Apply(context.Background(), e.def, core.Plan{}); err == nil || !strings.Contains(err.Error(), `unknown journal "missing"`) {
-		t.Fatalf("err = %v", err)
 	}
 }
 

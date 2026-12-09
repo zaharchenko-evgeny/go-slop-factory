@@ -98,16 +98,6 @@ func TestYouTrackMapper(t *testing.T) {
 	})
 }
 
-func TestJiraMapper(t *testing.T) {
-	runCases(t, mapper(t, "jira"), []mapCase{
-		{"native created", air.TriggerRequest{Event: "jira:issue_created"}, ev("jira", "jira:issue_created", nil)},
-		{"label", air.TriggerRequest{Event: trackerkit.EventLabelAdded, Spec: core.NodeSpec{Filters: map[string]string{"label": "ai", "state": "x"}}},
-			ev("jira", "jira:issue_updated", map[string]string{"label": "ai"})},
-		{"stage", air.TriggerRequest{Event: core.EventStageChanged}, ev("jira", "jira:issue_updated", nil)},
-		{"pr event", air.TriggerRequest{Event: vcs.EventPRMerged}, nil},
-	})
-}
-
 func TestAirIntervalScheduleParser(t *testing.T) {
 	reg := core.NewRegistry()
 	if err := reg.Register(air.Plugin()); err != nil {

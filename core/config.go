@@ -52,7 +52,6 @@ func (ec EvaluatorConfig) Decode(dst any) error { return decodeInline(ec.Config,
 // FactoryConfig represents factory.yaml: providers, environments, models, skills, MCPs, tools, roles, surfaces.
 type FactoryConfig struct {
 	Name      string                    `yaml:"name" json:"name"`
-	Engine    string                    `yaml:"engine,omitempty" json:"engine,omitempty"`
 	Owner     string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Surface   string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
 	Trackers  map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`

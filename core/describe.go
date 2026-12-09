@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -53,11 +55,7 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 	envs := cw.Definition.Workflow.EffectiveEnvironments(node, cw.Definition.Factory.Environments)
 	sort.Strings(envs)
 
-	outcomeNames := make([]string, 0, len(node.Outcomes))
-	for name := range node.Outcomes {
-		outcomeNames = append(outcomeNames, name)
-	}
-	sort.Strings(outcomeNames)
+	outcomeNames := slices.Sorted(maps.Keys(node.Outcomes))
 
 	outcomes := make([]OutcomeDescription, 0, len(outcomeNames))
 	for _, oname := range outcomeNames {
@@ -78,11 +76,7 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 			collectRunInputs(cef.Args, inputSet)
 			collectRunInputs(cef.Expect, inputSet)
 		}
-		inputKeys := make([]string, 0, len(inputSet))
-		for k := range inputSet {
-			inputKeys = append(inputKeys, k)
-		}
-		sort.Strings(inputKeys)
+		inputKeys := slices.Sorted(maps.Keys(inputSet))
 		inputs := make([]InputSpec, 0, len(inputKeys))
 		for _, k := range inputKeys {
 			inputs = append(inputs, inputSet[k])
@@ -119,11 +113,7 @@ func ValidateOutcome(cw *CompiledWorkflow, nodeName, outcome string) error {
 	if _, ok := node.Outcomes[outcome]; ok {
 		return nil
 	}
-	valid := make([]string, 0, len(node.Outcomes))
-	for k := range node.Outcomes {
-		valid = append(valid, k)
-	}
-	sort.Strings(valid)
+	valid := slices.Sorted(maps.Keys(node.Outcomes))
 	return fmt.Errorf("unknown outcome %q for node %q (valid: %s)", outcome, nodeName, strings.Join(valid, ", "))
 }
 

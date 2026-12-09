@@ -5,13 +5,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"cel.dev/cel-go/cel"
 	celast "cel.dev/cel-go/common/ast"
 	"gopkg.in/yaml.v3"
+	"slices"
 )
 
 // CompiledEffect is an authored effect template ready for Decide interpolation.
@@ -101,10 +101,6 @@ func LoadDefinition(dir string) (Definition, error) {
 	for name, tc := range fc.Trackers {
 		tc.BaseDir = abs
 		fc.Trackers[name] = tc
-	}
-	for name, vc := range fc.VCS {
-		vc.BaseDir = abs
-		fc.VCS[name] = vc
 	}
 	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
 	if err != nil {
@@ -352,11 +348,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	}
 
 	// 3. Compile agent nodes in deterministic name order into flat start + outcome rules.
-	nodeNames := make([]string, 0, len(def.Workflow.Nodes))
-	for name := range def.Workflow.Nodes {
-		nodeNames = append(nodeNames, name)
-	}
-	sort.Strings(nodeNames)
+	nodeNames := slices.Sorted(maps.Keys(def.Workflow.Nodes))
 
 	for _, nodeName := range nodeNames {
 		node := def.Workflow.Nodes[nodeName]
@@ -396,10 +388,8 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		startDo := []CompiledEffect{{
 			Kind: EffectRunStart,
 			Args: map[string]any{
-				"node":          nodeName,
-				"agent":         node.Agent,
-				"output":        string(node.Output),
-				"min_isolation": node.MinIsolation,
+				"node":   nodeName,
+				"output": string(node.Output),
 			},
 		}}
 
@@ -490,11 +480,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 		}
 
 		// Outcome rules (deterministic sorted order).
-		outcomeNames := make([]string, 0, len(node.Outcomes))
-		for oname := range node.Outcomes {
-			outcomeNames = append(outcomeNames, oname)
-		}
-		sort.Strings(outcomeNames)
+		outcomeNames := slices.Sorted(maps.Keys(node.Outcomes))
 
 		for _, outcomeName := range outcomeNames {
 			spec := node.Outcomes[outcomeName]
@@ -524,10 +510,7 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 					Do:           effects,
 				})
 				if spec.Else != "" {
-					elseSpec, ok := node.Outcomes[spec.Else]
-					if !ok {
-						return nil, fmt.Errorf("node %q outcome %q else references unknown outcome %q", nodeName, outcomeName, spec.Else)
-					}
+					elseSpec := node.Outcomes[spec.Else] // existence checked by checkElseCycle
 					elseCond := fmt.Sprintf("(%s) && !(%s)", baseCond, spec.If)
 					elsePrg, err := compileExpr(elseCond)
 					if err != nil {

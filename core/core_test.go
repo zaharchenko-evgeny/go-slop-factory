@@ -288,8 +288,6 @@ trackers:
   db: { adapter: sqlite, path: data/tasks.db }
   md: { adapter: markdown, path: tasks }
   fixed: { adapter: sqlite, path: `+abs+` }
-vcs:
-  repo: { adapter: local-git, path: repos }
 `)
 	tr := def.Factory.Trackers
 	if _, ok := tr["local"]; ok {
@@ -302,9 +300,6 @@ vcs:
 	}
 	if tr["db"].Config["path"] != "data/tasks.db" || tr["md"].Config["path"] != "tasks" || tr["fixed"].Config["path"] != abs {
 		t.Fatalf("core mutated tracker config paths: %+v", tr)
-	}
-	if def.Factory.VCS["repo"].BaseDir != def.Dir {
-		t.Fatalf("vcs BaseDir = %q, want %q", def.Factory.VCS["repo"].BaseDir, def.Dir)
 	}
 }
 

@@ -197,9 +197,6 @@ type AgentRunSpec struct {
 	Node            string
 	Model           string
 	Reasoning       string
-	TaskID          string
-	Environment     string
-	Branch          string
 	TrackSession    bool
 	SessionID       string
 	ResumeSessionID string

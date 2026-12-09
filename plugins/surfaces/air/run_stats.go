@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
@@ -69,7 +70,7 @@ func NewRunStats(name string, cfg core.RunStatsConfig) (*RunStatsProvider, error
 		v, _ := cfg.Extra[k].(string)
 		return v
 	}
-	projectID := firstNonEmpty(str("project_id"), os.Getenv("AIR_PROJECT_ID"))
+	projectID := cmp.Or(str("project_id"), os.Getenv("AIR_PROJECT_ID"))
 	if projectID == "" {
 		return nil, fmt.Errorf("run_stats %q: project_id is required (set extra.project_id or AIR_PROJECT_ID)", name)
 	}
@@ -78,10 +79,10 @@ func NewRunStats(name string, cfg core.RunStatsConfig) (*RunStatsProvider, error
 	}
 	return &RunStatsProvider{
 		name:      name,
-		baseURL:   strings.TrimRight(firstNonEmpty(str("base_url"), os.Getenv("AIR_API_URL"), defaultBaseURL), "/"),
+		baseURL:   strings.TrimRight(cmp.Or(str("base_url"), os.Getenv("AIR_API_URL"), defaultBaseURL), "/"),
 		projectID: projectID,
-		tokenEnv:  firstNonEmpty(str("token_env"), defaultTokenEnv),
-		usagePath: strings.TrimLeft(firstNonEmpty(str("usage_path"), defaultUsagePath), "/"),
+		tokenEnv:  cmp.Or(str("token_env"), defaultTokenEnv),
+		usagePath: strings.TrimLeft(cmp.Or(str("usage_path"), defaultUsagePath), "/"),
 		client:    &http.Client{Timeout: 15 * time.Second},
 		getenv:    os.Getenv,
 	}, nil

@@ -24,7 +24,6 @@ type Trigger struct {
 // TriggerRequest is one workflow event of one node, as seen by a mapper.
 type TriggerRequest struct {
 	Event   string            // workflow event: core kind (pr.opened) or a native Air event name
-	Node    string            // node name
 	Spec    core.NodeSpec     // the node, for its Filters
 	Via     string            // "tracker" or "vcs": which binding of the environment led here
 	Tracker trackerkit.Config // the environment's tracker (zero when none)
@@ -45,7 +44,6 @@ func registerBuiltinMappers(r *core.Registry) {
 	RegisterTriggerMapper(r, "github", vcsMapper("github"))
 	RegisterTriggerMapper(r, "gitlab", vcsMapper("gitlab"))
 	RegisterTriggerMapper(r, "youtrack", youtrackMapper)
-	RegisterTriggerMapper(r, "jira", jiraMapper)
 }
 
 // pick copies the node filters Air understands for a source.
@@ -129,17 +127,6 @@ func youtrackMapper(req TriggerRequest) ([]Trigger, bool) {
 		return event("youtrack", "issueUpdated", f), true
 	case "issueCreated":
 		return event("youtrack", "issueCreated", f), true
-	}
-	return nil, false
-}
-
-func jiraMapper(req TriggerRequest) ([]Trigger, bool) {
-	f := pick(req.Spec, "label")
-	switch req.Event {
-	case core.EventStageChanged, trackerkit.EventLabelAdded, "jira:issue_updated":
-		return event("jira", "jira:issue_updated", f), true
-	case "jira:issue_created":
-		return event("jira", "jira:issue_created", f), true
 	}
 	return nil, false
 }
