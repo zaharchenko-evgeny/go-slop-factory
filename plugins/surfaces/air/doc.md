@@ -28,6 +28,10 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 
 An MCP reaches Air automations through its `air` binding: `mcps.<name>.air.connector` is the slug of an Air connector. MCPs without it are not passed to Air. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
 
+A notification channel reaches Air only through its `air` binding (`notifications.channels.<name>.air`), regardless of channel name or `type`:
+- `slack_channel_id` or `slack_user_id`: attaches an Air Slack snapshot notification to each deployed automation (`slack_channel_id` wins when both are set; at most one channel may set a Slack target).
+- `outbound_webhook: true`: attaches the channel's `url` as an Air outbound webhook on each automation (requires `notifications.channels.<name>.url`).
+
 ## Environment
 
 - Tokens: `AIR_API_TOKEN`, or per service `AIR_BACKEND_TOKEN`, `AIR_AUTOMATIONS_TOKEN`, `AIR_GATEWAY_TOKEN`. A per-service token wins over the unified one.
@@ -57,4 +61,15 @@ surfaces:
     extra:
       token_env: MY_AIR_TOKEN
       gateway_invoke: true
+notifications:
+  channels:
+    alerts:
+      type: slack
+      air:
+        slack_channel_id: C0123456789
+    relay:
+      type: webhook
+      url: https://hooks.example.com/air
+      air:
+        outbound_webhook: true
 ```

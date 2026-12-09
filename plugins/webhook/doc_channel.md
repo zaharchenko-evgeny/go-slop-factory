@@ -22,7 +22,6 @@ Select it with `type: webhook`, or name the channel `webhook`.
 
 - The body is JSON `{key, channel, recipient, title, text}`. All strings are redacted.
 - Requests time out after 15 seconds. A non-2xx reply fails the effect.
-- On the Air surface, the `url` of a channel with `type: webhook` is also registered as an Air outbound webhook.
 - Do not put tokens in `headers`. Use `token_env`.
 
 ## Example

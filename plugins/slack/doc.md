@@ -9,8 +9,6 @@ Select it with `type: slack`, or name the channel `slack`.
 |-----|------|----------|---------|-------------|
 | `type` | string | no | channel name | Set to `slack` when the channel has another name. |
 | `webhook_url` | string | no | `SLACK_WEBHOOK_URL` | Workflow Builder webhook URL. |
-| `channel_id` | string | no | none | Air surface only. Slack channel for Air run notifications. Read from the channel named `slack`. |
-| `user_id` | string | no | none | Air surface only. Slack user for Air run notifications, used when `channel_id` is empty. |
 
 ## Environment variables
 
@@ -35,13 +33,12 @@ notifications:
     slack: {}
 ```
 
-With an explicit type and the Air Slack target:
+With an explicit type under another channel name:
 
 ```yaml factory
 name: demo
 notifications:
   channels:
-    slack:
+    alerts:
       type: slack
-      channel_id: C0123456789
 ```

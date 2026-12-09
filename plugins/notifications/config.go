@@ -1,8 +1,14 @@
 package notifications
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"slices"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -32,6 +38,25 @@ func AdapterOf(name string, binding map[string]any) string {
 		return t
 	}
 	return name
+}
+
+// DecodeBinding unmarshals the surface binding under key of channel into dst via YAML,
+// rejecting unknown fields. It reports false when channel has no such binding.
+func DecodeBinding(channel map[string]any, key string, dst any) (bool, error) {
+	v, ok := channel[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+	raw, err := yaml.Marshal(v)
+	if err != nil {
+		return true, fmt.Errorf("channel binding %q: encode config: %w", key, err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+		return true, fmt.Errorf("channel binding %q: decode config: %w", key, err)
+	}
+	return true, nil
 }
 
 // Channel returns the binding of the named channel. It is safe on a nil Config.

@@ -12,6 +12,7 @@ The handler starts when `factory.yaml` has a `notifications:` block.
 | `default_channel` | string | no | the only channel, if exactly one is set | Channel used when a `notify` effect has no `channel` arg. Must name a key of `channels`. |
 | `channels` | map name -> mapping | no | none | Named channels. Each mapping is passed to its transport plugin. |
 | `channels.<name>.type` | string | no | `<name>` | Transport plugin: `slack`, `webhook`, `exec`. |
+| `channels.<name>.<surface>` | mapping | no | none | Optional per-surface binding block read only by that surface type (for example `air`). |
 
 ## notify effect args
 
