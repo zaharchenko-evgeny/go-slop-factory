@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"sort"
-	"sync"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
@@ -120,17 +118,13 @@ func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension
 	return core.Extension{Effects: h, Value: h}, nil
 }
 
-const maxDedupEntries = 4096
-
 // Handler routes notify effects to configured Channel plugins with redaction and key dedup.
 type Handler struct {
 	name           string
 	defaultChannel string
 	channels       map[string]Channel
 
-	mu        sync.Mutex
-	sent      map[string]bool
-	sentOrder []string
+	dedup *Dedup
 }
 
 // New builds a notification Handler from cfg ("default_channel", "channels") using channels registered on reg.
@@ -138,7 +132,7 @@ func New(name string, cfg map[string]any, reg *core.Registry) (*Handler, error) 
 	h := &Handler{
 		name:     name,
 		channels: map[string]Channel{},
-		sent:     map[string]bool{},
+		dedup:    NewDedup(),
 	}
 	if cfg != nil {
 		if dc, ok := cfg["default_channel"].(string); ok {
@@ -211,34 +205,15 @@ func (h *Handler) Kinds() []string { return []string{EffectNotify} }
 
 // Apply redacts secrets, deduplicates by eff.Key, and dispatches to the target channel(s).
 func (h *Handler) Apply(ctx context.Context, eff core.Effect) (err error) {
-	if eff.Key != "" {
-		// Reserve the key before sending so a concurrent Apply of the same key does not send twice.
-		h.mu.Lock()
-		if h.sent[eff.Key] {
-			h.mu.Unlock()
-			return nil
-		}
-		for len(h.sent) >= maxDedupEntries && len(h.sentOrder) > 0 {
-			oldest := h.sentOrder[0]
-			h.sentOrder = h.sentOrder[1:]
-			delete(h.sent, oldest)
-		}
-		if len(h.sentOrder) == 0 {
-			h.sentOrder = nil
-		} else if cap(h.sentOrder) > 2*maxDedupEntries && len(h.sentOrder) <= maxDedupEntries {
-			h.sentOrder = slices.Clone(h.sentOrder)
-		}
-		h.sent[eff.Key] = true
-		h.sentOrder = append(h.sentOrder, eff.Key)
-		h.mu.Unlock()
-		defer func() {
-			if err != nil {
-				h.mu.Lock()
-				delete(h.sent, eff.Key)
-				h.mu.Unlock()
-			}
-		}()
+	// Reserve the key before sending so a concurrent Apply of the same key does not send twice.
+	if !h.dedup.Reserve(eff.Key) {
+		return nil
 	}
+	defer func() {
+		if err != nil {
+			h.dedup.Release(eff.Key)
+		}
+	}()
 
 	target := argString(eff.Args, "channel")
 	if target == "" {

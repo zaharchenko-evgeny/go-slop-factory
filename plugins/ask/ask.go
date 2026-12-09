@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -121,9 +120,7 @@ type Handler struct {
 	name     string
 	defaults askkit.AskPolicy
 
-	mu        sync.Mutex
-	sent      map[string]bool
-	sentOrder []string
+	dedup *notifications.Dedup
 }
 
 var _ core.EffectHandler = (*Handler)(nil)
@@ -137,45 +134,12 @@ func New(name string, cfg map[string]any) (*Handler, error) {
 	return &Handler{
 		name:     name,
 		defaults: pol,
-		sent:     map[string]bool{},
+		dedup:    notifications.NewDedup(),
 	}, nil
 }
 
 func (h *Handler) Name() string    { return h.name }
 func (h *Handler) Kinds() []string { return []string{EffectAsk} }
-
-func (h *Handler) reserve(key string) bool {
-	if key == "" {
-		return true
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sent[key] {
-		return false
-	}
-	for len(h.sent) >= maxDedupEntries && len(h.sentOrder) > 0 {
-		oldest := h.sentOrder[0]
-		h.sentOrder = h.sentOrder[1:]
-		delete(h.sent, oldest)
-	}
-	if len(h.sentOrder) == 0 {
-		h.sentOrder = nil
-	} else if cap(h.sentOrder) > 2*maxDedupEntries && len(h.sentOrder) <= maxDedupEntries {
-		h.sentOrder = slices.Clone(h.sentOrder)
-	}
-	h.sent[key] = true
-	h.sentOrder = append(h.sentOrder, key)
-	return true
-}
-
-func (h *Handler) release(key string) {
-	if key == "" {
-		return
-	}
-	h.mu.Lock()
-	delete(h.sent, key)
-	h.mu.Unlock()
-}
 
 // Apply sends the question to each target channel ("tracker" posts a marked comment via the
 // task's Tracker; every other channel routes through the notifications handler).
@@ -220,7 +184,7 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 		if eff.Key != "" {
 			dedupKey = eff.Key + "|" + ch
 		}
-		if !h.reserve(dedupKey) {
+		if !h.dedup.Reserve(dedupKey) {
 			continue
 		}
 		var err error
@@ -232,7 +196,7 @@ func (h *Handler) Apply(ctx context.Context, eff core.Effect) error {
 			err = h.sendNotification(ctx, disp, eff, ch, recipient, title, formatNotifyText(eff.Target.ID, taskTitle, taskURL, question), qid)
 		}
 		if err != nil {
-			h.release(dedupKey)
+			h.dedup.Release(dedupKey)
 			return err
 		}
 	}
