@@ -16,6 +16,10 @@ import (
 // permanent rejection cannot keep the task's node blocked forever.
 const maxPublishAttempts = 5
 
+// publishTimeout bounds one push and PR open. It runs on the bookkeeping context, so a shutdown or
+// a superseded run does not count as a failed attempt.
+const publishTimeout = 5 * time.Minute
+
 func hasFinalCompletion(c *core.RunCompletion) bool {
 	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
 }
@@ -164,7 +168,7 @@ func (d *driver) finalizeRun(ctx context.Context, run core.RunRecord, record cor
 				return nil, fmt.Errorf("decode publication for %s: %w", run.RunID, err)
 			}
 			if payload.Publication != nil && payload.Publication.VCS != "" {
-				publishCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				publishCtx, cancel := context.WithTimeout(bookkeeping, publishTimeout)
 				err := d.publish(publishCtx, run, *payload.Publication)
 				cancel()
 				if err != nil {

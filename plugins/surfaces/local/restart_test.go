@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -213,15 +214,24 @@ esac
 	}
 }
 
+// pausePublication holds the first push until release closes. With fail set it then reports the
+// process as dying after the push; otherwise it pushes with the context it was given.
 type pausePublication struct {
 	vcs.VCS
-	pushed chan struct{}
-	once   *atomic.Bool
+	pushing chan struct{}
+	release chan struct{}
+	fail    bool
+	once    *atomic.Bool
 }
 
 func (p pausePublication) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
+	if !p.once.CompareAndSwap(false, true) {
+		return p.VCS.PushBranch(ctx, worktree, branch)
+	}
+	close(p.pushing)
+	<-p.release
 	head, err := p.VCS.PushBranch(ctx, worktree, branch)
-	if err != nil || !p.once.CompareAndSwap(false, true) {
+	if err != nil || !p.fail {
 		return head, err
 	}
 	// A later workspace preparation fetches every branch into the shared mirror.
@@ -230,21 +240,41 @@ func (p pausePublication) PushBranch(ctx context.Context, worktree, branch strin
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("refresh mirror after push: %s: %w", out, err)
 	}
-	close(p.pushed)
-	<-ctx.Done()
-	return "", ctx.Err()
+	return "", errors.New("process died after the push")
+}
+
+// startPausedDaemon starts the daemon with its first push held. The returned stop cancels the
+// daemon first and releases the push afterwards, so the push finishes under a stopping daemon.
+func startPausedDaemon(t *testing.T, f *fixture, fail bool) (pushing <-chan struct{}, stop func()) {
+	t.Helper()
+	original := f.def.Factory.VCS["git"]
+	p := pausePublication{pushing: make(chan struct{}), release: make(chan struct{}), fail: fail, once: &atomic.Bool{}}
+	vcs.RegisterAdapter(f.reg, "pause-publication", func(name string, cfg vcs.Config) (vcs.VCS, error) {
+		inner, err := vcs.NewAdapter(f.reg, name, original)
+		p.VCS = inner
+		return p, err
+	})
+	f.def.Factory.VCS["git"] = core.ProviderConfig{Adapter: "pause-publication"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			close(p.release)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return p.pushing, stop
 }
 
 func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	f := newFixture(t, devScript)
 	original := f.def.Factory.VCS["git"]
-	var first atomic.Bool
-	pushed := make(chan struct{})
-	vcs.RegisterAdapter(f.reg, "pause-publication", func(name string, cfg vcs.Config) (vcs.VCS, error) {
-		inner, err := vcs.NewAdapter(f.reg, name, original)
-		return pausePublication{VCS: inner, pushed: pushed, once: &first}, err
-	})
-	f.def.Factory.VCS["git"] = core.ProviderConfig{Adapter: "pause-publication"}
 	script := filepath.Join(t.TempDir(), "agent.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+devScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -254,9 +284,9 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 		// If recovery starts the agent again, the second git commit fails.
 		"resume_args": []any{"{session_id}"},
 	}}
-	stop := startDaemon(t, f)
+	pushing, stop := startPausedDaemon(t, f, true)
 	select {
-	case <-pushed:
+	case <-pushing:
 	case <-time.After(25 * time.Second):
 		t.Fatal("first agent did not publish its branch")
 	}
@@ -268,10 +298,10 @@ func TestRestartCompletesPublicationAfterPush(t *testing.T) {
 	}
 	originalRun := runs[0].RunID
 
+	f.def.Factory.VCS["git"] = original
 	stop = startDaemon(t, f)
 	waitFor(t, "saved completion did not advance the task", func() bool { return f.task().Stage != "in-dev" })
 	stop()
-	f.def.Factory.VCS["git"] = original
 	if f.pr() == nil {
 		t.Fatal("recovery skipped opening the PR for the existing branch")
 	}
@@ -658,5 +688,25 @@ func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
 	defer log.mu.Unlock()
 	if !log.completed[core.EffectKey(core.EventRunFinished, string(runs[0].RunID))] {
 		t.Fatalf("run.finished of the failed run was not settled: %+v", log.completed)
+	}
+}
+
+// A shutdown during a push is not a failed attempt: the push finishes under the bookkeeping
+// context, and the run completes without a second daemon.
+func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
+	f := newFixture(t, devScript)
+	pushing, stop := startPausedDaemon(t, f, false)
+	select {
+	case <-pushing:
+	case <-time.After(25 * time.Second):
+		t.Fatal("agent did not publish its branch")
+	}
+	stop()
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded || runs[0].Completion != nil {
+		t.Fatalf("runs = %+v, want the run finished by the push that began before shutdown", runs)
+	}
+	if f.pr() == nil {
+		t.Fatal("the PR was not opened")
 	}
 }
