@@ -28,8 +28,8 @@ func wire(natives []triggerkit.Native) []Trigger {
 }
 
 // nodeTriggers compiles the start triggers of one node in one environment. An event with no Air
-// trigger comes back as a plan note: the reconcile automation serves it.
-func (s *Surface) nodeTriggers(def core.Definition, envName, nodeName, autoName string, node core.NodeSpec) ([]Trigger, []core.PlanItem, error) {
+// trigger comes back as a plan note that carries its placement.
+func (s *Surface) nodeTriggers(cw *core.CompiledWorkflow, envName, nodeName, autoName string, node core.NodeSpec) ([]Trigger, []core.PlanItem, error) {
 	keys, err := triggerkit.OfNode(node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("node %q: %w", nodeName, err)
@@ -45,10 +45,11 @@ func (s *Surface) nodeTriggers(def core.Definition, envName, nodeName, autoName 
 		case core.EventScheduleTick:
 			continue // served by the node's schedule
 		}
-		trigs, ok := s.mapEvent(def, envName, node, ev)
+		trigs, ok := s.mapEvent(cw.Definition, envName, node, ev)
 		if !ok {
+			verdict, detail := s.bridgedOrNot(cw, ev)
 			notes = append(notes, core.PlanItem{Action: "noop", Kind: "trigger", Name: autoName,
-				Detail: fmt.Sprintf("event %q has no Air trigger: the reconcile automation serves it", ev)})
+				Detail: fmt.Sprintf("event %q is %s: %s", ev, verdict, detail)})
 			continue
 		}
 		out = append(out, trigs...)

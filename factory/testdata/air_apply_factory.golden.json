@@ -129,7 +129,7 @@
         "action": "noop",
         "kind": "trigger",
         "name": "go-slop-factory/intake@intake",
-        "detail": "event \"comment.by_person\" has no Air trigger: the reconcile automation serves it"
+        "detail": "event \"comment.by_person\" is bridged: the reconcile automation probes it"
       },
       {
         "action": "update",

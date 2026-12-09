@@ -184,7 +184,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err != nil {
 		return core.Plan{}, err
 	}
-	want, err := s.desired(def)
+	want, err := s.desired(cw)
 	if err != nil {
 		return core.Plan{}, err
 	}
@@ -238,7 +238,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	if err != nil {
 		return err
 	}
-	want, err := s.desired(def)
+	want, err := s.desired(cw)
 	if err != nil {
 		return err
 	}
