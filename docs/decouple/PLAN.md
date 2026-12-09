@@ -76,5 +76,20 @@ and the capture lever pass on the merged tree.
   Air builds triggers from compiled start rules and refuses unsupported parts; `air:` binding blocks for MCP,
   Slack and outbound webhooks; `surfaces/kittest`; `plugins/plugintest` harness; placement matrix in
   `deploy --plan`. Then the agent contract (generated flags, MCP schema, node skill, command slot).
+- R (review-1 fixes, docs/decouple/review-1.html), on top of the validate unit:
+  - R1 Sonnet: one compiled trigger plan (`CompiledWorkflow.Triggers`) read by every consumer (Air deploy,
+    placement, begin, tick, cron); event declarations name their producers per surface, Air finds a mapper
+    by the domain that owns the kind, taskless kinds are never "bridged" by probing; ProbeKinds /
+    WaitWakeEvents / Pollable fold into `EventSpec` (candidates 1, 2, part of 4).
+  - R2 Haiku: delete `Surface.SupportedEffects`; Compile rejects undeclared effect kinds; `effects.<n>.kinds`
+    becomes typed `EffectPluginConfig.Kinds` (candidate 3).
+  - R3 Neon: Air reads per-surface settings only from `air:` blocks on the plugin's own config entries
+    (notification channels: slack ids, outbound webhooks); no lookup by channel name or `air_outbound` flag (6).
+  - R4 Haiku: prompt data built from every declared fact namespace, one builder for local and `begin` (7, first half).
+  - R5 Neon: docs — shrink ARCHITECTURE §7 to the three real requirements (trigger kind, isolation tier,
+    harness), one fail-closed requirement check; GLOSSARY/AGENTS for the trigger plan (5).
+  - Rejected: §7's general capability-string system and plugins pushing deploy code into Air (review: no
+    second user; ties plugins to Air's wire format). Deferred: typed event kinds from inbound webhooks (7b).
+  - Then a fresh Opus review, fix its blockers, merge to main.
 - W4 size sweep to an empty allowlist, docs (AGENTS.md, GLOSSARY.md, README), lever compare,
   fresh Opus review.

@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Architecture review for go-slop-factory (arch/decouple-core)</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose", flowchart: { curve: "basis" } });
+</script>
+<style>
+  .seam { border-style: dashed !important; }
+  .leak { color: #dc2626; }
+  .deep { background: linear-gradient(135deg, #0f172a, #1e293b); color: #f8fafc; }
+  .lbl { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  td, th { vertical-align: top; }
+  .diagram { min-height: 300px; }
+</style>
+</head>
+<body class="bg-stone-50 text-slate-900 font-sans">
+<main class="max-w-6xl mx-auto px-6 py-12 space-y-14">
+
+<!-- ============ HEADER ============ -->
+<header class="space-y-4">
+  <h1 class="font-serif text-4xl">go-slop-factory: plugin authoring, the plugin↔surface seam, the kernel</h1>
+  <div class="text-sm text-slate-600 space-y-1">
+    <div><span class="mono">go-slop-factory-arch</span> @ <span class="mono">ec39923</span> (<span class="mono">arch/decouple-core</span>), 2026-12-09. Independent review, read-only.</div>
+    <div>WIP read: <span class="mono">gsf-w3b-validate</span> @ <span class="mono">4c0f994</span> (EventSpec, placement, <span class="mono">factory validate</span>). Anything from it is tagged <span class="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-xs font-semibold">WIP</span>.</div>
+    <div>Direction set by the operator: (1) plugin authoring, (2) plugin↔surface seam, (3) kernel after decoupling. No <span class="mono">docs/adr</span>; AGENTS.md rules are treated as decisions, ARCHITECTURE.md §7–8 as a proposal.</div>
+  </div>
+  <div class="flex flex-wrap gap-6 text-xs items-center pt-2">
+    <div class="flex items-center gap-2"><span class="inline-block w-8 h-5 border-2 border-slate-500 bg-white"></span>module</div>
+    <div class="flex items-center gap-2"><span class="inline-block w-10 border-t-2 border-dashed border-slate-500"></span>seam</div>
+    <div class="flex items-center gap-2"><span class="leak font-bold">──▶</span>leakage</div>
+    <div class="flex items-center gap-2"><span class="inline-block w-8 h-5 deep border-4 border-slate-900"></span>deep module</div>
+    <div class="flex items-center gap-2"><span class="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-semibold">WIP</span>in-progress worktree</div>
+  </div>
+</header>
+
+<!-- ============ PAGERDUTY TRACE ============ -->
+<section id="trace" class="space-y-4">
+  <h2 class="font-serif text-2xl">Measured: a hypothetical <span class="mono">pagerduty</span> plugin</h2>
+  <p class="text-sm text-slate-600">One effect (<span class="mono">pagerduty.ack</span>), one new event kind (<span class="mono">pagerduty.incident.triggered</span>) by push and by pull, one node key. Traced through the code, not the docs.</p>
+  <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-xs">
+    <thead class="bg-slate-100 text-left">
+      <tr><th class="p-2 w-6">#</th><th class="p-2">Author step</th><th class="p-2">What the author touches</th><th class="p-2 w-24">local</th><th class="p-2 w-24">Air</th><th class="p-2">Evidence</th></tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      <tr><td class="p-2">1</td><td class="p-2">Package + bundle</td><td class="p-2">new <span class="mono">plugins/pagerduty</span>, one line in <span class="mono">plugins/register.go</span> or <span class="mono">factorycmd.Main(extra...)</span>; 0 core edits</td><td class="p-2 bg-emerald-50">ok</td><td class="p-2 bg-emerald-50">ok</td><td class="p-2 mono">factorycmd/factorycmd.go:17</td></tr>
+      <tr><td class="p-2">2</td><td class="p-2"><span class="mono">pagerduty:</span> section</td><td class="p-2"><span class="mono">Domain.Sections</span> + own accessor over <span class="mono">FactoryConfig.Section</span>. Absent from the core factory guide, which hand-lists every built-in section</td><td class="p-2 bg-emerald-50">ok</td><td class="p-2 bg-emerald-50">ok</td><td class="p-2 mono">core/core_docs.go:62-98</td></tr>
+      <tr><td class="p-2">3</td><td class="p-2">Effect <span class="mono">pagerduty.ack</span></td><td class="p-2"><span class="mono">EffectSpec</span> (8 fields) + a handler, attached one of <b>3</b> ways (<span class="mono">Domain.Extension.Effects</span>, <span class="mono">RegisterEffectHandler</span> + <span class="mono">effects:</span> config, <span class="mono">EngineOptions.Handlers</span>) + <span class="mono">RegisterProviderDoc</span></td><td class="p-2 bg-emerald-50">ok</td><td class="p-2 bg-amber-50">runs in session; <span class="mono">PD_TOKEN</span> and egress to the API are not provisioned → fails at run time</td><td class="p-2 mono">core/engine.go:109-123,129-143,146-152; air/compile.go:212-222</td></tr>
+      <tr><td class="p-2">3b</td><td class="p-2">Effect kind typo</td><td class="p-2">Compile accepts any effect kind. Only <span class="mono">SupportedEffects</span> catches it, and only when a surface is named; otherwise it surfaces at apply</td><td class="p-2 bg-rose-50" colspan="2">silent without a surface</td><td class="p-2 mono">core/validate.go:15-19,104-115; core/apply.go:230</td></tr>
+      <tr><td class="p-2">4</td><td class="p-2">Pull trigger (poll PD API)</td><td class="p-2"><span class="mono">core.RegisterEventSource</span>; the source gets the <i>surface's</i> <span class="mono">Extra</span> map as config, keeps its own cursor</td><td class="p-2 bg-emerald-50">ok (every registered source runs)</td><td class="p-2 bg-rose-50">no runtime; <span class="px-1 rounded bg-violet-100 text-violet-800">WIP</span> "bridged" probes only active tracker tasks; a new incident has no task</td><td class="p-2 mono">local/daemon.go:207-231; WIP internal/cli/tick.go:156-185</td></tr>
+      <tr><td class="p-2">5</td><td class="p-2">Push trigger (PD webhook)</td><td class="p-2">(a) <span class="mono">webhooks:</span> + <span class="mono">webhook: pd</span> → kind is always <span class="mono">webhook</span> with the raw payload; (b) own HTTP source re-implementing API-key auth, 1 MiB cap, 503 nack</td><td class="p-2 bg-amber-50">(a) untyped / (b) duplicate</td><td class="p-2 bg-amber-50">(a) WEBHOOK ok / (b) none</td><td class="p-2 mono">triggers/webhook/webhook.go:122-176; triggerkit/webhook.go:33-38</td></tr>
+      <tr><td class="p-2">6</td><td class="p-2">Air-native trigger for its own kind</td><td class="p-2"><span class="mono">triggerkit.Register(r, adapter, fn)</span>: the slot is keyed by <i>tracker or VCS adapter name</i>; Air looks up only the environment's tracker and VCS</td><td class="p-2 text-slate-400">n/a</td><td class="p-2 bg-rose-50">never consulted; needs an Air surface edit</td><td class="p-2 mono">triggerkit/mapper.go:34-45; air/compile.go:429-450</td></tr>
+      <tr><td class="p-2">7</td><td class="p-2">Own node key (<span class="mono">incident: high</span>) → <span class="mono">NodeTrigger</span></td><td class="p-2"><span class="mono">NodeKeys</span> + <span class="mono">Node</span> hook. Becomes a compiled start rule, which the other consumers ignore</td><td class="p-2 bg-amber-50">daemon ok; <span class="mono">begin</span> demands <span class="mono">--task</span>; <span class="mono">tick --node</span> ignores it</td><td class="p-2 bg-rose-50">dropped at deploy; <span class="px-1 rounded bg-violet-100 text-violet-800">WIP</span> placement may still say "native"</td><td class="p-2 mono">air/triggers.go:32-67; cli/begin.go:44-51; cli/tick.go:185-195; WIP air/place.go:41-56</td></tr>
+      <tr><td class="p-2">8</td><td class="p-2"><span class="mono">on:</span> typo</td><td class="p-2">branch: accepted silently. <span class="px-1 rounded bg-violet-100 text-violet-800">WIP</span> rejected with a suggestion once the kind is in <span class="mono">Domain.Events</span></td><td class="p-2 bg-emerald-50" colspan="2">fixed in WIP</td><td class="p-2 mono">WIP core/events.go:77-110</td></tr>
+      <tr><td class="p-2">9</td><td class="p-2">Incident facts in the agent prompt</td><td class="p-2"><span class="mono">FactNamespaces</span> reach CEL. Local prompt data hard-codes <span class="mono">task</span>/<span class="mono">pr</span>/<span class="mono">ask</span></td><td class="p-2 bg-rose-50">not in prompt</td><td class="p-2 bg-amber-50">only via <span class="mono">begin</span> output</td><td class="p-2 mono">local/execute.go:274-283</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="grid grid-cols-3 gap-4 text-sm">
+    <div class="rounded-lg bg-white border border-slate-200 p-4"><div class="lbl text-slate-500">Registrations</div><div class="text-2xl font-serif">4–5 calls</div><div class="text-xs text-slate-500">RegisterDomain, RegisterEventSource, RegisterProviderDoc ×2, triggerkit.Register (dead on Air)</div></div>
+    <div class="rounded-lg bg-white border border-slate-200 p-4"><div class="lbl text-slate-500">Kernel concepts to learn</div><div class="text-2xl font-serif">≈9 types</div><div class="text-xs text-slate-500">Domain (≥5 of 18 fields), EffectSpec, Extension, EventSource, ProviderDoc, NodeSpec.Decode, Section, triggerkit Request/Native</div></div>
+    <div class="rounded-lg bg-white border border-rose-200 p-4"><div class="lbl text-rose-600">Works on Air without editing the Air surface</div><div class="text-2xl font-serif leak">effect only</div><div class="text-xs text-slate-500">Push, pull and node-key triggers all need <span class="mono">plugins/surfaces/air</span> changes; that breaks the "no plugin edits another" goal</div></div>
+  </div>
+</section>
+
+<!-- ============ CANDIDATES ============ -->
+<section id="candidates" class="space-y-12">
+<h2 class="font-serif text-2xl">Candidates</h2>
+
+<!-- C1 -->
+<article id="c1" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">1 · One compiled trigger plan for every consumer</h3>
+    <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">Strong</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">in-process</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">core/compile_node.go:64-120 · core/node_hook.go:15-32 · core/probe.go:11-35 · plugins/surfaces/air/triggers.go:32-67 · plugins/surfaces/air/compile.go:357-365 · internal/cli/begin.go:44-51 · internal/cli/tick.go:185-195 · WIP core/placement.go:44-70 · WIP plugins/surfaces/air/place.go:14-57</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3 diagram">
+      <div class="lbl text-slate-500 mb-1">Before: six readers of the node trigger language</div>
+      <pre class="mermaid">
+flowchart LR
+  NS["NodeSpec raw: on, after, schedule, webhook"]
+  C["Compile: start rules, ID node:n:start:sfx"]
+  NH["Domain Node hooks"]
+  AD["Air deploy"]
+  AP["Air placement WIP"]
+  BG["cli begin: taskless?"]
+  TI["cli tick --node"]
+  PR["NodeProbeEvents: ID prefix"]
+  TS["TriggerSites WIP: ID prefix"]
+  NS --> C
+  NH --> C
+  C --> PR
+  C --> TS
+  NS --> AD
+  NS --> AP
+  NS --> BG
+  NS --> TI
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#991b1b;
+  class AD,AP,BG,TI leak
+      </pre>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-3 diagram">
+      <div class="lbl text-slate-500 mb-1">After: one deep trigger plan, read-only for all</div>
+      <pre class="mermaid">
+flowchart LR
+  NS["NodeSpec"] --> C["Compile"]
+  NH["Node hooks: triggerkit, vcs, pagerduty"] --> C
+  C --> TP["Trigger plan per node and env: kind, taskless, probe data, schedule hint"]
+  TP --> AD["Air deploy"]
+  TP --> AP["placement"]
+  TP --> BG["begin"]
+  TP --> TI["tick probes"]
+  TP --> LO["local daemon"]
+  classDef deep fill:#0f172a,color:#f8fafc,stroke:#0f172a,stroke-width:4px;
+  class TP deep
+      </pre>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>Compile turns every trigger, including other domains' <span class="mono">NodeTrigger</span>s, into start rules. Air deploy, <span class="mono">begin</span> and <span class="mono">tick</span> ignore them and re-read raw <span class="mono">node.On</span>, <span class="mono">node.After</span> and <span class="mono">triggerkit.OfNode</span>. Core finds start rules by parsing the <span class="mono">node:&lt;n&gt;:start</span> ID prefix. So the Node hook seam has one adapter (triggerkit), and every consumer special-cases that adapter.</div>
+    <div><div class="lbl text-slate-500">Solution</div>Compile publishes a typed trigger plan per node and environment: the kind, whether the start needs a task, probe data, and hints such as schedule and timezone. Every consumer reads only that plan. Raw-key readers outside the owning domain go away.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Locality: one trigger reading</li>
+        <li>Deploy and placement cannot disagree</li>
+        <li>Domain NodeTriggers reach Air</li>
+        <li>Node hook seam gets two adapters</li>
+        <li>One compile-fixture test, five consumers</li>
+        <li>Deletes string-prefix rule parsing</li>
+      </ul></div>
+  </div>
+  <div class="rounded-md bg-rose-50 border border-rose-200 px-3 py-2 text-sm"><b>Live divergence <span class="px-1 rounded bg-violet-100 text-violet-800 text-xs">WIP</span>:</b> <span class="mono">air/place.go:53-55</span> reports "native, EVENT trigger" whenever <span class="mono">mapEvent</span> maps a kind. Deploy's <span class="mono">nodeTriggers</span> only iterates <span class="mono">node.On</span> (<span class="mono">triggers.go:40</span>). A Node-hook kind that a mapper knows is reported native and then never deployed. The WIP unit is adding a sixth reader as this review is written.</div>
+</article>
+
+<!-- C2 -->
+<article id="c2" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">2 · Let the event declaration name its producers</h3>
+    <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">Strong</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">in-process + ports &amp; adapters (Air)</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">plugins/triggerkit/mapper.go:23-45 · plugins/surfaces/air/compile.go:429-450 · plugins/surfaces/local/daemon.go:207-231 · core/registry.go:30-33 (ProbeKinds, WaitWakeEvents) · WIP core/events.go:11-23,64-70 · WIP core/placement.go:38-42,89-96 · WIP internal/cli/tick.go:156-185</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <!-- before: hand-built -->
+    <div class="rounded-lg border border-slate-200 p-4 diagram space-y-3">
+      <div class="lbl text-slate-500">Before: producers are implicit and keyed by the wrong thing</div>
+      <div class="rounded border-2 border-dashed border-slate-400 p-2">
+        <div class="lbl text-slate-500">slot trigger.mapper: keyed by tracker or VCS adapter</div>
+        <div class="flex gap-2 mt-1 text-xs">
+          <span class="px-2 py-1 border-2 border-slate-500 rounded">github</span>
+          <span class="px-2 py-1 border-2 border-slate-500 rounded">youtrack</span>
+          <span class="px-2 py-1 border-2 border-rose-500 rounded leak">pagerduty ✗ never looked up</span>
+        </div>
+      </div>
+      <div class="text-xs">Air asks <span class="mono">env.tracker</span>, then <span class="mono">env.vcs</span>. Nothing else.</div>
+      <div class="rounded border-2 border-dashed border-slate-400 p-2">
+        <div class="lbl text-slate-500">"pollable": three spellings</div>
+        <div class="flex gap-2 mt-1 text-xs flex-wrap">
+          <span class="px-2 py-1 border border-amber-500 rounded">Domain.ProbeKinds</span>
+          <span class="px-2 py-1 border border-amber-500 rounded">Domain.WaitWakeEvents</span>
+          <span class="px-2 py-1 border border-amber-500 rounded">EventSpec.Pollable <span class="text-violet-700">WIP</span></span>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="rounded border-2 border-rose-400 p-2"><div class="lbl leak">local placement WIP</div>no <span class="mono">Place</span> → every kind "native", producer or not</div>
+        <div class="rounded border-2 border-rose-400 p-2"><div class="lbl leak">Air "bridged" WIP</div>probes <span class="mono">ListActive</span> tasks only; a start that creates work has no task</div>
+      </div>
+    </div>
+    <!-- after -->
+    <div class="rounded-lg border border-slate-200 p-4 diagram space-y-3">
+      <div class="lbl text-slate-500">After: one deep event module</div>
+      <div class="deep rounded-lg border-4 border-slate-900 p-3 space-y-2">
+        <div class="lbl text-slate-300">event declaration (per kind)</div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="rounded bg-slate-700/60 p-2">owner domain</div>
+          <div class="rounded bg-slate-700/60 p-2">data + filter keys</div>
+          <div class="rounded bg-slate-700/60 p-2">task-scoped or work-creating</div>
+          <div class="rounded bg-slate-700/60 p-2">producers: source · poll · probe · derived · native mapper</div>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">local</div>native iff a registered source, tracker poll, derivation or probe produces it</div>
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">Air</div>mapper found via env tracker/VCS <i>or the owning domain</i>; reconcile probes only bridge task-scoped kinds</div>
+      </div>
+      <div class="text-xs">No producer on the selected surface → <b>unsupported</b> → <span class="mono">validate</span> and <span class="mono">deploy</span> fail.</div>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>No module says which code produces a kind on a given surface. The Air mapper slot is keyed by tracker/VCS adapter, so a plugin that is neither cannot reach Air. WIP placement fills the gap with fail-open defaults: "native" on local with no producer, and "bridged" on Air for kinds no task-scoped probe can find.</div>
+    <div><div class="lbl text-slate-500">Solution</div>The <span class="mono">EventSpec</span> the WIP unit adds becomes the single home of a kind: owner, data, task scope, and which producers exist. It absorbs <span class="mono">ProbeKinds</span>, <span class="mono">WaitWakeEvents</span> and <span class="mono">Pollable</span>. The native-mapper lookup also asks the owning domain, not only the env's tracker/VCS (tracker mappers still answer core kinds such as <span class="mono">stage.changed</span>). Placement just checks producers.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Third-party kinds reach Air</li>
+        <li>Placement verdicts become true</li>
+        <li>Three "pollable" spellings → one</li>
+        <li>Air surface stops gaining plugin edits</li>
+        <li>Test: fake surface, assert verdicts</li>
+      </ul></div>
+  </div>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm">Candid: for a pull-only external kind that creates work, Air has no honest bridge. It keeps no journal, so a poller has nowhere to keep its cursor. The truthful verdict is "unsupported unless a native mapper exists or the integration first creates a tracker task". That is what the operator's fail rule asks for.</div>
+</article>
+
+<!-- C3 -->
+<article id="c3" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">3 · Delete <span class="mono">Surface.SupportedEffects</span>; Compile rejects undeclared effect kinds</h3>
+    <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">Strong</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">in-process</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">core/interfaces.go:81 · plugins/surfaces/local/local.go:97-100 · plugins/surfaces/air/air.go:120-124 · core/validate.go:37-62,103-115 · core/apply.go:230 · air_test.go:1205 · local_test.go:654 · WIP core/placement.go:89-136</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">Before: mass of the seam vs what varies behind it</div>
+      <div class="flex items-end gap-6 h-56">
+        <div class="flex flex-col items-center gap-1 w-28">
+          <div class="w-full h-40 border-2 border-dashed border-slate-500 bg-slate-100 flex items-center justify-center text-center text-xs p-1">interface: required method on every surface + check + WIP effect placements</div>
+          <div class="w-full h-3 bg-slate-400"></div>
+          <div class="lbl">local</div>
+        </div>
+        <div class="flex flex-col items-center gap-1 w-28">
+          <div class="w-full h-40 border-2 border-dashed border-slate-500 bg-slate-100 flex items-center justify-center text-center text-xs p-1">same</div>
+          <div class="w-full h-3 bg-slate-400"></div>
+          <div class="lbl">air</div>
+        </div>
+        <div class="text-xs space-y-2 flex-1">
+          <div>Both implementations: <span class="mono">return s.reg.ListEffectKinds()</span></div>
+          <div>Tests only assert that equality.</div>
+          <div class="leak">Core reads the plugin's <span class="mono">effects.&lt;n&gt;.kinds</span> config (rule 4).</div>
+          <div class="leak">Undeclared kind passes without a surface → apply error.</div>
+        </div>
+      </div>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">After</div>
+      <div class="flex items-end gap-6 h-56">
+        <div class="flex flex-col items-center gap-1 w-40">
+          <div class="w-full h-8 border-4 border-slate-900 deep flex items-center justify-center text-xs">Compile</div>
+          <div class="w-full h-40 deep border-4 border-slate-900 p-2 text-xs">effect kind declared by a domain (or by a domain's def-dependent list, like the WIP <span class="mono">EventsFrom</span>) → else compile error, surface-independent</div>
+        </div>
+        <div class="text-xs space-y-2 flex-1">
+          <div><span class="line-through text-slate-400">SupportedEffects()</span> gone from <span class="mono">core.Surface</span></div>
+          <div><span class="line-through text-slate-400">checkSupportedEffects</span>, <span class="line-through text-slate-400">kinds</span> sniffing gone</div>
+          <div>Effect placement waits for a requirement that actually varies, e.g. secrets/egress (§8 <span class="mono">Needs</span>)</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>The deletion test passes outright: both adapters return the registry's full kind list, so the seam varies nothing. It is only an accidental "is this kind declared" check, and that check runs only when a surface is named.</div>
+    <div><div class="lbl text-slate-500">Solution</div>Compile rejects an effect kind no domain declares. Out-of-process kinds are declared from the definition by their own domain, as the WIP <span class="mono">EventsFrom</span> does for events. Remove the method and the WIP effect-placement rows built on it.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Surface interface shrinks by one</li>
+        <li>Typo fails without a surface</li>
+        <li>Core stops decoding plugin config</li>
+        <li>No fake verdict rows</li>
+      </ul></div>
+  </div>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm">Contradicts the ARCHITECTURE.md §7 proposal (keep it as the <span class="mono">effect:*</span> slice of the capability set). That is a proposal, not a decision. It is worth reversing because nothing varies across this seam.</div>
+</article>
+
+<!-- C4 -->
+<article id="c4" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">4 · Collapse the duplicated concepts in <span class="mono">core.Domain</span></h3>
+    <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">Worth exploring</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">in-process</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">core/registry.go:16-48 · core/registry_domain.go:64-178 · core/interfaces.go:137-170 · core/resolve.go:23-50 · core/engine.go:105-152,183-197 · WIP core/registry.go (Events, EventsFrom → 20 fields)</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">Before: 18 fields (20 WIP); bar = domains using it (of 12)</div>
+      <div class="space-y-1 text-[11px] mono">
+        <div class="flex items-center gap-2"><span class="w-36 text-right">Validate</span><span class="h-3 bg-slate-500" style="width:135px"></span>9</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">Sections</span><span class="h-3 bg-slate-500" style="width:105px"></span>7</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">Effects</span><span class="h-3 bg-slate-500" style="width:90px"></span>6</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">Node · Extension</span><span class="h-3 bg-slate-500" style="width:60px"></span>4 · 4</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">NodeKeys</span><span class="h-3 bg-slate-500" style="width:45px"></span>3</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">FactNs · Filter · Rules</span><span class="h-3 bg-slate-500" style="width:30px"></span>2</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right text-amber-700">ProbeKinds</span><span class="h-3 bg-amber-400" style="width:30px"></span>2 <span class="text-amber-700">dup: pollable</span></div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right text-amber-700">WaitWakeEvents</span><span class="h-3 bg-amber-400" style="width:15px"></span>1 <span class="text-amber-700">dup: pollable</span></div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right text-amber-700">TargetResolvers</span><span class="h-3 bg-amber-400" style="width:15px"></span>1 <span class="text-amber-700">dup: EffectSpec.ResolveTarget, Extension.Target</span></div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right text-amber-700">RunKey</span><span class="h-3 bg-amber-400" style="width:15px"></span>1 <span class="text-amber-700">dup: EffectSpec.NaturalKey</span></div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">PreconditionAliases</span><span class="h-3 bg-slate-300" style="width:15px"></span>1 (vcs)</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">CELOptions · CELVars</span><span class="h-3 bg-slate-300" style="width:15px"></span>1 (trackerkit)</div>
+        <div class="flex items-center gap-2"><span class="w-36 text-right">Reconcile</span><span class="h-3 bg-slate-300" style="width:15px"></span>1 (trackerkit)</div>
+        <div class="pt-2 text-slate-500">vcs fills 13 fields, trackerkit 10, pagerduty would need ~5</div>
+      </div>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">After: one home per concept</div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="deep rounded border-4 border-slate-900 p-2"><div class="lbl text-slate-300">events</div>declaration absorbs probe/wake/pollable (C2)</div>
+        <div class="deep rounded border-4 border-slate-900 p-2"><div class="lbl text-slate-300">effects</div>spec owns target resolution, natural key and its handler, attached one way</div>
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">facts</div>namespace + provider + CEL vars together</div>
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">node</div>keys + hook (C1 plan)</div>
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">config</div>sections, each with its doc</div>
+        <div class="rounded border-2 border-slate-500 p-2"><div class="lbl">validate</div>one hook</div>
+      </div>
+      <div class="text-xs mt-3 text-slate-600">Not a cosmetic regrouping into sub-structs. The gain comes from deleting the second and third spellings.</div>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div><span class="mono">Domain</span> is the interface a plugin author learns. Its width is the union of what vcs and trackerkit needed to leave core: 7 fields have a single adapter. Some concepts have 2 or 3 homes: pollable ×3, target resolution ×3, handler attachment ×3, run key ×2. An author has to learn which one wins.</div>
+    <div><div class="lbl text-slate-500">Solution</div>Give each concept one home, mostly by folding fields into <span class="mono">EffectSpec</span> and the new <span class="mono">EventSpec</span>. Keep the single-adapter kernel hooks that real kits need, such as CEL options and the reconcile hook, but mark them as kit-only.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Interface shrinks for authors</li>
+        <li>One handler-attach path to test</li>
+        <li>Kernel code paths drop</li>
+        <li>Docs follow the declarations</li>
+      </ul></div>
+  </div>
+</article>
+
+<!-- C5 -->
+<article id="c5" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">5 · One fail-closed requirement check per surface; shrink §7</h3>
+    <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">Worth exploring</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">ports &amp; adapters</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">core/interfaces.go:79-108 · plugins/runtimekit/executor.go:13-19 · plugins/executors/common/validate.go:38-75 · plugins/surfaces/air/runtime.go:100-106 · internal/cli/trigger.go:58-61 · internal/cli/halt.go:17 · core/validate.go:95 · WIP core/placement.go:38-42</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">Before: requirements spread over optional interfaces (adapters · default when absent)</div>
+      <div class="space-y-1.5 text-xs">
+        <div class="h-9 border-l-4 border-slate-400 bg-slate-50 px-2 flex items-center justify-between"><span class="mono">SupportedEffects</span><span>2 identical · n/a</span></div>
+        <div class="h-9 border-l-4 border-rose-500 bg-rose-50 px-2 flex items-center justify-between"><span class="mono">ExecutorSurface</span> (isolation)<span class="leak">1 · check skipped</span></div>
+        <div class="h-9 border-l-4 border-rose-500 bg-rose-50 px-2 flex items-center justify-between"><span class="mono">PlacementSurface</span> <span class="text-violet-700">WIP</span><span class="leak">1 · "native"</span></div>
+        <div class="h-9 border-l-4 border-amber-500 bg-amber-50 px-2 flex items-center justify-between"><span class="mono">HaltSurface</span><span>1 · CLI error, no kill switch on Air</span></div>
+        <div class="h-9 border-l-4 border-slate-400 bg-slate-50 px-2 flex items-center justify-between"><span class="mono">JournalSurface · RunStatsSurface</span><span>2 · fine</span></div>
+        <div class="h-9 border-l-4 border-rose-500 bg-rose-50 px-2 flex items-center justify-between">harness by name in Air (<span class="mono">shell</span>, <span class="mono">command</span>)<span class="leak">only at deploy</span></div>
+        <div class="h-9 border-l-4 border-rose-500 bg-rose-50 px-2 flex items-center justify-between">CLI: "has daemon" ≈ <span class="mono">ExecutorSurface</span><span class="leak">proxy check</span></div>
+      </div>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram">
+      <div class="lbl text-slate-500 mb-2">After: one band, only the requirement kinds that vary today</div>
+      <div class="deep rounded-lg border-4 border-slate-900 p-4 space-y-2 h-52">
+        <div class="lbl text-slate-300">surface requirement check (validate + deploy)</div>
+        <div class="grid grid-cols-3 gap-2 text-xs">
+          <div class="rounded bg-slate-700/60 p-2">trigger kinds (C2)</div>
+          <div class="rounded bg-slate-700/60 p-2">isolation tier</div>
+          <div class="rounded bg-slate-700/60 p-2">harness</div>
+        </div>
+        <div class="text-xs text-slate-300">verdict per node: native · bridged · unsupported. Absent answer = unsupported.</div>
+        <div class="text-xs text-slate-400">Built once per surface instance, not re-instantiated per hook.</div>
+      </div>
+    </div>
+  </div>
+  <div class="overflow-x-auto">
+  <table class="w-full text-xs border border-slate-200 rounded">
+    <thead class="bg-slate-100 text-left"><tr><th class="p-1.5">§7 token</th><th class="p-1.5">Varies across local / Air today?</th><th class="p-1.5">Verdict</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">
+      <tr><td class="p-1.5 mono">effect:&lt;kind&gt;</td><td class="p-1.5">No. Both return every kind</td><td class="p-1.5 leak">delete (C3)</td></tr>
+      <tr><td class="p-1.5 mono">trigger:&lt;kind&gt;, poll, ingress</td><td class="p-1.5">Yes. Sources and pollers vs mappers and WEBHOOK</td><td class="p-1.5">keep, expressed as producers (C2)</td></tr>
+      <tr><td class="p-1.5 mono">isolation:&lt;tier&gt;</td><td class="p-1.5">Yes, but Air is skipped</td><td class="p-1.5">keep in executors/common, fail closed</td></tr>
+      <tr><td class="p-1.5">harness (missing from §7)</td><td class="p-1.5">Yes. Air rejects shell/command by name</td><td class="p-1.5">add</td></tr>
+      <tr><td class="p-1.5 mono">durable</td><td class="p-1.5">Yes, but nothing requires it</td><td class="p-1.5">defer</td></tr>
+      <tr><td class="p-1.5 mono">notify:&lt;ch&gt;, tool:mcp</td><td class="p-1.5">Binding shapes, not requirements</td><td class="p-1.5">use pull bindings (C6)</td></tr>
+      <tr><td class="p-1.5 mono">secret:X, egress:host</td><td class="p-1.5">In principle (Air env vars, allowedDomains); no effect declares any</td><td class="p-1.5">add with the first effect that needs it</td></tr>
+      <tr><td class="p-1.5">built-in ∪ configured ∪ contributed algebra, <span class="mono">surfacekit.Capable</span></td><td class="p-1.5">Only trigger mappers are "contributed" today</td><td class="p-1.5 leak">over-engineering now</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>Each surface requirement is its own optional interface whose absence silently passes. Isolation on Air is skipped. WIP placement defaults to native. The harness check lives in Air's deploy code by vendor name. Validate hooks re-instantiate the surface each time.</div>
+    <div><div class="lbl text-slate-500">Solution</div>A surface answers the requirement kinds that vary today (trigger kind, isolation tier, harness) through one check that fails closed. Leave the open, namespaced capability algebra until a fourth kind shows up with two adapters.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Operator's fail rule holds</li>
+        <li>One placement test per surface</li>
+        <li>No proxy capability checks</li>
+        <li>§7 scope drops by half</li>
+      </ul></div>
+  </div>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm">Supports AGENTS.md "How to extend" 8 (add a seam only when two implementations exist). It narrows the §7 proposal; it does not contradict a recorded decision.</div>
+</article>
+
+<!-- C6 -->
+<article id="c6" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">6 · Air reads per-surface bindings from the owning plugin's config, by one rule</h3>
+    <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">Worth exploring</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">ports &amp; adapters</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">plugins/surfaces/air/air.go:220-235 · plugins/surfaces/air/compile.go:238-265,267-293,344 · plugins/surfaces/air/runtime.go:63-90 · plugins/runtimekit/config.go:163-180 · plugins/vcs/host.go:5-14</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3 diagram">
+      <div class="lbl text-slate-500 mb-1">Before: Air translates each kit's config its own way</div>
+      <pre class="mermaid">
+flowchart LR
+  AIR["Air surface"]
+  N1["notifications: channel named slack"]
+  N2["notifications: type webhook + air_outbound"]
+  M["mcps.n.air binding"]
+  V["vcs.HostProvider: github, gitlab"]
+  S["node.Settings output_description"]
+  H["harness names shell, command"]
+  AIR --> N1
+  AIR --> N2
+  AIR --> M
+  AIR --> V
+  AIR --> S
+  AIR --> H
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#991b1b;
+  classDef ok stroke:#059669,stroke-width:2px;
+  class N1,N2,V,S,H leak
+  class M ok
+      </pre>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-3 diagram">
+      <div class="lbl text-slate-500 mb-1">After: the mcps pattern everywhere</div>
+      <pre class="mermaid">
+flowchart LR
+  P1["notifications.channels.x"] --> B1["air: snapshot, outbound"]
+  P2["mcps.x"] --> B2["air: connector"]
+  P3["agents or harness"] --> B3["air: supported"]
+  B1 -.-> AIR["Air surface decodes only air blocks"]
+  B2 -.-> AIR
+  B3 -.-> AIR
+  classDef deep fill:#0f172a,color:#f8fafc,stroke:#0f172a,stroke-width:4px;
+  class AIR deep
+      </pre>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>A good pull binding already exists (<span class="mono">mcps.&lt;n&gt;.air</span> + <span class="mono">DecodeBinding</span>). Everything else Air learns by name: the channel called <span class="mono">slack</span>, a <span class="mono">type: webhook</span> channel with an <span class="mono">air_outbound</span> flag, harness names, a bare settings key, and a kit function that names two code-host vendors only for Air's wire format.</div>
+    <div><div class="lbl text-slate-500">Solution</div>Every plugin config element that Air must render carries an <span class="mono">air:</span> block that only Air decodes, through one shared decode rule. Reject §7's push-style <span class="mono">Binding{Deploy}</span>. Plugins that emit Air wire objects would couple every plugin to Air's wire format, which is a leak in the other direction.</div>
+    <div><div class="lbl text-slate-500">Wins</div>
+      <ul class="list-disc pl-5 space-y-0.5">
+        <li>Air stops naming other vendors</li>
+        <li>Plugins stay surface-neutral</li>
+        <li>One decode rule to test</li>
+        <li>Channel renames stop breaking Air</li>
+      </ul></div>
+  </div>
+</article>
+
+<!-- C7 -->
+<article id="c7" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="font-serif text-2xl">7 · Plugin facts reach the agent; inbound webhooks get typed kinds</h3>
+    <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-xs font-semibold">Speculative</span>
+    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs">in-process</span>
+  </div>
+  <div class="mono text-sm text-slate-600 leading-6">plugins/surfaces/local/execute.go:258-283 · plugins/surfaces/air/compile.go:267-293 · plugins/triggers/webhook/webhook.go:122-176 · plugins/triggerkit/webhook.go:33-52</div>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-4 diagram space-y-3 text-xs">
+      <div class="lbl text-slate-500">Before</div>
+      <div class="flex gap-2 items-center"><span class="px-2 py-2 border-2 border-slate-500 rounded">local prompt data</span><span class="leak">◀ hard-codes</span><span class="px-2 py-1 border rounded">task (trackerkit)</span><span class="px-2 py-1 border rounded">pr (vcs)</span><span class="px-2 py-1 border rounded">ask (askkit)</span></div>
+      <div class="flex gap-2 items-center"><span class="px-2 py-2 border-2 border-slate-500 rounded">Air prompt text</span><span class="leak">◀ hard-codes</span><span class="px-2 py-1 border rounded">askkit</span></div>
+      <div class="flex gap-2 items-center"><span class="px-2 py-1 border-2 border-rose-400 rounded leak">pagerduty facts: CEL only</span></div>
+      <div class="flex gap-2 items-center pt-3"><span class="px-2 py-2 border-2 border-slate-500 rounded">webhook ingress</span><span>→ kind is always <span class="mono">webhook</span> + raw payload</span></div>
+      <div class="flex gap-2 items-center"><span class="px-2 py-1 border-2 border-rose-400 rounded leak">plugin wanting a typed kind: own HTTP server</span></div>
+    </div>
+    <div class="rounded-lg border border-slate-200 p-4 diagram space-y-3 text-xs">
+      <div class="lbl text-slate-500">After</div>
+      <div class="deep rounded border-4 border-slate-900 p-3">one prompt-data builder: every fact namespace a domain declares, both surfaces (PLAN W3 already names it)</div>
+      <div class="deep rounded border-4 border-slate-900 p-3">webhook ingress keeps auth, body cap and nack; a declaring plugin turns a payload into its own kind</div>
+    </div>
+  </div>
+  <div class="grid md:grid-cols-3 gap-4 text-sm">
+    <div><div class="lbl text-slate-500">Problem</div>A plugin's facts reach CEL but not the role prompt. A push integration can either live with the generic <span class="mono">webhook</span> kind or re-implement the ingress.</div>
+    <div><div class="lbl text-slate-500">Solution</div>Build prompt data from the declared fact namespaces. Let a plugin attach a payload decoder to a declared webhook.</div>
+    <div><div class="lbl text-slate-500">Wins</div><ul class="list-disc pl-5 space-y-0.5"><li>Locality: one prompt builder</li><li>No duplicate HTTP ingress</li></ul></div>
+  </div>
+  <div class="rounded-md bg-slate-50 border border-slate-200 px-3 py-2 text-sm">Speculative: no second push plugin exists yet. One adapter means the decoder seam is hypothetical. The prompt half is planned in PLAN W3 and is cheap.</div>
+</article>
+</section>
+
+<!-- ============ KERNEL VERDICT ============ -->
+<section id="kernel" class="space-y-4">
+  <h2 class="font-serif text-2xl">Direction 3: the kernel after decoupling</h2>
+  <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+  <table class="w-full text-xs">
+    <thead class="bg-slate-100 text-left"><tr><th class="p-2">Module</th><th class="p-2">Interface</th><th class="p-2">Behaviour behind it</th><th class="p-2">Verdict</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">
+      <tr><td class="p-2 mono">Decide / ReconcileDecide</td><td class="p-2">one pure function each (decide.go:17, reconcile.go:9)</td><td class="p-2">rule match, filters, CEL, target and key resolution, ordering</td><td class="p-2"><span class="px-1.5 rounded bg-slate-900 text-white">deep</span></td></tr>
+      <tr><td class="p-2 mono">Deliveries</td><td class="p-2">5 methods (delivery.go:65-208)</td><td class="p-2">claims, concurrent accept, recover sequencing, retry/retire, halt without spending an attempt</td><td class="p-2"><span class="px-1.5 rounded bg-slate-900 text-white">deep</span> one user (local), and that is fine: it is a module, not a seam</td></tr>
+      <tr><td class="p-2 mono">Engine</td><td class="p-2">ProcessEvent, Tick, ApplyEffects, ReadFacts, ResolveEnvironment + 6 accessors</td><td class="p-2">facts, preconditions, ledger, ordering, derived ticks</td><td class="p-2"><span class="px-1.5 rounded bg-slate-900 text-white">deep</span>; the accessors (<span class="mono">Handlers</span>, <span class="mono">Tracker</span>) let hosts reach inside</td></tr>
+      <tr><td class="p-2 mono">Compile → CompiledWorkflow</td><td class="p-2">one call in; out, the raw <span class="mono">Definition</span> plus rules identified by string IDs</td><td class="p-2">stages, rules, nodes, outcomes, CEL</td><td class="p-2">deep in, <span class="leak">shallow out</span>: consumers go around it (C1)</td></tr>
+      <tr><td class="p-2 mono">core.Domain</td><td class="p-2">18 fields (20 WIP)</td><td class="p-2">declaration record</td><td class="p-2"><span class="leak">wide, with duplicate spellings</span> (C4). Not a grab-bag in purpose; a grab-bag in shape</td></tr>
+      <tr><td class="p-2 mono">core.Surface</td><td class="p-2">10 methods + 4 optional (5 WIP)</td><td class="p-2">lifecycle</td><td class="p-2">one dead method (C3); optional interfaces fail open (C5)</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="rounded-lg border border-rose-200 bg-white p-4">
+    <div class="lbl text-rose-600 mb-2">Leak ledger (each one line; none is a deepening by itself)</div>
+    <ul class="text-xs space-y-1 list-disc pl-5">
+      <li>Core decodes a plugin config key: <span class="mono">effects.&lt;n&gt;.kinds</span>. <span class="mono">core/validate.go:50-61</span> (AGENTS rule 4). Fixed by C3.</li>
+      <li>Core's factory guide hand-lists every plugin-owned section (models, roles, mcps, notifications, logs, observers, evaluators, webhooks). <span class="mono">core/core_docs.go:62-98</span>. A new section cannot document itself there.</li>
+      <li>Core <span class="mono">Observer</span> records carry <span class="mono">Harness</span>, an agent-runtime concept. <span class="mono">core/observer.go:77,92</span>.</li>
+      <li>The vcs kit names <span class="mono">github</span>/<span class="mono">gitlab</span> for Air's wire format; its only caller is Air. <span class="mono">plugins/vcs/host.go:7-13</span>, <span class="mono">air/compile.go:152</span> (PLAN DoD 2).</li>
+      <li>Air names slack, <span class="mono">type: webhook</span> + <span class="mono">air_outbound</span>, and the harnesses <span class="mono">shell</span>/<span class="mono">command</span>. <span class="mono">air/air.go:223</span>, <span class="mono">air/compile.go:254</span>, <span class="mono">air/runtime.go:104</span>. Fixed by C6/C5.</li>
+      <li>triggerkit imports trackerkit to hand every mapper the tracker config. <span class="mono">triggerkit/mapper.go:5,28</span>.</li>
+      <li>Hosts infer "has a local daemon" from <span class="mono">ExecutorSurface</span>. <span class="mono">internal/cli/trigger.go:58-61</span>. Hosts default the surface name to <span class="mono">"local"</span> in 5 places (<span class="mono">cli/registry.go:30,133,177</span>, <span class="mono">open.go:102</span>, <span class="mono">doctor.go:50</span>).</li>
+      <li class="text-slate-500">Not a finding (recorded owner call, LOG 2026-12-09): run caps stay in core because they guard core's own <span class="mono">run.start</span>.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ TOP RECOMMENDATION ============ -->
+<section id="top-recommendation" class="rounded-2xl deep border-4 border-slate-900 p-8 space-y-3">
+  <div class="lbl text-slate-300">Top recommendation</div>
+  <h2 class="font-serif text-3xl"><a href="#c1" class="underline decoration-emerald-400">1 · One compiled trigger plan for every consumer</a></h2>
+  <p class="text-slate-200">It is the root of the Air NodeTrigger drop, the <span class="mono">begin</span>/<span class="mono">tick</span> blind spots and the WIP placement-vs-deploy divergence. It is purely in-process and testable through one compile fixture. It also turns the Node hook into a real seam with two adapters. The WIP unit is adding a sixth reader right now, so this is cheapest before that merges. Then C3 (small, independent), then C2, which builds on the plan.</p>
+</section>
+
+<footer class="text-xs text-slate-500">Explored directly rather than through a sub-agent, because earlier review sub-agents in this run died on a session restart. Evidence is file:line on ec39923 unless tagged WIP (gsf-w3b-validate @ 4c0f994, still moving).</footer>
+</main>
+</body>
+</html>
