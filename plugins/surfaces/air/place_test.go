@@ -2,10 +2,13 @@ package air_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // declareQueue adds a domain whose kinds no Air mapper serves; only "queue.polled" can be probed.
@@ -77,5 +80,79 @@ func TestPollableTriggerIsBridgedNotDeployed(t *testing.T) {
 	}
 	if !strings.Contains(note, `"queue.polled" is bridged`) {
 		t.Fatalf("plan note = %q", note)
+	}
+}
+
+func TestValidateRejectsLocalOnlyHarnessesAndHighIsolation(t *testing.T) {
+	for _, h := range []string{"shell", "command"} {
+		t.Run("harness_"+h, func(t *testing.T) {
+			e := newEnv(t)
+			rk := runtimekit.Config(e.def)
+			a := rk.Agents["dev"]
+			a.Harness = h
+			rk.Agents["dev"] = a
+			e.def.Factory = runtimekit.Set(e.def.Factory, rk)
+			cw, err := core.Compile(e.def, e.reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			valErr := errors.Join(core.ValidateAgainstRegistry(cw, e.reg, "air")...)
+			if valErr == nil || !strings.Contains(valErr.Error(), h) || !strings.Contains(valErr.Error(), `"air"`) {
+				t.Fatalf("validate err = %v, want harness %q rejected on air", valErr, h)
+			}
+			ctx := context.Background()
+			if _, err := e.surf.Plan(ctx, e.def); err == nil {
+				t.Fatal("Plan must fail for local-only harness")
+			}
+			if err := e.surf.Apply(ctx, e.def, core.Plan{}); err == nil {
+				t.Fatal("Apply must fail for local-only harness")
+			}
+			if n := e.requests(); n != 0 {
+				t.Fatalf("Air got %d requests before validation failed", n)
+			}
+		})
+	}
+
+	t.Run("isolation_above_container", func(t *testing.T) {
+		e := newEnv(t)
+		e.reg.RegisterDomain(common.Domain())
+		dev := e.def.Workflow.Nodes["dev"]
+		dev.Config["min_isolation"] = "microvm"
+		e.def.Workflow.Nodes["dev"] = dev
+		cw, err := core.Compile(e.def, e.reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valErr := errors.Join(core.ValidateAgainstRegistry(cw, e.reg, "air")...)
+		if valErr == nil || !strings.Contains(valErr.Error(), `requires isolation "microvm", but surface "air" provides "container"`) {
+			t.Fatalf("validate err = %v", valErr)
+		}
+		ctx := context.Background()
+		if _, err := e.surf.Plan(ctx, e.def); err == nil {
+			t.Fatal("Plan must fail for min_isolation above container")
+		}
+		if err := e.surf.Apply(ctx, e.def, core.Plan{}); err == nil {
+			t.Fatal("Apply must fail for min_isolation above container")
+		}
+		if n := e.requests(); n != 0 {
+			t.Fatalf("Air got %d requests before validation failed", n)
+		}
+	})
+
+	for _, tier := range []string{"host", "container"} {
+		t.Run("isolation_"+tier+"_allowed", func(t *testing.T) {
+			e := newEnv(t)
+			e.reg.RegisterDomain(common.Domain())
+			dev := e.def.Workflow.Nodes["dev"]
+			dev.Config["min_isolation"] = tier
+			e.def.Workflow.Nodes["dev"] = dev
+			cw, err := core.Compile(e.def, e.reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if errs := core.ValidateAgainstRegistry(cw, e.reg, "air"); len(errs) != 0 {
+				t.Fatalf("tier %q must pass on air, got %v", tier, errs)
+			}
+		})
 	}
 }

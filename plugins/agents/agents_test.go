@@ -256,3 +256,16 @@ func TestSessionCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalOnlyHarnesses(t *testing.T) {
+	for _, a := range []runtimekit.Agent{shell, command{}} {
+		if !runtimekit.IsLocalOnlyAgent(a) {
+			t.Errorf("harness %q must report LocalOnly=true", a.Name())
+		}
+	}
+	for _, a := range []runtimekit.Agent{claude, codex, pi, junie} {
+		if runtimekit.IsLocalOnlyAgent(a) {
+			t.Errorf("harness %q must report LocalOnly=false", a.Name())
+		}
+	}
+}

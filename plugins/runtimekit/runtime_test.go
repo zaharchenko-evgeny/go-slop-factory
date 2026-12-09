@@ -302,3 +302,69 @@ func TestRunContextRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
+
+type bareSurface struct{ core.Surface }
+
+func (bareSurface) SupportedEffects() []string { return nil }
+
+type stubRuntimeSurface struct {
+	core.Surface
+	iso string
+}
+
+func (stubRuntimeSurface) SupportedEffects() []string                  { return nil }
+func (s stubRuntimeSurface) Isolation(core.Definition) (string, error) { return s.iso, nil }
+func (stubRuntimeSurface) RunsHarness(a Agent) bool                    { return !IsLocalOnlyAgent(a) }
+
+type stubAgent struct {
+	name      string
+	localOnly bool
+}
+
+func (a stubAgent) Name() string                                { return a.name }
+func (a stubAgent) BuildCommand(AgentRunSpec) (AgentCmd, error) { return AgentCmd{}, nil }
+func (a stubAgent) LocalOnly() bool                             { return a.localOnly }
+
+func TestRuntimeSurfaceFailClosedAndHarnessCheck(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := reg.Register(Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	RegisterAgent(reg, stubAgent{name: "cloud-cli"})
+	RegisterAgent(reg, stubAgent{name: "local-cli", localOnly: true})
+	reg.RegisterSurface("bare", func(string, core.SurfaceConfig, *core.Registry) (core.Surface, error) { return bareSurface{}, nil })
+	reg.RegisterSurface("remote", func(string, core.SurfaceConfig, *core.Registry) (core.Surface, error) {
+		return stubRuntimeSurface{iso: "container"}, nil
+	})
+
+	validate := func(surfType string, agents map[string]AgentSpec, nodes map[string]core.NodeSpec) []error {
+		t.Helper()
+		def := core.Definition{
+			Factory:  Set(core.FactoryConfig{Name: "f", Surfaces: map[string]core.SurfaceConfig{"s": {Type: surfType}}, Environments: map[string]core.EnvironmentSpec{"main": {}}}, Declared{Agents: agents}),
+			Workflow: core.WorkflowConfig{Nodes: nodes},
+		}
+		cw, err := core.Compile(def, reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.ValidateAgainstRegistry(cw, reg, "s")
+	}
+
+	// Surface without RuntimeSurface fails closed for agent nodes and reports its surface type.
+	errs := validate("bare", map[string]AgentSpec{"a": {Harness: "cloud-cli"}}, map[string]core.NodeSpec{"n": {Agent: "a"}})
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), `type "bare"`) || !strings.Contains(errs[0].Error(), "RuntimeSurface") {
+		t.Fatalf("bare surface with agent node: errs = %v", errs)
+	}
+	// Human-only workflow passes even without RuntimeSurface.
+	if errs := validate("bare", map[string]AgentSpec{"h": {Harness: HarnessHuman}}, map[string]core.NodeSpec{"n": {Agent: "h"}}); len(errs) != 0 {
+		t.Fatalf("bare surface with human-only node: errs = %v", errs)
+	}
+	// RuntimeSurface rejects local-only harnesses and accepts remote-capable harnesses.
+	errs = validate("remote", map[string]AgentSpec{"a": {Harness: "local-cli"}}, map[string]core.NodeSpec{"n": {Agent: "a"}})
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), `node "n" uses harness "local-cli"`) {
+		t.Fatalf("remote surface with local-only harness: errs = %v", errs)
+	}
+	if errs := validate("remote", map[string]AgentSpec{"a": {Harness: "cloud-cli"}}, map[string]core.NodeSpec{"n": {Agent: "a"}}); len(errs) != 0 {
+		t.Fatalf("remote surface with cloud-cli harness: errs = %v", errs)
+	}
+}

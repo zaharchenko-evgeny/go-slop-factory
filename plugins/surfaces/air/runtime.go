@@ -87,6 +87,16 @@ func mcpConnectors(def core.Definition, role string) ([]string, error) {
 	return out, nil
 }
 
+var _ runtimekit.RuntimeSurface = (*Surface)(nil)
+
+// Isolation reports the isolation tier Air enforces for agent runs: cloud containers.
+func (s *Surface) Isolation(core.Definition) (string, error) { return "container", nil }
+
+// RunsHarness reports whether Air can run agent: any harness that is not local-only.
+func (s *Surface) RunsHarness(agent runtimekit.Agent) bool {
+	return agent != nil && !runtimekit.IsLocalOnlyAgent(agent)
+}
+
 // nodeAgent is the Air view of the agent that runs one workflow node.
 type nodeAgent struct {
 	executor   string // AGENT or HUMAN
@@ -96,13 +106,11 @@ type nodeAgent struct {
 }
 
 // agentOf resolves the agent of a node. It reports false for a node run by a human when human
-// automations are off, and fails for a harness that only runs locally.
-func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, nodeName string, node core.NodeSpec) (nodeAgent, bool, error) {
+// automations are off.
+func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, _ string, node core.NodeSpec) (nodeAgent, bool, error) {
 	na := nodeAgent{executor: "AGENT", harness: rk.HarnessOf(node.Agent), spec: rk.Agents[node.Agent]}
 	if rk.IsHuman(node.Agent) {
 		na.executor = "HUMAN"
-	} else if na.harness == "shell" || na.harness == "command" {
-		return na, false, fmt.Errorf("node %q uses harness %q which is not supported on Air surface %q", nodeName, na.harness, s.name)
 	}
 	if na.executor == "HUMAN" && !s.cfg.HumanAutomations {
 		return na, false, nil

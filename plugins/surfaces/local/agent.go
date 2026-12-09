@@ -7,6 +7,20 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+var _ runtimekit.RuntimeSurface = (*Surface)(nil)
+
+// Isolation reports the isolation tier enforced by the surface's configured (or default) executor.
+func (s *Surface) Isolation(def core.Definition) (string, error) {
+	ex, _, err := s.newExecutor(def)
+	if err != nil {
+		return "", err
+	}
+	return ex.Caps().Isolation, nil
+}
+
+// RunsHarness reports whether the local surface can run agent: every registered harness.
+func (s *Surface) RunsHarness(agent runtimekit.Agent) bool { return agent != nil }
+
 // checkAgent returns the role of the node's agent after checking that a harness runs it here.
 // An agent without a role is a scripted node: it gets no prompt, skills or MCP servers.
 func (d *driver) checkAgent(meta runtimekit.RunMeta, node core.NodeSpec) (string, error) {
