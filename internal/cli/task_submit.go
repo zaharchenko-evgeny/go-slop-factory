@@ -114,50 +114,65 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if !ok {
 		return fmt.Errorf("tracker %q does not support creating standalone tasks", trName)
 	}
-
-	var specs []core.NewTaskSpec
-	if *batchFile != "" {
-		raw, err := os.ReadFile(*batchFile)
-		if err != nil {
-			return fmt.Errorf("read --batch: %w", err)
-		}
-		if err := json.Unmarshal(raw, &specs); err != nil {
-			return fmt.Errorf("parse --batch: %w", err)
-		}
-		if len(specs) == 0 {
-			return &ExitError{Code: 2, Err: errors.New("--batch file contains no tasks")}
-		}
-	} else {
-		t := strings.TrimSpace(*title)
-		if t == "" && fs.NArg() > 0 {
-			t = strings.TrimSpace(strings.Join(fs.Args(), " "))
-		}
-		if t == "" {
-			return &ExitError{Code: 2, Err: errors.New("usage: factory task submit --title T [--body B] [--stage S] [--env E] [--tracker TR] [--labels a,b] OR --batch file.json")}
-		}
-		bodyText, err := readMaybeFile(*body)
-		if err != nil {
-			return err
-		}
-		var labels []string
-		for _, l := range strings.Split(*labelsFlag, ",") {
-			if l = strings.TrimSpace(l); l != "" {
-				labels = append(labels, l)
-			}
-		}
-		specs = append(specs, core.NewTaskSpec{
-			Title:  t,
-			Body:   bodyText,
-			Stage:  *stage,
-			Labels: labels,
-		})
+	specs, err := submitSpecs(fs, *batchFile, *title, *body, *stage, *labelsFlag)
+	if err != nil {
+		return err
 	}
-
 	fallbackStage := *stage
 	if fallbackStage == "" {
 		fallbackStage = defaultEntryStage(f.Def.Workflow)
 	}
+	out, err := createTasks(ctx, tr, creator, envSpec, fallbackStage, specs)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, out)
+	}
+	for _, c := range out.Created {
+		fmt.Fprintf(a.Stdout, "created %s:%s (%s) %s\n", c.Tracker, c.ID, c.Stage, c.Title)
+	}
+	return nil
+}
 
+// submitSpecs reads the tasks to create: the entries of --batch, or the one task the flags describe.
+func submitSpecs(fs *flag.FlagSet, batchFile, title, body, stage, labelsFlag string) ([]core.NewTaskSpec, error) {
+	if batchFile != "" {
+		raw, err := os.ReadFile(batchFile)
+		if err != nil {
+			return nil, fmt.Errorf("read --batch: %w", err)
+		}
+		var specs []core.NewTaskSpec
+		if err := json.Unmarshal(raw, &specs); err != nil {
+			return nil, fmt.Errorf("parse --batch: %w", err)
+		}
+		if len(specs) == 0 {
+			return nil, &ExitError{Code: 2, Err: errors.New("--batch file contains no tasks")}
+		}
+		return specs, nil
+	}
+	t := strings.TrimSpace(title)
+	if t == "" && fs.NArg() > 0 {
+		t = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
+	if t == "" {
+		return nil, &ExitError{Code: 2, Err: errors.New("usage: factory task submit --title T [--body B] [--stage S] [--env E] [--tracker TR] [--labels a,b] OR --batch file.json")}
+	}
+	bodyText, err := readMaybeFile(body)
+	if err != nil {
+		return nil, err
+	}
+	var labels []string
+	for _, l := range strings.Split(labelsFlag, ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			labels = append(labels, l)
+		}
+	}
+	return []core.NewTaskSpec{{Title: t, Body: bodyText, Stage: stage, Labels: labels}}, nil
+}
+
+// createTasks creates each task in the tracker and returns the views of the created tasks.
+func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator, envSpec core.EnvironmentSpec, fallbackStage string, specs []core.NewTaskSpec) (SubmitResult, error) {
 	out := SubmitResult{Created: make([]CreatedTaskView, 0, len(specs))}
 	for _, spec := range specs {
 		if spec.Stage == "" {
@@ -177,7 +192,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 		}
 		ref, err := creator.CreateTask(ctx, spec)
 		if err != nil {
-			return err
+			return SubmitResult{}, err
 		}
 		view := CreatedTaskView{
 			Tracker: ref.Tracker,
@@ -193,11 +208,5 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 		}
 		out.Created = append(out.Created, view)
 	}
-	if jsonOut {
-		return writeJSON(a.Stdout, out)
-	}
-	for _, c := range out.Created {
-		fmt.Fprintf(a.Stdout, "created %s:%s (%s) %s\n", c.Tracker, c.ID, c.Stage, c.Title)
-	}
-	return nil
+	return out, nil
 }
