@@ -44,27 +44,8 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 		return err
 	}
 	nonce := fmt.Sprint(time.Now().UTC().UnixNano())
-	envSpec := f.Def.Factory.Environments[envResolved]
-	scopeKeys := make([]string, 0, len(envSpec.Scope))
-	for k := range envSpec.Scope {
-		scopeKeys = append(scopeKeys, k)
-	}
-	sort.Strings(scopeKeys)
-	for _, k := range scopeKeys {
-		v := envSpec.Scope[k]
-		if facts.Fields[k] != v {
-			ev := core.Event{
-				Key:         core.EffectKey("attach.field", ref.Tracker, ref.ID, k, v, nonce),
-				Kind:        trackerkit.EventFieldSetRequested,
-				Environment: envResolved,
-				Task:        ref,
-				At:          time.Now().UTC(),
-				Data:        map[string]any{"field": k, "value": v},
-			}
-			if _, err := surf.Submit(ctx, f.Def, core.Delivery{Event: ev}); err != nil {
-				return fmt.Errorf("apply scope %s=%s: %w", k, v, err)
-			}
-		}
+	if err := applyAttachScope(ctx, surf, f.Def, envResolved, ref, facts.Fields, nonce); err != nil {
+		return err
 	}
 	wantStage := *stage
 	if wantStage == "" && facts.Stage == "" {
@@ -91,5 +72,32 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 		return writeJSON(a.Stdout, facts)
 	}
 	fmt.Fprintf(a.Stdout, "attached %s:%s stage=%s %s\n", facts.Tracker, facts.ID, facts.Stage, facts.Title)
+	return nil
+}
+
+// applyAttachScope sets each scope field of the environment that the task does not carry yet.
+func applyAttachScope(ctx context.Context, surf core.Surface, def core.Definition, envResolved string, ref core.TaskRef, fields map[string]string, nonce string) error {
+	envSpec := def.Factory.Environments[envResolved]
+	scopeKeys := make([]string, 0, len(envSpec.Scope))
+	for k := range envSpec.Scope {
+		scopeKeys = append(scopeKeys, k)
+	}
+	sort.Strings(scopeKeys)
+	for _, k := range scopeKeys {
+		v := envSpec.Scope[k]
+		if fields[k] != v {
+			ev := core.Event{
+				Key:         core.EffectKey("attach.field", ref.Tracker, ref.ID, k, v, nonce),
+				Kind:        trackerkit.EventFieldSetRequested,
+				Environment: envResolved,
+				Task:        ref,
+				At:          time.Now().UTC(),
+				Data:        map[string]any{"field": k, "value": v},
+			}
+			if _, err := surf.Submit(ctx, def, core.Delivery{Event: ev}); err != nil {
+				return fmt.Errorf("apply scope %s=%s: %w", k, v, err)
+			}
+		}
+	}
 	return nil
 }
