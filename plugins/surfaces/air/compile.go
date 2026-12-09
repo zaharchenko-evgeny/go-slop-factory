@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	vcskit "github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 	"slices"
 )
@@ -534,7 +535,7 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
-	vcs := def.Factory.VCS[env.VCS].Adapter
+	vcs := vcskit.Provider(def.Factory, env.VCS).Adapter
 	if vcs == "" {
 		if primary, _, err := splitRepos(envName, env); err == nil {
 			if r, err := parseRepo(primary.URL); err == nil {

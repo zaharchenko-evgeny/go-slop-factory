@@ -269,7 +269,11 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		}
 		closeLater(t, tr)
 	}
-	for name, cfg := range fc.VCS {
+	vcsProviders, err := vcs.Providers(fc)
+	if err != nil {
+		fail("vcs section", err)
+	}
+	for name, cfg := range vcsProviders {
 		exercised[core.DocKindVCS+"/"+cfg.Adapter] = true
 		if err := strictKitConfig(cfg, &vcs.Config{}); err != nil {
 			fail("vcs "+name, err)

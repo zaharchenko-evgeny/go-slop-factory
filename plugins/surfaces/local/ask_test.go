@@ -52,10 +52,10 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 		return ch, nil
 	})
 
-	f.def.Factory.Config = map[string]any{notifications.Section: notifications.Config{
+	f.def.Factory.Config[notifications.Section] = notifications.Config{
 		DefaultChannel: "chat",
 		Channels:       map[string]map[string]any{"chat": {}},
-	}}
+	}
 	f.def.Factory.Effects = map[string]core.EffectPluginConfig{
 		"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
 	}

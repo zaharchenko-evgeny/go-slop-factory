@@ -51,7 +51,6 @@ type FactoryConfig struct {
 	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Surface  string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
 	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	VCS      map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Models       map[string]string             `yaml:"models,omitempty" json:"models,omitempty"`

@@ -212,6 +212,7 @@ func (plugin) Name() string { return "vcs" }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:                ExtensionName,
+		Sections:            []string{SectionVCS},
 		FactNamespaces:      []string{FactNamespace},
 		ProbeKinds:          []string{EventPRPush, EventPRReviewed, EventCIUpdated},
 		RunKey:              runKey,
@@ -334,31 +335,6 @@ var effectSpecs = []core.EffectSpec{
 	},
 }
 
-func validateVCS(cw *core.CompiledWorkflow, reg *core.Registry, _ string) []error {
-	var errs []error
-	fc := cw.Definition.Factory
-	for name, vc := range fc.VCS {
-		if !HasAdapter(reg, vc.Adapter) {
-			errs = append(errs, fmt.Errorf("vcs %q: unknown adapter %q", name, vc.Adapter))
-		}
-		if _, err := ParseConfig(vc); err != nil {
-			errs = append(errs, fmt.Errorf("vcs %q: invalid config: %w", name, err))
-		}
-	}
-	errs = append(errs, validateBranchPatterns(cw.Definition)...)
-	for envName, env := range fc.Environments {
-		if _, err := CIMode(env); err != nil {
-			errs = append(errs, fmt.Errorf("environment %q: invalid ci: %w", envName, err))
-		}
-		if env.VCS != "" {
-			if _, ok := fc.VCS[env.VCS]; !ok {
-				errs = append(errs, fmt.Errorf("environment %q: unknown vcs %q", envName, env.VCS))
-			}
-		}
-	}
-	return errs
-}
-
 // Runtime is the per-Engine VCS extension: it holds configured VCS adapters, reads PRFacts
 // during Engine.ReadFacts, and handles all effects targeting "pr".
 type Runtime struct {
@@ -376,13 +352,17 @@ func newRuntime(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension, 
 		cw:       cw,
 		adapters: map[string]VCS{},
 	}
-	names := make([]string, 0, len(cw.Definition.Factory.VCS))
-	for name := range cw.Definition.Factory.VCS {
+	providers, err := Providers(cw.Definition.Factory)
+	if err != nil {
+		return core.Extension{}, err
+	}
+	names := make([]string, 0, len(providers))
+	for name := range providers {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		pc := cw.Definition.Factory.VCS[name]
+		pc := providers[name]
 		v, err := NewAdapter(reg, name, pc)
 		if err != nil {
 			_ = rt.Close()

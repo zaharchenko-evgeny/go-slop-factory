@@ -120,13 +120,12 @@ func TestExecPluginAllFourSeamsAndEngineIntegration(t *testing.T) {
 			Trackers: map[string]core.ProviderConfig{
 				"ext": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
 			},
-			VCS: map[string]core.ProviderConfig{
-				"extvcs": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
-			},
 			Effects: map[string]core.EffectPluginConfig{
 				"ping": {Adapter: "exec", Config: effCfg},
 			},
-			Config: map[string]any{notifications.Section: notifications.Config{
+			Config: map[string]any{"vcs": map[string]core.ProviderConfig{
+				"extvcs": {Adapter: "exec", Config: map[string]any{"extra": helperConfig(t, effRecord)}},
+			}, notifications.Section: notifications.Config{
 				DefaultChannel: "email",
 				Channels: map[string]map[string]any{
 					"email": func() map[string]any {

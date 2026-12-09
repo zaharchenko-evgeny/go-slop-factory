@@ -171,7 +171,7 @@ func newFixture(t *testing.T, dev string) *fixture {
 		Name:     "testfactory",
 		Defaults: core.DefaultsConfig{Harness: "shell", Settings: map[string]any{"branch_pattern": "factory/{ticket}-{slug}"}},
 		Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}}},
-		VCS:      map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}},
+		Config:   map[string]any{"vcs": map[string]core.ProviderConfig{"git": {Adapter: "local-git", Config: map[string]any{"base_dir": f.vcsDir}}}},
 		Roles:    map[string]core.RoleSpec{"dev": {Prompt: "roles/dev/role.md"}, "reviewer": {Prompt: "roles/reviewer/role.md"}},
 		Agents: map[string]core.AgentSpec{
 			"dev":      {Role: "dev", Harness: "shell", Settings: map[string]any{"command": dev}},
@@ -252,7 +252,7 @@ func (f *fixture) task() core.TaskFacts {
 
 func (f *fixture) pr() *vcs.PRFacts {
 	f.t.Helper()
-	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", vcsProvider(f, "git"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -894,7 +894,7 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		"\nprintf '{\"outcome\":\"done\",\"summary\":\"%s\"}' \"$TRACEPARENT\" > \"$FACTORY_OUT/outcome.json\"")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
 	f.def.Factory.Models = map[string]string{"fast": "test-model-1"}
 	dev := f.def.Factory.Agents["dev"]
 	dev.Model = "fast"
@@ -949,7 +949,7 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 	f := newFixture(t, "echo boom >&2; exit 3")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "recorder"}}}
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
 
 	_, _ = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true})
 
@@ -970,7 +970,7 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	f := newFixture(t, devScript+"\nprintf '{\"type\":\"result\",\"total_cost_usd\":2.50,\"usage\":{\"input_tokens\":500,\"output_tokens\":100}}\\n'\n")
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
-	f.def.Factory.Config = map[string]any{observerkit.Section: []observerkit.Spec{{Name: "usage-spy"}}}
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "usage-spy"}}
 	f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
 	f.def.Workflow.Settings.Limits.MaxCostUSDPerTicket = 2.00
 	f.def.Workflow.Settings.Limits.OnExceeded = effects{{"stage.set": "blocked"}}
@@ -1461,7 +1461,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 	if got := f.appGit("branch", "--list", "factory/*"); got != "" {
 		t.Fatalf("the default run branch was pushed:\n%s", got)
 	}
-	v, err := vcs.NewAdapter(f.reg, "git", f.def.Factory.VCS["git"])
+	v, err := vcs.NewAdapter(f.reg, "git", vcsProvider(f, "git"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1625,4 +1625,15 @@ func openSqlite(t testing.TB, reg *core.Registry, path string) Journal {
 		t.Fatal(err)
 	}
 	return j.(Journal)
+}
+
+func vcsProvider(f *fixture, name string) core.ProviderConfig {
+	m, _ := vcs.Providers(f.def.Factory)
+	return m[name]
+}
+
+func setVCSProvider(f *fixture, name string, pc core.ProviderConfig) {
+	m, _ := vcs.Providers(f.def.Factory)
+	m[name] = pc
+	f.def.Factory.Config["vcs"] = m
 }

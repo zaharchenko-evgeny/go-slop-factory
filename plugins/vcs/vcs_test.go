@@ -62,7 +62,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 		Factory: core.FactoryConfig{
 			Name:     "test",
 			Trackers: map[string]core.ProviderConfig{"tr": {Adapter: "fake-tr"}},
-			VCS:      map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}},
+			Config:   map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}}},
 			Environments: map[string]core.EnvironmentSpec{
 				"main": {Tracker: "tr", VCS: "gh", Repos: []core.RepoSpec{{Name: "app", URL: "https://example/app.git", Write: true}}},
 			},
@@ -270,10 +270,10 @@ func TestParseConfigCopiesRawAndNewRuntimeClosesOpenedOnFailure(t *testing.T) {
 	cw, err := core.Compile(core.Definition{
 		Factory: core.FactoryConfig{
 			Name: "f",
-			VCS: map[string]core.ProviderConfig{
+			Config: map[string]any{"vcs": map[string]core.ProviderConfig{
 				"a_ok":   {Adapter: "closable"},
 				"b_fail": {Adapter: "failing"},
-			},
+			}},
 		},
 	}, reg)
 	if err != nil {

@@ -96,9 +96,13 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 	src := &EventSource{PollInterval: interval, logf: log.Printf, now: time.Now}
 	clients := map[string]*VCS{}
 	var defaultVCS string
-	if len(def.Factory.VCS) > 0 {
-		names := make([]string, 0, len(def.Factory.VCS))
-		for n := range def.Factory.VCS {
+	providers, err := vcs.Providers(def.Factory)
+	if err != nil {
+		return nil, err
+	}
+	if len(providers) > 0 {
+		names := make([]string, 0, len(providers))
+		for n := range providers {
 			names = append(names, n)
 		}
 		sort.Strings(names)
@@ -110,7 +114,7 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 		if vcsName == "" {
 			vcsName = defaultVCS
 		}
-		pc, ok := def.Factory.VCS[vcsName]
+		pc, ok := providers[vcsName]
 		if !ok || pc.Adapter != vcsAdapter {
 			continue
 		}

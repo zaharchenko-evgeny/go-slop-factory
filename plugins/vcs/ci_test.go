@@ -40,7 +40,7 @@ func TestCIModeReachesRulesAsPRCIMode(t *testing.T) {
 				Factory: core.FactoryConfig{
 					Name:         "test",
 					Trackers:     map[string]core.ProviderConfig{"tr": {Adapter: "fake-tr"}},
-					VCS:          map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}},
+					Config:       map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: "fake-vcs"}}},
 					Environments: map[string]core.EnvironmentSpec{"main": env},
 				},
 				Workflow: core.WorkflowConfig{
