@@ -58,14 +58,13 @@ func TestEngineKillSwitchBlocksOutboundEffectsAndAllowsLogPut(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	reg.RegisterTracker("mem", func(string, core.ProviderConfig) (core.Tracker, error) { return tr, nil })
-	def.Factory.Logs = []core.LogSpec{{Name: "log-spy"}}
 	cw, err := core.Compile(def, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg.RegisterEffectHandler("log-spy", func(string, map[string]any) (core.EffectHandler, error) { return logSpy, nil })
 	eng, err := core.NewEngine(cw, reg, core.EngineOptions{
 		Observer: obs,
+		Handlers: []core.EffectHandler{logSpy},
 		Now:      func() time.Time { return now },
 		CheckHalt: func(context.Context) (core.HaltState, error) {
 			return core.HaltState{Halted: true, Reason: "incident #99", By: "ops"}, nil

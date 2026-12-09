@@ -1,4 +1,5 @@
-// Package logs is the run-log domain kit: it owns the log.put effect kind that log sink plugins handle.
+// Package logs is the run-log domain kit: it owns the factory.yaml `logs` section and the log.put effect kind
+// that log sink plugins handle, and fans log.put out to the sinks the section names.
 package logs
 
 import "github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -16,8 +17,11 @@ func (plugin) Name() string { return "logs" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
-		Name:    "logs",
-		Effects: []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true, AllowWhenHalted: true}},
+		Name:      "logs",
+		Sections:  []string{Section},
+		Effects:   []core.EffectSpec{{Kind: EffectLogPut, DefaultTarget: "task", Optional: true, AllowWhenHalted: true}},
+		Validate:  validateSinks,
+		Extension: newExtension,
 	})
 	return nil
 }

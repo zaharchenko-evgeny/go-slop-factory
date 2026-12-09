@@ -4,7 +4,7 @@ package archtest
 
 // oversizedFiles maps a non-test .go file over 450 lines to its current line count.
 var oversizedFiles = map[string]int{
-	"core/config.go":                        514,
+	"core/config.go":                        487,
 	"internal/analyze/analyze.go":           530,
 	"internal/ui/server.go":                 618,
 	"plugins/askkit/ask.go":                 495,

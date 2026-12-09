@@ -52,7 +52,6 @@ type FactoryConfig struct {
 	Surface   string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
 	Trackers  map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	VCS       map[string]ProviderConfig `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Logs      []LogSpec                 `yaml:"logs,omitempty" json:"logs,omitempty"`
 	Observers []ObserverSpec            `yaml:"observers,omitempty" json:"observers,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
@@ -81,32 +80,6 @@ func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
 		return true, fmt.Errorf("factory.yaml %s: %w", key, err)
 	}
 	return true, nil
-}
-
-// LogSpec binds one log sink: `logs: [air, jsonl]` or `logs: [{name: jsonl, path: /tmp/run.jsonl}]`.
-// Name picks the registered effect handler; every other key of the mapping form is its Config.
-type LogSpec struct {
-	Name   string         `yaml:"name" json:"name"`
-	Config map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
-}
-
-// UnmarshalYAML accepts the shorthand string and the mapping form.
-func (l *LogSpec) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*l = LogSpec{Name: n.Value}
-		return nil
-	}
-	var m map[string]any
-	if err := n.Decode(&m); err != nil {
-		return fmt.Errorf("log sink: want a name or a mapping with a name: %w", err)
-	}
-	name, _ := m["name"].(string)
-	if name == "" {
-		return fmt.Errorf("line %d: log sink needs a name", n.Line)
-	}
-	delete(m, "name")
-	*l = LogSpec{Name: name, Config: m}
-	return nil
 }
 
 // ObserverSpec configures one optional telemetry observer:

@@ -2,11 +2,8 @@ package core_test
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -66,75 +63,6 @@ func TestCanonicalBranchUsesDefaultsPattern(t *testing.T) {
 	eng := scopedEngine(t, core.TaskFacts{})
 	if got := core.CanonicalBranch(eng.Workflow().Definition, "", core.TaskFacts{ID: "LME-7", Title: "Fix it"}); got != "ez/factory/lme-7-fix-it" {
 		t.Fatalf("CanonicalBranch = %q", got)
-	}
-}
-
-type countingHandler struct {
-	name string
-	mu   sync.Mutex
-	n    int
-}
-
-func (h *countingHandler) Name() string    { return h.name }
-func (h *countingHandler) Kinds() []string { return []string{effLogPut} }
-func (h *countingHandler) Apply(context.Context, core.Effect) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.n++
-	return nil
-}
-
-func TestLogsJSONLAndAirBothReceiveLogPut(t *testing.T) {
-	def := sampleDefinition(t)
-	if err := yaml.Unmarshal([]byte("logs: [jsonl, {name: air, path: /tmp/x.log}]"), &def.Factory); err != nil {
-		t.Fatal(err)
-	}
-	reg := testRegistry()
-	reg.RegisterTracker("fake-tracker", func(name string, _ core.ProviderConfig) (core.Tracker, error) {
-		return &stubTracker{name: name}, nil
-	})
-	handlers := map[string]*countingHandler{"jsonl": {name: "jsonl"}, "air": {name: "air"}}
-	var gotCfg map[string]any
-	for name, h := range handlers {
-		reg.RegisterEffectHandler(name, func(_ string, cfg map[string]any) (core.EffectHandler, error) {
-			if name == "air" {
-				gotCfg = cfg
-			}
-			return h, nil
-		})
-	}
-	cw, err := core.Compile(def, testRegistry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	if gotCfg["path"] != "/tmp/x.log" {
-		t.Fatalf("mapping-form config not passed: %v", gotCfg)
-	}
-	eff := core.Effect{Key: "k", Kind: effLogPut}
-	if _, err := eng.ApplyEffects(context.Background(), "jbeval", core.Facts{}, []core.Effect{eff}, nil); err != nil {
-		t.Fatal(err)
-	}
-	for name, h := range handlers {
-		if h.n != 1 {
-			t.Errorf("handler %s applied %d times, want 1", name, h.n)
-		}
-	}
-}
-
-func TestLogSpecYAMLForms(t *testing.T) {
-	var fc core.FactoryConfig
-	if err := yaml.Unmarshal([]byte("logs: [air, {name: jsonl, path: /tmp/run.jsonl}]"), &fc); err != nil {
-		t.Fatal(err)
-	}
-	if len(fc.Logs) != 2 || fc.Logs[0].Name != "air" || fc.Logs[1].Name != "jsonl" || fc.Logs[1].Config["path"] != "/tmp/run.jsonl" {
-		t.Fatalf("Logs = %+v", fc.Logs)
-	}
-	if err := yaml.Unmarshal([]byte("logs: [{path: x}]"), &fc); err == nil {
-		t.Fatal("a mapping without a name must fail")
 	}
 }
 
