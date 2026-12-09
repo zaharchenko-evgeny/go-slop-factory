@@ -42,14 +42,10 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 			return err
 		}
 	}
-	if !*all && *nodeName == "" && !*dryRun {
-		ref := parseTaskRef(*taskArg, *trackerName)
-		ev := core.Event{Key: uniqueKey("tick", *envName, ref.Tracker, ref.ID, *eventKind), Kind: *eventKind, Environment: *envName, Task: ref}
-		res, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
-		if err != nil {
-			return err
-		}
-		return a.printSubmit(ev.Key, res, jsonOut)
+	single := !*all && *nodeName == ""
+	ref := parseTaskRef(*taskArg, *trackerName)
+	if single && !*dryRun {
+		return a.submitTaskTick(ctx, def, surf, *envName, *eventKind, ref, jsonOut)
 	}
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
@@ -57,25 +53,8 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 	}
 	defer f.Close(ctx)
 	eng := f.Engine
-	if !*all && *nodeName == "" {
-		envResolved, ref, err := bindTask(ctx, eng, *envName, parseTaskRef(*taskArg, *trackerName))
-		if err != nil {
-			return err
-		}
-		pr, err := eng.ProcessEvent(ctx, core.Event{
-			Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, *eventKind),
-			Kind:        *eventKind,
-			Environment: envResolved,
-			Task:        ref,
-		}, nil, core.ProcessOpts{DryRun: true})
-		if err != nil {
-			return err
-		}
-		if jsonOut {
-			return writeJSON(a.Stdout, pr.Tick)
-		}
-		printTickResult(a.Stdout, pr.Tick)
-		return nil
+	if single {
+		return a.previewTaskTick(ctx, eng, *envName, *eventKind, ref, jsonOut)
 	}
 	var probes [][]core.Event
 	if *all {
@@ -86,21 +65,62 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 	if err != nil {
 		return err
 	}
+	results, err := a.tickResults(ctx, def, eng, surf, probes, *dryRun)
+	if err != nil {
+		return err
+	}
+	return a.printTickResults(results, jsonOut)
+}
+
+// submitTaskTick sends one tick for a task to the surface and prints how the surface took it.
+func (a *App) submitTaskTick(ctx context.Context, def core.Definition, surf core.Surface, envName, eventKind string, ref core.TaskRef, jsonOut bool) error {
+	ev := core.Event{Key: uniqueKey("tick", envName, ref.Tracker, ref.ID, eventKind), Kind: eventKind, Environment: envName, Task: ref}
+	res, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
+	if err != nil {
+		return err
+	}
+	return a.printSubmit(ev.Key, res, jsonOut)
+}
+
+// previewTaskTick decides one tick for a task in a dry run and prints it.
+func (a *App) previewTaskTick(ctx context.Context, eng *core.Engine, envName, eventKind string, ref core.TaskRef, jsonOut bool) error {
+	envResolved, ref, err := bindTask(ctx, eng, envName, ref)
+	if err != nil {
+		return err
+	}
+	pr, err := eng.ProcessEvent(ctx, core.Event{
+		Key:         core.EffectKey("tick", envResolved, ref.Tracker, ref.ID, eventKind),
+		Kind:        eventKind,
+		Environment: envResolved,
+		Task:        ref,
+	}, nil, core.ProcessOpts{DryRun: true})
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, pr.Tick)
+	}
+	printTickResult(a.Stdout, pr.Tick)
+	return nil
+}
+
+// tickResults decides each probe's events in a dry run. Unless dryRun, it submits the first event of a probe that has effects.
+func (a *App) tickResults(ctx context.Context, def core.Definition, eng *core.Engine, surf core.Surface, probes [][]core.Event, dryRun bool) ([]*core.TickResult, error) {
 	var results []*core.TickResult
 	for _, events := range probes {
 		for _, ev := range events {
 			res, err := eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: true})
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if len(res.Effects) == 0 {
 				continue
 			}
-			if !*dryRun {
+			if !dryRun {
 				ev.Key = uniqueKey(ev.Key)
 				sub, err := surf.Submit(ctx, def, core.Delivery{Event: ev})
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if sub.Queued {
 					fmt.Fprintf(a.Stderr, "queued %s: %s\n", ev.Key, queuedNote)
@@ -112,6 +132,11 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 			break
 		}
 	}
+	return results, nil
+}
+
+// printTickResults writes the tick results as JSON, or as text with a line for an empty run.
+func (a *App) printTickResults(results []*core.TickResult, jsonOut bool) error {
 	if jsonOut {
 		return writeJSON(a.Stdout, results)
 	}
