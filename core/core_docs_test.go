@@ -64,6 +64,18 @@ func TestFactoryGuideCoversEveryKey(t *testing.T) {
 			t.Errorf("factory guide lacks FactoryConfig.%s (- %s:)", f.Name, key)
 		}
 	}
+	if !strings.Contains(doc, "kinds:") {
+		t.Error("factory guide should document effects.<name>.kinds")
+	}
+	if !strings.Contains(doc, "(none registered)") {
+		t.Error("nil registry should list no plugin sections")
+	}
+	ct, _ := DescribeCoreTopic(docRegistry(), "factory")
+	for _, want := range []string{"- logs: domain doc", "- vcs: domain doc"} {
+		if !strings.Contains(ct.Doc, want) {
+			t.Errorf("factory guide lacks %q", want)
+		}
+	}
 }
 
 // docRegistry stands in for the tracker and VCS kits, which core cannot import.

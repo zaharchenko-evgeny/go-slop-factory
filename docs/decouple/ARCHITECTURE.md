@@ -1,6 +1,6 @@
 # Target architecture
 
-Status marks: **done** = merged on `arch/decouple-core`; **W3** = in progress; **planned** = later wave.
+Status marks: **done** = merged on `arch/decouple-core`; **deferred** = next wave (not yet built).
 
 ## 1. Layers
 
@@ -21,7 +21,7 @@ flowchart TB
   end
   subgraph Kits
     TK[trackerkit] & VK["vcs (branch, output, publish)"] & RK["runtimekit (agents, roles, skills, MCPs, tools, executors, run store)"]
-    TGK["triggerkit (schedule, webhooks, native mappers) W3"] & NK[notifications] & OK[observerkit] & EK[evalkit]
+    TGK["triggerkit (schedule, webhooks, native mappers)"] & NK[notifications] & OK[observerkit] & EK[evalkit]
     SK[statekit] & WK[workspacekit] & AK[askkit] & CK[executors/common]
   end
   subgraph Core["core (kernel)"]
@@ -34,7 +34,9 @@ flowchart TB
 
 Rules (enforced by `internal/archtest`): core imports nothing from the module; kits import core and kits;
 concrete plugins import core and kits, never another concrete plugin; hosts never import a concrete plugin;
-core declares no runtime, VCS, or schedule identifiers; no file over 450 lines, no function over 80.
+core declares no runtime, VCS, or schedule identifiers; no new or grown file over 450 lines and no new or
+grown function over 80 (a shrinking allowlist currently holds 35 legacy entries: 17 files, 18 functions;
+deferred to the next wave).
 
 ## 2. What core owns
 
@@ -57,15 +59,15 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 | Extension | API | Example |
 |---|---|---|
 | Effect kinds | `core.Domain.Effects []EffectSpec` (kind, default target, ordering, optional, derived events) + an `EffectHandler` (via `Domain.Extension` or `RegisterEffectHandler`) | vcs: `pr.open`, `review.put`, `merge` |
-| Event kinds | `EffectSpec.Derived` (events that follow an applied effect), an `EventSource` in the `event.source` slot (local), `EventSpec.Probed` / `Pollable` / `WakesWaiting` / `Taskless` | trackerkit `label.added`; github VCS poller `pr.merged` |
+| Event kinds | `Domain.Events` (`core.EventSpec`: `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`; `Domain.EventsFrom`), `EffectSpec.Derived`, `EventSource` in `event.source` (local) | trackerkit `label.added`; github VCS poller `pr.merged` |
 | Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()` |
-| Node triggers | `Domain.NodeKeys` + `Domain.Node` hook → `NodePlan{Triggers, StartArgs, Manual}` | triggerkit `schedule:`/`webhook:`; vcs `output:`; runtimekit human harness |
+| Node triggers | `Domain.NodeKeys` + `Domain.Node` hook → `NodePlan{Triggers, StartArgs, Manual}` (published to `CompiledWorkflow.Triggers`) | triggerkit `schedule:`/`webhook:`; vcs `output:`; runtimekit human harness |
 | Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:` |
 | Filters / preconditions | `Domain.Filter`, `Domain.PreconditionAliases` | vcs `review_state`, `expect: {head: ...}` |
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |
 | Providers | `RegisterTracker`, `RegisterSurface`, `RegisterJournal`, `RegisterObserver`, `RegisterRunStats`, slots (`runtimekit.RegisterExecutor/Agent`, `triggerkit.Register` native mapper) | sqlite journal, docker executor, github native trigger |
-| Agent commands | command slot (planned W3d) | `factory ask slack "..."` |
+| Agent commands | command slot (**deferred**) | `factory ask slack "..."` |
 
 ### Example: a plugin that adds a trigger and an effect
 
@@ -73,6 +75,8 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 func (p) Register(r *core.Registry) error {
     r.RegisterDomain(core.Domain{
         Name: "approvals",
+        Events: []core.EventSpec{{Kind: "approval.granted", Description: "approval granted",
+            Data: map[string]string{"channel": "approval channel"}}},
         Effects: []core.EffectSpec{{Kind: "approval.request", DefaultTarget: "task",
             Derived: func(e core.Effect) []core.DerivedEventSpec { return nil }}},
         NodeKeys: []string{"approval"},                  // node key `approval: <channel>`
@@ -164,9 +168,9 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | done |
 | `factory describe --node N` | outcomes, effects, guards, inputs | done |
-| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | flags and MCP schema generated from `DescribeNode` + effect field specs: planned W3d |
-| `factory ask [channels] "q"` | plugin command | moves to the command slot: planned W3d |
-| per-run node skill | node, stage, outcomes, effects, commands | generated: planned W3d |
+| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit` | **deferred** (flags and MCP schema are still hand-wired in `internal/cli`) |
+| `factory ask [channels] "q"` | plugin command | **deferred** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
+| per-run node skill | node, stage, outcomes, effects, commands | **deferred** (not yet generated) |
 
 ## 7. Surfaces and runtime requirements
 
@@ -177,7 +181,7 @@ the three requirements that actually vary across `local` and `air` today, one fa
 
 | Requirement | Interface / declaration | `local` | `air` | Fail-closed rule |
 |---|---|---|---|---|
-| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` | `native` (mapped trigger), `bridged` (pollable via reconcile), or `unsupported` | any `unsupported` placement fails validation |
+| Trigger kind | `core.PlacementSurface` (`Place`) | all declared kinds `native` (local `Place` deferred, S4) | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
 | Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
 | Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | any node whose harness `RunsHarness` rejects fails validation |
 
@@ -210,42 +214,68 @@ delivery guarantee), and `vcs` (publication).
 
 ## 8. Writing a plugin that adds effects and triggers
 
-### Today (measured on `arch/decouple-core`)
+### Built reality (measured on `arch/decouple-core`)
 
-| Step | Effort | Works on local | Works on Air |
+| Step | Effort | Works on `local` | Works on `air` |
 |---|---|---|---|
-| New package under `plugins/<name>` (core + kits only) + one line in `plugins/register.go` or `factorycmd.Main(extra...)` | 1 package, 0 core edits | — | — |
-| Effect: `Domain.Effects` entry + handler (`Domain.Extension` or `RegisterEffectHandler`) + `RegisterProviderDoc` | ~40 lines | yes | yes (engine runs in the session); secrets/egress must be added by hand to roles env / Air env-config |
-| Trigger via `on: [my.event]` + `EventSource` | ~60 lines | yes | **no**: Air maps only kinds of the env's tracker/VCS adapter |
-| Trigger via own node key (`NodeKeys` + `Node` hook) | ~30 lines | yes | **no**: Air reads only `node.On` and triggerkit keys (`plugins/surfaces/air/triggers.go:33-40`) and drops other domains' NodeTriggers |
-| Event kind validation and discovery | none | a typo in `on:` never fires; `doctor` passes | same |
-| Agent learns the effect's args | none | `describe` shows the template, no field meaning | same |
-
-### Target (after W3b)
+| New package under `plugins/<name>` (core + kits only) + one line in `plugins/register.go` or `factorycmd.Main(extra...)` | 1 package, 0 core edits, 0 host edits | — | — |
+| Effect: `Domain.Effects` (`EffectSpec`) + handler (`Domain.Extension` or `RegisterEffectHandler`) + `RegisterProviderDoc` | ~40 lines | yes (`Compile` rejects undeclared effect kinds) | yes (engine runs in the session; secrets/egress are still added by hand to roles env and `network.allow`) |
+| Event kind declaration: `Domain.Events` (`core.EventSpec`: `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`; `Domain.EventsFrom` for definition-driven kinds) | ~10 lines | yes (`Compile` rejects unknown `on:` kinds and `filters:` keys with closest-name suggestions) | yes (same compile check, plus `cw.EventOwner(kind)` routes to the domain's Air mapper) |
+| Local trigger: `core.RegisterEventSource` (`emit` returns error so webhooks answer 503 and pollers keep cursor; reads `surfaces.<name>.extra`) | ~60 lines | yes | — |
+| Air native trigger: `triggerkit.Register(r, "<domain>", "", mapper)` keyed by owning domain | ~30 lines | — | yes, with 0 edits to Air (`CompiledWorkflow.Triggers` + `cw.EventOwner(kind)`). Without a mapper: node starts and taskless kinds are `unsupported`; pollable workflow rules are `bridged` via `factory tick --all` (`core.BridgedProbes`) |
+| Custom node key trigger: `Domain.NodeKeys` + `Domain.Node` hook returning `NodePlan{Triggers, StartArgs, Manual}` | ~30 lines | yes | yes (published into `CompiledWorkflow.Triggers`; Air deploy, placement, `begin`, `tick`, and `cron` all read the trigger plan) |
+| Surface validation: `factory validate [--surface S \| --all-surfaces]` and `deploy` preflight | 0 extra lines | checks `runtimekit.RuntimeSurface` (isolation tier, harness) fail-closed | checks `core.PlacementSurface` (`native`/`bridged`/`unsupported`, with node starts native-only) and `runtimekit.RuntimeSurface` fail-closed before any remote call |
 
 ```go
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name:     "pagerduty",
 		Sections: []string{"pagerduty"},
-		Events: []core.EventSpec{{Kind: "pagerduty.incident.triggered", Delivery: core.Push,
-			Data: map[string]string{"incident": "id", "urgency": "high|low"}, Filters: []string{"urgency"}}},
-		Effects: []core.EffectSpec{{Kind: "pagerduty.ack", DefaultTarget: "task",
-			Description: "acknowledge the incident", Args: map[string]string{"note": "text"},
-			Needs: []string{"secret:PD_TOKEN", "egress:api.pagerduty.com"}}},
+		Events: []core.EventSpec{{
+			Kind:        "pagerduty.incident.triggered",
+			Description: "a PagerDuty incident opened",
+			Taskless:    true,
+			Data:        map[string]string{"incident": "id", "urgency": "high|low"},
+			Filters:     []string{"urgency"},
+		}},
+		Effects: []core.EffectSpec{{
+			Kind:          "pagerduty.ack",
+			DefaultTarget: "task",
+		}},
 		Extension: func(cw *core.CompiledWorkflow, r *core.Registry) (core.Extension, error) {
 			return core.Extension{Effects: ackHandler{}, Facts: incidentFacts{}}, nil
 		},
 	})
-	core.RegisterEventSource(r, "pagerduty", newSource)          // local: native
-	surfacekit.Provide(r, "air", surfacekit.Binding{             // air: optional native binding,
-		Capability: "trigger:pagerduty.incident.triggered",       // else bridged through ingress
-		Deploy:     airTrigger})
+	core.RegisterEventSource(r, "pagerduty", newSource) // local: native wake producer
+	triggerkit.Register(r, "pagerduty", "", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
+		return triggerkit.One("pagerduty", req.Event, triggerkit.Pick(req.Filters, "urgency")), true
+	}) // air: native mapper looked up by owning domain, 0 edits to Air
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind:       core.DocKindEventSource,
+		Name:       "pagerduty",
+		ConfigPath: "factory.yaml: pagerduty",
+		Summary:    "PagerDuty incidents and acknowledgements.",
+		Doc:        docMD,
+	})
 	return nil
 }
 ```
 
-What the author gets for free: `on:`/`filters:` validation and suggestions, events and effects listed in
-`describe` / `plugins` / the generated node skill, `factory outcome` flags and MCP schema from `Args`,
-secrets and egress provisioned per surface from `Needs`, a placement verdict per surface, and
-`plugins/plugintest` (a harness that drives a plugin end to end on the local surface with a fake tracker).
+What the author gets today: `on:`/`filters:` validation with suggestions, undeclared effect rejection at
+`Compile`, unified trigger plan across local/Air/`begin`/`tick`/`cron`, native Air trigger mapping with
+zero Air edits, `factory validate` placement (`native`/`bridged`/`unsupported`, with Air node starts
+native-only) and fail-closed `RuntimeSurface` checks, and `factory plugins` / `factory describe` discovery.
+
+### Still not built (deferred to next wave)
+
+- **Generated agent contract (S6):** `factory outcome` flags (`internal/cli/outcome.go`) and the MCP tool
+  property list (`internal/cli/mcp.go`) are still hand-wired (extra fields pass through MCP, but a new
+  effect field cannot be passed via CLI flags on Air without editing `internal/cli`); per-run node skills
+  are not yet generated from `DescribeNode` + effect field specs.
+- **Plugin command slot (S6):** `factory ask` still lives in `internal/cli/ask.go`.
+- **End-to-end plugin harness:** `plugins/plugintest` is not built; plugins test directly against
+  `core.Compile`, `core.NewEngine`, and the surface test fixtures.
+- **Declarative secret/egress provisioning:** `EffectSpec` has no `Needs` field; secrets and egress hosts
+  are configured in role env and `network.allow`.
+- **Local trigger placement (S4):** `local` does not yet implement `core.PlacementSurface`, so unproduced
+  event kinds still report `native` on `local`.

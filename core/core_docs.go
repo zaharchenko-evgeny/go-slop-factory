@@ -16,7 +16,7 @@ type CoreTopic struct {
 }
 
 var coreTopics = []CoreTopic{
-	{Topic: "factory", Summary: "factory.yaml: trackers, vcs, roles, agents, environments, surfaces, executors, logs, observers, evaluators, effects"},
+	{Topic: "factory", Summary: "factory.yaml: trackers, environments, surfaces, effects, and plugin-claimed sections"},
 	{Topic: "workflow", Summary: "workflow.yaml: stages, settings.limits, nodes, outcomes, output modes, rules, CEL variables"},
 	{Topic: "effects", Summary: "engine effect kinds plus effect kinds registered by plugins"},
 	{Topic: "events", Summary: "engine event kinds plus registered event sources"},
@@ -34,8 +34,8 @@ func CoreTopicNames() []string {
 	return out
 }
 
-// DescribeCoreTopic returns topic with its guide. The workflow, effects and events guides add what
-// plugins registered in r (fact namespaces, CEL names, effect specs, event sources); r may be nil.
+// DescribeCoreTopic returns topic with its guide. Each guide adds what plugins registered in r
+// (claimed sections, fact namespaces, CEL names, effect specs, event sources); r may be nil.
 func DescribeCoreTopic(r *Registry, topic string) (CoreTopic, bool) {
 	for _, t := range coreTopics {
 		if t.Topic != topic {
@@ -43,7 +43,7 @@ func DescribeCoreTopic(r *Registry, topic string) (CoreTopic, bool) {
 		}
 		switch topic {
 		case "factory":
-			t.Doc = fence(factoryGuide)
+			t.Doc = factoryGuide(r)
 		case "workflow":
 			t.Doc = workflowGuide(r)
 		case "effects":
@@ -59,43 +59,30 @@ func DescribeCoreTopic(r *Registry, topic string) (CoreTopic, bool) {
 // fence turns ~~~ into ``` so guides can live in raw string literals.
 func fence(s string) string { return strings.ReplaceAll(s, "~~~", "```") }
 
-const factoryGuide = `# factory.yaml
+const factoryGuideHead = `# factory.yaml
 
 Top-level keys (core.FactoryConfig). Provider-specific keys: factory plugins <kind> <name>.
-A key core does not type itself must be claimed by a registered domain (notifications, logs,
-observers and evaluators are); an unclaimed key fails Compile.
+Every other top-level key must be claimed by a registered domain (Domain.Sections); an unclaimed
+key fails Compile.
 
 - name: factory name (required); used for state dirs and surface objects.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
   factory plugins tracker <type> for each adapter's config keys.
-- vcs: map name -> {adapter, <adapter config>}. adapter picks the VCS plugin; see
-  factory plugins vcs <type> for each adapter's config keys.
-- models: map alias -> concrete model id; agents and defaults may use an alias.
-- defaults: {model, harness, env, mcps, skills, tools, settings} inherited by every role and agent.
-- skills: map name -> {source, path, sha256}; local path or pinned external source.
-- mcps: map name -> {local: {command, args, env, url, headers}, read_only, <surface type>: <binding>}.
-  Agent harnesses start the local server; a surface reads the binding named after its type.
-- tools: map name -> {bin: [{name, version, url, member, sha256}], script, <installer config>}.
-- roles: map name -> {description, prompt, skills, mcps, tools, env, settings}.
-- agents: map name -> {role, model, harness, reasoning, settings}; harness "human" never auto-starts.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
   tools, network: {mode, allow}, setup, settings, <plugin keys>}. At most one repo has write: true.
   Surface and domain plugins decode their own extra environment keys (factory plugins surface <type>).
 - surfaces: map name -> {type, journal, run_stats, <surface config>}. type picks the surface
   plugin; journal picks the journal plugin and run_stats picks the run-stats provider (surface
   defaults when empty). The surface plugin reads the other keys: factory plugins surface <type>.
-- executors: map name -> {type, <executor config>}. type picks the executor plugin, which reads
-  the other keys: factory plugins executor <type>.
-- notifications: {default_channel, channels: map name -> channel config}.
-- logs: list of log sinks, either a name ("sink-a") or {name: sink-a, <config keys>}.
-- observers: list of telemetry observers, either a name ("obs-a") or {name, adapter, enabled, <config keys>}.
-- effects: map handler name -> {adapter, <config keys>} for custom effect handlers.
-- evaluators: map name -> {adapter, <config keys>} for optional evaluation suites.
-- webhooks: map name -> {description, api_key_env, path}; nodes start on them with webhook: <name>.
+- effects: map handler name -> {adapter, kinds: [effect kinds], <config keys>} for custom effect
+  handlers. kinds lists the effect kinds the handler serves so Compile accepts them and the engine
+  routes them here.
 
-~~~yaml factory
+`
+
+const factoryGuideExample = `~~~yaml factory
 name: demo
 owner: platform-team
 surface: local
@@ -135,6 +122,33 @@ executors:
 logs: [audit-log]
 ~~~
 `
+
+func factoryGuide(r *Registry) string {
+	var b strings.Builder
+	b.WriteString(factoryGuideHead)
+	b.WriteString("## Plugin sections\n\n")
+	b.WriteString("Top-level keys claimed by registered domains (Domain.Sections). See factory plugins for each provider's config keys.\n\n")
+	type secEntry struct{ key, domain string }
+	var secs []secEntry
+	if r != nil {
+		for _, d := range r.sortedDomains() {
+			for _, s := range d.Sections {
+				secs = append(secs, secEntry{s, d.Name})
+			}
+		}
+	}
+	if len(secs) == 0 {
+		b.WriteString("(none registered)\n\n")
+	} else {
+		sort.Slice(secs, func(i, j int) bool { return secs[i].key < secs[j].key })
+		for _, s := range secs {
+			fmt.Fprintf(&b, "- %s: domain %s\n", s.key, s.domain)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(factoryGuideExample)
+	return fence(b.String())
+}
 
 const workflowGuideHead = `# workflow.yaml
 
