@@ -77,7 +77,11 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Kit.** A shared package under `plugins/` that concrete adapters and hosts may import (while remaining decoupled from other concrete plugins): `trackerkit`, `vcs`, `notifications`, `logs`, `redact`, `executors/common`, `evalkit`, `observerkit`, `statekit`, `workspacekit`, `runtimekit`, and `askkit`.
 
-**Domain.** A `core.Domain` value registered into `core.Registry` that contributes effect kinds, fact namespaces, precondition aliases, CEL functions, rules, and post-apply hooks without adding domain-specific logic or vendor imports to `core/`.
+**Domain.** A `core.Domain` value registered into `core.Registry` that contributes effect kinds, fact namespaces, precondition aliases, CEL functions, rules, post-apply hooks, owned `factory.yaml` sections and node keys, and a per-node hook without adding domain-specific logic or vendor imports to `core/`.
+
+**Section.** A top-level `factory.yaml` key that a domain claims in `Domain.Sections` (for example `notifications`, `logs`, `observers`, `evaluators`). Core keeps it raw in `FactoryConfig.Config`; the owning kit decodes it with `FactoryConfig.Section`. `Compile` rejects a top-level key that core does not type and no domain claims. A node key works the same way (`Domain.NodeKeys`, `NodeSpec.Config`, `NodeSpec.Decode`).
+
+**Node hook (`Domain.Node`).** A function `Compile` calls once per workflow node. It returns a `NodePlan`: extra start triggers (`NodeTrigger` with suffix, events, CEL `When` and `Probe` data), extra `run.start` args, and `Manual` to drop the node's start rules. `NodeProbeEvents` builds the wake events of `factory begin` from the `Probe` data of the compiled start rules.
 
 **External Plugin (`execplugin`).** A stdio JSON-RPC 2.0 bridge (`adapter: exec`) allowing external binaries in any language to implement `core.Tracker` (and `core.TaskCreator`), `vcs.VCS`, `core.EffectHandler`, `notifications.Channel`, or `core.EventSource`.
 
