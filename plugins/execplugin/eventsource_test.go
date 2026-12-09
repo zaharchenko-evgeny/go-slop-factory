@@ -49,7 +49,7 @@ done
 	ctx, cancel := context.WithCancel(context.Background())
 	events := make(chan core.Event, 16)
 	ran := make(chan error, 1)
-	go func() { ran <- src.Run(ctx, func(ev core.Event) { events <- ev }) }()
+	go func() { ran <- src.Run(ctx, func(ev core.Event) error { events <- ev; return nil }) }()
 	for _, want := range []string{"ev-1", "ev-2", "ev-3"} {
 		select {
 		case ev := <-events:

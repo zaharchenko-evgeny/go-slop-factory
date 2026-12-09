@@ -1333,7 +1333,7 @@ type fakeSource struct {
 
 func (s *fakeSource) Name() string { return "fake" }
 
-func (s *fakeSource) Run(ctx context.Context, emit func(core.Event)) error {
+func (s *fakeSource) Run(ctx context.Context, emit func(core.Event) error) error {
 	close(s.ran)
 	for i, ev := range s.evs {
 		if i > 0 && s.next != nil {
@@ -1343,7 +1343,7 @@ func (s *fakeSource) Run(ctx context.Context, emit func(core.Event)) error {
 				return nil
 			}
 		}
-		emit(ev)
+		_ = emit(ev)
 	}
 	<-ctx.Done()
 	return nil

@@ -602,13 +602,14 @@ func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
 	var mu sync.Mutex
 	var got []core.Event
 	go func() {
-		_ = src.Run(ctx, func(ev core.Event) {
+		_ = src.Run(ctx, func(ev core.Event) error {
 			mu.Lock()
 			defer mu.Unlock()
 			got = append(got, ev)
 			if len(got) == 6 {
 				cancel()
 			}
+			return nil
 		})
 	}()
 	<-ctx.Done()
@@ -666,5 +667,57 @@ func TestEventSourceUsesDefaultVCSWhenEnvVCSIsEmpty(t *testing.T) {
 	es, ok := src.(*EventSource)
 	if !ok || len(es.targets) != 1 || es.targets[0].env != "main" {
 		t.Fatalf("targets = %+v", es)
+	}
+}
+
+func TestEventSourceKeepsPollWindowWhenEmitFails(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	srv, _ := pollServer(t, t0)
+	def := core.Definition{Factory: core.FactoryConfig{
+		VCS:          map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}},
+		Environments: map[string]core.EnvironmentSpec{"main": {VCS: "gh", Repos: []core.RepoSpec{repoSpec}}},
+	}}
+	src, err := NewEventSource(def, map[string]any{"poll_interval": "10ms"})
+	if err != nil || src == nil {
+		t.Fatalf("src = %v, %v", src, err)
+	}
+	// The window starts before the fixture events and the first poll begins after them, so a window that
+	// advances past a failed emit would never see those events again.
+	var clockMu sync.Mutex
+	clockCalls := 0
+	es := src.(*EventSource)
+	es.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		clockCalls++
+		if clockCalls <= 1 {
+			return t0.Add(-time.Hour)
+		}
+		return t0.Add(time.Hour)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	var first string
+	go func() {
+		_ = es.Run(ctx, func(ev core.Event) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if first == "" {
+				first = ev.Key
+			}
+			attempts[ev.Key]++
+			if ev.Key == first && attempts[ev.Key] == 2 {
+				cancel()
+			}
+			return errors.New("journal busy")
+		})
+	}()
+	<-ctx.Done()
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts[first] < 2 {
+		t.Fatalf("event %s offered %d times, want it offered again after the failed emit", first, attempts[first])
 	}
 }

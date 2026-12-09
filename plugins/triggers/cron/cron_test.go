@@ -2,6 +2,7 @@ package cron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -90,11 +91,12 @@ func TestRunEmitsTicksOnFakeClock(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var got []core.Event
-	err = src.Run(ctx, func(ev core.Event) {
+	err = src.Run(ctx, func(ev core.Event) error {
 		got = append(got, ev)
 		if len(got) == 3 {
 			cancel()
 		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +124,7 @@ func TestRunWithoutSchedulesBlocksUntilCancel(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := src.Run(ctx, func(core.Event) { t.Error("unexpected event") }); err != nil {
+	if err := src.Run(ctx, func(core.Event) error { t.Error("unexpected event"); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() == nil {
@@ -156,5 +158,44 @@ func TestPluginRegistersSourceAndSkipsBadSchedule(t *testing.T) {
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], `"x"`) {
 		t.Fatalf("logged = %q, want one line about node x", logged)
+	}
+}
+
+func TestRunRetriesTickWhoseEmitFails(t *testing.T) {
+	def := core.Definition{Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+		"nightly": {Agent: "bot", Environment: "prod", Schedule: "0 * * * *"},
+	}}}
+	src, err := NewSource(def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := utc("2026-01-01T00:10:00Z")
+	src.Now = func() time.Time { return now }
+	src.Wait = func(_ context.Context, until time.Time) error { now = until; return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failures := 2
+	var attempts, stored []string
+	err = src.Run(ctx, func(ev core.Event) error {
+		attempts = append(attempts, ev.At.Format(time.RFC3339))
+		if failures > 0 {
+			failures--
+			return errors.New("journal busy")
+		}
+		stored = append(stored, ev.At.Format(time.RFC3339))
+		if len(stored) == 2 {
+			cancel()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAttempts := "2026-01-01T01:00:00Z,2026-01-01T01:00:00Z,2026-01-01T01:00:00Z,2026-01-01T02:00:00Z"
+	if got := strings.Join(attempts, ","); got != wantAttempts {
+		t.Fatalf("attempts = %s, want %s", got, wantAttempts)
+	}
+	if wantStored := "2026-01-01T01:00:00Z,2026-01-01T02:00:00Z"; strings.Join(stored, ",") != wantStored {
+		t.Fatalf("stored = %v, want %s", stored, wantStored)
 	}
 }

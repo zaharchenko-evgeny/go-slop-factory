@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,9 +26,18 @@ func testDef() core.Definition {
 type recorder struct {
 	mu     sync.Mutex
 	events []core.Event
+	fail   error // when set, emit stores nothing and returns it
 }
 
-func (r *recorder) emit(ev core.Event) { r.mu.Lock(); r.events = append(r.events, ev); r.mu.Unlock() }
+func (r *recorder) emit(ev core.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail != nil {
+		return r.fail
+	}
+	r.events = append(r.events, ev)
+	return nil
+}
 
 func send(t *testing.T, h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -55,8 +65,25 @@ func TestDuplicateWebhookPathRejected(t *testing.T) {
 		"a": {Path: "/hooks/shared"},
 		"b": {Path: "hooks/shared"},
 	}}}
-	if _, err := NewHandler(def, nil, func(core.Event) {}); err == nil || !strings.Contains(err.Error(), "collides") {
+	if _, err := NewHandler(def, nil, func(core.Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "collides") {
 		t.Fatalf("expected duplicate path collision error, got %v", err)
+	}
+}
+
+func TestWebhookReplies503WhenEventNotStored(t *testing.T) {
+	rec := &recorder{fail: errors.New("journal busy")}
+	h := handler(t, rec)
+	resp := send(t, h, http.MethodPost, "/events/deploy", "ApiKey s3cret", `{"task_id":"SF-12"}`)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", resp.Code, resp.Body)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || body["error"] == nil || body["status"] != nil {
+		t.Fatalf("body %q: want a JSON error and no acceptance", resp.Body)
+	}
+	rec.fail = nil
+	if resp := send(t, h, http.MethodPost, "/events/deploy", "ApiKey s3cret", `{"task_id":"SF-12"}`); resp.Code != http.StatusAccepted || len(rec.events) != 1 {
+		t.Fatalf("retry status %d, events %d", resp.Code, len(rec.events))
 	}
 }
 
@@ -176,7 +203,7 @@ func TestRunWithoutWebhooksIsNoop(t *testing.T) {
 	s := &Server{}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := s.Run(ctx, func(core.Event) {}); err != nil || ctx.Err() == nil {
+	if err := s.Run(ctx, func(core.Event) error { return nil }); err != nil || ctx.Err() == nil {
 		t.Fatalf("Run = %v before ctx ended: %v", err, ctx.Err())
 	}
 }

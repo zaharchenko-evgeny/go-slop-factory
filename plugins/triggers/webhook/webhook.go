@@ -60,7 +60,7 @@ type Server struct {
 func (s *Server) Name() string { return "webhook" }
 
 // Run serves until ctx ends, then shuts down gracefully. Without webhooks or listen_addr it only waits.
-func (s *Server) Run(ctx context.Context, emit func(core.Event)) error {
+func (s *Server) Run(ctx context.Context, emit func(core.Event) error) error {
 	addr := s.addr
 	if addr == "" {
 		if len(s.def.Factory.Webhooks) == 0 {
@@ -112,8 +112,9 @@ func buildRoutes(def core.Definition) (map[string]string, error) {
 }
 
 // NewHandler serves POST /events/{name} (or WebhookConfig.Path) for every webhook in def.
-// emit is called from request goroutines and must be safe for concurrent use.
-func NewHandler(def core.Definition, getenv func(string) string, emit func(core.Event)) (http.Handler, error) {
+// emit is called from request goroutines and must be safe for concurrent use. A request whose emit
+// fails gets 503 and is not acknowledged, so the sender can retry.
+func NewHandler(def core.Definition, getenv func(string) string, emit func(core.Event) error) (http.Handler, error) {
 	routes, err := buildRoutes(def)
 	if err != nil {
 		return nil, err
@@ -162,7 +163,10 @@ func NewHandler(def core.Definition, getenv func(string) string, emit func(core.
 		// Nanoseconds plus a body digest keep repeated deliveries distinct.
 		key := core.EffectKey("webhook", name, fmt.Sprintf("%d-%x", now.UnixNano(), sum[:4]))
 		ev := core.ParseWebhookEvent(name, payload, key, now)
-		emit(ev)
+		if err := emit(ev); err != nil {
+			reply(w, http.StatusServiceUnavailable, map[string]any{"error": "event not stored, retry later"})
+			return
+		}
 		reply(w, http.StatusAccepted, map[string]any{"status": "accepted", "webhook": name, "event_key": ev.Key})
 	}), nil
 }

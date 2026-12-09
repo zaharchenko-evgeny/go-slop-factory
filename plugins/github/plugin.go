@@ -74,6 +74,7 @@ type EventSource struct {
 	PollInterval time.Duration
 	targets      []pollTarget
 	logf         func(format string, args ...any)
+	now          func() time.Time // tests replace the clock that sets the poll window
 }
 
 // NewEventSource builds the "github-vcs" source; cfg["poll_interval"] (default 30s) sets the poll
@@ -92,7 +93,7 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 		envs = append(envs, n)
 	}
 	sort.Strings(envs)
-	src := &EventSource{PollInterval: interval, logf: log.Printf}
+	src := &EventSource{PollInterval: interval, logf: log.Printf, now: time.Now}
 	clients := map[string]*VCS{}
 	var defaultVCS string
 	if len(def.Factory.VCS) > 0 {
@@ -139,8 +140,8 @@ func (s *EventSource) Name() string { return eventSourceName }
 
 // Run polls until ctx ends. Each target only reports changes since its last successful poll, and
 // the first poll starts from the moment Run began, so history is never replayed.
-func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
-	start := time.Now().UTC()
+func (s *EventSource) Run(ctx context.Context, emit func(core.Event) error) error {
+	start := s.now().UTC()
 	since := make([]time.Time, len(s.targets))
 	for i := range since {
 		since[i] = start
@@ -154,7 +155,7 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
 		case <-t.C:
 		}
 		for i, tg := range s.targets {
-			began := time.Now().UTC()
+			began := s.now().UTC()
 			events, err := tg.vcs.PollEvents(ctx, tg.repo, since[i])
 			if err != nil {
 				if ctx.Err() != nil {
@@ -163,11 +164,19 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event)) error {
 				s.logf("%s: poll %s/%s: %v", eventSourceName, tg.env, tg.repo.Name, err)
 				continue
 			}
-			// Overlap the next window to absorb clock skew with GitHub; event keys dedupe the repeats.
-			since[i] = began.Add(-pollOverlap)
+			stored := true
 			for _, ev := range events {
 				ev.Environment = tg.env
-				emit(ev)
+				if err := emit(ev); err != nil {
+					// Keep the window: the next poll returns this batch again, and event keys dedupe the stored ones.
+					s.logf("%s: store %s/%s event %s: %v", eventSourceName, tg.env, tg.repo.Name, ev.Key, err)
+					stored = false
+					break
+				}
+			}
+			if stored {
+				// Overlap the next window to absorb clock skew with GitHub; event keys dedupe the repeats.
+				since[i] = began.Add(-pollOverlap)
 			}
 		}
 	}
