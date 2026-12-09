@@ -18,6 +18,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
@@ -447,6 +448,7 @@ func newEnv(t *testing.T) *env {
 				Env: map[string]core.EnvVarSpec{"LOG_LEVEL": {Value: "debug"}, "API_KEY": {Secret: true, Description: "api"}, "UNSET_SECRET": {Secret: true}}},
 			Models:   map[string]string{"fast": "model-fast-1"},
 			Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}},
+			VCS:      map[string]core.ProviderConfig{"code": {Adapter: "local-git", Config: map[string]any{"base_dir": t.TempDir()}}},
 			MCPs: map[string]core.MCPSpec{
 				"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
 				"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
@@ -462,7 +464,7 @@ func newEnv(t *testing.T) *env {
 				"human":    {Harness: "human"},
 			},
 			Environments: map[string]core.EnvironmentSpec{
-				"main": {Tracker: "tasks", Config: map[string]any{"vm": "large"},
+				"main": {Tracker: "tasks", VCS: "code", Config: map[string]any{"vm": "large"},
 					Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 					Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
 			},
@@ -493,10 +495,13 @@ func newEnv(t *testing.T) *env {
 		},
 	}
 	e.reg = core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), localgit.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, adapter := range []string{"github-issues", "local-git"} { // stand-ins for the hosting plugin's mappers
+		triggerkit.Register(e.reg, adapter, hostMapper)
 	}
 	e.reg.RegisterEffectHandler("notifications", func(string, map[string]any) (core.EffectHandler, error) { return nopHandler{}, nil })
 	if err := e.reg.Register(sectionPlugin{}); err != nil {
@@ -860,23 +865,41 @@ func TestSchedulesAndWebhookTriggers(t *testing.T) {
 	}
 }
 
+// hostMapper maps the few workflow events these tests use to native triggers of one host.
+func hostMapper(req triggerkit.Request) ([]triggerkit.Native, bool) {
+	f := triggerkit.Pick(req.Filters, "is_pr_draft", "label")
+	switch req.Event {
+	case core.EventStageChanged:
+		if req.Via != triggerkit.ViaTracker {
+			return nil, false
+		}
+		f["label"] = req.Tracker.LabelPrefix
+		return triggerkit.One("github", "issues.labeled", f), true
+	case trackerkit.EventLabelAdded:
+		return triggerkit.One("github", "issues.labeled", f), true
+	case vcs.EventPRPush:
+		return triggerkit.One("github", "pull_request.synchronize", f), true
+	}
+	return nil, false
+}
+
 func TestCustomTriggerMapperIsUsed(t *testing.T) {
 	e := newEnv(t)
 	tc := e.def.Factory.Trackers["tasks"]
 	tc.Adapter = "markdown"
 	e.def.Factory.Trackers["tasks"] = tc
-	air.RegisterTriggerMapper(e.reg, "markdown", func(req air.TriggerRequest) ([]air.Trigger, bool) {
+	triggerkit.Register(e.reg, "markdown", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
 		if req.Event != core.EventStageChanged {
 			return nil, false
 		}
-		return []air.Trigger{{TriggerType: "EVENT", Source: "custom", EventType: "moved." + req.Spec.Agent}}, true
+		return triggerkit.One("custom", "moved."+req.Event, nil), true
 	})
 	e.apply()
 	first := e.fake.auto("fx/dev@main")["triggers"].([]any)[0].(obj)
-	if first["source"] != "custom" || first["eventType"] != "moved.dev" {
+	if first["source"] != "custom" || first["eventType"] != "moved.stage.changed" {
 		t.Fatalf("dev trigger = %v", first)
 	}
-	// pr.pushed is not the markdown mapper's: the github VCS (inferred from the repo URL) maps it.
+	// pr.pushed is not the markdown mapper's: the environment's VCS maps it.
 	if got := e.fake.auto("fx/review@main")["triggers"].([]any)[0].(obj)["eventType"]; got != "pull_request.synchronize" {
 		t.Fatalf("review trigger = %v", got)
 	}
@@ -1194,9 +1217,6 @@ func TestSupportedEffectsAndPlugin(t *testing.T) {
 	s, err := e.reg.NewSurface("air", e.def.Factory.Surfaces["air"])
 	if err != nil || s.Name() != "air" {
 		t.Fatalf("NewSurface: %v", err)
-	}
-	if got := core.ListSlot(e.reg, air.TriggerMapperSlot); !reflect.DeepEqual(got, []string{"github", "gitlab", "youtrack"}) {
-		t.Fatalf("mappers = %v", got)
 	}
 }
 

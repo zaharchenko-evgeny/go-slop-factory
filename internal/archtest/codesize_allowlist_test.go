@@ -13,14 +13,14 @@ var oversizedFiles = map[string]int{
 	"plugins/localgit/localgit.go":          583,
 	"plugins/observers/otel/otel.go":        675,
 	"plugins/surfaces/air/air.go":           608,
-	"plugins/surfaces/air/compile.go":       650,
+	"plugins/surfaces/air/compile.go":       640,
 	"plugins/surfaces/local/daemon.go":      478,
 	"plugins/surfaces/local/execute.go":     483,
 	"plugins/surfaces/local/local.go":       515,
 	"plugins/trackerkit/domain.go":          510,
 	"plugins/trackerkit/kittest/kittest.go": 472,
 	"plugins/vcs/vcs.go":                    495,
-	"plugins/youtrack/youtrack.go":          701,
+	"plugins/youtrack/youtrack.go":          677,
 }
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.

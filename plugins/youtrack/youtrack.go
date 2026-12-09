@@ -6,7 +6,6 @@ package youtrack
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,29 +32,6 @@ const (
 )
 
 var slotRe = regexp.MustCompile(`<!-- factory:slot:(\S+) -->`)
-
-type plugin struct{}
-
-// Plugin registers the "youtrack" tracker adapter.
-func Plugin() core.Plugin { return plugin{} }
-
-func (plugin) Name() string { return "tracker-youtrack" }
-
-func (plugin) Register(r *core.Registry) error {
-	r.RegisterTracker(adapter, func(name string, pc core.ProviderConfig) (core.Tracker, error) {
-		cfg, err := trackerkit.ParseConfig(pc)
-		if err != nil {
-			return nil, fmt.Errorf("tracker %q config: %w", name, err)
-		}
-		return New(name, cfg)
-	})
-	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,
-		Summary: "YouTrack issues tracker; stage is a tag", ConfigPath: "factory.yaml: trackers.<name>", Doc: doc})
-	return nil
-}
-
-//go:embed doc.md
-var doc string
 
 // Tracker implements core.Tracker over YouTrack.
 type Tracker struct {

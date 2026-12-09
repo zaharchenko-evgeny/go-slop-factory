@@ -13,6 +13,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 	"slices"
 )
@@ -166,15 +168,8 @@ func parseRepo(raw string) (repository, error) {
 	if !strings.Contains(path, "/") {
 		return repository{}, fmt.Errorf("repository url %q: want owner/repo in the path", raw)
 	}
-	provider := host
-	switch {
-	case strings.Contains(host, "github"):
-		provider = "github"
-	case strings.Contains(host, "gitlab"):
-		provider = "gitlab"
-	}
 	browse := scheme + "://" + host + "/" + path
-	return repository{FullName: path, CloneURL: browse + ".git", BrowseURL: browse, Provider: provider, Host: host}, nil
+	return repository{FullName: path, CloneURL: browse + ".git", BrowseURL: browse, Provider: vcs.HostProvider(host), Host: host}, nil
 }
 
 // splitRepos returns the writable repo (else the first) and the others.
@@ -513,26 +508,21 @@ func (s *Surface) desired(def core.Definition) (desired, error) {
 func (s *Surface) mapEvent(def core.Definition, envName string, node core.NodeSpec, ev string) ([]Trigger, bool) {
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
-	vcs := def.Factory.VCS[env.VCS].Adapter
-	if vcs == "" {
-		if primary, _, err := splitRepos(envName, env); err == nil {
-			if r, err := parseRepo(primary.URL); err == nil {
-				vcs = r.Provider
-			}
-		}
-	}
-	for _, c := range []struct{ via, adapter string }{
-		{"tracker", strings.TrimSuffix(tracker.Adapter, "-issues")}, {"vcs", vcs},
+	for _, c := range []struct {
+		via     triggerkit.Binding
+		adapter string
+	}{
+		{triggerkit.ViaTracker, tracker.Adapter}, {triggerkit.ViaVCS, def.Factory.VCS[env.VCS].Adapter},
 	} {
 		if c.adapter == "" {
 			continue
 		}
-		fn, ok := core.LookupSlot[TriggerMapper](s.reg, TriggerMapperSlot, c.adapter)
+		fn, ok := triggerkit.Lookup(s.reg, c.adapter)
 		if !ok {
 			continue
 		}
-		if trigs, ok := fn(TriggerRequest{Event: ev, Spec: node, Via: c.via, Tracker: tracker}); ok {
-			return trigs, true
+		if trigs, ok := fn(triggerkit.Request{Event: ev, Filters: node.Filters, Via: c.via, Tracker: tracker}); ok {
+			return wire(trigs), true
 		}
 	}
 	return nil, false

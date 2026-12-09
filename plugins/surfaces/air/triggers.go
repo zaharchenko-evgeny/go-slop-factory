@@ -5,9 +5,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
 // Trigger is one entry of an Air automation's triggers[] (SCHEDULED, WEBHOOK or EVENT).
@@ -20,114 +18,13 @@ type Trigger struct {
 	Filters        map[string]string `json:"filters,omitempty"`
 }
 
-// TriggerRequest is one workflow event of one node, as seen by a mapper.
-type TriggerRequest struct {
-	Event   string            // workflow event: core kind (pr.opened) or a native Air event name
-	Spec    core.NodeSpec     // the node, for its Filters
-	Via     string            // "tracker" or "vcs": which binding of the environment led here
-	Tracker trackerkit.Config // the environment's tracker (zero when none)
-}
-
-// TriggerMapper turns one workflow event into Air EVENT triggers; ok=false means "not mine".
-type TriggerMapper func(req TriggerRequest) (triggers []Trigger, ok bool)
-
-// TriggerMapperSlot is the registry slot of trigger mappers, keyed by adapter ("github", "youtrack", ...).
-const TriggerMapperSlot = "air.trigger.mapper"
-
-// RegisterTriggerMapper registers fn for tracker or VCS adapter.
-func RegisterTriggerMapper(r *core.Registry, adapter string, fn TriggerMapper) {
-	core.ProvideSlot(r, TriggerMapperSlot, adapter, fn)
-}
-
-func registerBuiltinMappers(r *core.Registry) {
-	RegisterTriggerMapper(r, "github", vcsMapper("github"))
-	RegisterTriggerMapper(r, "gitlab", vcsMapper("gitlab"))
-	RegisterTriggerMapper(r, "youtrack", youtrackMapper)
-}
-
-// pick copies the node filters Air understands for a source.
-func pick(node core.NodeSpec, allowed ...string) map[string]string {
-	out := map[string]string{}
-	for _, k := range allowed {
-		if v := node.Filters[k]; v != "" {
-			out[k] = v
-		}
+// wire converts native triggers to Air's EVENT triggers.
+func wire(natives []triggerkit.Native) []Trigger {
+	out := make([]Trigger, len(natives))
+	for i, n := range natives {
+		out[i] = Trigger{TriggerType: "EVENT", Source: n.Source, EventType: n.Type, Filters: n.Filters}
 	}
 	return out
-}
-
-func event(source, eventType string, filters map[string]string) []Trigger {
-	if len(filters) == 0 {
-		filters = nil
-	}
-	return []Trigger{{TriggerType: "EVENT", Source: source, EventType: eventType, Filters: filters}}
-}
-
-var vcsFilters = []string{"is_pr_draft", "label", "review_state", "reviewer", "pr_author", "requested_reviewer", "workflow_name", "job_name"}
-
-var vcsEvents = map[string]string{
-	vcs.EventPROpened:   "pull_request.opened",
-	vcs.EventPRPush:     "pull_request.synchronize",
-	vcs.EventPRReviewed: "pull_request_review.submitted",
-	vcs.EventPRMerged:   "pull_request.merged",
-	vcs.EventCIUpdated:  "workflow_run.failed",
-}
-
-// nativeVCSPrefixes are Air's own GitHub/GitLab event families, passed through as-is.
-var nativeVCSPrefixes = []string{"pull_request.", "pull_request_review.", "workflow_run.", "workflow_job.", "issues.", "issue_comment."}
-
-func vcsMapper(source string) TriggerMapper {
-	return func(req TriggerRequest) ([]Trigger, bool) {
-		f := pick(req.Spec, vcsFilters...)
-		if t, ok := vcsEvents[req.Event]; ok {
-			return event(source, t, f), true
-		}
-		switch req.Event {
-		case trackerkit.EventLabelAdded:
-			if req.Via == "tracker" {
-				return event(source, "issues.labeled", f), true
-			}
-			return event(source, "pull_request.labeled", f), true
-		case core.EventStageChanged:
-			if req.Via != "tracker" {
-				return nil, false // stages live in the tracker; a GitHub VCS under another tracker sees none
-			}
-			if f["label"] == "" && req.Tracker.LabelPrefix != "" {
-				f["label"] = req.Tracker.LabelPrefix // substring match: any stage label
-			}
-			return event(source, "issues.labeled", f), true
-		}
-		for _, p := range nativeVCSPrefixes {
-			if strings.HasPrefix(req.Event, p) {
-				if strings.HasPrefix(p, "issues") && req.Via != "tracker" {
-					return nil, false
-				}
-				return event(source, req.Event, f), true
-			}
-		}
-		return nil, false
-	}
-}
-
-var youtrackFilters = []string{"state", "tag", "assignee", "projectShortName", "summary", "summaryMatch", "tagsAll", "tagsAny", "tagsNone"}
-
-func youtrackMapper(req TriggerRequest) ([]Trigger, bool) {
-	f := pick(req.Spec, youtrackFilters...)
-	if f["projectShortName"] == "" && req.Tracker.Project != "" {
-		f["projectShortName"] = req.Tracker.Project
-	}
-	switch req.Event {
-	case core.EventStageChanged, core.EventManual, "issueUpdated":
-		return event("youtrack", "issueUpdated", f), true
-	case trackerkit.EventLabelAdded:
-		if f["tag"] == "" && req.Spec.Filters["label"] != "" {
-			f["tag"] = req.Spec.Filters["label"]
-		}
-		return event("youtrack", "issueUpdated", f), true
-	case "issueCreated":
-		return event("youtrack", "issueCreated", f), true
-	}
-	return nil, false
 }
 
 // nodeTriggers compiles the start triggers of one node in one environment. An event with no Air
