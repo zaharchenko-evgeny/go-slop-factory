@@ -10,7 +10,7 @@ import (
 // MaxDeliveryAttempts is how many failed attempts retire a delivery.
 const MaxDeliveryAttempts = 5
 
-// Deliveries runs durable events through an Engine on top of a Journal.
+// Deliveries runs durable events through an Engine on top of a DeliveryJournal.
 //
 // Invariants:
 //   - At least once: an accepted delivery stays pending until Settle completes it or retires it,
@@ -26,7 +26,7 @@ const MaxDeliveryAttempts = 5
 // A delivery is claimed by this process from Accept or Recover until Settle or Release, and
 // Recover skips claimed deliveries, so one delivery is processed by one caller at a time.
 type Deliveries struct {
-	j Journal
+	j DeliveryJournal
 
 	mu        sync.Mutex
 	claimed   map[string]bool
@@ -37,7 +37,7 @@ type Deliveries struct {
 }
 
 // NewDeliveries returns the delivery module over j.
-func NewDeliveries(j Journal) *Deliveries {
+func NewDeliveries(j DeliveryJournal) *Deliveries {
 	return &Deliveries{
 		j:         j,
 		claimed:   map[string]bool{},

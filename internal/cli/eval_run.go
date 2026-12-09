@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/redact"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -59,7 +60,7 @@ func (a *App) harvestTasksFromJournal(ctx context.Context, def core.Definition, 
 }
 
 // groupHarvestTasks groups the finished runs by task. It returns the tasks and their sorted keys.
-func groupHarvestTasks(runs []core.RunRecord) (map[string]*harvestTask, []string) {
+func groupHarvestTasks(runs []runtimekit.RunRecord) (map[string]*harvestTask, []string) {
 	byTask := map[string]*harvestTask{}
 	for _, r := range runs {
 		if r.TaskID == "" || r.Active() {
@@ -85,9 +86,9 @@ func groupHarvestTasks(runs []core.RunRecord) (map[string]*harvestTask, []string
 }
 
 // harvestSpec builds the eval task for one journal task. It reports false when the task has too few fix rounds.
-func harvestSpec(ctx context.Context, def core.Definition, trackers map[string]core.Tracker, item *harvestTask, runs []core.RunRecord, minFixRounds int) (evalkit.EvalTaskSpec, bool) {
+func harvestSpec(ctx context.Context, def core.Definition, trackers map[string]core.Tracker, item *harvestTask, runs []runtimekit.RunRecord, minFixRounds int) (evalkit.EvalTaskSpec, bool) {
 	k := item.ref.String()
-	fixRounds := core.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
+	fixRounds := runtimekit.TaskFixRounds(runs, item.ref.Tracker, item.ref.ID)
 	if fixRounds < minFixRounds {
 		return evalkit.EvalTaskSpec{}, false
 	}

@@ -93,7 +93,7 @@ type Surface interface {
 
 // RunStatsSurface opens the usage provider for a surface. A supplied journal is borrowed.
 type RunStatsSurface interface {
-	OpenRunStats(context.Context, *CompiledWorkflow, Journal) (RunStatsProvider, io.Closer, error)
+	OpenRunStats(context.Context, *CompiledWorkflow, DeliveryJournal) (RunStatsProvider, io.Closer, error)
 }
 
 // ExecutorSurface is a Surface that runs agents through an executor.
@@ -348,7 +348,7 @@ type (
 	SurfaceFactory       func(name string, cfg SurfaceConfig, reg *Registry) (Surface, error)
 	ExecutorFactory      func(name string, cfg ExecutorConfig) (Executor, error)
 	EffectHandlerFactory func(name string, cfg map[string]any) (EffectHandler, error)
-	JournalFactory       func(name string, cfg JournalConfig) (Journal, error)
+	JournalFactory       func(name string, cfg JournalConfig) (DeliveryJournal, error)
 	ObserverFactory      func(name string, cfg map[string]any) (Observer, error)
 	RunStatsFactory      func(name string, cfg RunStatsConfig) (RunStatsProvider, error)
 )

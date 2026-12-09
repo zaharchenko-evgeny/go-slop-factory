@@ -18,6 +18,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -84,7 +85,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 		return err
 	}
 
-	var runs []core.RunRecord
+	var runs []runtimekit.RunRecord
 	if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
 		if j, err := a.openJournal(def, sd); err == nil {
 			defer j.Close()

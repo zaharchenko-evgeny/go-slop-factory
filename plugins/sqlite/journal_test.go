@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func jpath(t *testing.T) string { return filepath.Join(t.TempDir(), "journal.db") }
@@ -24,7 +25,15 @@ func openJ(t *testing.T, dir string) *Journal {
 }
 
 func TestJournalKit(t *testing.T) {
-	kittest.Run(t, func(t *testing.T, path string) core.Journal { return openJ(t, path) })
+	kittest.Run(t, func(t *testing.T, path string) core.DeliveryJournal { return openJ(t, path) })
+}
+
+func TestRunStoreKit(t *testing.T) {
+	kittest.RunStoreSuite(t, func(t *testing.T, path string) kittest.RunStoreCloser { return openJ(t, path) })
+}
+
+func TestRunCompletionKit(t *testing.T) {
+	kittest.RunCompletionSuite(t, func(t *testing.T, path string) kittest.RunStoreCloser { return openJ(t, path) })
 }
 
 func delivery(key string) core.Delivery {
@@ -82,10 +91,10 @@ func TestLegacySingleTaskIndexIsMigrated(t *testing.T) {
 	j = openJ(t, p)
 	defer j.Close()
 	ctx := context.Background()
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "a"}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1", Node: "a"}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "b"}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "b"}); !ok || err != nil {
 		t.Fatalf("migrated journal must allow parallel nodes on same task: ok=%v err=%v", ok, err)
 	}
 }
@@ -94,7 +103,7 @@ func TestJournalDeletedAndReopened(t *testing.T) {
 	s := jpath(t)
 	ctx := context.Background()
 	j := openJ(t, s)
-	j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1"})
+	j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Tracker: "t", TaskID: "1"})
 	j.AcceptEvent(ctx, delivery("k"))
 	j.Close()
 	for _, suf := range []string{"", "-wal", "-shm"} {
@@ -108,7 +117,7 @@ func TestJournalDeletedAndReopened(t *testing.T) {
 	if ok, _ := j.AcceptEvent(ctx, delivery("k")); !ok {
 		t.Fatal("events must be empty after reset")
 	}
-	if ok, _ := j.ClaimRun(ctx, core.RunRecord{RunID: "r9", Tracker: "t", TaskID: "1"}); !ok {
+	if ok, _ := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r9", Tracker: "t", TaskID: "1"}); !ok {
 		t.Fatal("claim after reset")
 	}
 }
@@ -123,7 +132,7 @@ func TestConcurrentOpensOfFreshJournalSucceed(t *testing.T) {
 			go func() {
 				j, err := openJournal(p)
 				if err == nil {
-					_, err = j.ClaimRun(ctx, core.RunRecord{RunID: core.RunID(fmt.Sprint("r", k)), Tracker: "t", TaskID: fmt.Sprint(k)})
+					_, err = j.ClaimRun(ctx, runtimekit.RunRecord{RunID: core.RunID(fmt.Sprint("r", k)), Tracker: "t", TaskID: fmt.Sprint(k)})
 					j.Close()
 				}
 				errs <- err
@@ -182,7 +191,7 @@ func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
 	j := openJ(t, s)
 	defer j.Close()
 	ctx := context.Background()
-	want := core.RunRecord{
+	want := runtimekit.RunRecord{
 		RunID: "r-meta", Factory: "f", Environment: "e", Tracker: "t", TaskID: "7",
 		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude", Executor: "worktree",
 	}
@@ -204,10 +213,10 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 	defer j.Close()
 	ctx := context.Background()
 
-	var rec core.UsageRecorder = j
+	var rec runtimekit.UsageRecorder = j
 	var stats core.RunStatsProvider = j
 
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r1", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "in-dev", Node: "dev"}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "in-dev", Node: "dev"}); !ok || err != nil {
 		t.Fatalf("ClaimRun r1: %v %v", ok, err)
 	}
 	if err := rec.RecordRunUsage(ctx, "r1", core.RunUsage{InputTokens: 1000, OutputTokens: 200, CacheTokens: 50, CostUSD: 1.50}); err != nil {
@@ -217,7 +226,7 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r2", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "fix"}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r2", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "fix"}); !ok || err != nil {
 		t.Fatalf("ClaimRun r2: %v %v", ok, err)
 	}
 	if err := rec.RecordRunUsage(ctx, "r2", core.RunUsage{InputTokens: 500, OutputTokens: 100, CostUSD: 0.75}); err != nil {
@@ -227,7 +236,7 @@ func TestJournalRecordRunUsageAndTaskUsageProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A merge-conflict update run on changes-requested must NOT count as a fix round.
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "r3", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "update"}); !ok || err != nil {
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r3", Environment: "main", Tracker: "gh", TaskID: "42", Stage: "changes-requested", Node: "update"}); !ok || err != nil {
 		t.Fatalf("ClaimRun r3: %v %v", ok, err)
 	}
 	if err := j.FinishRun(ctx, "r3", core.RunStateSucceeded, "resolved", ""); err != nil {

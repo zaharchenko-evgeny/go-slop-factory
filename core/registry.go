@@ -274,7 +274,7 @@ func lookup[F any](r *Registry, kind, noun, key string) (F, error) {
 }
 
 // NewJournal opens the journal plugin registered under name.
-func (r *Registry) NewJournal(name string, cfg JournalConfig) (Journal, error) {
+func (r *Registry) NewJournal(name string, cfg JournalConfig) (DeliveryJournal, error) {
 	fn, err := lookup[JournalFactory](r, kindJournal, "journal", name)
 	if err != nil {
 		return nil, err

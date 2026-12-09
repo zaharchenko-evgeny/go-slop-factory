@@ -12,6 +12,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -49,7 +50,7 @@ type settleLog struct {
 }
 
 type loggedJournal struct {
-	core.Journal
+	Journal
 	log *settleLog
 }
 
@@ -71,9 +72,9 @@ func (j loggedJournal) CompleteEvent(ctx context.Context, key string) error {
 func (f *fixture) logSettles() *settleLog {
 	f.t.Helper()
 	log := &settleLog{failed: map[string]int{}, completed: map[string]bool{}}
-	f.reg.RegisterJournal("logged", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+	f.reg.RegisterJournal("logged", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		j, err := f.reg.NewJournal("sqlite", cfg)
-		return loggedJournal{Journal: j, log: log}, err
+		return loggedJournal{Journal: fullJournal(j), log: log}, err
 	})
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = "logged"
@@ -206,7 +207,7 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	}
 	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-1", time.Now().UTC())}}
 	key := map[string]string{}
-	runDaemon(t, f, src, "both runs did not settle", func(runs []core.RunRecord) bool {
+	runDaemon(t, f, src, "both runs did not settle", func(runs []runtimekit.RunRecord) bool {
 		for _, r := range runs {
 			key[r.Node] = core.EffectKey(core.EventRunFinished, string(r.RunID))
 		}
@@ -311,7 +312,7 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 // settleAfterRecover settles every pending delivery right after the first Recover reads them,
 // as another process would between the daemon's Recover and its task lock.
 type settleAfterRecover struct {
-	core.Journal
+	Journal
 	once atomic.Bool
 }
 
@@ -341,9 +342,9 @@ func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 	if res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err != nil || !res.Queued {
 		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
 	}
-	f.reg.RegisterJournal("settle-after-recover", func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+	f.reg.RegisterJournal("settle-after-recover", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		j, err := f.reg.NewJournal("sqlite", cfg)
-		return &settleAfterRecover{Journal: j}, err
+		return &settleAfterRecover{Journal: fullJournal(j)}, err
 	})
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = "settle-after-recover"

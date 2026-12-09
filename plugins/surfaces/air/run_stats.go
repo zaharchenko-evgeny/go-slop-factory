@@ -16,7 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, _ core.Journal) (core.RunStatsProvider, io.Closer, error) {
+func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, _ core.DeliveryJournal) (core.RunStatsProvider, io.Closer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}

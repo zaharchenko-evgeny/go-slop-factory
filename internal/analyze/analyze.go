@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // Suggestion thresholds.
@@ -79,7 +80,7 @@ type StageStats struct {
 }
 
 // TaskStats counts finished runs per task. FixRounds sums, over nodes, finished runs beyond the
-// first (matching core.TaskFixRounds).
+// first (matching runtimekit.TaskFixRounds).
 type TaskStats struct {
 	Task       string   `json:"task"`
 	Runs       int      `json:"runs"`
@@ -134,7 +135,7 @@ func fillIf(dst *string, v string) {
 
 // FromData builds the report. Runs are merged by RunID: the journal row is the base,
 // run_start fills its blanks and run_end overrides it. Active runs are left out.
-func FromData(runs []core.RunRecord, telemetry []observerkit.TelemetryRecord, opts Options) Report {
+func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryRecord, opts Options) Report {
 	rep := Report{
 		GeneratedAt: opts.Now,
 		Window:      "all",

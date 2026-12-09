@@ -10,7 +10,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// memJournal keeps deliveries, stored decisions and the effect ledger in memory; its run methods are inert.
+// memJournal keeps deliveries, stored decisions and the effect ledger in memory.
 type memJournal struct {
 	mu        sync.Mutex
 	order     []string
@@ -29,31 +29,6 @@ func newMemJournal() *memJournal {
 	return &memJournal{events: map[string]*memEvent{}, applied: map[[2]string]bool{}, decisions: map[[2]string][]core.Effect{}}
 }
 
-func (m *memJournal) ClaimRun(context.Context, core.RunRecord) (bool, error) { return true, nil }
-func (m *memJournal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
-	return nil
-}
-func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
-	return nil
-}
-func (m *memJournal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
-	return core.RunRecord{}, core.ErrNotFound
-}
-func (m *memJournal) ListRuns(context.Context, int) ([]core.RunRecord, error)  { return nil, nil }
-func (m *memJournal) ListActiveRuns(context.Context) ([]core.RunRecord, error) { return nil, nil }
-func (m *memJournal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
-	return core.RunCounts{}, nil
-}
-func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
-	return true, nil
-}
-func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
-	return nil
-}
-func (m *memJournal) ClearRunCompletion(context.Context, core.RunID) error { return nil }
-func (m *memJournal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
-	return nil, nil
-}
 func (m *memJournal) Durable() bool { return true }
 func (m *memJournal) Close() error  { return nil }
 

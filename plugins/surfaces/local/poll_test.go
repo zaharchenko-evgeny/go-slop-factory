@@ -37,7 +37,7 @@ func (r pollRecorder) Poll(_ context.Context, _ map[string]string, since time.Ti
 
 // failFirstAccept fails the first AcceptEvent of key and counts the accepts that stored it.
 type failFirstAccept struct {
-	core.Journal
+	Journal
 	key    string
 	mu     sync.Mutex
 	failed bool
@@ -74,9 +74,9 @@ func TestAcceptErrorKeepsThePollWatermark(t *testing.T) {
 	})
 	f.def.Factory.Trackers["tasks"] = core.ProviderConfig{Adapter: "recording", Config: map[string]any{"path": f.tasksDir}}
 	j := &failFirstAccept{key: "poll-1"}
-	f.reg.RegisterJournal("flaky", func(kind string, cfg core.JournalConfig) (core.Journal, error) {
+	f.reg.RegisterJournal("flaky", func(kind string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		inner, err := f.reg.NewJournal("sqlite", cfg)
-		j.Journal = inner
+		j.Journal = fullJournal(inner)
 		return j, err
 	})
 	cfg := f.def.Factory.Surfaces["local"]

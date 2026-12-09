@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 type recordingObserver struct {
@@ -225,7 +226,7 @@ func TestMultiObserverMergesEnvAndClosesAll(t *testing.T) {
 func TestBeginRunAndFinishIsIdempotent(t *testing.T) {
 	obs := &recordingObserver{name: "rec", env: map[string]string{"TRACEPARENT": "00-1-2-01"}}
 	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	sess, err := core.BeginRun(context.Background(), nil, obs, core.RunMeta{
+	sess, err := runtimekit.BeginRun(context.Background(), nil, obs, runtimekit.RunMeta{
 		RunID: "r-1", Factory: "f", Environment: "e", Task: core.TaskRef{Tracker: "gh", ID: "9"},
 		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude",
 		Executor: "worktree", StartedAt: t0,
@@ -236,13 +237,13 @@ func TestBeginRunAndFinishIsIdempotent(t *testing.T) {
 	if sess.Env["TRACEPARENT"] != "00-1-2-01" {
 		t.Fatalf("sess.Env = %v", sess.Env)
 	}
-	if err := sess.Finish(context.Background(), core.RunResult{
+	if err := sess.Finish(context.Background(), runtimekit.RunResult{
 		State: core.RunStateSucceeded, Outcome: "done", ExitCode: 0, Note: "ok", At: t0.Add(30 * time.Second),
 	}); err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
 	// Second Finish must be a no-op.
-	if err := sess.Finish(context.Background(), core.RunResult{State: core.RunStateFailed}); err != nil {
+	if err := sess.Finish(context.Background(), runtimekit.RunResult{State: core.RunStateFailed}); err != nil {
 		t.Fatalf("second Finish: %v", err)
 	}
 	if len(obs.runs) != 1 || obs.runs[0].Duration != 30*time.Second || obs.runs[0].Model != "sonnet" || obs.runs[0].State != core.RunStateSucceeded {

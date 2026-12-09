@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -156,7 +157,10 @@ func (f *submitFactory) stateDir() *statekit.StateDir {
 }
 
 // journal opens the factory's journal through a registry with the bundled plugins.
-func (f *submitFactory) journal() core.Journal {
+func (f *submitFactory) journal() interface {
+	core.DeliveryJournal
+	runtimekit.RunStore
+} {
 	f.t.Helper()
 	app, err := cli.NewApp(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
 	if err != nil {
@@ -167,7 +171,10 @@ func (f *submitFactory) journal() core.Journal {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { j.Close() })
-	return j
+	return j.(interface {
+		core.DeliveryJournal
+		runtimekit.RunStore
+	})
 }
 
 func (f *submitFactory) pending() []core.Delivery {
@@ -238,7 +245,7 @@ func TestOutcomeApplyRunsRunCancel(t *testing.T) {
 	if err := f.stateDir().Init(f.dir); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := f.journal().ClaimRun(ctx, core.RunRecord{RunID: "r1", Environment: "main", Tracker: "md", TaskID: "T-1", Node: "implement", State: core.RunStateRunning}); !ok || err != nil {
+	if ok, err := f.journal().ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Environment: "main", Tracker: "md", TaskID: "T-1", Node: "implement", State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if out, err := f.run("outcome", "stop", "--apply", "--env", "main", "--task", "T-1", "--node", "implement"); err != nil {

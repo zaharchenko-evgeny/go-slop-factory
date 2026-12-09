@@ -20,6 +20,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
@@ -261,16 +262,13 @@ func (f *fixture) pr() *vcs.PRFacts {
 	return pr
 }
 
-func (f *fixture) runs() []core.RunRecord {
+func (f *fixture) runs() []runtimekit.RunRecord {
 	f.t.Helper()
 	sd, err := statekit.NewStateDir(f.def.Factory.Name)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	j := openSqlite(f.t, f.reg, sd.File(statekit.DefaultJournalFile))
 	defer j.Close()
 	runs, err := j.ListRuns(context.Background(), 50)
 	if err != nil {
@@ -335,7 +333,7 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 	if len(runs) != 2 {
 		t.Fatalf("runs = %+v", runs)
 	}
-	nodes := map[string]core.RunRecord{}
+	nodes := map[string]runtimekit.RunRecord{}
 	for _, r := range runs {
 		nodes[r.Node] = r
 		if r.State != core.RunStateSucceeded || r.TaskID != "T-1" || r.Environment != "main" || r.Executor != "host" || r.FinishedAt.IsZero() {
@@ -475,11 +473,8 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-stale", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-9", Node: "dev", State: core.RunStateRunning})
+	j := openSqlite(t, f.reg, sd.File(statekit.DefaultJournalFile))
+	ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "run-stale", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-9", Node: "dev", State: core.RunStateRunning})
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
@@ -526,11 +521,8 @@ func TestDurableRunFinishedIsReplayedAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := j.ClaimRun(ctx, core.RunRecord{RunID: "run-done", Factory: "testfactory", Environment: "main", Tracker: "tasks",
+	j := openSqlite(t, f.reg, sd.File(statekit.DefaultJournalFile))
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "run-done", Factory: "testfactory", Environment: "main", Tracker: "tasks",
 		TaskID: "T-1", Node: "dev", State: core.RunStateRunning}); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
@@ -749,48 +741,48 @@ func TestRunTaskUnknownEnvironment(t *testing.T) {
 	}
 }
 
-// memJournal is a minimal in-memory core.Journal used to prove the surface honours SurfaceConfig.Journal.
+// memJournal is a minimal in-memory journal used to prove the surface honours SurfaceConfig.Journal.
 type memJournal struct {
 	mu   sync.Mutex
-	runs []core.RunRecord
+	runs []runtimekit.RunRecord
 }
 
-func (m *memJournal) ClaimRun(_ context.Context, r core.RunRecord) (bool, error) {
+func (m *memJournal) ClaimRun(_ context.Context, r runtimekit.RunRecord) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.runs = append(m.runs, r)
 	return true, nil
 }
-func (m *memJournal) UpdateRun(context.Context, core.RunID, core.RunUpdate) error {
+func (m *memJournal) UpdateRun(context.Context, core.RunID, runtimekit.RunUpdate) error {
 	return nil
 }
 func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
 	return nil
 }
-func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, core.RunCompletion) (bool, error) {
+func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, runtimekit.RunCompletion) (bool, error) {
 	return true, nil
 }
-func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, core.RunCompletion) error {
+func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, runtimekit.RunCompletion) error {
 	return nil
 }
 func (m *memJournal) ClearRunCompletion(context.Context, core.RunID) error {
 	return nil
 }
-func (m *memJournal) ListPendingCompletions(context.Context) ([]core.RunRecord, error) {
+func (m *memJournal) ListPendingCompletions(context.Context) ([]runtimekit.RunRecord, error) {
 	return nil, nil
 }
-func (m *memJournal) GetRun(context.Context, core.RunID) (core.RunRecord, error) {
-	return core.RunRecord{}, core.ErrNotFound
+func (m *memJournal) GetRun(context.Context, core.RunID) (runtimekit.RunRecord, error) {
+	return runtimekit.RunRecord{}, core.ErrNotFound
 }
-func (m *memJournal) ListRuns(context.Context, int) ([]core.RunRecord, error) {
+func (m *memJournal) ListRuns(context.Context, int) ([]runtimekit.RunRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]core.RunRecord(nil), m.runs...), nil
+	return append([]runtimekit.RunRecord(nil), m.runs...), nil
 }
-func (m *memJournal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, error) {
+func (m *memJournal) ListActiveRuns(ctx context.Context) ([]runtimekit.RunRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []core.RunRecord
+	var out []runtimekit.RunRecord
 	for _, r := range m.runs {
 		if r.Active() {
 			out = append(out, r)
@@ -798,8 +790,8 @@ func (m *memJournal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, erro
 	}
 	return out, nil
 }
-func (m *memJournal) CountRuns(context.Context, core.TaskRef) (core.RunCounts, error) {
-	return core.RunCounts{}, nil
+func (m *memJournal) CountRuns(context.Context, core.TaskRef) (runtimekit.RunCounts, error) {
+	return runtimekit.RunCounts{}, nil
 }
 func (m *memJournal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
 func (m *memJournal) CompleteEvent(context.Context, string) error              { return nil }
@@ -820,7 +812,7 @@ func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()
 	mem := &memJournal{}
-	f.reg.RegisterJournal("memory", func(string, core.JournalConfig) (core.Journal, error) { return mem, nil })
+	f.reg.RegisterJournal("memory", func(string, core.JournalConfig) (core.DeliveryJournal, error) { return mem, nil })
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = "memory"
 	surf, err := f.reg.NewSurface("local", cfg)
@@ -830,7 +822,7 @@ func TestSurfaceUsesJournalPluginFromConfig(t *testing.T) {
 	if err := surf.Apply(ctx, f.def, core.Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.ClaimRun(ctx, core.RunRecord{RunID: "r1", Tracker: "tasks", TaskID: "T-9", State: core.RunStateRunning}); err != nil {
+	if _, err := mem.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Tracker: "tasks", TaskID: "T-9", State: core.RunStateRunning}); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := surf.Status(ctx, f.def); err != nil || st.ActiveRuns != 1 {
@@ -941,10 +933,7 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := f.reg.NewJournal("sqlite", core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	j := openSqlite(t, f.reg, sd.File(statekit.DefaultJournalFile))
 	defer j.Close()
 	r, err := j.GetRun(context.Background(), start.RunID)
 	if err != nil {
@@ -1219,7 +1208,7 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 	if task := f.task(); task.Stage != "done" {
 		t.Fatalf("stage = %q, want done", task.Stage)
 	}
-	byNode := map[string]core.RunRecord{}
+	byNode := map[string]runtimekit.RunRecord{}
 	for _, r := range f.runs() {
 		byNode[r.Node] = r
 	}
@@ -1431,7 +1420,7 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}}
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("run.cancel did not stop the slow run (took %s)", elapsed)
 	}
-	byNode := map[string]core.RunRecord{}
+	byNode := map[string]runtimekit.RunRecord{}
 	for _, r := range f.runs() {
 		byNode[r.Node] = r
 	}
@@ -1483,7 +1472,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 const doneScript = `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
 
 // runDaemon runs the foreground daemon with src as its only extra event source until cond holds.
-func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func([]core.RunRecord) bool) []core.RunRecord {
+func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func([]runtimekit.RunRecord) bool) []runtimekit.RunRecord {
 	t.Helper()
 	core.RegisterEventSource(f.reg, "fake", func(core.Definition, map[string]any) (core.EventSource, error) { return src, nil })
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1510,7 +1499,7 @@ func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func
 	return f.runs()
 }
 
-func succeeded(runs []core.RunRecord, node, taskID string) int {
+func succeeded(runs []runtimekit.RunRecord, node, taskID string) int {
 	n := 0
 	for _, r := range runs {
 		if r.Node == node && r.TaskID == taskID && r.State == core.RunStateSucceeded {
@@ -1551,7 +1540,7 @@ func TestNodeCronTickRunsOnlyThatNode(t *testing.T) {
 		{Key: "cron-hourly", Kind: core.EventScheduleTick, Data: map[string]any{"node": "hourly", "schedule": "0 * * * *"}},
 	}}
 	started := time.Now()
-	runs := runDaemon(t, f, src, "hourly did not run", func(r []core.RunRecord) bool {
+	runs := runDaemon(t, f, src, "hourly did not run", func(r []runtimekit.RunRecord) bool {
 		// Let the startup pass finish with the task still final, then make it active and fire hourly.
 		if len(src.next) == 0 && time.Since(started) > 300*time.Millisecond && f.task().Stage == "done" {
 			f.writeTask("T-1", "Add main", "idle")
@@ -1582,7 +1571,7 @@ func TestTasklessWebhooksRunEveryTime(t *testing.T) {
 		core.ParseWebhookEvent("deploy", map[string]any{}, "deploy-2", now),
 	}}
 	sent := false
-	runs := runDaemon(t, f, src, "second webhook did not run", func(r []core.RunRecord) bool {
+	runs := runDaemon(t, f, src, "second webhook did not run", func(r []runtimekit.RunRecord) bool {
 		if n := succeeded(r, "hook", ""); n == 1 && !sent { // the second delivery comes after the first run ends
 			sent = true
 			src.next <- struct{}{}
@@ -1610,8 +1599,29 @@ func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
 	src := &fakeSource{ran: make(chan struct{}), evs: []core.Event{
 		{Key: "push-1", Kind: vcs.EventPRPush, Data: map[string]any{"branch": "factory/t-1-add-main"}},
 	}}
-	runs := runDaemon(t, f, src, "push did not drive the task", func([]core.RunRecord) bool { return f.task().Stage == "done" })
+	runs := runDaemon(t, f, src, "push did not drive the task", func([]runtimekit.RunRecord) bool { return f.task().Stage == "done" })
 	if len(runs) != 1 || runs[0].Node != "onpush" || runs[0].TaskID != "T-1" {
 		t.Fatalf("runs = %+v", runs)
 	}
+}
+
+// Journal is the full journal the local surface needs; test wrappers embed it.
+type Journal interface {
+	core.DeliveryJournal
+	runtimekit.RunStore
+	runtimekit.RunCompletionStore
+}
+
+func fullJournal(j core.DeliveryJournal) Journal {
+	fj, _ := j.(Journal)
+	return fj
+}
+
+func openSqlite(t testing.TB, reg *core.Registry, path string) Journal {
+	t.Helper()
+	j, err := reg.NewJournal("sqlite", core.JournalConfig{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j.(Journal)
 }

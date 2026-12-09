@@ -89,7 +89,7 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) }}, nil
 }
 
-func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.Journal) (core.RunStatsProvider, io.Closer, error) {
+func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.DeliveryJournal) (core.RunStatsProvider, io.Closer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -185,17 +185,25 @@ func (s *Surface) ReadHalt(_ context.Context, def core.Definition) (core.HaltSta
 
 // openJournal opens the journal plugin the surface is configured with. The delivery guarantee
 // needs a durable journal, so any other journal is refused.
-func (s *Surface) openJournal(sd *statekit.StateDir) (core.Journal, error) {
+func (s *Surface) openJournal(sd *statekit.StateDir) (journal, error) {
 	kind := s.cfg.Journal
 	if kind == "" {
 		kind = defaultJournal
 	}
 	j, err := s.reg.NewJournal(kind, core.JournalConfig{Path: sd.File(statekit.DefaultJournalFile), Extra: s.cfg.Extra})
-	if err != nil || j.Durable() {
-		return j, err
+	if err != nil {
+		return nil, err
 	}
-	_ = j.Close()
-	return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
+	if !j.Durable() {
+		_ = j.Close()
+		return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
+	}
+	lj, ok := j.(journal)
+	if !ok {
+		_ = j.Close()
+		return nil, fmt.Errorf("surface %q: journal %q keeps no runs or run completions, which the local surface needs; use journal %q", s.name, kind, defaultJournal)
+	}
+	return lj, nil
 }
 
 func (s *Surface) stateDir(def core.Definition) (*statekit.StateDir, error) {

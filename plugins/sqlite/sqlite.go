@@ -34,7 +34,7 @@ func (plugin) Register(r *core.Registry) error {
 		}
 		return New(name, cfg)
 	})
-	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.Journal, error) {
+	r.RegisterJournal(adapter, func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
 		return openJournal(cfg.Path)
 	})
 	core.RegisterProviderDoc(r, core.ProviderDoc{Kind: core.DocKindTracker, Name: adapter,

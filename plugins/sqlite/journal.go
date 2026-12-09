@@ -13,6 +13,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 const schema = `
@@ -96,9 +97,11 @@ DROP TABLE inbox;`
 type Journal struct{ db *sql.DB }
 
 var (
-	_ core.Journal          = (*Journal)(nil)
-	_ core.UsageRecorder    = (*Journal)(nil)
-	_ core.RunStatsProvider = (*Journal)(nil)
+	_ core.DeliveryJournal          = (*Journal)(nil)
+	_ runtimekit.RunStore           = (*Journal)(nil)
+	_ runtimekit.RunCompletionStore = (*Journal)(nil)
+	_ runtimekit.UsageRecorder      = (*Journal)(nil)
+	_ core.RunStatsProvider         = (*Journal)(nil)
 )
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
@@ -254,7 +257,7 @@ func parseTS(s string) time.Time {
 
 // ClaimRun inserts rec unless its (task, node) already has an active run, a run that was neither
 // cancelled nor lost holds its start key, or the run id exists. It reports whether it claimed.
-func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error) {
+func (j *Journal) ClaimRun(ctx context.Context, rec runtimekit.RunRecord) (bool, error) {
 	if rec.RunID == "" {
 		return false, errors.New("run id must not be empty")
 	}
@@ -287,7 +290,7 @@ func (j *Journal) ClaimRun(ctx context.Context, rec core.RunRecord) (bool, error
 	return n == 1, err
 }
 
-func encodeRecovery(recovery *core.RunRecovery) (string, error) {
+func encodeRecovery(recovery *runtimekit.RunRecovery) (string, error) {
 	if recovery == nil {
 		return "", nil
 	}
@@ -298,7 +301,7 @@ func encodeRecovery(recovery *core.RunRecovery) (string, error) {
 	return string(b), nil
 }
 
-func (j *Journal) UpdateRun(ctx context.Context, id core.RunID, update core.RunUpdate) error {
+func (j *Journal) UpdateRun(ctx context.Context, id core.RunID, update runtimekit.RunUpdate) error {
 	recovery, err := encodeRecovery(update.Recovery)
 	if err != nil {
 		return err
@@ -312,7 +315,7 @@ func (j *Journal) UpdateRun(ctx context.Context, id core.RunID, update core.RunU
 	return checkAffected(res, err)
 }
 
-func encodeCompletion(c *core.RunCompletion) (string, error) {
+func encodeCompletion(c *runtimekit.RunCompletion) (string, error) {
 	if c == nil {
 		return "", nil
 	}
@@ -324,7 +327,7 @@ func encodeCompletion(c *core.RunCompletion) (string, error) {
 }
 
 // ClaimRunCompletion persists a pending completion if the run is still active and has none.
-func (j *Journal) ClaimRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) (bool, error) {
+func (j *Journal) ClaimRunCompletion(ctx context.Context, id core.RunID, c runtimekit.RunCompletion) (bool, error) {
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return false, fmt.Errorf("encode run completion: %w", err)
@@ -353,7 +356,7 @@ func (j *Journal) ClaimRunCompletion(ctx context.Context, id core.RunID, c core.
 }
 
 // UpdateRunCompletion replaces an already-claimed completion for id.
-func (j *Journal) UpdateRunCompletion(ctx context.Context, id core.RunID, c core.RunCompletion) error {
+func (j *Journal) UpdateRunCompletion(ctx context.Context, id core.RunID, c runtimekit.RunCompletion) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return fmt.Errorf("encode run completion: %w", err)
@@ -371,7 +374,7 @@ func (j *Journal) ClearRunCompletion(ctx context.Context, id core.RunID) error {
 }
 
 // ListPendingCompletions returns runs that hold an unfinished RunCompletion, oldest first.
-func (j *Journal) ListPendingCompletions(ctx context.Context) ([]core.RunRecord, error) {
+func (j *Journal) ListPendingCompletions(ctx context.Context) ([]runtimekit.RunRecord, error) {
 	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE completion_json != '' ORDER BY started_at, rowid`)
 }
 
@@ -441,8 +444,8 @@ const runCols = `run_id, factory, environment, tracker, task_id, stage, node, ag
 
 type scanner interface{ Scan(...any) error }
 
-func scanRun(s scanner) (core.RunRecord, error) {
-	var r core.RunRecord
+func scanRun(s scanner) (runtimekit.RunRecord, error) {
+	var r runtimekit.RunRecord
 	var id, st, started, recovery, completion string
 	var fin sql.NullString
 	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.StartKey,
@@ -469,21 +472,21 @@ func scanRun(s scanner) (core.RunRecord, error) {
 }
 
 // GetRun returns the run or core.ErrNotFound.
-func (j *Journal) GetRun(ctx context.Context, id core.RunID) (core.RunRecord, error) {
+func (j *Journal) GetRun(ctx context.Context, id core.RunID) (runtimekit.RunRecord, error) {
 	r, err := scanRun(j.db.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE run_id = ?`, string(id)))
 	if errors.Is(err, sql.ErrNoRows) {
-		return core.RunRecord{}, core.ErrNotFound
+		return runtimekit.RunRecord{}, core.ErrNotFound
 	}
 	return r, err
 }
 
-func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]core.RunRecord, error) {
+func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]runtimekit.RunRecord, error) {
 	rows, err := j.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.RunRecord
+	var out []runtimekit.RunRecord
 	for rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {
@@ -495,7 +498,7 @@ func (j *Journal) queryRuns(ctx context.Context, q string, args ...any) ([]core.
 }
 
 // ListRuns returns the most recent runs first; limit <= 0 means 100.
-func (j *Journal) ListRuns(ctx context.Context, limit int) ([]core.RunRecord, error) {
+func (j *Journal) ListRuns(ctx context.Context, limit int) ([]runtimekit.RunRecord, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -503,25 +506,25 @@ func (j *Journal) ListRuns(ctx context.Context, limit int) ([]core.RunRecord, er
 }
 
 // ListActiveRuns returns pending and running runs, oldest first.
-func (j *Journal) ListActiveRuns(ctx context.Context) ([]core.RunRecord, error) {
+func (j *Journal) ListActiveRuns(ctx context.Context) ([]runtimekit.RunRecord, error) {
 	return j.queryRuns(ctx, `SELECT `+runCols+` FROM runs WHERE state IN ('pending','running') ORDER BY started_at, rowid`)
 }
 
 // CountRuns counts the task's runs that were not cancelled, in total and per node.
-func (j *Journal) CountRuns(ctx context.Context, task core.TaskRef) (core.RunCounts, error) {
+func (j *Journal) CountRuns(ctx context.Context, task core.TaskRef) (runtimekit.RunCounts, error) {
 	rows, err := j.db.QueryContext(ctx,
 		`SELECT node, COUNT(*) FROM runs WHERE tracker = ? AND task_id = ? AND state != ? GROUP BY node`,
 		task.Tracker, task.ID, string(core.RunStateCancelled))
 	if err != nil {
-		return core.RunCounts{}, err
+		return runtimekit.RunCounts{}, err
 	}
 	defer rows.Close()
-	c := core.RunCounts{ByNode: map[string]int{}}
+	c := runtimekit.RunCounts{ByNode: map[string]int{}}
 	for rows.Next() {
 		var node string
 		var n int
 		if err := rows.Scan(&node, &n); err != nil {
-			return core.RunCounts{}, err
+			return runtimekit.RunCounts{}, err
 		}
 		c.ByNode[node] = n
 		c.Total += n

@@ -9,6 +9,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
@@ -24,13 +25,19 @@ func (a *App) resolveSurface(def core.Definition, override string) (core.Surface
 
 // openJournal opens the journal plugin the factory's surface declares when its
 // storage already exists; the UI and read commands never create one.
-func (a *App) openJournal(def core.Definition, sd *statekit.StateDir) (core.Journal, error) {
+func (a *App) openJournal(def core.Definition, sd *statekit.StateDir) (runJournal, error) {
 	surf, _, err := a.resolveSurface(def, "")
 	if err != nil {
 		return nil, err
 	}
 	_, sc := resolveSurfaceConfig(def, "")
 	return a.openExistingJournal(surf, sc, nil, sd)
+}
+
+// runJournal is an opened journal that also keeps runs.
+type runJournal interface {
+	core.DeliveryJournal
+	runtimekit.RunStore
 }
 
 // openedFactory is the canonical loaded handle for one factory directory + effective surface,
@@ -43,7 +50,7 @@ type openedFactory struct {
 	Engine      *core.Engine
 	StateDir    *statekit.StateDir
 	Workspaces  *workspacekit.Manager
-	Journal     core.Journal
+	Journal     runJournal
 	observer    core.Observer
 	statsCloser io.Closer
 }
@@ -167,7 +174,7 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 	return f, nil
 }
 
-func (a *App) openExistingJournal(surf core.Surface, surfCfg core.SurfaceConfig, extra map[string]any, sd *statekit.StateDir) (core.Journal, error) {
+func (a *App) openExistingJournal(surf core.Surface, surfCfg core.SurfaceConfig, extra map[string]any, sd *statekit.StateDir) (runJournal, error) {
 	kind := surfCfg.Journal
 	if kind == "" {
 		if js, ok := surf.(core.JournalSurface); ok {
@@ -181,5 +188,14 @@ func (a *App) openExistingJournal(surf core.Surface, surfCfg core.SurfaceConfig,
 	if _, err := os.Stat(p); err != nil {
 		return nil, err
 	}
-	return a.Reg.NewJournal(kind, core.JournalConfig{Path: p, Extra: extra})
+	j, err := a.Reg.NewJournal(kind, core.JournalConfig{Path: p, Extra: extra})
+	if err != nil {
+		return nil, err
+	}
+	rj, ok := j.(runJournal)
+	if !ok {
+		_ = j.Close()
+		return nil, fmt.Errorf("journal %q keeps no runs", kind)
+	}
+	return rj, nil
 }

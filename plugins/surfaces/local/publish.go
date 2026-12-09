@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -34,7 +35,7 @@ func (d *driver) runPublication(envName string, repo core.RepoSpec, ws core.Work
 	}, nil
 }
 
-func (d *driver) publish(ctx context.Context, run core.RunRecord, p runPublication) error {
+func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPublication) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
