@@ -710,3 +710,78 @@ func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
 		t.Fatal("the PR was not opened")
 	}
 }
+
+// An agent that finishes while the daemon is down has reported its outcome. The restarted daemon
+// collects it; it must not delete it and run the agent again.
+func TestRestartCollectsOutcomeOfAgentThatFinishedWhileDown(t *testing.T) {
+	f := newFixture(t, devScript)
+	script := filepath.Join(t.TempDir(), "agent.sh")
+	body := `#!/bin/sh
+set -eu
+case "$1" in
+start)
+  printf '%s\n' "$PWD" > "$FACTORY_OUT/ready"
+  while :; do sleep 1; done
+  ;;
+resume)
+  echo "the finished agent must not run again" >&2
+  exit 1
+  ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.def.Factory.Agents["dev"] = core.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
+		"binary": script, "args": []any{"start", "{session_id}", "{run_id}"},
+		"resume_args": []any{"resume", "{session_id}", "{run_id}"},
+	}}
+	if err := f.journal().Close(); err != nil {
+		t.Fatal(err)
+	}
+	stop := startDaemon(t, f)
+	var run core.RunRecord
+	var outDir string
+	waitFor(t, "agent did not save its session", func() bool {
+		for _, r := range f.runs() {
+			if r.Node == "dev" && r.Recovery != nil && r.Recovery.SessionID != "" {
+				sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+				outDir = sd.RunOutDir(string(r.RunID))
+				if _, err := os.Stat(filepath.Join(outDir, "ready")); err == nil {
+					run = r
+					return true
+				}
+			}
+		}
+		return false
+	})
+	stop()
+	// What the agent leaves behind when it finishes after its daemon is gone.
+	work, err := os.ReadFile(filepath.Join(outDir, "ready"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := strings.TrimSpace(string(work))
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "main.go"}, {"commit", "-q", "-m", "feat: add main"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@b", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@b")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "outcome.json"), []byte(`{"outcome":"done"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stop = startDaemon(t, f)
+	waitFor(t, "restart did not complete the run", func() bool { return f.task().Stage != "in-dev" })
+	stop()
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].RunID != run.RunID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+		t.Fatalf("runs = %+v, want the original run succeeded with its own outcome", runs)
+	}
+}

@@ -310,6 +310,14 @@ func (d *driver) executeAgent(ctx context.Context, meta core.RunMeta, facts core
 	if recovery != nil {
 		promptFile = filepath.Join(configDir, "resume.md")
 		sessionID = recovery.SessionID
+		if rep, err := common.ReadOutcome(outDir); err == nil && rep != nil {
+			// The orphan finished while the daemon was down: collect its outcome, do not run it again.
+			out = core.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: rep}
+			if rep.Usage != nil {
+				out.Usage = *rep.Usage
+			}
+			return out, recovery, nil
+		}
 		if err := os.Remove(filepath.Join(outDir, "outcome.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return out, recovery, fmt.Errorf("clear interrupted outcome: %w", err)
 		}
