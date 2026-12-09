@@ -13,6 +13,8 @@ import (
 var kernelForbidden = map[string]bool{
 	"Executor": true, "Agent": true, "Workspace": true, "WorkspaceSpec": true, "AgentCmd": true,
 	"AgentRunSpec": true, "Caps": true, "IsolationRank": true, "RunRecord": true, "RunCompletion": true,
+	"SkillSpec": true, "MCPSpec": true, "ToolSpec": true, "RoleSpec": true, "AgentSpec": true,
+	"HarnessHuman": true, "ExecutorConfig": true, "LocalMCPBinding": true, "DefaultsConfig": true,
 }
 
 // TestCoreDeclaresNoRuntimeIdentifiers keeps the agent runtime and the run store out of core.
