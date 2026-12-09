@@ -1,6 +1,7 @@
 package air
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -14,6 +15,7 @@ var _ core.PlacementSurface = (*Surface)(nil)
 type served struct {
 	verdict  core.Verdict
 	detail   string
+	fix      string // advice for an unsupported verdict; empty means core's generic advice
 	triggers []Trigger
 }
 
@@ -22,12 +24,14 @@ func native(detail string, trigs ...Trigger) served {
 }
 
 // Place says how Air serves each trigger kind a node or workflow rule listens to: natively through
-// an automation trigger, bridged through the reconcile automation's probe pass, or not at all.
+// an automation trigger, or not at all. A rule kind may also be bridged through the reconcile
+// automation's probe pass, because the rule's effects apply inside that pass; a node start never is,
+// because the reconcile session only acknowledges run.start, so only an Air trigger starts a node.
 func (s *Surface) Place(cw *core.CompiledWorkflow) []core.Placement {
 	out := core.TriggerSites(cw)
 	for i, p := range out {
 		r := s.placeSite(cw, p.Environment, p.Node, p.Kind)
-		out[i].Verdict, out[i].Detail = r.verdict, r.detail
+		out[i].Verdict, out[i].Detail, out[i].Fix = r.verdict, r.detail, r.fix
 	}
 	return out
 }
@@ -63,7 +67,7 @@ func (s *Surface) serve(cw *core.CompiledWorkflow, env string, t core.CompiledTr
 	switch {
 	case kind == triggerkit.EventWebhook:
 		return native("WEBHOOK trigger", Trigger{TriggerType: "WEBHOOK"}), nil
-	case kind == core.EventScheduleTick && t.Taskless && t.Data["schedule"] != nil:
+	case kind == core.EventScheduleTick && ownSchedule(t):
 		schedule, _ := t.Data["schedule"].(string)
 		tz, _ := t.Data["timezone"].(string)
 		trig, err := scheduled(schedule, tz)
@@ -74,10 +78,66 @@ func (s *Surface) serve(cw *core.CompiledWorkflow, env string, t core.CompiledTr
 	if trigs, ok := s.mapEvent(cw, env, t, kind); ok {
 		return native("EVENT trigger", trigs...), nil
 	}
-	if kind == core.EventManual {
+	switch kind {
+	case core.EventManual:
 		return native("started by hand"), nil
+	case core.EventScheduleTick:
+		return s.heartbeat()
 	}
-	return s.bridgedOrNot(cw, kind), nil
+	return s.noNodeStart(cw, kind), nil
+}
+
+// ownSchedule reports whether t is a node's own schedule: trigger, which carries the cron.
+func ownSchedule(t core.CompiledTrigger) bool { return t.Taskless && t.Data["schedule"] != nil }
+
+// hasHeartbeat reports whether the node starts from the configured heartbeat cron.
+func (s *Surface) hasHeartbeat(cw *core.CompiledWorkflow, nodeName string) bool {
+	if s.cfg.Heartbeat == "" {
+		return false
+	}
+	for _, t := range cw.TriggersOf(nodeName) {
+		if slices.Contains(t.Kinds, core.EventScheduleTick) && !ownSchedule(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkHeartbeat rejects a heartbeat that is not a schedule.
+func (s *Surface) checkHeartbeat() error {
+	if s.cfg.Heartbeat == "" {
+		return nil
+	}
+	if _, err := triggerkit.ParseSchedule(s.cfg.Heartbeat, "UTC"); err != nil {
+		return fmt.Errorf("surfaces.%s.heartbeat: %w", s.name, err)
+	}
+	return nil
+}
+
+// heartbeat serves a node's schedule.tick that has no schedule: of its own with one SCHEDULED
+// trigger of the configured cron.
+func (s *Surface) heartbeat() (served, error) {
+	if s.cfg.Heartbeat == "" {
+		return served{verdict: core.VerdictUnsupported, detail: "no schedule: of its own and no heartbeat configured, so no Air trigger fires it",
+			fix: fmt.Sprintf("set surfaces.%s.heartbeat to a cron (one Air session per node per tick) or drop schedule.tick from on:", s.name)}, nil
+	}
+	trig, err := scheduled(s.cfg.Heartbeat, "UTC")
+	if err != nil {
+		return served{}, fmt.Errorf("surfaces.%s.heartbeat: %w", s.name, err)
+	}
+	return native("SCHEDULED heartbeat trigger", trig), nil
+}
+
+// noNodeStart is the verdict for a node's kind that no Air trigger serves. The reconcile pass cannot
+// stand in: inside an Air session run.start is only acknowledged, and Air offers no listing of
+// active runs to start nodes from there without duplicates.
+func (s *Surface) noNodeStart(cw *core.CompiledWorkflow, kind string) served {
+	if spec, _ := cw.EventSpec(kind); spec.Taskless {
+		return served{verdict: core.VerdictUnsupported, detail: "it carries no task, so a probe cannot find it and no Air trigger maps it"}
+	}
+	return served{verdict: core.VerdictUnsupported,
+		detail: "no Air trigger maps it, and the reconcile pass cannot start a node on Air: run.start is only acknowledged there",
+		fix:    fmt.Sprintf("add a native trigger mapper for the kind to the tracker or VCS plugin, or list schedule.tick in on: and set surfaces.%s.heartbeat", s.name)}
 }
 
 // bridgedOrNot: a kind with no trigger of its own is served by the reconcile pass when a probe can

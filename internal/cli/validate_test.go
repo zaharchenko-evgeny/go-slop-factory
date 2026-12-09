@@ -1,16 +1,21 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 )
 
@@ -24,6 +29,30 @@ const closerNode = `
       done: { do: [{ stage.set: done }] }
 `
 
+// cronNode is a node an Air schedule trigger starts; the rules of closeRules are bridged on Air.
+const cronNode = `
+  closer:
+    agent: dev
+    on: [schedule.tick]
+    schedule: "*/10 * * * *"
+    when: 'task.stage == "in-dev"'
+    output: read-only
+    outcomes:
+      done: { do: [{ stage.set: done }] }
+`
+
+// closeRules: an always-true rule on every reconcile tick, and a rule only a probe of ticket.closed reaches.
+const closeRules = `
+  - id: always
+    on: [schedule.tick]
+    when: 'true'
+    do: [{ label.set: seen }]
+  - id: finish
+    on: [ticket.closed]
+    when: 'task.stage == "in-dev"'
+    do: [{ stage.set: done }]
+`
+
 const queueNode = `
   implement:
     agent: dev
@@ -35,7 +64,7 @@ const queueNode = `
 
 // validateDef writes a factory with a local surface that declares the event kind queue.message
 // (through an exec event source) and an Air surface that cannot serve it.
-func validateDef(t *testing.T, airURL, nodes string) string {
+func validateDef(t *testing.T, airURL, nodes string, rules ...string) string {
 	t.Helper()
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	t.Setenv("AIR_API_TOKEN", "tok")
@@ -75,7 +104,7 @@ surfaces:
 executors:
   worktree: { type: worktree }
 `,
-		"workflow.yaml": "stages:\n  final: [done]\n  working:\n    in-dev: { node: closer, timeout: 30m }\nnodes:" + nodes,
+		"workflow.yaml": "stages:\n  final: [done]\n  working:\n    in-dev: { node: closer, timeout: 30m }\nrules:" + strings.Join(rules, "") + "\nnodes:" + nodes,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -107,7 +136,7 @@ func TestValidateReportsPlacementPerSurface(t *testing.T) {
 	if exitCode(err) != 1 {
 		t.Fatalf("want exit 1, got %v\n%s", err, out)
 	}
-	for _, want := range []string{"validate: FAIL", `node "implement" (environment main)`, `"queue.message" is not supported on surface "air"`, "closer", "bridged", "surface local: OK"} {
+	for _, want := range []string{"validate: FAIL", `node "implement" (environment main)`, `"queue.message" is not supported on surface "air"`, `node "closer" (environment main)`, `"ticket.closed" is not supported on surface "air"`, "reconcile pass cannot start a node", "surface local: OK"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text output lacks %q:\n%s", want, out)
 		}
@@ -129,14 +158,14 @@ func TestValidateReportsPlacementPerSurface(t *testing.T) {
 			}
 		}
 	}
-	if rep.OK || len(rep.Surfaces) != 2 || verdicts["air closer ticket.closed"] != "bridged" ||
+	if rep.OK || len(rep.Surfaces) != 2 || verdicts["air closer ticket.closed"] != "unsupported" ||
 		verdicts["air implement queue.message"] != "unsupported" || verdicts["local implement queue.message"] != "native" {
 		t.Fatalf("report = %+v\nverdicts = %v", rep, verdicts)
 	}
 }
 
 func TestValidatePassesWhenEveryKindIsPlaced(t *testing.T) {
-	dir := validateDef(t, "http://127.0.0.1:1", closerNode)
+	dir := validateDef(t, "http://127.0.0.1:1", cronNode, closeRules)
 	out, _, err := runCLI(t, "-C", dir, "--json", "validate", "--all-surfaces")
 	if err != nil {
 		t.Fatalf("validate: %v\n%s", err, out)
@@ -177,16 +206,77 @@ func TestDeployRefusesUnsupportedTriggerBeforeAnyAirRequest(t *testing.T) {
 	}
 }
 
-// A node that lists only a pollable kind never fires on Air from the schedule.tick of the reconcile
+// A rule that lists only a pollable kind never fires on Air from the schedule.tick of the reconcile
 // pass alone; the pass must also probe the kind. Local has no such need.
 func TestReconcilePassProbesBridgedKinds(t *testing.T) {
-	dir := validateDef(t, "http://127.0.0.1:1", closerNode)
+	dir := validateDef(t, "http://127.0.0.1:1", cronNode, closeRules)
 	out, _, err := runCLI(t, "-C", dir, "--surface", "air", "tick", "--all", "--dry-run")
-	if err != nil || !strings.Contains(out, "run.start") {
+	if err != nil || !strings.Contains(out, "stage.set") {
 		t.Fatalf("the reconcile pass must probe ticket.closed: %v\n%s", err, out)
 	}
 	out, _, err = runCLI(t, "-C", dir, "--surface", "local", "tick", "--all", "--dry-run")
-	if err != nil || strings.Contains(out, "run.start") {
+	if err != nil || strings.Contains(out, "stage.set") {
 		t.Fatalf("local serves ticket.closed natively and needs no probe: %v\n%s", err, out)
+	}
+}
+
+// The reconcile pass submits every trigger site of a task that has effects: the always-true rule of
+// the tick must not starve the rule that only a probe reaches.
+func TestReconcilePassSubmitsEveryTriggerSite(t *testing.T) {
+	dir := validateDef(t, "http://127.0.0.1:1", cronNode, closeRules)
+	if out, _, err := runCLI(t, "-C", dir, "--surface", "air", "tick", "--all"); err != nil {
+		t.Fatalf("tick --all: %v\n%s", err, out)
+	}
+	task, err := os.ReadFile(filepath.Join(dir, "tasks", "T-1.md"))
+	if err != nil || !strings.Contains(string(task), "stage: done") {
+		t.Fatalf("the probe rule must run after the tick rule: %v\n%s", err, task)
+	}
+}
+
+// flakySurface fails the submit of task T-1 and takes every other one.
+type flakySurface struct {
+	core.Surface
+	mu        sync.Mutex
+	submitted []string
+}
+
+func (*flakySurface) Name() string { return "flaky" }
+func (f *flakySurface) Submit(_ context.Context, _ core.Definition, d core.Delivery) (core.SubmitResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.submitted = append(f.submitted, d.Event.Task.ID)
+	if d.Event.Task.ID == "T-1" {
+		return core.SubmitResult{}, errors.New("air is down")
+	}
+	return core.SubmitResult{Tick: &core.TickResult{Event: d.Event}}, nil
+}
+
+type flakyPlugin struct{ surf *flakySurface }
+
+func (flakyPlugin) Name() string { return "flaky" }
+func (p flakyPlugin) Register(r *core.Registry) error {
+	r.RegisterSurface("flaky", func(string, core.SurfaceConfig, *core.Registry) (core.Surface, error) { return p.surf, nil })
+	return nil
+}
+
+// One failed submit does not abort the reconcile pass: the other tasks are still tried, and the
+// pass returns the error after them.
+func TestReconcilePassContinuesAfterAFailedSubmit(t *testing.T) {
+	dir := validateDef(t, "http://127.0.0.1:1", cronNode, closeRules)
+	if err := os.WriteFile(filepath.Join(dir, "tasks", "T-2.md"), []byte("---\nid: T-2\ntitle: Two\nstage: in-dev\n---\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	surf := &flakySurface{}
+	var out, errBuf bytes.Buffer
+	app, err := cli.NewApp(strings.NewReader(""), &out, &errBuf, flakyPlugin{surf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = app.Run(context.Background(), []string{"-C", dir, "--surface", "flaky", "tick", "--all"})
+	if err == nil || !strings.Contains(err.Error(), "air is down") || !strings.Contains(err.Error(), "T-1") {
+		t.Fatalf("want the failed submit returned after the pass, got %v", err)
+	}
+	if !slices.Contains(surf.submitted, "T-2") {
+		t.Fatalf("submitted = %v: T-2 was never tried", surf.submitted)
 	}
 }

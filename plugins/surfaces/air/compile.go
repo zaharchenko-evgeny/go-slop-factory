@@ -10,7 +10,6 @@ import (
 
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
@@ -234,38 +233,6 @@ func (s *Surface) envConfig(def core.Definition, envName string) (object, error)
 	return toObject(body), nil
 }
 
-func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec) string {
-	rk := runtimekit.Config(def)
-	role := rk.Roles[rk.Agents[node.Agent].Role]
-	var outcomes []string
-	for _, o := range slices.Sorted(maps.Keys(node.Outcomes)) {
-		outcomes = append(outcomes, o)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
-	b.WriteString("1. Take the task id from the event that triggered this run.\n")
-	fmt.Fprintf(&b, "2. Run `factory --surface %s begin --task <task id> --node %s --env %s`. If it exits non-zero, stop: the node is not eligible now.\n", surface, nodeName, envName)
-	if role.Prompt != "" {
-		fmt.Fprintf(&b, "3. Read %s and follow it.\n", role.Prompt)
-	} else {
-		b.WriteString("3. Do the work the begin output describes.\n")
-	}
-	if askPol, err := askkit.ResolveAskPolicy(def, envName, nodeName); err == nil && askPol.Enabled {
-		fmt.Fprintf(&b, "   If you need a person's decision, run `%s` (omit `--wait` to notify without waiting). If waiting times out (exit 124), finish with outcome `%s`.\n",
-			askkit.AskCommandExample(askPol, surface), askPol.FallbackOutcome)
-	}
-	fmt.Fprintf(&b, "4. Finish with `factory --surface %s outcome <outcome> --apply --task <task id> --node %s`", surface, nodeName)
-	if len(outcomes) > 0 {
-		fmt.Fprintf(&b, ", where <outcome> is one of: %s", strings.Join(outcomes, ", "))
-	}
-	b.WriteString(".\n")
-	return b.String()
-}
-
-func reconcilePrompt(def core.Definition, surface string) string {
-	return fmt.Sprintf("You are the reconcile pass of factory %q. Run `factory --surface %s tick --all`, then stop. Do not change any repository.\n", def.Factory.Name, surface)
-}
-
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
 func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	def, fc := cw.Definition, cw.Definition.Factory
@@ -317,7 +284,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node),
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, s.hasHeartbeat(cw, nodeName)),
 					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {

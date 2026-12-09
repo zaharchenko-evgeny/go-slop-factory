@@ -44,42 +44,84 @@ func TestUnsupportedTriggerFailsPlanAndApplyBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-func TestPollableTriggerIsBridgedNotDeployed(t *testing.T) {
-	e := newEnv(t)
-	declareQueue(e)
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", On: []string{"queue.polled"}}
+func (e *env) place() map[string]core.Placement {
+	e.t.Helper()
 	cw, err := core.Compile(e.def, e.reg)
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	verdict := map[string]core.Verdict{}
+	out := map[string]core.Placement{}
 	for _, p := range e.surf.Place(cw) {
 		if p.Environment == "main" {
-			verdict[p.Node+" "+p.Kind] = p.Verdict
+			out[p.Node+" "+p.Kind] = p
 		}
 	}
+	return out
+}
+
+// A rule applies inside the reconcile pass, so a pollable rule kind is bridged. A node start is
+// never bridged: the pass cannot start it, so the same kind on a node is unsupported.
+func TestPollableRuleIsBridgedAndPollableNodeIsNot(t *testing.T) {
+	e := newEnv(t)
+	declareQueue(e)
+	e.def.Workflow.Rules = append(e.def.Workflow.Rules, core.RawRule{ID: "poll", On: []string{"queue.polled"}, Do: []map[string]any{{"label.set": "seen"}}})
+	got := e.place()
 	for key, want := range map[string]core.Verdict{
-		"review queue.polled":    core.VerdictBridged,
+		"rule:poll queue.polled": core.VerdictBridged,
 		"dev schedule.tick":      core.VerdictNative, // its own cron
 		"dev stage.changed":      core.VerdictNative,
 		"rule:tag stage.changed": core.VerdictBridged,
 	} {
-		if got := verdict[key]; got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
+		if got[key].Verdict != want {
+			t.Errorf("%s = %q, want %q", key, got[key].Verdict, want)
 		}
 	}
-	plan, err := e.surf.Plan(context.Background(), e.def)
-	if err != nil {
-		t.Fatalf("a bridged trigger must not block the plan: %v", err)
+	if _, err := e.surf.Plan(context.Background(), e.def); err != nil {
+		t.Fatalf("a bridged rule must not block the plan: %v", err)
 	}
-	var note string
-	for _, it := range plan.Items {
-		if it.Kind == "trigger" && it.Name == "fx/review@main" {
-			note = it.Detail
-		}
+	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", On: []string{"queue.polled"}}
+	if p := e.place()["review queue.polled"]; p.Verdict != core.VerdictUnsupported || p.Fix == "" {
+		t.Fatalf("a pollable node kind = %+v, want unsupported with a fix", p)
 	}
-	if !strings.Contains(note, `"queue.polled" is bridged`) {
-		t.Fatalf("plan note = %q", note)
+}
+
+// A node that lists schedule.tick without a schedule: of its own needs the heartbeat cron.
+func TestHeartbeatNodeIsNativeOnlyWithHeartbeat(t *testing.T) {
+	e := newEnv(t)
+	e.def.Workflow.Nodes["beat"] = core.NodeSpec{Agent: "reviewer", On: []string{core.EventScheduleTick}}
+	p := e.place()["beat schedule.tick"]
+	if p.Verdict != core.VerdictUnsupported || !strings.Contains(p.Fix, "surfaces.air.heartbeat") || !strings.Contains(p.Fix, "drop schedule.tick from on:") {
+		t.Fatalf("without a heartbeat = %+v", p)
+	}
+	_, err := e.surf.Plan(context.Background(), e.def)
+	if err == nil || !strings.Contains(err.Error(), `node "beat"`) || !strings.Contains(err.Error(), `"schedule.tick"`) || !strings.Contains(err.Error(), "surfaces.air.heartbeat") {
+		t.Fatalf("plan error = %v", err)
+	}
+	if n := e.requests(); n != 0 {
+		t.Fatalf("Air got %d requests before validation failed", n)
+	}
+
+	e.def.Factory.Surfaces["air"].Config["heartbeat"] = "*/30 * * * *"
+	e.surf = e.newSurface()
+	if p := e.place()["beat schedule.tick"]; p.Verdict != core.VerdictNative {
+		t.Fatalf("with a heartbeat = %+v", p)
+	}
+	e.apply()
+	trigs := strip(e.fake.auto("fx/beat@main")["triggers"], "id").([]any)
+	if len(trigs) != 1 || trigs[0].(obj)["triggerType"] != "SCHEDULED" || trigs[0].(obj)["cronExpression"] != "*/30 * * * *" {
+		t.Fatalf("beat triggers = %v", trigs)
+	}
+	if prompt, _ := e.fake.auto("fx/beat@main")["prompt"].(string); !strings.Contains(prompt, "tick --node beat --env main --dry-run") {
+		t.Fatalf("beat prompt = %q", prompt)
+	}
+	// the node with its own schedule is unaffected by the heartbeat
+	if prompt, _ := e.fake.auto("fx/dev@main")["prompt"].(string); strings.Contains(prompt, "tick --node") {
+		t.Fatalf("dev prompt = %q", prompt)
+	}
+
+	e.def.Factory.Surfaces["air"].Config["heartbeat"] = "not a cron"
+	if _, err := e.newSurface().Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "surfaces.air.heartbeat") {
+		t.Fatalf("a bad heartbeat must fail: %v", err)
 	}
 }
 

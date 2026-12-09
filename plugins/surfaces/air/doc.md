@@ -10,6 +10,7 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 | `type` | string | yes | | Must be `air`. |
 | `project_id` | string | no | | Air project for env-configs, automations and bots. Required when `bots` is set. |
 | `reconcile_cron` | string | no | `*/15 * * * *` | Schedule expression for the generated reconcile automation. |
+| `heartbeat` | string | no | | Cron for the nodes that list `schedule.tick` in `on:` without a `schedule:` of their own. Each tick starts one Air session per such node, which costs agent time even when no task qualifies. Without it those nodes fail validation on Air. |
 | `human_automations` | bool | no | false | When true, human nodes deploy as `HUMAN` Air automations. |
 | `outbound_webhooks` | list | no | | Outbound webhook URLs attached to generated automations. |
 | `environments` | map | no | | Per-environment Air env-config overrides (e.g. `agentImage`, `exposedPorts`). |
@@ -45,7 +46,9 @@ A notification channel reaches Air only through its `air` binding (`notification
 - Run Now needs a deployed automation named `<factory>/<node>@<env>`.
 - `run.cancel` always stops the Air run.
 - An environment `network.mode` without an Air equivalent fails the deploy.
-- Nodes without an Air trigger are skipped.
+- A node starts on Air only from an Air trigger: a tracker or VCS mapper's event trigger, the node's own `schedule:` or `webhook:`, an `after:` chain, or the `heartbeat` cron. A kind with none of these fails `validate` and `deploy` ("unsupported"). The reconcile automation does not start nodes: inside an Air session `run.start` is only acknowledged, and Air has no listing of active runs to avoid duplicates. It still applies rules, which have no `run.start`, to the kinds it probes ("bridged").
+- A heartbeat session carries no task. Its prompt tells the agent to list the tasks with `factory tick --node <node> --env <env> --dry-run` and handle each one.
+- A person's comment starts a node through the tracker's native event (GitHub `issue_comment.created`), which also fires for bots and pull request comments. The node's `when` must read facts to tell who wrote last (for example `task.last_human_comment_after_bot`).
 
 ## Example
 

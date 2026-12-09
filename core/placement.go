@@ -30,6 +30,8 @@ type Placement struct {
 	Kind        string  `json:"kind"`
 	Verdict     Verdict `json:"verdict"`
 	Detail      string  `json:"detail,omitempty"`
+	// Fix tells the author how to make an unsupported placement work; empty means the generic advice.
+	Fix string `json:"fix,omitempty"`
 }
 
 // PlacementSurface is the optional interface of a surface that can say which triggers it serves.
@@ -89,9 +91,9 @@ func TriggerPlacements(cw *CompiledWorkflow, surf Surface) []Placement {
 
 // BridgedProbes builds the wake events a periodic pass sends for one task so that the triggers a
 // surface bridges still fire: for each node whose placement in env is bridged, the node's own probe
-// events of the bridged kinds, and for each workflow rule one plain probe per kind. The pass sends
-// schedule.tick to every task, so an owner that lists it needs no probe. An event is a wake hint:
-// guards read fresh facts.
+// events of the bridged kinds without its filter values (filters read facts), and for each workflow
+// rule one plain probe per kind. The pass sends schedule.tick to every task, so an owner that lists
+// it needs no probe. An event is a wake hint: guards read fresh facts.
 func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef, stage string) []Event {
 	kinds := map[string]map[string]bool{} // owner -> bridged kinds
 	ticked := map[string]bool{}           // owners the schedule.tick of the pass already reaches
@@ -126,7 +128,7 @@ func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef
 			}
 			continue
 		}
-		for _, ev := range NodeProbeEvents(cw, env, ref, stage, owner) {
+		for _, ev := range nodeProbeEvents(cw, env, ref, stage, owner, false) {
 			if kinds[owner][ev.Kind] {
 				add(ev)
 			}
@@ -137,14 +139,14 @@ func BridgedProbes(cw *CompiledWorkflow, ps []Placement, env string, ref TaskRef
 
 // placementErrors turns every unsupported placement into an error, one per node, part and kind.
 func placementErrors(ps []Placement, surfaceName string) []error {
-	type key struct{ node, part, kind, detail string }
+	type key struct{ node, part, kind, detail, fix string }
 	envs := map[key][]string{}
 	var order []key
 	for _, p := range ps {
 		if p.Verdict != VerdictUnsupported {
 			continue
 		}
-		k := key{p.Node, p.Part, p.Kind, p.Detail}
+		k := key{p.Node, p.Part, p.Kind, p.Detail, p.Fix}
 		if _, ok := envs[k]; !ok {
 			order, envs[k] = append(order, k), nil
 		}
@@ -161,7 +163,11 @@ func placementErrors(ps []Placement, surfaceName string) []error {
 		if e := envs[k]; len(e) > 0 {
 			where += fmt.Sprintf(" (environment %s)", strings.Join(e, ", "))
 		}
-		errs = append(errs, fmt.Errorf("%s: event %q is not supported on surface %q (%s); fix: add a native trigger mapper for it, make the kind pollable so the reconcile pass can probe it, or add schedule.tick to the node's on:", where, k.kind, surfaceName, k.detail))
+		fix := k.fix
+		if fix == "" {
+			fix = "add a native trigger mapper for it or make the kind pollable so the reconcile pass can probe it"
+		}
+		errs = append(errs, fmt.Errorf("%s: event %q is not supported on surface %q (%s); fix: %s", where, k.kind, surfaceName, k.detail, fix))
 	}
 	return errs
 }
