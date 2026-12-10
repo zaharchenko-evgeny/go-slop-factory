@@ -154,3 +154,92 @@ func TestDockerContainerCheckoutAndReuse(t *testing.T) {
 		t.Fatalf("expected container removed after ReleaseTask, remaining=%v", containers)
 	}
 }
+
+func TestDockerReadOnlyEnvSkipsReuseAndRemovesOnTeardown(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var calls [][]string
+	containers := map[string]string{}
+
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, append([]string(nil), args...))
+		switch args[0] {
+		case "run":
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--name" {
+					containers[args[i+1]] = "running"
+				}
+			}
+			return Result{Stdout: "cid-ro"}, nil
+		case "rm":
+			delete(containers, args[len(args)-1])
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}
+
+	ex, err := NewWithRunner("dk", Config{
+		Config: common.Config{Checkout: "container", Reuse: true},
+		Image:  "alpine:latest",
+	}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
+	for _, p := range []string{outDir, cfgDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+		FactoryName:     "demo",
+		RunID:           "run-ro-1",
+		EnvironmentName: "intake",
+		TaskKey:         "intake-T-1",
+		StateDir:        stateDir,
+		OutDir:          outDir,
+		ConfigDir:       cfgDir,
+		Environment: core.EnvironmentSpec{
+			Repos: []core.RepoSpec{
+				{Name: "docs", URL: "https://github.com/JetBrains/jbeval.git", Branch: "main"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "pi", Args: []string{"-p"}}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if out, err := ex.Collect(ctx, ws); err != nil || out.State != core.RunStateSucceeded {
+		t.Fatalf("Collect: %+v err=%v", out, err)
+	}
+	if err := ex.Teardown(ctx, "run-ro-1"); err != nil {
+		t.Fatalf("Teardown: %v", err)
+	}
+
+	if len(containers) != 0 {
+		t.Fatalf("expected read-only env container removed on Teardown, remaining=%v", containers)
+	}
+	var ranName, rmName string
+	for _, c := range calls {
+		if c[0] == "run" {
+			for i := 0; i < len(c)-1; i++ {
+				if c[i] == "--name" {
+					ranName = c[i+1]
+				}
+			}
+		}
+		if c[0] == "rm" {
+			rmName = c[len(c)-1]
+		}
+	}
+	if ranName != "factory-dk-run-ro-1" || rmName != "factory-dk-run-ro-1" {
+		t.Fatalf("ranName=%q rmName=%q, want factory-dk-run-ro-1", ranName, rmName)
+	}
+}

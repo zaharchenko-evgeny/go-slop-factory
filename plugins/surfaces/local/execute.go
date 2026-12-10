@@ -182,7 +182,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		toolDirs = []string{bin}
 	}
 	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
-		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
+		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, envName, roleName),
 	})

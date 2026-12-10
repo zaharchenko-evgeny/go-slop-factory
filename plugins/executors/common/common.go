@@ -46,6 +46,17 @@ func (c Config) ValidateCheckout() error {
 // ContainerCheckout reports whether git checkouts live inside the container/sandbox.
 func (c Config) ContainerCheckout() bool { return c.Checkout == "container" }
 
+// ReusesSpec reports whether a run should reuse a persistent per-task container/sandbox.
+// Read-only environments (no writable repo, such as intake/triage) have no branch or edits
+// to preserve across stages, so their containers are torn down after each run.
+func (c Config) ReusesSpec(spec runtimekit.WorkspaceSpec) bool {
+	if !c.Reuse || spec.TaskKey == "" {
+		return false
+	}
+	_, hasWrite := spec.Environment.WriteRepo()
+	return hasWrite
+}
+
 // Entry is one prepared run: the spec it was prepared from and the resulting workspace.
 type Entry struct {
 	Spec runtimekit.WorkspaceSpec

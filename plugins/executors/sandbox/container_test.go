@@ -2,12 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
@@ -206,10 +208,18 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 	if err := os.WriteFile(dfPath, []byte("FROM docker.io/sbx/shell-image:latest\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	wantHash, err := hashBuildContext(dfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTag := "factory-sbx:" + wantHash
 
 	var mu sync.Mutex
 	var dockerCalls [][]string
 	var sbxCalls [][]string
+	templates := []sbxTemplate{
+		{Repository: "docker.io/library/factory-sbx", Tag: "stale1234567", CreatedAt: time.Now().Add(-48 * time.Hour)},
+	}
 	dockerRunner := func(_ context.Context, args ...string) (Result, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -220,6 +230,13 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		sbxCalls = append(sbxCalls, append([]string(nil), args...))
+		if len(args) >= 2 && args[0] == "template" && args[1] == "ls" {
+			b, _ := json.Marshal(templates)
+			return Result{Stdout: string(b)}, nil
+		}
+		if len(args) >= 2 && args[0] == "template" && args[1] == "load" {
+			templates = append(templates, sbxTemplate{Repository: "docker.io/library/factory-sbx", Tag: wantHash, CreatedAt: time.Now()})
+		}
 		return Result{}, nil
 	}
 
@@ -233,15 +250,229 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 	ex.docker = dockerRunner
 
 	stateDir := t.TempDir()
-	runOnce := func(id core.RunID) {
+	runOnce := func(target *Executor, id core.RunID) {
 		outDir, cfgDir := filepath.Join(stateDir, string(id), "out"), filepath.Join(stateDir, string(id), "cfg")
 		for _, p := range []string{outDir, cfgDir} {
 			if err := os.MkdirAll(p, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+		ws, err := target.Prepare(ctx, runtimekit.WorkspaceSpec{
 			FactoryName: "demo", RunID: id, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+		})
+		if err != nil {
+			t.Fatalf("Prepare %s: %v", id, err)
+		}
+		if _, err := target.Start(ctx, ws, runtimekit.AgentCmd{Binary: "pi"}); err != nil {
+			t.Fatalf("Start %s: %v", id, err)
+		}
+		if out, err := target.Collect(ctx, ws); err != nil || out.State != core.RunStateSucceeded {
+			t.Fatalf("Collect %s: %+v err=%v", id, out, err)
+		}
+		_ = target.Teardown(ctx, id)
+	}
+
+	runOnce(ex, "r1")
+	runOnce(ex, "r2")
+
+	// Dockerfile builds + saves + loads once, prunes old tag, and creates with content-addressed tag.
+	if len(dockerCalls) != 2 || dockerCalls[0][0] != "build" || dockerCalls[1][0] != "image" {
+		t.Fatalf("unexpected docker calls: %v", dockerCalls)
+	}
+	loads, createsWithTemplate, rms, prunes := 0, 0, 0, 0
+	for _, c := range sbxCalls {
+		joined := strings.Join(c, " ")
+		if strings.HasPrefix(joined, "template load ") {
+			loads++
+		}
+		if strings.HasPrefix(joined, "template rm -f docker.io/library/factory-sbx:stale1234567") {
+			rms++
+		}
+		if joined == "template prune --force" {
+			prunes++
+		}
+		if c[0] == "create" && strings.Contains(joined, "--template "+wantTag+" --pull never") {
+			createsWithTemplate++
+		}
+	}
+	if loads != 1 || createsWithTemplate != 2 || rms != 1 || prunes != 1 {
+		t.Fatalf("loads=%d createsWithTemplate=%d rms=%d prunes=%d (calls=%v)", loads, createsWithTemplate, rms, prunes, sbxCalls)
+	}
+
+	// Simulated daemon restart (new Executor instance) sees existing hash in `sbx template ls` and skips docker build.
+	ex2, err := NewWithRunner("sbx", Config{
+		Config:     common.Config{Checkout: "container"},
+		Dockerfile: dfPath,
+	}, sbxRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex2.docker = dockerRunner
+	runOnce(ex2, "r3")
+	if len(dockerCalls) != 2 {
+		t.Fatalf("expected restart with matching template hash to skip docker build, dockerCalls=%v", dockerCalls)
+	}
+}
+
+func TestSandboxReadOnlyEnvNotReusedAndRemoved(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var calls [][]string
+	sandboxes := map[string]bool{}
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, append([]string(nil), args...))
+		switch args[0] {
+		case "create":
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--name" {
+					sandboxes[args[i+1]] = true
+				}
+			}
+		case "rm":
+			delete(sandboxes, args[len(args)-1])
+		}
+		return Result{}, nil
+	}
+	ex, err := NewWithRunner("sbx", Config{
+		Config: common.Config{Checkout: "container", Reuse: true},
+	}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
+	for _, p := range []string{outDir, cfgDir} {
+		_ = os.MkdirAll(p, 0o755)
+	}
+	ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+		FactoryName:     "demo",
+		RunID:           "ro-1",
+		EnvironmentName: "intake",
+		TaskKey:         "intake-T-1",
+		StateDir:        stateDir,
+		OutDir:          outDir,
+		ConfigDir:       cfgDir,
+		Environment: core.EnvironmentSpec{
+			Repos: []core.RepoSpec{{Name: "docs", URL: "https://github.com/JetBrains/jbeval.git", Branch: "main"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ex.Collect(ctx, ws); err != nil || out.State != core.RunStateSucceeded {
+		t.Fatalf("Collect: %+v err=%v", out, err)
+	}
+	if err := ex.Teardown(ctx, "ro-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sandboxes) != 0 {
+		t.Fatalf("read-only sandbox must be removed on Teardown, remaining=%v", sandboxes)
+	}
+	var rmTarget string
+	for _, c := range calls {
+		if c[0] == "rm" {
+			rmTarget = c[len(c)-1]
+		}
+	}
+	if rmTarget != "factory-sbx-ro-1" {
+		t.Fatalf("rmTarget = %q, want factory-sbx-ro-1", rmTarget)
+	}
+}
+
+func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	dfDir := t.TempDir()
+	dfPath := filepath.Join(dfDir, "Dockerfile")
+	if err := os.WriteFile(dfPath, []byte("FROM docker.io/sbx/shell-image:latest\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseHash, err := hashBuildContext(dfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseTag := "factory-sbx:" + baseHash
+
+	var mu sync.Mutex
+	var sbxCalls [][]string
+	var templates []sbxTemplate
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	dockerRunner := func(_ context.Context, args ...string) (Result, error) { return Result{}, nil }
+	sbxRunner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		sbxCalls = append(sbxCalls, append([]string(nil), args...))
+		switch {
+		case len(args) >= 2 && args[0] == "template" && args[1] == "ls":
+			b, _ := json.Marshal(templates)
+			mu.Unlock()
+			return Result{Stdout: string(b)}, nil
+		case len(args) >= 2 && args[0] == "template" && args[1] == "load":
+			templates = append(templates, sbxTemplate{Repository: "docker.io/library/factory-sbx", Tag: baseHash, CreatedAt: now})
+		case len(args) >= 4 && args[0] == "template" && args[1] == "save":
+			repo, tag, _ := strings.Cut(args[3], ":")
+			templates = append(templates, sbxTemplate{Repository: "docker.io/library/" + repo, Tag: tag, CreatedAt: now})
+		case len(args) >= 4 && args[0] == "template" && args[1] == "rm":
+			ref := args[3]
+			var kept []sbxTemplate
+			for _, tm := range templates {
+				if tm.Repository+":"+tm.Tag != ref {
+					kept = append(kept, tm)
+				}
+			}
+			templates = kept
+		}
+		mu.Unlock()
+		return Result{}, nil
+	}
+
+	ex, err := NewWithRunner("sbx", Config{
+		Config:         common.Config{Checkout: "container", Reuse: true, Secrets: map[string]string{"GH_TOKEN": "GH_TOKEN"}},
+		Dockerfile:     dfPath,
+		EnvTemplates:   true,
+		EnvTemplateTTL: "1h",
+	}, sbxRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.docker = dockerRunner
+	ex.now = func() time.Time { return now }
+	t.Setenv("GH_TOKEN", "secret-tok")
+
+	envSpec := core.EnvironmentSpec{
+		Setup: "cd /workspace/harbor-infra && uv sync",
+		Repos: []core.RepoSpec{
+			{Name: "harbor-infra", URL: "https://github.com/JetBrains/harbor-infra.git", Branch: "master", Write: true},
+		},
+		Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}},
+	}
+	envHash := hashEnvSpec(baseTag, "harbor-infra", envSpec)
+	envRepo := "factory-sbx-env-harbor-infra"
+	envTag := envRepo + ":" + envHash
+
+	stateDir := t.TempDir()
+	runTask := func(id core.RunID, task string, env core.EnvironmentSpec) {
+		taskRoot := filepath.Join(stateDir, "tasks", task)
+		base := filepath.Join(taskRoot, "runs", string(id))
+		outDir, cfgDir := filepath.Join(base, "out"), filepath.Join(base, "cfg")
+		for _, p := range []string{outDir, cfgDir} {
+			_ = os.MkdirAll(p, 0o755)
+		}
+		ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+			FactoryName:     "demo",
+			RunID:           id,
+			EnvironmentName: "harbor-infra",
+			TaskKey:         task,
+			TaskRoot:        taskRoot,
+			Branch:          "ez/" + task,
+			StateDir:        stateDir,
+			OutDir:          outDir,
+			ConfigDir:       cfgDir,
+			Environment:     env,
 		})
 		if err != nil {
 			t.Fatalf("Prepare %s: %v", id, err)
@@ -255,24 +486,88 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 		_ = ex.Teardown(ctx, id)
 	}
 
-	runOnce("r1")
-	runOnce("r2")
+	// Two concurrent runs in the same environment must only trigger ONE env-template build.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); runTask("r1", "harbor-infra-T-1", envSpec) }()
+	go func() { defer wg.Done(); runTask("r2", "harbor-infra-T-2", envSpec) }()
+	wg.Wait()
 
-	// Dockerfile builds + saves + loads exactly once across two runs.
-	if len(dockerCalls) != 2 || dockerCalls[0][0] != "build" || dockerCalls[1][0] != "image" {
-		t.Fatalf("unexpected docker calls: %v", dockerCalls)
+	countSaves := func(tagPrefix string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, c := range sbxCalls {
+			if len(c) >= 4 && c[0] == "template" && c[1] == "save" && strings.HasPrefix(c[3], tagPrefix) {
+				n++
+			}
+		}
+		return n
 	}
-	loads, createsWithTemplate := 0, 0
+	if saves := countSaves(envTag); saves != 1 {
+		t.Fatalf("concurrent initial runs saved env template %d times, want 1 (calls=%v)", saves, sbxCalls)
+	}
+
+	// Verify builder used baseTag, ran bake script + stop + save + rm, and task used envTag --pull never.
+	var sawBuilderCreate, sawBakeSetup, sawStop, sawTaskCreate bool
+	mu.Lock()
 	for _, c := range sbxCalls {
-		joined := strings.Join(c, " ")
-		if strings.HasPrefix(joined, "template load ") {
-			loads++
+		j := strings.Join(c, " ")
+		if c[0] == "create" && strings.Contains(j, "-envbuild-harbor-infra-") && strings.Contains(j, "--template "+baseTag) {
+			sawBuilderCreate = true
 		}
-		if c[0] == "create" && strings.Contains(joined, "--template factory-sbx:latest --pull never") {
-			createsWithTemplate++
+		if c[0] == "exec" && strings.Contains(c[1], "-envbuild-harbor-infra-") && strings.Contains(j, "uv sync") {
+			sawBakeSetup = true
+		}
+		if c[0] == "stop" && strings.Contains(c[1], "-envbuild-harbor-infra-") {
+			sawStop = true
+		}
+		if c[0] == "create" && strings.Contains(c[2], "-task-harbor-infra-") && strings.Contains(j, "--template "+envTag+" --pull never") {
+			sawTaskCreate = true
 		}
 	}
-	if loads != 1 || createsWithTemplate != 2 {
-		t.Fatalf("loads=%d createsWithTemplate=%d, want 1 and 2 (calls=%v)", loads, createsWithTemplate, sbxCalls)
+	mu.Unlock()
+	if !sawBuilderCreate || !sawBakeSetup || !sawStop || !sawTaskCreate {
+		t.Fatalf("missing expected lifecycle calls: builderCreate=%v bakeSetup=%v stop=%v taskCreate=%v",
+			sawBuilderCreate, sawBakeSetup, sawStop, sawTaskCreate)
+	}
+
+	// Advance clock past TTL (1h) -> triggers rebuild.
+	now = now.Add(2 * time.Hour)
+	runTask("r3", "harbor-infra-T-3", envSpec)
+	if saves := countSaves(envTag); saves != 2 {
+		t.Fatalf("after TTL expiry expected 2 saves, got %d", saves)
+	}
+
+	// Changing Setup produces a new hash and builds a new env template tag.
+	envSpec2 := envSpec
+	envSpec2.Setup = "cd /workspace/harbor-infra && uv sync --all-extras"
+	envTag2 := envRepo + ":" + hashEnvSpec(baseTag, "harbor-infra", envSpec2)
+	if envTag2 == envTag {
+		t.Fatal("expected different env hash when setup changed")
+	}
+	runTask("r4", "harbor-infra-T-4", envSpec2)
+	if saves := countSaves(envTag2); saves != 1 {
+		t.Fatalf("changed setup expected 1 save of %s, got %d", envTag2, saves)
+	}
+}
+
+func TestSandboxEnvTemplateConfigValidation(t *testing.T) {
+	_, err := New("sbx", runtimekit.ExecutorConfig{
+		Type:   Type,
+		Config: map[string]any{"env_templates": true, "checkout": "host"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "checkout: container") {
+		t.Fatalf("expected env_templates checkout error, got %v", err)
+	}
+
+	for _, bad := range []string{"notaduration", "-5m"} {
+		_, err := New("sbx", runtimekit.ExecutorConfig{
+			Type:   Type,
+			Config: map[string]any{"checkout": "container", "env_templates": true, "env_template_ttl": bad},
+		})
+		if err == nil {
+			t.Fatalf("expected error for invalid env_template_ttl %q, got nil", bad)
+		}
 	}
 }

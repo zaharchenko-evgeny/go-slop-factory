@@ -48,21 +48,22 @@ func IsolationRank(level string) int {
 
 // WorkspaceSpec describes the multi-repo workspace to prepare for one run.
 type WorkspaceSpec struct {
-	FactoryName string
-	RunID       core.RunID
-	Environment core.EnvironmentSpec
-	Branch      string
-	Restore     bool // require the existing workspace
-	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
-	StateDir    string
-	WorkDirRoot string
-	TaskKey     string // stable per-task key ("<env>-<task>") for optional container/workspace reuse
-	TaskRoot    string // host directory mounted once for reused task containers (holds per-run out/cfg/skills)
-	SkillsDir   string
-	ConfigDir   string
-	OutDir      string
-	ToolBinDirs []string
-	ToolHash    string
+	FactoryName     string
+	RunID           core.RunID
+	EnvironmentName string
+	Environment     core.EnvironmentSpec
+	Branch          string
+	Restore         bool // require the existing workspace
+	Detach          bool // detach even the writable repo so concurrent read-only nodes never lock the branch
+	StateDir        string
+	WorkDirRoot     string
+	TaskKey         string // stable per-task key ("<env>-<task>") for optional container/workspace reuse
+	TaskRoot        string // host directory mounted once for reused task containers (holds per-run out/cfg/skills)
+	SkillsDir       string
+	ConfigDir       string
+	OutDir          string
+	ToolBinDirs     []string
+	ToolHash        string
 }
 
 // Workspace is a prepared multi-repo execution directory managed by an Executor.

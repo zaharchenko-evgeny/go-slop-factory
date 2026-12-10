@@ -5,13 +5,34 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 const ContainerWorkspaceRoot = "/workspace"
+
+func validateSparsePaths(repoName string, sparse []string) error {
+	for _, p := range sparse {
+		if p == "" {
+			return fmt.Errorf("repo %q has empty sparse path", repoName)
+		}
+		if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+			return fmt.Errorf("repo %q sparse path %q must be relative", repoName, p)
+		}
+		if strings.ContainsAny(p, "\n\r\x00") {
+			return fmt.Errorf("repo %q sparse path %q contains invalid control character", repoName, p)
+		}
+		norm := strings.ReplaceAll(p, `\`, "/")
+		if slices.Contains(strings.Split(norm, "/"), "..") {
+			return fmt.Errorf("repo %q sparse path %q escapes repository root", repoName, p)
+		}
+	}
+	return nil
+}
 
 // ContainerWorkspace computes container-internal paths under /workspace/<repo> without creating
 // any host git mirror or host worktree.
@@ -32,6 +53,9 @@ func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, er
 		}
 		if seen[r.Name] {
 			return ws, fmt.Errorf("duplicate repo name %q", r.Name)
+		}
+		if err := validateSparsePaths(r.Name, r.Sparse); err != nil {
+			return ws, err
 		}
 		seen[r.Name] = true
 		dir := path.Join(ContainerWorkspaceRoot, r.Name)
@@ -108,6 +132,35 @@ EOF
 fi
 `
 
+func writeCloneAndSparse(b *strings.Builder, r core.RepoSpec, qdir, qurl string) {
+	var flags []string
+	if !r.Write {
+		flags = append(flags, "--depth", "1")
+	}
+	if len(r.Sparse) > 0 {
+		flags = append(flags, "--filter=blob:none", "--sparse")
+	}
+	flagStr := ""
+	if len(flags) > 0 {
+		flagStr = strings.Join(flags, " ") + " "
+	}
+	fmt.Fprintf(b, "if [ ! -d %s/.git ]; then git clone --quiet %s%s %s; fi\n", qdir, flagStr, qurl, qdir)
+	if len(r.Sparse) > 0 {
+		qsparse := make([]string, len(r.Sparse))
+		for i, p := range r.Sparse {
+			qsparse[i] = shQuote(p)
+		}
+		fmt.Fprintf(b, "git -C %s sparse-checkout set --cone %s\n", qdir, strings.Join(qsparse, " "))
+	}
+}
+
+func repoBaseExpr(r core.RepoSpec, qdir string) string {
+	if r.Branch != "" {
+		return shQuote(r.Branch)
+	}
+	return `$(git -C ` + qdir + ` symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')`
+}
+
 // ContainerPrepareScript returns a POSIX sh script that clones/fetches all environment repos inside
 // /workspace inside the container and records pre-run SHAs under ws.ConfigDir for hygiene checks.
 func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
@@ -121,17 +174,10 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 	for _, r := range spec.Environment.Repos {
 		dir := ws.RepoDirs[r.Name]
 		qdir, qurl := shQuote(dir), shQuote(r.URL)
-		cloneFlags := ""
-		if !r.Write {
-			cloneFlags = "--depth 1 "
-		}
-		fmt.Fprintf(&b, "if [ ! -d %s/.git ]; then git clone --quiet %s%s %s; fi\n", qdir, cloneFlags, qurl, qdir)
-		fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
-		baseExpr := shQuote(r.Branch)
-		if r.Branch == "" {
-			baseExpr = `$(git -C ` + qdir + ` symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')`
-		}
+		writeCloneAndSparse(&b, r, qdir, qurl)
+		baseExpr := repoBaseExpr(r, qdir)
 		if r.Write {
+			fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
 			qbr := shQuote(spec.Branch)
 			fmt.Fprintf(&b, "_base=%s\n", baseExpr)
 			fmt.Fprintf(&b, "if git -C %s rev-parse --verify --quiet \"refs/remotes/origin/\"%s^{commit} >/dev/null; then _start=\"refs/remotes/origin/\"%s; else _start=\"refs/remotes/origin/$_base\"; fi\n", qdir, qbr, qbr)
@@ -144,12 +190,49 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_write_head")))
 			}
 		} else {
+			if r.Branch != "" {
+				refspec := shQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
+				fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 origin %s\n", qdir, refspec)
+			} else {
+				fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 --prune origin\n", qdir)
+			}
 			fmt.Fprintf(&b, "_base=%s\n", baseExpr)
-			fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"\n", qdir)
+			fmt.Fprintf(&b, "_want=\"$(git -C %s rev-parse \"refs/remotes/origin/$_base\")\"\n", qdir)
+			fmt.Fprintf(&b, "if [ \"$(git -C %s rev-parse --verify --quiet HEAD || true)\" != \"$_want\" ]; then git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"; fi\n", qdir, qdir)
 			if metaDir != "" {
 				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_ro_"+r.Name)))
 			}
 		}
+	}
+	return b.String()
+}
+
+// ContainerEnvBakeScript returns a POSIX sh script that clones/checkouts all environment repos
+// into /workspace and runs Environment.Setup so the resulting sandbox can be saved as a shared template.
+func ContainerEnvBakeScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
+	var b strings.Builder
+	b.WriteString(askPassPrelude)
+	fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(ContainerWorkspaceRoot))
+	for _, r := range spec.Environment.Repos {
+		dir := ws.RepoDirs[r.Name]
+		if dir == "" {
+			dir = path.Join(ContainerWorkspaceRoot, r.Name)
+		}
+		qdir, qurl := shQuote(dir), shQuote(r.URL)
+		writeCloneAndSparse(&b, r, qdir, qurl)
+		if !r.Write && r.Branch != "" {
+			refspec := shQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
+			fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 origin %s\n", qdir, refspec)
+		} else if r.Write {
+			fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
+		} else {
+			fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 --prune origin\n", qdir)
+		}
+		fmt.Fprintf(&b, "_base=%s\n", repoBaseExpr(r, qdir))
+		fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"\n", qdir)
+	}
+	if setup := strings.TrimSpace(spec.Environment.Setup); setup != "" {
+		fmt.Fprintf(&b, "(cd %s && sh -ec %s)\n", shQuote(ContainerWorkspaceRoot), shQuote(setup))
 	}
 	return b.String()
 }

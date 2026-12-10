@@ -9,10 +9,12 @@ Host worktrees are bind-mounted at their own paths. The agent command runs with 
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `docker-sandbox`. |
 | `template` | string | no | agent default | Container image or `sbx template` tag passed as `--template`. Wins over `dockerfile`. |
-| `dockerfile` | string | no | | Dockerfile (for example extending `docker.io/sbx/shell-image:latest`) built once with `docker build` + `docker image save` + `sbx template load`, then launched with `--template <tag> --pull never`. |
+| `dockerfile` | string | no | | Dockerfile (for example extending `docker.io/sbx/shell-image:latest`) built with `docker build` + `docker image save` + `sbx template load` into a content-addressed `factory-<name>:<hash>` tag (reused across restarts and pruned when the build context changes). |
 | `pull` | string | no | `never` (with `dockerfile`) | Image pull policy passed as `--pull` (`always`, `missing`, `never`). |
 | `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the microVM (no host mirrors or worktrees). |
-| `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one sandbox per task across runs until the task reaches a final stage. |
+| `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one sandbox per task across runs until the task reaches a final stage (applies only to environments with a writable repo; read-only environments tear down after each run). |
+| `env_templates` | bool | no | `false` | Requires `checkout: container`. Bakes one shared read-only template per environment (`factory-<name>-env-<env>:<hash>`) layered on top of the base template with pre-cloned repos and `environments.<name>.setup` caches via `sbx template save`. |
+| `env_template_ttl` | duration | no | `24h` | How long a baked per-environment template is reused before refreshing (`0s` disables age expiry). |
 | `cpus` | int | no | sbx default | Passed as `--cpus` to `sbx create`. |
 | `memory` | string | no | sbx default | Passed as `--memory` to `sbx create`. |
 | `timeout` | int (seconds) | no | none | Cancels `sbx exec` and runs `sbx stop` after this many seconds. The run fails. |

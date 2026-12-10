@@ -45,9 +45,11 @@ func (d *driver) taskMetaRoot(taskKey string) string {
 func (d *driver) runDirs(envName, taskID string, runID core.RunID) (taskKey, taskRoot, outDir, skillsDir, configDir string) {
 	taskKey = taskWorkspaceKey(envName, taskID)
 	if cex, ok := d.containerExecutor(); ok && cex.ReusesTask() && taskKey != "" {
-		taskRoot = d.taskMetaRoot(taskKey)
-		runBase := filepath.Join(taskRoot, "runs", string(runID))
-		return taskKey, taskRoot, filepath.Join(runBase, "out"), filepath.Join(runBase, "skills"), filepath.Join(runBase, "cfg")
+		if _, hasWrite := d.def.Factory.Environments[envName].WriteRepo(); hasWrite {
+			taskRoot = d.taskMetaRoot(taskKey)
+			runBase := filepath.Join(taskRoot, "runs", string(runID))
+			return taskKey, taskRoot, filepath.Join(runBase, "out"), filepath.Join(runBase, "skills"), filepath.Join(runBase, "cfg")
+		}
 	}
 	return taskKey, "", d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 }

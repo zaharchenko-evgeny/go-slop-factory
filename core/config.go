@@ -73,10 +73,11 @@ func (fc FactoryConfig) Section(key string, dst any) (ok bool, err error) {
 
 // RepoSpec declares one repository checkout inside a multi-repo environment.
 type RepoSpec struct {
-	Name   string `yaml:"name" json:"name"`
-	URL    string `yaml:"url" json:"url"`
-	Branch string `yaml:"branch,omitempty" json:"branch,omitempty"`
-	Write  bool   `yaml:"write,omitempty" json:"write,omitempty"`
+	Name   string   `yaml:"name" json:"name"`
+	URL    string   `yaml:"url" json:"url"`
+	Branch string   `yaml:"branch,omitempty" json:"branch,omitempty"`
+	Write  bool     `yaml:"write,omitempty" json:"write,omitempty"`
+	Sparse []string `yaml:"sparse,omitempty" json:"sparse,omitempty"`
 }
 
 // NetworkPolicy declares egress allowlist rules enforced by container/sandbox executors.

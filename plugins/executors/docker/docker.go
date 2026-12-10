@@ -387,10 +387,8 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 		}
 	}
 	reusedTask := false
-	if e.cfg.Reuse {
-		if entry, ok := e.book.Get(id); ok && entry.Spec.TaskKey != "" {
-			reusedTask = true
-		}
+	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
+		reusedTask = true
 	}
 	if !reusedTask {
 		if _, err := e.run(ctx, "rm", "-f", e.targetContainerName(id)); err != nil && !isNoSuch(err) {

@@ -37,10 +37,8 @@ func (e *Executor) taskContainerName(taskKey string) string {
 }
 
 func (e *Executor) targetContainerName(id core.RunID) string {
-	if e.cfg.Reuse {
-		if entry, ok := e.book.Get(id); ok && entry.Spec.TaskKey != "" {
-			return e.taskContainerName(entry.Spec.TaskKey)
-		}
+	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
+		return e.taskContainerName(entry.Spec.TaskKey)
 	}
 	return e.containerName(id)
 }
@@ -75,7 +73,7 @@ func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws
 }
 
 func (e *Executor) ensureContainer(ctx context.Context, name, image string, entry common.Entry, ws runtimekit.Workspace) (bool, error) {
-	if e.cfg.Reuse && entry.Spec.TaskKey != "" {
+	if e.cfg.ReusesSpec(entry.Spec) {
 		if res, err := e.run(ctx, "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.State}}"); err == nil {
 			state := strings.ToLower(strings.TrimSpace(res.Stdout))
 			switch {

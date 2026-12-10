@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,23 +77,29 @@ type Executor struct {
 	docker Runner
 	book   common.Book
 	getenv func(string) string
+	now    func() time.Time
 
-	mu       sync.Mutex
-	runs     map[core.RunID]*execRun
-	builtTag string
+	baseMu    sync.Mutex
+	mu        sync.Mutex
+	runs      map[core.RunID]*execRun
+	builtTag  string
+	envLocks  map[string]*sync.Mutex
+	builtEnvs map[string]builtEnvTemplate
 }
 
 var _ runtimekit.Executor = (*Executor)(nil)
 
 // Config is the docker-sandbox executor's executors.<name> block.
 type Config struct {
-	common.Config `yaml:",inline"`
-	Template      string `yaml:"template,omitempty"`
-	Dockerfile    string `yaml:"dockerfile,omitempty"`
-	Pull          string `yaml:"pull,omitempty"`
-	CPUs          int    `yaml:"cpus,omitempty"`
-	Memory        string `yaml:"memory,omitempty"`
-	AuthFiles     string `yaml:"auth_files,omitempty"`
+	common.Config  `yaml:",inline"`
+	Template       string `yaml:"template,omitempty"`
+	Dockerfile     string `yaml:"dockerfile,omitempty"`
+	Pull           string `yaml:"pull,omitempty"`
+	EnvTemplates   bool   `yaml:"env_templates,omitempty"`
+	EnvTemplateTTL string `yaml:"env_template_ttl,omitempty"`
+	CPUs           int    `yaml:"cpus,omitempty"`
+	Memory         string `yaml:"memory,omitempty"`
+	AuthFiles      string `yaml:"auth_files,omitempty"`
 }
 
 // New builds a sandbox executor that shells out to sbx from its executors.<name> block.
@@ -109,6 +114,18 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	if err := validatePull(c.Pull); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
+	if c.EnvTemplates && !c.ContainerCheckout() {
+		return nil, fmt.Errorf("executor %q: env_templates requires checkout: container", name)
+	}
+	if c.EnvTemplateTTL != "" {
+		ttl, err := time.ParseDuration(c.EnvTemplateTTL)
+		if err != nil {
+			return nil, fmt.Errorf("executor %q: invalid env_template_ttl %q: %w", name, c.EnvTemplateTTL, err)
+		}
+		if ttl < 0 {
+			return nil, fmt.Errorf("executor %q: env_template_ttl %q must not be negative", name, c.EnvTemplateTTL)
+		}
+	}
 	if c.Dockerfile != "" && !filepath.IsAbs(c.Dockerfile) && cfg.BaseDir != "" {
 		c.Dockerfile = filepath.Join(cfg.BaseDir, c.Dockerfile)
 	}
@@ -117,7 +134,17 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 
 // NewWithRunner builds a sandbox executor with a custom sbx runner.
 func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
-	return &Executor{name: name, cfg: cfg, sbx: sbx, docker: defaultDockerRunner, getenv: os.Getenv, runs: map[core.RunID]*execRun{}}, nil
+	return &Executor{
+		name:      name,
+		cfg:       cfg,
+		sbx:       sbx,
+		docker:    defaultDockerRunner,
+		getenv:    os.Getenv,
+		now:       time.Now,
+		runs:      map[core.RunID]*execRun{},
+		envLocks:  map[string]*sync.Mutex{},
+		builtEnvs: map[string]builtEnvTemplate{},
+	}, nil
 }
 
 func (e *Executor) Name() string { return e.name }
@@ -140,61 +167,6 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 		return ws, nil
 	}
 	return e.book.Prepare(ctx, spec)
-}
-
-// authFiles lists cfg.AuthFiles (comma separated host paths), each mounted read-only.
-func (e *Executor) authFiles() []string {
-	var out []string
-	for _, p := range strings.Split(e.cfg.AuthFiles, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// createArgs builds `sbx create`: the writable repo is the primary workspace, everything else
-// is an extra path, read-only unless it must be written (out dir).
-func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace) []string {
-	args := []string{"create", "--name", e.sandboxName(ws.RunID)}
-	args = append(args, e.templateFlags()...)
-	if e.cfg.CPUs > 0 {
-		args = append(args, "--cpus", strconv.Itoa(e.cfg.CPUs))
-	}
-	if e.cfg.Memory != "" {
-		args = append(args, "--memory", e.cfg.Memory)
-	}
-	args = append(args, "-e", "FACTORY_NAME="+e.name, "-e", "FACTORY_RUN="+string(ws.RunID))
-	if m := common.NetworkMode(entry.Spec, e.cfg.Config).Mode; m == "none" {
-		args = append(args, "--deny-network", "**")
-	}
-	args = append(args, agent)
-	mounts := common.Mounts(ws)
-	// Primary workspace first: the writable repo, or the first mount.
-	sortPrimary(mounts, ws.WorkDir)
-	for _, m := range mounts {
-		suffix := ""
-		if m.ReadOnly {
-			suffix = ":ro"
-		}
-		args = append(args, m.Path+suffix)
-	}
-	if len(ws.RepoDirs) > 0 {
-		args = append(args, common.MirrorsDir(entry.Spec))
-	}
-	for _, f := range e.authFiles() {
-		args = append(args, f+":ro")
-	}
-	return args
-}
-
-func sortPrimary(m []common.RepoMount, primary string) {
-	for i := range m {
-		if m[i].Path == primary {
-			m[0], m[i] = m[i], m[0]
-			return
-		}
-	}
 }
 
 // writeEnvFile writes explicit env vars and secrets into a 0600 shell file inside ws.ConfigDir so
@@ -282,7 +254,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		return runtimekit.RunHandle{}, err
 	}
 	name := e.targetSandboxName(ws.RunID)
-	created, err := e.ensureSandbox(ctx, name, entry, ws)
+	created, err := e.ensureSandbox(ctx, name, entry, ws, envFile)
 	if err != nil {
 		releaseRun()
 		return runtimekit.RunHandle{}, err
@@ -411,10 +383,8 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 		}
 	}
 	reusedTask := false
-	if e.cfg.Reuse {
-		if entry, ok := e.book.Get(id); ok && entry.Spec.TaskKey != "" {
-			reusedTask = true
-		}
+	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
+		reusedTask = true
 	}
 	if !reusedTask {
 		if _, err := e.sbx(ctx, "rm", "-f", e.targetSandboxName(id)); err != nil && !isNoSuch(err) {
