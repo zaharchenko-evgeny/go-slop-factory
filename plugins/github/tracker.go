@@ -26,7 +26,7 @@ type Tracker struct {
 	cfg    trackerkit.Config
 	prefix string
 	repo   string
-	c      *trackerkit.Client
+	c      *client
 }
 
 // NewTracker builds a GitHub Issues tracker for cfg.Repo ("owner/name").
@@ -38,8 +38,10 @@ func NewTracker(name string, cfg trackerkit.Config) (*Tracker, error) {
 	if prefix == "" {
 		prefix = "stage:"
 	}
-	c := trackerkit.NewClient(cfg.URL, defaultURL, cfg.TokenEnv)
-	c.Accept = "application/vnd.github+json"
+	c, err := newClient(cfg.URL, defaultURL, cfg.TokenEnv, cfg.Extra)
+	if err != nil {
+		return nil, fmt.Errorf("tracker %q: %w", name, err)
+	}
 	return &Tracker{name: name, cfg: cfg, prefix: prefix, repo: cfg.Repo, c: c}, nil
 }
 
@@ -95,25 +97,6 @@ func isFactoryBody(b string) bool { return strings.Contains(b, "<!-- factory:") 
 
 func (t *Tracker) path(format string, a ...any) string {
 	return "/repos/" + t.repo + fmt.Sprintf(format, a...)
-}
-
-// getAll pages through a list endpoint, decoding each page into []T.
-func getAll[T any](ctx context.Context, c *trackerkit.Client, path string) ([]T, error) {
-	var all []T
-	sep := "?"
-	if strings.Contains(path, "?") {
-		sep = "&"
-	}
-	for page := 1; ; page++ {
-		var chunk []T
-		if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("%s%sper_page=%d&page=%d", path, sep, perPage, page), nil, &chunk); err != nil {
-			return nil, err
-		}
-		all = append(all, chunk...)
-		if len(chunk) < perPage {
-			return all, nil
-		}
-	}
 }
 
 func (t *Tracker) issue(ctx context.Context, id string) (ghIssue, error) {

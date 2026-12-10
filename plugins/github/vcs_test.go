@@ -62,7 +62,8 @@ func newFakeVCS(t *testing.T) (*fakeGHVCS, *VCS) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Setenv("GH_VCS_TOKEN", "tok")
-	v, err := NewVCS("gh", vcs.Config{Adapter: vcsAdapter, URL: srv.URL, TokenEnv: "GH_VCS_TOKEN"})
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+	v, err := NewVCS("gh", vcs.Config{Adapter: vcsAdapter, URL: srv.URL, TokenEnv: "GH_VCS_TOKEN", Extra: map[string]any{"cache_ttl": "0s"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,6 +541,7 @@ func pollServer(t *testing.T, t0 time.Time) (*httptest.Server, *[]string) {
 }
 
 func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	srv, calls := pollServer(t, t0)
 	v, err := NewVCS("gh", vcs.Config{Adapter: vcsAdapter, URL: srv.URL})
@@ -585,6 +587,7 @@ func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 }
 
 func TestEventSourcePollsGitHubEnvironments(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	srv, _ := pollServer(t, time.Now().UTC().Add(time.Hour)) // every change lies after Run starts
 	def := core.Definition{Factory: core.FactoryConfig{
 		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}, "git": {Adapter: "local-git"}}},
@@ -653,6 +656,7 @@ func TestVCSKittest(t *testing.T) {
 }
 
 func TestEventSourceUsesDefaultVCSWhenEnvVCSIsEmpty(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	srv, _ := pollServer(t, time.Now().UTC().Add(-time.Hour))
 	def := core.Definition{Factory: core.FactoryConfig{
 		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}}},
@@ -671,6 +675,7 @@ func TestEventSourceUsesDefaultVCSWhenEnvVCSIsEmpty(t *testing.T) {
 }
 
 func TestEventSourceKeepsPollWindowWhenEmitFails(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	srv, _ := pollServer(t, t0)
 	def := core.Definition{Factory: core.FactoryConfig{
@@ -723,6 +728,7 @@ func TestEventSourceKeepsPollWindowWhenEmitFails(t *testing.T) {
 }
 
 func TestBotHumanReviewsAndResolveThreads(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	var gqlQueries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -802,6 +808,7 @@ func TestBotHumanReviewsAndResolveThreads(t *testing.T) {
 }
 
 func TestEventSourceSkipsReadOnlyContextRepos(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	srv, _ := pollServer(t, time.Now().UTC().Add(-time.Hour))
 	def := core.Definition{Factory: core.FactoryConfig{
 		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}}},

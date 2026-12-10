@@ -29,6 +29,7 @@ Keys sit under `trackers.<name>`.
 - `environments.<env>.scope` filters issues by `<key>:<value>` labels.
 - Comments from Bot users or with a factory marker count as bot comments.
 - Label changes use add and delete calls, never a full replace.
+- GET reads share the bounded ETag cache described in `doc_vcs.md`; `extra.cache_dir`, `extra.cache_ttl` and `extra.cache_entries` configure it. The PR snapshot cache is not used by the tracker.
 
 ## Example
 

@@ -163,5 +163,6 @@ func (v *VCS) resolveThreads(ctx context.Context, eff core.Effect) error {
 			return fmt.Errorf("resolve review thread %s: %w", id, err)
 		}
 	}
+	v.c.cache.invalidateSnapshots()
 	return nil
 }

@@ -70,9 +70,11 @@ func newFake(t *testing.T) (*fakeGH, *Tracker) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Setenv("GH_TEST_TOKEN", "tok")
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	tr, err := NewTracker("gh", trackerkit.Config{
 		Adapter: trackerAdapter, URL: srv.URL, Repo: "o/r", TokenEnv: "GH_TEST_TOKEN", LabelPrefix: "stage:",
 		DoneState: "Done", StateMirror: map[string]string{"done": "Done"}, ScopedPrefix: []string{"risk:", "tier:"},
+		Extra: map[string]any{"cache_ttl": "0s"},
 	})
 	if err != nil {
 		t.Fatal(err)
