@@ -1,60 +1,48 @@
-package local_test
+package local
 
 import (
-	"context"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-func TestNodeInstallsFactoryStepSkillByDefault(t *testing.T) {
-	checkSkills := `set -e
-test -f "$FACTORY_SKILLS_DIR/factory-step/SKILL.md"
-for op in factory-setup factory-deploy factory-troubleshoot; do
-	test ! -e "$FACTORY_SKILLS_DIR/$op"
-done
-printf '{"outcome":"done","summary":"checked skills"}' > "$FACTORY_OUT/outcome.json"`
-
-	f := newFixture(t, checkSkills)
-	f.setAgent("worker", runtimekit.AgentSpec{
-		Role:     "dev",
-		Harness:  "shell",
-		Settings: map[string]any{"command": checkSkills},
+func TestFormatTaskPromptSectionIncludesTitleBodyAndComments(t *testing.T) {
+	tf := core.TaskFacts{
+		Tracker: "local",
+		ID:      "T-1",
+		Title:   "Fix LME-1853",
+		Stage:   "triage",
+		Fields:  map[string]string{"env": "jbeval"},
+	}
+	trackerkit.SetTaskData(&tf, trackerkit.TaskInfo{
+		Body:   "Reproduce and fix the timeout in runner.",
+		Labels: []string{"risk:low"},
+		Comments: []trackerkit.Comment{
+			{ID: "c1", Author: "factory", IsBot: true, Body: "Which repo?"},
+			{ID: "c2", Author: "evgenii", IsBot: false, Body: "jbeval"},
+		},
 	})
-	f.def.Workflow = core.WorkflowConfig{
-		Stages: core.StagesConfig{
-			Final:   []string{"done"},
-			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "worker", Timeout: "1h"}},
-		},
-		Nodes: map[string]core.NodeSpec{
-			"worker": {
-				Agent:    "worker",
-				On:       []string{core.EventStageChanged},
-				When:     `task.stage == "in-dev"`,
-				Config:   map[string]any{"output": "read-only"},
-				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}},
-			},
-		},
-	}
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if f.task().Stage != "done" {
-		t.Fatalf("stage = %q, want done (runs: %+v)", f.task().Stage, f.runs())
-	}
-	runs := f.runs()
-	if len(runs) != 1 {
-		t.Fatalf("want 1 run, got %d", len(runs))
-	}
-	sd, err := statekit.NewStateDir(f.def.Factory.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(sd.RunSkillsDir(string(runs[0].RunID)), "factory-step", "SKILL.md")); err != nil {
-		t.Fatalf("expected factory-step/SKILL.md in run skills dir: %v", err)
+	facts := core.Facts{Task: tf}
+	vcs.SetPRFacts(&facts, &vcs.PRFacts{Number: 42, URL: "https://github.com/o/r/pull/42", Branch: "ez/T-1", Head: "abc123", CI: "green", UnresolvedThreads: 1})
+
+	got := formatTaskPromptSection(facts)
+	for _, want := range []string{
+		"`local:T-1`",
+		"Fix LME-1853",
+		"risk:low",
+		"env=jbeval",
+		"#42 https://github.com/o/r/pull/42",
+		"unresolved_threads=1",
+		"Reproduce and fix the timeout in runner.",
+		"[c1 factory (bot)]",
+		"[c2 evgenii (human)]",
+		"jbeval",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatTaskPromptSection missing %q:\n%s", want, got)
+		}
 	}
 }

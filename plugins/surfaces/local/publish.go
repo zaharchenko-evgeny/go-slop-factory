@@ -11,13 +11,14 @@ import (
 )
 
 type runPublication struct {
-	VCS     string        `json:"vcs"`
-	Repo    core.RepoSpec `json:"repo"`
-	WorkDir string        `json:"work_dir"`
-	Branch  string        `json:"branch"`
-	OpenPR  bool          `json:"open_pr,omitempty"`
-	Title   string        `json:"title,omitempty"`
-	Body    string        `json:"body,omitempty"`
+	VCS       string        `json:"vcs"`
+	Repo      core.RepoSpec `json:"repo"`
+	WorkDir   string        `json:"work_dir"`
+	ConfigDir string        `json:"config_dir,omitempty"`
+	Branch    string        `json:"branch"`
+	OpenPR    bool          `json:"open_pr,omitempty"`
+	Title     string        `json:"title,omitempty"`
+	Body      string        `json:"body,omitempty"`
 }
 
 func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
@@ -25,13 +26,14 @@ func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimeki
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
 	}
-	body := rep.DataString("summary")
-	if facts.Task.URL != "" {
+	body := firstNonEmpty(rep.DataString("summary"), rep.Note)
+	if strings.HasPrefix(facts.Task.URL, "http://") || strings.HasPrefix(facts.Task.URL, "https://") {
 		body += "\n\nTask: " + facts.Task.URL
 	}
+	title := firstNonEmpty(rep.DataString("title"), facts.Task.Title)
 	return &runPublication{
-		VCS: name, Repo: repo, WorkDir: ws.WorkDir, Branch: branch, OpenPR: openPR,
-		Title: facts.Task.Title, Body: strings.TrimSpace(body),
+		VCS: name, Repo: repo, WorkDir: ws.WorkDir, ConfigDir: ws.ConfigDir, Branch: branch, OpenPR: openPR,
+		Title: title, Body: strings.TrimSpace(body),
 	}, nil
 }
 
@@ -60,7 +62,12 @@ func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPub
 		return fmt.Errorf("vcs %q unavailable for publication", p.VCS)
 	}
 	adapter := rt.Adapters()[p.VCS]
-	if _, err := adapter.PushBranch(ctx, p.WorkDir, p.Branch); err != nil {
+	if cex, ok := d.containerExecutor(); ok {
+		ws := runtimekit.Workspace{RunID: run.RunID, WorkDir: p.WorkDir, ConfigDir: p.ConfigDir}
+		if _, err := cex.PushBranch(ctx, ws, p.Branch); err != nil {
+			return fmt.Errorf("push %s: %w", p.Branch, err)
+		}
+	} else if _, err := adapter.PushBranch(ctx, p.WorkDir, p.Branch); err != nil {
 		return fmt.Errorf("push %s: %w", p.Branch, err)
 	}
 	if !p.OpenPR {
@@ -79,6 +86,6 @@ func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPub
 	}
 	return adapter.Apply(ctx, core.Effect{
 		Key: core.EffectKey(vcs.EffectPROpen, p.Repo.Name, p.Branch), Kind: vcs.EffectPROpen,
-		Target: vcs.PRTarget(run.Environment, p.Repo.Name, p.Branch), Args: args,
+		Target: vcs.PRTargetForRepo(run.Environment, p.Repo, p.Branch), Args: args,
 	})
 }

@@ -114,7 +114,7 @@ func TestEmbeddedSkillFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedSkillFiles: %v", err)
 	}
-	wantSkills := []string{"factory-deploy", "factory-setup", "factory-step", "factory-troubleshoot"}
+	wantSkills := []string{"factory-deploy", "factory-orchestrator", "factory-setup", "factory-step", "factory-troubleshoot"}
 	var names []string
 	for rel, body := range files {
 		if !strings.HasSuffix(rel, "/SKILL.md") {

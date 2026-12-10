@@ -1,0 +1,152 @@
+package ui
+
+import (
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
+)
+
+type EnvInfo struct {
+	Name    string   `json:"name"`
+	Tracker string   `json:"tracker"`
+	VCS     string   `json:"vcs,omitempty"`
+	Repos   []string `json:"repos"`
+}
+
+type StageInfo struct {
+	Name           string  `json:"name"`
+	Kind           string  `json:"kind"`
+	Owner          string  `json:"owner,omitempty"`
+	TimeoutMinutes float64 `json:"timeout_minutes,omitempty"`
+	Wait           string  `json:"wait,omitempty"`
+}
+
+type NodeInfo struct {
+	Name         string   `json:"name"`
+	Agent        string   `json:"agent"`
+	Environments []string `json:"environments"`
+	On           []string `json:"on"`
+	Output       string   `json:"output,omitempty"`
+	Outcomes     []string `json:"outcomes"`
+}
+
+type RuleInfo struct {
+	ID           string   `json:"id"`
+	On           []string `json:"on"`
+	When         string   `json:"when,omitempty"`
+	Environments []string `json:"environments,omitempty"`
+}
+
+// Edge connects stages, nodes and rules: "owns" (stage -> node), "sets" (node/rule -> stage).
+type Edge struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Kind  string `json:"kind"`
+	Label string `json:"label,omitempty"`
+}
+
+type WorkflowInfo struct {
+	Nodes []NodeInfo `json:"nodes"`
+	Rules []RuleInfo `json:"rules"`
+	Edges []Edge     `json:"edges"`
+}
+
+// FactoryInfo is the /api/factory payload.
+type FactoryInfo struct {
+	Name         string       `json:"name"`
+	Surface      string       `json:"surface"`
+	Owner        string       `json:"owner,omitempty"`
+	Environments []EnvInfo    `json:"environments"`
+	Stages       []StageInfo  `json:"stages"`
+	Workflow     WorkflowInfo `json:"workflow"`
+	ActiveRuns   int          `json:"active_runs"`
+}
+
+type PRSummary struct {
+	Number int    `json:"number"`
+	CI     string `json:"ci"`
+	Head   string `json:"head"`
+	URL    string `json:"url"`
+}
+
+type TaskCard struct {
+	Tracker         string     `json:"tracker"`
+	ID              string     `json:"id"`
+	Environment     string     `json:"environment"`
+	Title           string     `json:"title"`
+	Stage           string     `json:"stage"`
+	Labels          []string   `json:"labels"`
+	Assignee        string     `json:"assignee,omitempty"`
+	URL             string     `json:"url,omitempty"`
+	StageSince      *time.Time `json:"stage_since,omitempty"`
+	StageAgeMinutes float64    `json:"stage_age_minutes"`
+	TimeoutMinutes  float64    `json:"timeout_minutes,omitempty"`
+	Overdue         bool       `json:"overdue"`
+	NeedsReply      bool       `json:"needs_reply,omitempty"`
+	PR              *PRSummary `json:"pr,omitempty"`
+}
+
+type StageGroup struct {
+	Stage string     `json:"stage"`
+	Kind  string     `json:"kind"`
+	Tasks []TaskCard `json:"tasks"`
+}
+
+// TasksInfo is the /api/tasks payload.
+type TasksInfo struct {
+	Stages  []StageGroup `json:"stages"`
+	Total   int          `json:"total"`
+	Overdue int          `json:"overdue"`
+	Errors  []string     `json:"errors"`
+}
+
+type RunView struct {
+	RunID       string        `json:"run_id"`
+	Environment string        `json:"environment"`
+	Tracker     string        `json:"tracker"`
+	TaskID      string        `json:"task_id"`
+	Node        string        `json:"node"`
+	Agent       string        `json:"agent,omitempty"`
+	Model       string        `json:"model,omitempty"`
+	Harness     string        `json:"harness,omitempty"`
+	Executor    string        `json:"executor"`
+	State       string        `json:"state"`
+	StartedAt   time.Time     `json:"started_at"`
+	FinishedAt  *time.Time    `json:"finished_at,omitempty"`
+	Outcome     string        `json:"outcome"`
+	Note        string        `json:"note"`
+	Usage       core.RunUsage `json:"usage,omitempty"`
+}
+
+// TaskDetail is the /api/tasks/{tracker}/{id} payload.
+type TaskDetail struct {
+	Task     core.TaskFacts               `json:"task"`
+	Labels   []string                     `json:"labels"`
+	Body     string                       `json:"body,omitempty"`
+	PR       *vcs.PRFacts                 `json:"pr,omitempty"`
+	History  []trackerkit.StageTransition `json:"history"`
+	Comments []trackerkit.Comment         `json:"comments"`
+	Runs     []RunView                    `json:"runs"`
+}
+
+// FactoryEntry is one row of /api/factories.
+type FactoryEntry struct {
+	Name       string     `json:"name"`
+	Owner      string     `json:"owner"`
+	Current    bool       `json:"current"`
+	Runs       int        `json:"runs"`
+	ActiveRuns int        `json:"active_runs"`
+	LastRunAt  *time.Time `json:"last_run_at,omitempty"`
+}
+
+// SnapshotData is everything the static UI needs, collected at one moment.
+type SnapshotData struct {
+	GeneratedAt time.Time             `json:"generated_at"`
+	Factory     FactoryInfo           `json:"factory"`
+	Tasks       TasksInfo             `json:"tasks"`
+	Details     map[string]TaskDetail `json:"details"` // key "tracker/id"
+	Runs        []RunView             `json:"runs"`
+	Factories   []FactoryEntry        `json:"factories"`
+}

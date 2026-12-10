@@ -144,7 +144,20 @@ func NewEventSource(def core.Definition, cfg map[string]any) (core.EventSource, 
 			}
 			clients[vcsName] = v
 		}
+		hasWrite := false
 		for _, repo := range env.Repos {
+			if repo.Write {
+				hasWrite = true
+				break
+			}
+		}
+		if !hasWrite && len(env.Repos) > 1 {
+			continue // read-only multi-repo environment (e.g. intake) opens no PRs
+		}
+		for _, repo := range env.Repos {
+			if hasWrite && !repo.Write {
+				continue // skip read-only context repos mounted beside the writable repo
+			}
 			src.targets = append(src.targets, pollTarget{env: envName, vcs: v, repo: repo})
 		}
 	}

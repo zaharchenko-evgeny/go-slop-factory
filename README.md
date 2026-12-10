@@ -163,7 +163,7 @@ You can run the guided `factory-setup` skill inside an agent, or scaffold and ed
 ```
 
 Supported values for `--agent` are `claude`, `codex`, `pi`, and `junie`. The command writes
-`factory-setup/SKILL.md` (along with `factory-deploy`, `factory-step`, and `factory-troubleshoot`)
+`factory-setup/SKILL.md` (along with `factory-deploy`, `factory-orchestrator`, `factory-step`, and `factory-troubleshoot`)
 under `.<agent>/skills/`.
 
 2. Invoke the `factory-setup` skill in your agent. The skill runs `factory plugins` to inspect every

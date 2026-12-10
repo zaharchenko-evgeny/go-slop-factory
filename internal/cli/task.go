@@ -57,9 +57,18 @@ type HandbackResult struct {
 	Queued   bool             `json:"queued,omitempty"`
 }
 
+// ReplyResult is the JSON payload of `factory task reply`.
+type ReplyResult struct {
+	Tracker string           `json:"tracker"`
+	ID      string           `json:"id"`
+	Comment any              `json:"comment"`
+	Tick    *core.TickResult `json:"tick,omitempty"`
+	Queued  bool             `json:"queued,omitempty"`
+}
+
 func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	if len(args) == 0 {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|list|show|open|handback> [args]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|list|show|open|handback|reply> [args]")}
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -75,7 +84,9 @@ func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []s
 		return a.cmdTaskOpen(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "handback":
 		return a.cmdTaskHandback(ctx, dir, surfaceOverride, rest, jsonOut)
+	case "reply":
+		return a.cmdTaskReply(ctx, dir, surfaceOverride, rest, jsonOut)
 	default:
-		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, list, show, open, handback)", sub)}
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, list, show, open, handback, reply)", sub)}
 	}
 }

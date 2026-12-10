@@ -39,6 +39,41 @@ func defaultEntryStage(wf core.WorkflowConfig) string {
 	return ""
 }
 
+func entryStageEnvironment(def core.Definition) string {
+	stage := defaultEntryStage(def.Workflow)
+	ws, ok := def.Workflow.Stages.Working[stage]
+	if !ok || ws.Node == "" {
+		return ""
+	}
+	node, ok := def.Workflow.Nodes[ws.Node]
+	if !ok {
+		return ""
+	}
+	if node.Environment != "" {
+		return node.Environment
+	}
+	if len(node.Environments) == 1 {
+		return node.Environments[0]
+	}
+	return ""
+}
+
+func pickDefaultEnvironment(def core.Definition, names []string) string {
+	if entry := entryStageEnvironment(def); entry != "" {
+		for _, n := range names {
+			if n == entry {
+				return n
+			}
+		}
+	}
+	for _, n := range names {
+		if len(def.Factory.Environments[n].Scope) == 0 {
+			return n
+		}
+	}
+	return names[0]
+}
+
 func resolveSubmitTarget(def core.Definition, envName, trackerName string) (string, core.EnvironmentSpec, string, error) {
 	if envName != "" {
 		env, ok := def.Factory.Environments[envName]
@@ -60,7 +95,8 @@ func resolveSubmitTarget(def core.Definition, envName, trackerName string) (stri
 		}
 		sort.Strings(names)
 		if len(names) > 0 {
-			return names[0], def.Factory.Environments[names[0]], trackerName, nil
+			picked := pickDefaultEnvironment(def, names)
+			return picked, def.Factory.Environments[picked], trackerName, nil
 		}
 		return "", core.EnvironmentSpec{}, trackerName, nil
 	}
@@ -70,8 +106,9 @@ func resolveSubmitTarget(def core.Definition, envName, trackerName string) (stri
 	}
 	sort.Strings(names)
 	if len(names) > 0 {
-		env := def.Factory.Environments[names[0]]
-		return names[0], env, env.Tracker, nil
+		picked := pickDefaultEnvironment(def, names)
+		env := def.Factory.Environments[picked]
+		return picked, env, env.Tracker, nil
 	}
 	trNames := make([]string, 0, len(def.Factory.Trackers))
 	for n := range def.Factory.Trackers {

@@ -435,3 +435,196 @@ func TestLocalLeaseAndHandbackLifecycle(t *testing.T) {
 		t.Fatalf("expected fresh lease ID on reopen, old=%q new=%q", opened.LeaseID, reopened.LeaseID)
 	}
 }
+
+func TestTaskReplyWakesWaitingStage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	bare := makeBareRepo(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `name: reply-local
+owner: evgenii
+surface: local
+models:
+  default: claude-sonnet-5-5
+defaults:
+  model: default
+  harness: pi
+roles:
+  dev:
+    prompt: roles/dev.md
+agents:
+  dev:
+    role: dev
+environments:
+  main:
+    repos:
+      - name: app
+        url: ` + bare + `
+        branch: main
+        write: true
+surfaces:
+  local:
+    type: local
+`
+	workflowYAML := `stages:
+  final: [done]
+  waiting:
+    needs-answers:
+      wait: task.last_human_comment_after_bot
+  working:
+    triage:
+      node: work
+      timeout: 30m
+      evidence: 'run.outcome != ""'
+rules:
+  - on: [comment.by_person]
+    when: 'task.stage == "needs-answers" && task.last_human_comment_after_bot'
+    do:
+      - stage.set: triage
+nodes:
+  work:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "triage"'
+    outcomes:
+      ask:
+        do:
+          - comment.put:
+              body: "Which DB should I use?"
+          - stage.set: needs-answers
+      done:
+        do:
+          - stage.set: done
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles/dev.md"), []byte("implement\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Add persistence", "--stage", "triage"); err != nil {
+		t.Fatalf("submit: %v\n%s", err, errOut)
+	}
+	// Agent asks a question and moves the task into needs-answers.
+	if _, errOut, err := execCLI(t, "-C", dir, "outcome", "ask", "--apply", "--env", "main", "--task", "T-1", "--node", "work"); err != nil {
+		t.Fatalf("outcome ask: %v\n%s", err, errOut)
+	}
+
+	replyOut, errOut, err := execCLI(t, "-C", dir, "--json", "task", "reply", "T-1", "Use SQLite for local mode")
+	if err != nil {
+		t.Fatalf("task reply: %v\n%s", err, errOut)
+	}
+	var res cli.ReplyResult
+	if err := json.Unmarshal([]byte(replyOut), &res); err != nil {
+		t.Fatalf("decode reply json: %v\n%s", err, replyOut)
+	}
+	if res.ID != "T-1" || res.Tick == nil {
+		t.Fatalf("unexpected reply result: %+v", res)
+	}
+
+	showOut, errOut, err := execCLI(t, "-C", dir, "--json", "task", "show", "T-1")
+	if err != nil {
+		t.Fatalf("task show: %v\n%s", err, errOut)
+	}
+	var detail cli.TaskShowView
+	if err := json.Unmarshal([]byte(showOut), &detail); err != nil {
+		t.Fatalf("decode show json: %v\n%s", err, showOut)
+	}
+	if detail.Task.Stage != "triage" {
+		t.Fatalf("expected stage=triage after human reply, got %q", detail.Task.Stage)
+	}
+	plainShow, errOut, err := execCLI(t, "-C", dir, "task", "show", "T-1")
+	if err != nil {
+		t.Fatalf("plain task show: %v\n%s", err, errOut)
+	}
+	for _, want := range []string{"Which DB should I use?", "Use SQLite for local mode"} {
+		if !strings.Contains(plainShow, want) {
+			t.Fatalf("plain task show missing %q:\n%s", want, plainShow)
+		}
+	}
+}
+
+func TestTaskSubmitDefaultsToIntakeEnvironment(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	bare := makeBareRepo(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `name: multi-intake
+surface: local
+models:
+  default: claude-sonnet-5-5
+defaults:
+  model: default
+  harness: pi
+roles:
+  router:
+    prompt: roles/router.md
+agents:
+  router:
+    role: router
+environments:
+  alpha:
+    scope: { env: alpha }
+    repos:
+      - { name: alpha, url: ` + bare + `, branch: main, write: true }
+  intake:
+    repos:
+      - { name: alpha, url: ` + bare + `, branch: main }
+surfaces:
+  local:
+    type: local
+`
+	workflowYAML := `stages:
+  final: [done]
+  working:
+    triage:
+      node: intake
+      timeout: 30m
+      evidence: 'run.outcome != ""'
+nodes:
+  intake:
+    agent: router
+    environment: intake
+    on: [stage.changed]
+    when: 'task.stage == "triage"'
+    outcomes:
+      done:
+        do: [{ stage.set: done }]
+`
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte(workflowYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles/router.md"), []byte("route\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Submit with no --env and no --stage: must enter triage unscoped (not alpha).
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Fix broken parser"); err != nil {
+		t.Fatalf("submit: %v\n%s", err, errOut)
+	}
+	out, errOut, err := execCLI(t, "-C", dir, "--json", "task", "show", "T-1")
+	if err != nil {
+		t.Fatalf("show: %v\n%s", err, errOut)
+	}
+	var detail cli.TaskShowView
+	if err := json.Unmarshal([]byte(out), &detail); err != nil {
+		t.Fatalf("decode show: %v", err)
+	}
+	if detail.Task.Stage != "triage" {
+		t.Fatalf("want stage=triage, got %q", detail.Task.Stage)
+	}
+	if envVal := detail.Task.Fields["env"]; envVal != "" {
+		t.Fatalf("want unscoped task for intake, got env=%q", envVal)
+	}
+}

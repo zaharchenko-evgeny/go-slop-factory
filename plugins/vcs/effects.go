@@ -84,6 +84,14 @@ func prReviewEffectSpecs() []core.EffectSpec {
 			"reviewers": {Type: core.ArgStringList, Description: "comma-separated reviewer logins"},
 		},
 		NeedsFrom: vcsNeeds,
+	}, {
+		Kind:          EffectPRResolveThreads,
+		DefaultTarget: "pr",
+		Description:   "reply to and resolve pull request review threads",
+		Args: map[string]core.ArgSpec{
+			"replies": {Type: core.ArgJSON, Description: "JSON array of {thread_id, body} replies to post and resolve"},
+		},
+		NeedsFrom: vcsNeeds,
 	}}
 }
 

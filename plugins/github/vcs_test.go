@@ -721,3 +721,113 @@ func TestEventSourceKeepsPollWindowWhenEmitFails(t *testing.T) {
 		t.Fatalf("event %s offered %d times, want it offered again after the failed emit", first, attempts[first])
 	}
 }
+
+func TestBotHumanReviewsAndResolveThreads(t *testing.T) {
+	var gqlQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"number": 7, "state": "open", "html_url": "https://gh/o/r/pull/7", "head": map[string]any{"sha": "abc"}, "base": map[string]any{"ref": "main"}, "user": map[string]any{"login": "bot"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "html_url": "https://gh/o/r/pull/7", "head": map[string]any{"sha": "abc"}, "base": map[string]any{"ref": "main"}, "user": map[string]any{"login": "bot"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7/reviews":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 1, "state": "COMMENTED", "commit_id": "abc", "body": "bot checked", "user": map[string]any{"login": "coderabbitai[bot]", "type": "Bot"}},
+				{"id": 2, "state": "APPROVED", "commit_id": "abc", "body": "lgtm", "user": map[string]any{"login": "alice", "type": "User"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/abc/check-runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{{"status": "completed", "conclusion": "success"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/abc/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7/files":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"filename": "main.go"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			var req struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gqlQueries = append(gqlQueries, req.Query)
+			if strings.Contains(req.Query, "reviewThreads") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"repository": map[string]any{
+							"pullRequest": map[string]any{
+								"reviewThreads": map[string]any{
+									"nodes": []map[string]any{
+										{"isResolved": false, "isOutdated": false},
+										{"isResolved": true, "isOutdated": false},
+										{"isResolved": false, "isOutdated": true},
+									},
+								},
+							},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	v, err := NewVCS("gh", vcs.Config{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Single-segment repo name (matching workspacekit) must derive owner/name from URL.
+	pr, err := v.ReadPR(context.Background(), core.RepoSpec{Name: "r", URL: "https://github.com/o/r.git"}, "feat")
+	if err != nil {
+		t.Fatalf("ReadPR: %v", err)
+	}
+	if pr.Repo != "o/r" || !pr.BotReviewedAtHead || !pr.HumanApprovedAtHead || pr.UnresolvedThreads != 1 {
+		t.Fatalf("unexpected PRFacts: %+v", pr)
+	}
+	if strings.Join(pr.ReviewersAtHead, ",") != "alice,coderabbitai[bot]" || strings.Join(pr.ApproversAtHead, ",") != "alice" {
+		t.Fatalf("unexpected reviewer lists: reviewers=%v approvers=%v", pr.ReviewersAtHead, pr.ApproversAtHead)
+	}
+	if err := v.Apply(context.Background(), core.Effect{
+		Key:    "resolve-1",
+		Kind:   vcs.EffectPRResolveThreads,
+		Target: vcs.PRTarget("main", "o/r", "feat"),
+		Args:   map[string]any{"replies": `[{"thread_id":"PRRT_1","body":"Fixed in abc"}]`},
+	}); err != nil {
+		t.Fatalf("pr.resolve_threads: %v", err)
+	}
+	joined := strings.Join(gqlQueries, "\n")
+	if !strings.Contains(joined, "addPullRequestReviewThreadReply") || !strings.Contains(joined, "resolveReviewThread") {
+		t.Fatalf("expected reply and resolve GraphQL mutations, got:\n%s", joined)
+	}
+}
+
+func TestEventSourceSkipsReadOnlyContextRepos(t *testing.T) {
+	srv, _ := pollServer(t, time.Now().UTC().Add(-time.Hour))
+	def := core.Definition{Factory: core.FactoryConfig{
+		Config: map[string]any{"vcs": map[string]core.ProviderConfig{"gh": {Adapter: vcsAdapter, Config: map[string]any{"url": srv.URL}}}},
+		Environments: map[string]core.EnvironmentSpec{
+			"intake": {
+				VCS: "gh",
+				Repos: []core.RepoSpec{
+					{Name: "app", URL: "https://github.com/o/app.git"},
+					{Name: "docs", URL: "https://github.com/o/docs.git"},
+				},
+			},
+			"app": {
+				VCS: "gh",
+				Repos: []core.RepoSpec{
+					{Name: "app", URL: "https://github.com/o/app.git", Write: true},
+					{Name: "docs", URL: "https://github.com/o/docs.git"},
+				},
+			},
+		},
+	}}
+	src, err := NewEventSource(def, map[string]any{"poll_interval": "10ms"})
+	if err != nil || src == nil {
+		t.Fatalf("src=%v err=%v", src, err)
+	}
+	es := src.(*EventSource)
+	if len(es.targets) != 1 || es.targets[0].env != "app" || es.targets[0].repo.Name != "app" {
+		t.Fatalf("want only writable app target, got %+v", es.targets)
+	}
+}

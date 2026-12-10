@@ -134,7 +134,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	mirrors := filepath.Join(sp.StateDir, "mirrors")
 	wantCreate := []string{"create", "--name", "factory-fx-run-1", "--cpus", "4", "--memory", "8g",
 		"-e", "FACTORY_NAME=fx", "-e", "FACTORY_RUN=run-1",
-		"--deny-network", "**", "shell",
+		"shell",
 		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.OutDir, ws.SkillsDir + ":ro", ws.ConfigDir + ":ro",
 		mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
 	if got := f.find("create"); len(got) != 1 || !reflect.DeepEqual(got[0], wantCreate) {

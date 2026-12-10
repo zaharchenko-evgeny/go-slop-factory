@@ -1,0 +1,200 @@
+package common
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+)
+
+const ContainerWorkspaceRoot = "/workspace"
+
+// ContainerWorkspace computes container-internal paths under /workspace/<repo> without creating
+// any host git mirror or host worktree.
+func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	if spec.FactoryName == "" || spec.RunID == "" {
+		return runtimekit.Workspace{}, errors.New("workspace spec needs factory name and run id")
+	}
+	ws := runtimekit.Workspace{
+		RunID: spec.RunID, RootDir: ContainerWorkspaceRoot,
+		RepoDirs: map[string]string{}, ReadOnlySet: map[string]bool{}, Meta: map[string]string{"checkout": "container"},
+		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
+	}
+	seen := map[string]bool{}
+	writes := 0
+	for _, r := range spec.Environment.Repos {
+		if r.Name == "" || r.URL == "" || strings.ContainsAny(r.Name, `/\`) || r.Name == "." || r.Name == ".." || r.Name == ".git" {
+			return ws, fmt.Errorf("invalid repo spec %+v", r)
+		}
+		if seen[r.Name] {
+			return ws, fmt.Errorf("duplicate repo name %q", r.Name)
+		}
+		seen[r.Name] = true
+		dir := path.Join(ContainerWorkspaceRoot, r.Name)
+		ws.RepoDirs[r.Name] = dir
+		if r.Write {
+			writes++
+			ws.WriteRepo = r.Name
+			ws.WorkDir = dir
+		} else {
+			ws.ReadOnlySet[r.Name] = true
+		}
+	}
+	if writes > 1 {
+		return ws, errors.New("at most one writable repo is allowed")
+	}
+	if writes == 1 && spec.Branch == "" {
+		return ws, errors.New("a writable repo requires spec.Branch")
+	}
+	if ws.WorkDir == "" {
+		ws.WorkDir = ContainerWorkspaceRoot
+		if len(spec.Environment.Repos) > 0 {
+			ws.WorkDir = ws.RepoDirs[spec.Environment.Repos[0].Name]
+		}
+	}
+	if spec.TaskKey != "" {
+		ws.Meta["task_key"] = spec.TaskKey
+	}
+	return ws, nil
+}
+
+// ContainerMounts returns only the small host metadata mounts needed for container-local checkouts
+// (never mounting host repos or host mirrors).
+func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount {
+	var out []RepoMount
+	seen := map[string]bool{}
+	add := func(p string, ro bool) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, RepoMount{Path: p, ReadOnly: ro})
+	}
+	if spec.TaskRoot != "" {
+		// Reused task containers mount the task metadata root once so every run's out/cfg/skills
+		// subdirectories become visible without recreating the container.
+		add(spec.TaskRoot, false)
+	} else {
+		add(ws.OutDir, false)
+		add(ws.ConfigDir, false)
+		add(ws.SkillsDir, true)
+	}
+	return out
+}
+
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+const askPassPrelude = `set -eu
+export GIT_TERMINAL_PROMPT=0
+_askpass=""
+if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+  _askpass="$(mktemp)"
+  cat > "$_askpass" <<'EOF'
+#!/bin/sh
+case "$1" in
+  *Username*) printf '%s\n' "x-access-token" ;;
+  *) printf '%s\n' "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ;;
+esac
+EOF
+  chmod 700 "$_askpass"
+  export GIT_ASKPASS="$_askpass"
+  trap 'rm -f "$_askpass"' EXIT
+fi
+`
+
+// ContainerPrepareScript returns a POSIX sh script that clones/fetches all environment repos inside
+// /workspace inside the container and records pre-run SHAs under ws.ConfigDir for hygiene checks.
+func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
+	var b strings.Builder
+	b.WriteString(askPassPrelude)
+	fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(ContainerWorkspaceRoot))
+	metaDir := ws.ConfigDir
+	if metaDir != "" {
+		fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(metaDir))
+	}
+	for _, r := range spec.Environment.Repos {
+		dir := ws.RepoDirs[r.Name]
+		qdir, qurl := shQuote(dir), shQuote(r.URL)
+		cloneFlags := ""
+		if !r.Write {
+			cloneFlags = "--depth 1 "
+		}
+		fmt.Fprintf(&b, "if [ ! -d %s/.git ]; then git clone --quiet %s%s %s; fi\n", qdir, cloneFlags, qurl, qdir)
+		fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
+		baseExpr := shQuote(r.Branch)
+		if r.Branch == "" {
+			baseExpr = `$(git -C ` + qdir + ` symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')`
+		}
+		if r.Write {
+			qbr := shQuote(spec.Branch)
+			fmt.Fprintf(&b, "_base=%s\n", baseExpr)
+			fmt.Fprintf(&b, "if git -C %s rev-parse --verify --quiet \"refs/remotes/origin/\"%s^{commit} >/dev/null; then _start=\"refs/remotes/origin/\"%s; else _start=\"refs/remotes/origin/$_base\"; fi\n", qdir, qbr, qbr)
+			if spec.Detach {
+				fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"$_start\"\n", qdir)
+			} else {
+				fmt.Fprintf(&b, "git -C %s checkout --quiet -B %s \"$_start\"\n", qdir, qbr)
+			}
+			if metaDir != "" {
+				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_write_head")))
+			}
+		} else {
+			fmt.Fprintf(&b, "_base=%s\n", baseExpr)
+			fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"\n", qdir)
+			if metaDir != "" {
+				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_ro_"+r.Name)))
+			}
+		}
+	}
+	return b.String()
+}
+
+// ContainerHygieneScript checks no .factory entry exists in any repo, read-only repos were not
+// modified, and (when detach is true) the writable repo was not modified either.
+func ContainerHygieneScript(ws runtimekit.Workspace, detach bool) string {
+	var b strings.Builder
+	b.WriteString("set -eu\n")
+	names := make([]string, 0, len(ws.RepoDirs))
+	for n := range ws.RepoDirs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		qdir := shQuote(ws.RepoDirs[n])
+		fmt.Fprintf(&b, "if find %s -maxdepth 3 -name .factory -print -quit | grep -q .; then echo %s >&2; exit 1; fi\n", qdir, shQuote("repo "+n+" contains .factory"))
+		if ws.ReadOnlySet[n] {
+			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, shQuote("read-only repo "+n+" was modified"))
+			if ws.ConfigDir != "" {
+				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_ro_"+n))
+				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, shQuote("read-only repo "+n+" moved HEAD"))
+			}
+		} else if detach {
+			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, shQuote("read-only run modified repo "+n))
+			if ws.ConfigDir != "" {
+				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_write_head"))
+				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, shQuote("read-only run moved HEAD in "+n))
+			}
+		}
+	}
+	return b.String()
+}
+
+// ContainerHasUnpushedScript prints the count of commits on HEAD not yet on any remote ref.
+func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
+	return fmt.Sprintf("set -eu\ngit -C %s rev-list --count HEAD --not --remotes\n", shQuote(ws.WorkDir))
+}
+
+// ContainerPushScript pushes HEAD of ws.WorkDir to origin/<branch> inside the container and prints the pushed SHA.
+func ContainerPushScript(ws runtimekit.Workspace, branch string) string {
+	var b strings.Builder
+	b.WriteString(askPassPrelude)
+	qdir, qbr := shQuote(ws.WorkDir), shQuote(branch)
+	fmt.Fprintf(&b, "git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
+	fmt.Fprintf(&b, "git -C %s rev-parse HEAD\n", qdir)
+	return b.String()
+}

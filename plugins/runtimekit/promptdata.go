@@ -35,6 +35,14 @@ func PromptData(def core.Definition, cw *core.CompiledWorkflow, envName, nodeNam
 }
 
 func taskPromptData(tf core.TaskFacts) map[string]any {
-	return map[string]any{"id": tf.ID, "title": tf.Title, "body": trackerkit.Body(tf), "stage": tf.Stage,
-		"url": tf.URL, "labels": trackerkit.Labels(tf)}
+	return map[string]any{
+		"id":       tf.ID,
+		"title":    tf.Title,
+		"body":     trackerkit.Body(tf),
+		"stage":    tf.Stage,
+		"url":      tf.URL,
+		"labels":   trackerkit.Labels(tf),
+		"fields":   tf.Fields,
+		"comments": trackerkit.Comments(tf),
+	}
 }

@@ -267,7 +267,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 		noAgentProbes++
 		if noAgentProbes > maxIterations {
-			return last, fmt.Errorf("task %s still produced effects after %d iterations", ref, maxIterations)
+			return last, fmt.Errorf("task %s still produced effects after %d iterations (last effects: %s)", ref, maxIterations, effectKindsSummary(last))
 		}
 		facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 		if err != nil {
@@ -284,11 +284,9 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			}
 		}
 		if probeCount == 0 {
-			restored, restoreErr := d.restoreRuns(ctx, rs, envName, ref)
-			if restoreErr != nil {
+			if restored, restoreErr := d.restoreRuns(ctx, rs, envName, ref); restoreErr != nil {
 				return last, restoreErr
-			}
-			if restored {
+			} else if restored {
 				probeCount++
 				handleProcess(pr)
 				waveLaunched = true
@@ -296,6 +294,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			}
 		}
 		if terminal {
+			d.releaseTaskWorkspace(ctx, envName, ref.ID)
 			return last, nil
 		}
 		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {

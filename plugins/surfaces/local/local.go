@@ -82,7 +82,7 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("surface %q: %w", name, err)
 	}
-	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) }}, nil
+	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }}, nil
 }
 
 func (s *Surface) Name() string { return s.name }

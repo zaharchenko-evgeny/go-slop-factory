@@ -5,8 +5,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -54,6 +57,45 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	if jsonOut {
 		return writeJSON(a.Stdout, view)
 	}
-	fmt.Fprintf(a.Stdout, "%s:%s stage=%s branch=%s %s\n", view.Task.Tracker, view.Task.ID, view.Task.Stage, view.Branch, view.Task.Title)
+	writeTaskShowText(a.Stdout, view)
 	return nil
+}
+
+func writeTaskShowText(w io.Writer, view TaskShowView) {
+	fmt.Fprintf(w, "%s:%s stage=%s branch=%s %s\n", view.Task.Tracker, view.Task.ID, view.Task.Stage, view.Branch, view.Task.Title)
+	if len(view.Labels) > 0 {
+		fmt.Fprintf(w, "labels: %s\n", strings.Join(view.Labels, ", "))
+	}
+	if len(view.Task.Fields) > 0 {
+		keys := make([]string, 0, len(view.Task.Fields))
+		for k := range view.Task.Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			pairs = append(pairs, k+"="+view.Task.Fields[k])
+		}
+		fmt.Fprintf(w, "fields: %s\n", strings.Join(pairs, " "))
+	}
+	if view.PR != nil && view.PR.URL != "" {
+		fmt.Fprintf(w, "pr: %s (ci=%s)\n", view.PR.URL, view.PR.CI)
+	}
+	if strings.TrimSpace(view.Body) != "" {
+		fmt.Fprintf(w, "\n%s\n", strings.TrimSpace(view.Body))
+	}
+	if len(view.Comments) > 0 {
+		fmt.Fprintln(w, "\ncomments:")
+		for _, c := range view.Comments {
+			role := "human"
+			if c.IsBot {
+				role = "bot"
+			}
+			who := c.Author
+			if who == "" {
+				who = role
+			}
+			fmt.Fprintf(w, "  [%s %s (%s)] %s\n", c.ID, who, role, strings.TrimSpace(c.Body))
+		}
+	}
 }

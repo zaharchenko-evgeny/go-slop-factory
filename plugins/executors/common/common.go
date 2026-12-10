@@ -23,10 +23,28 @@ import (
 // config struct embeds it inline.
 type Config struct {
 	TimeoutSec int                `yaml:"timeout,omitempty"`
+	Checkout   string             `yaml:"checkout,omitempty"` // "host" (default) or "container"
+	Reuse      bool               `yaml:"reuse,omitempty"`    // reuse one container per task (requires checkout: container)
 	Secrets    map[string]string  `yaml:"secrets,omitempty"`
 	Env        []string           `yaml:"env,omitempty"`
 	Network    core.NetworkPolicy `yaml:"network,omitempty"`
 }
+
+// ValidateCheckout validates Checkout and Reuse settings.
+func (c Config) ValidateCheckout() error {
+	switch c.Checkout {
+	case "", "host", "container":
+	default:
+		return fmt.Errorf("invalid checkout mode %q (want host or container)", c.Checkout)
+	}
+	if c.Reuse && c.Checkout != "container" {
+		return errors.New("reuse requires checkout: container")
+	}
+	return nil
+}
+
+// ContainerCheckout reports whether git checkouts live inside the container/sandbox.
+func (c Config) ContainerCheckout() bool { return c.Checkout == "container" }
 
 // Entry is one prepared run: the spec it was prepared from and the resulting workspace.
 type Entry struct {
@@ -71,6 +89,23 @@ func (b *Book) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runt
 	}
 	b.entries[spec.RunID] = &Entry{Spec: spec, WS: ws}
 	return ws, nil
+}
+
+// Record stores a workspace entry prepared without host workspacekit (for container-local checkouts).
+func (b *Book) Record(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[core.RunID]*Entry{}
+	}
+	b.entries[spec.RunID] = &Entry{Spec: spec, WS: ws}
+}
+
+// Forget removes a recorded entry without tearing down any host worktree.
+func (b *Book) Forget(id core.RunID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.entries, id)
 }
 
 // Get returns the recorded entry of a run.

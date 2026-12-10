@@ -16,15 +16,16 @@ Lifecycle commands:
                                   registry, and where each trigger and effect runs on the surface; exit 1 on error
   deploy [--plan]                 Validate the surface first, then diff or apply surface setup and tracker stages
   undeploy [--purge]              Remove surface automations/workspaces (keeps logs unless --purge)
-  start [--foreground] [dirs...]  Start the factory loop or enable Air automations
+  start [--background] [--plain] [dirs...]
+                                  Start the factory loop in foreground with interactive TUI (--plain streams logs; --background detaches) or enable Air automations
   stop [--now] [dirs...]          Stop the factory loop or pause Air automations
   halt [--reason R] [--by U]      Activate kill switch to freeze outbound mutations
   resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
   overview                        Show status and tasks across all registered factories
   registry <list|add|remove>      Manage the local factory registry
-  task <submit|attach|list|show|open|handback> [args]
-                                  Submit, inspect, open locally, and hand back tasks
+  task <submit|attach|list|show|open|handback|reply> [args]
+                                  Submit, inspect, open locally, reply to, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
   trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]
@@ -49,6 +50,7 @@ Setup & observability commands:
   doctor                          Run validate, then check skills, prompts, notifications, env
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
+  tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies
   analyze [--window 7d] [--telemetry path] [--prometheus url]
                                   Aggregate run and telemetry stats and suggest improvements
   eval <export|run|compare> [args]

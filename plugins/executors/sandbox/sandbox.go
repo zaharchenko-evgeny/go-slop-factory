@@ -51,7 +51,11 @@ func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
 		if errors.As(err, &ee) {
 			res.ExitCode = ee.ExitCode()
 		}
-		return res, fmt.Errorf("sbx %s: %w: %s", strings.Join(args, " "), err, res.Stderr)
+		label := strings.Join(args, " ")
+		if len(args) >= 2 && args[0] == "exec" {
+			label = "exec " + args[1]
+		}
+		return res, fmt.Errorf("sbx %s: %w: %s", label, err, res.Stderr)
 	}
 	return res, nil
 }
@@ -71,11 +75,13 @@ type Executor struct {
 	name   string
 	cfg    Config
 	sbx    Runner
+	docker Runner
 	book   common.Book
 	getenv func(string) string
 
-	mu   sync.Mutex
-	runs map[core.RunID]*execRun
+	mu       sync.Mutex
+	runs     map[core.RunID]*execRun
+	builtTag string
 }
 
 var _ runtimekit.Executor = (*Executor)(nil)
@@ -83,6 +89,9 @@ var _ runtimekit.Executor = (*Executor)(nil)
 // Config is the docker-sandbox executor's executors.<name> block.
 type Config struct {
 	common.Config `yaml:",inline"`
+	Template      string `yaml:"template,omitempty"`
+	Dockerfile    string `yaml:"dockerfile,omitempty"`
+	Pull          string `yaml:"pull,omitempty"`
 	CPUs          int    `yaml:"cpus,omitempty"`
 	Memory        string `yaml:"memory,omitempty"`
 	AuthFiles     string `yaml:"auth_files,omitempty"`
@@ -94,18 +103,27 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
+	if err := c.ValidateCheckout(); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	if err := validatePull(c.Pull); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	if c.Dockerfile != "" && !filepath.IsAbs(c.Dockerfile) && cfg.BaseDir != "" {
+		c.Dockerfile = filepath.Join(cfg.BaseDir, c.Dockerfile)
+	}
 	return NewWithRunner(name, c, DefaultRunner)
 }
 
 // NewWithRunner builds a sandbox executor with a custom sbx runner.
 func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
-	return &Executor{name: name, cfg: cfg, sbx: sbx, getenv: os.Getenv, runs: map[core.RunID]*execRun{}}, nil
+	return &Executor{name: name, cfg: cfg, sbx: sbx, docker: defaultDockerRunner, getenv: os.Getenv, runs: map[core.RunID]*execRun{}}, nil
 }
 
 func (e *Executor) Name() string { return e.name }
 
 func (e *Executor) Caps() runtimekit.Caps {
-	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}
+	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
 }
 
 func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name) + "-" }
@@ -113,6 +131,14 @@ func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name)
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	if e.cfg.ContainerCheckout() {
+		ws, err := common.ContainerWorkspace(spec)
+		if err != nil {
+			return ws, err
+		}
+		e.book.Record(spec, ws)
+		return ws, nil
+	}
 	return e.book.Prepare(ctx, spec)
 }
 
@@ -131,6 +157,7 @@ func (e *Executor) authFiles() []string {
 // is an extra path, read-only unless it must be written (out dir).
 func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace) []string {
 	args := []string{"create", "--name", e.sandboxName(ws.RunID)}
+	args = append(args, e.templateFlags()...)
 	if e.cfg.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(e.cfg.CPUs))
 	}
@@ -138,8 +165,8 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace) []str
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "-e", "FACTORY_NAME="+e.name, "-e", "FACTORY_RUN="+string(ws.RunID))
-	if m := common.NetworkMode(entry.Spec, e.cfg.Config).Mode; m == "none" || m == "allowlist" {
-		args = append(args, "--deny-network", "**") // allowlist hosts are re-allowed after create
+	if m := common.NetworkMode(entry.Spec, e.cfg.Config).Mode; m == "none" {
+		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
 	mounts := common.Mounts(ws)
@@ -209,7 +236,7 @@ func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, en
 	for _, kv := range envFlags {
 		args = append(args, "-e", kv)
 	}
-	args = append(args, e.sandboxName(ws.RunID))
+	args = append(args, e.targetSandboxName(ws.RunID))
 	if envFile != "" {
 		if cmd.PromptFile != "" {
 			out := append(args, "sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
@@ -254,17 +281,18 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	name := e.sandboxName(ws.RunID)
-	if _, err := e.sbx(ctx, e.createArgs(entry, ws)...); err != nil {
+	name := e.targetSandboxName(ws.RunID)
+	created, err := e.ensureSandbox(ctx, name, entry, ws)
+	if err != nil {
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	if p := common.NetworkMode(entry.Spec, e.cfg.Config); p.Mode == "allowlist" && len(p.Allow) > 0 {
-		if _, err := e.sbx(ctx, "policy", "allow", "network", "--sandbox", name, strings.Join(p.Allow, ",")); err != nil {
+	if err := e.prepareContainerCheckout(ctx, entry, ws, envFile); err != nil {
+		if created {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
-			releaseRun()
-			return runtimekit.RunHandle{}, err
 		}
+		releaseRun()
+		return runtimekit.RunHandle{}, err
 	}
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
@@ -354,7 +382,7 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 		r.mu.Unlock()
 		r.cancel()
 	}
-	if _, err := e.sbx(ctx, "stop", e.sandboxName(id)); err != nil && !isNoSuch(err) {
+	if _, err := e.sbx(ctx, "stop", e.targetSandboxName(id)); err != nil && !isNoSuch(err) {
 		return err
 	}
 	return nil
@@ -368,7 +396,7 @@ func isNoSuch(err error) bool {
 	return strings.Contains(m, "no such") || strings.Contains(m, "not found")
 }
 
-// Teardown removes the sandbox and the host worktrees.
+// Teardown removes the sandbox and any host worktrees (keeping reused per-task sandboxes until ReleaseTask).
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	var rerr error
 	if r := e.run(id); r != nil {
@@ -382,12 +410,24 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 			rerr = ctx.Err()
 		}
 	}
-	if _, err := e.sbx(ctx, "rm", "-f", e.sandboxName(id)); err != nil && !isNoSuch(err) {
-		rerr = errors.Join(rerr, err)
+	reusedTask := false
+	if e.cfg.Reuse {
+		if entry, ok := e.book.Get(id); ok && entry.Spec.TaskKey != "" {
+			reusedTask = true
+		}
+	}
+	if !reusedTask {
+		if _, err := e.sbx(ctx, "rm", "-f", e.targetSandboxName(id)); err != nil && !isNoSuch(err) {
+			rerr = errors.Join(rerr, err)
+		}
 	}
 	e.mu.Lock()
 	delete(e.runs, id)
 	e.mu.Unlock()
+	if e.cfg.ContainerCheckout() {
+		e.book.Forget(id)
+		return rerr
+	}
 	return errors.Join(rerr, e.book.Teardown(ctx, id))
 }
 

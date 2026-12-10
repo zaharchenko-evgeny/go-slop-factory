@@ -25,7 +25,7 @@ It applies every standard effect kind.
 
 ## Caveats
 
-- One daemon per state dir. `start` without `--foreground` spawns a background process and returns once it holds the lock. It logs to `<state>/logs/daemon.log`.
+- One daemon per state dir. `start` runs in the foreground by default, streaming logs until Esc, Ctrl-C, SIGHUP (terminal close), or SIGTERM. Pass `--background` to detach it and log to `<state>/logs/daemon.log`.
 - Nodes whose agent harness is `human` are not run.
 - A node with `min_isolation` above the executor's isolation fails.
 - Host `tools` are installed only for `host` isolation executors.

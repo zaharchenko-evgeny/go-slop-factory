@@ -165,7 +165,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	} else if hasWrite {
 		branch = firstNonEmpty(branchOverride, vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, runID))
 	}
-	outDir, skillsDir, configDir := d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
+	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
 	for _, p := range []string{outDir, skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return nil, nil, err
@@ -183,11 +183,11 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	}
 	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, envName, roleName),
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("prepare workspace: %w", err)
+		return nil, nil, fmt.Errorf("%w: prepare workspace: %w", errInfraLaunch, err)
 	}
 	var savedCompletion *runtimekit.RunCompletion
 	var savedPub savedAgentCompletion
@@ -210,12 +210,8 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			return &out, nil, err
 		}
 		bg := context.WithoutCancel(ctx)
-		if hasWrite && vcs.NodeOutput(node).Pushes() {
-			ahead, err := gitOut(bg, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
-			if err != nil {
-				return &out, nil, err
-			}
-			publish = ahead != "0"
+		if publish, err = d.shouldPublish(bg, node, hasWrite, ws, facts); err != nil {
+			return &out, nil, err
 		}
 		if checkpoint != nil {
 			if err := d.checkpoint(bg, runID, checkpoint); err != nil {
@@ -233,7 +229,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			}
 		}
 	}
-	if err := d.wm.VerifyHygiene(ctx, ws); err != nil {
+	if err := d.verifyWorkspaceHygiene(ctx, ws); err != nil {
 		return &out, nil, err
 	}
 	if publish {
@@ -372,10 +368,12 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
 		return out, recovery, err
 	}
+	preHead := d.preRunHead(runCtx, ws)
 	handle, err := d.ex.Start(runCtx, ws, cmd)
 	if err != nil {
-		return out, recovery, fmt.Errorf("start agent: %w", err)
+		return out, recovery, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
 	}
+	d.s.logf("run %s: start node=%s env=%s task=%s agent=%s", runID, nodeName, envName, meta.Task.ID, meta.Agent)
 	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
 		return out, recovery, err
 	}
@@ -401,13 +399,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 			out.Usage = parsed
 		}
 	}
-	if out.State != core.RunStateSucceeded {
-		return out, recovery, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, tail(out.Stderr+out.Stdout, 600))
-	}
-	if out.Outcome == nil {
-		return out, recovery, errors.New("agent finished without reporting an outcome (outcome.json is missing)")
-	}
-	return out, recovery, nil
+	return out, recovery, d.checkRunResult(ctx, meta, ws, preHead, &out)
 }
 
 func tail(s string, n int) string {

@@ -22,44 +22,16 @@ const maxPublishAttempts = 5
 const publishTimeout = 5 * time.Minute
 
 func hasFinalCompletion(c *runtimekit.RunCompletion) bool {
-	return c != nil && (c.State == core.RunStateCancelled || c.Delivery.Event.Key != "")
+	return c != nil && (c.State == core.RunStateCancelled || c.State == core.RunStateLost || c.Delivery.Event.Key != "")
 }
 
 func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, facts core.Facts, out *runtimekit.RunOutput, publication *runPublication, runErr error) (_ core.RunID, _ *core.Delivery, err error) {
 	bg := context.WithoutCancel(runCtx)
-	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
-	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
-	if out != nil {
-		result.ExitCode, result.Usage = out.ExitCode, out.Usage
-	}
-	var (
-		delivery *core.Delivery
-		repCopy  core.OutcomeReport
-	)
-	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
-		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
-	} else {
-		rep := &core.OutcomeReport{}
-		if runErr != nil {
-			result.State = core.RunStateFailed
-			rep.Outcome, rep.Note = failedOutcome, runErr.Error()
-		} else {
-			rep = out.Outcome
-		}
-		rep.Node = meta.Node
-		repCopy = *rep
-		result.Outcome, result.Note = rep.Outcome, runNote(rep.Note, rep.Data)
-		delivery = &core.Delivery{
-			Event: core.Event{
-				Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: result.At,
-				Data: map[string]any{"node": meta.Node, "outcome": rep.Outcome, "run_id": string(runID),
-					"launch_stage": meta.Stage, "run_state": string(result.State)},
-			},
-			Run: d.runFacts(bg, ref, runID, rep),
-		}
-	}
+	runID := meta.RunID
+	result, delivery, repCopy := d.buildRunOutcome(runCtx, meta, out, runErr)
+	var finalized bool
 	defer func() {
-		if err != nil {
+		if err != nil && !finalized {
 			sess.Interrupt(runtimekit.RunResult{State: core.RunStateRunning, Note: "completion deferred", Err: err})
 		} else {
 			sess.Interrupt(result)
@@ -116,6 +88,10 @@ func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSessi
 	fin, err := d.finalizeRun(runCtx, run, record)
 	if err != nil {
 		return runID, nil, err
+	}
+	finalized = true
+	if errors.Is(runErr, errInfraLaunch) {
+		return runID, nil, runErr
 	}
 	return runID, fin, nil
 }
@@ -292,7 +268,7 @@ func (d *driver) cleanupCompletedRun(ctx context.Context, run runtimekit.RunReco
 	if err := d.ex.Teardown(ctx, run.RunID); err != nil {
 		return fmt.Errorf("tear down execution: %w", err)
 	}
-	if err := d.wm.Teardown(ctx, runtimekit.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, run.RunID)}); err != nil {
+	if err := d.teardownHostWorktree(ctx, run.RunID); err != nil {
 		return fmt.Errorf("tear down workspace: %w", err)
 	}
 	if err := d.j.ClearRunCompletion(ctx, run.RunID); err != nil && !errors.Is(err, core.ErrNotFound) {

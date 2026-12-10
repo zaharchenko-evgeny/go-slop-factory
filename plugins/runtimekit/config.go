@@ -72,6 +72,10 @@ func parse(def core.Definition) (Declared, error) {
 			errs = append(errs, err)
 		}
 	}
+	for k, ec := range d.Executors {
+		ec.BaseDir = def.Dir
+		d.Executors[k] = ec
+	}
 	return d, errors.Join(errs...)
 }
 
@@ -223,8 +227,9 @@ type AgentSpec struct {
 // ExecutorConfig configures a named executor. Type picks the executor plugin, which decodes every
 // other key of the block (Config) into its own struct.
 type ExecutorConfig struct {
-	Type   string         `yaml:"type" json:"type"`
-	Config map[string]any `yaml:",inline" json:"config,omitempty"`
+	Type    string         `yaml:"type" json:"type"`
+	Config  map[string]any `yaml:",inline" json:"config,omitempty"`
+	BaseDir string         `yaml:"-" json:"-"`
 }
 
 // Decode unmarshals ec.Config into dst via YAML.

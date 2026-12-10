@@ -56,6 +56,8 @@ type WorkspaceSpec struct {
 	Detach      bool // detach even the writable repo so concurrent read-only nodes never lock the branch
 	StateDir    string
 	WorkDirRoot string
+	TaskKey     string // stable per-task key ("<env>-<task>") for optional container/workspace reuse
+	TaskRoot    string // host directory mounted once for reused task containers (holds per-run out/cfg/skills)
 	SkillsDir   string
 	ConfigDir   string
 	OutDir      string
@@ -138,6 +140,19 @@ type Executor interface {
 	Stop(ctx context.Context, id core.RunID) error
 	Teardown(ctx context.Context, id core.RunID) error
 	List(ctx context.Context) ([]core.RunID, error)
+}
+
+// ContainerExecutor is optionally implemented by executors that check out repositories inside
+// the container/microVM (no host git mirrors or host worktrees) and optionally reuse one
+// container per task until ReleaseTask is called.
+type ContainerExecutor interface {
+	ContainerCheckout() bool
+	ReusesTask() bool
+	HeadSHA(ctx context.Context, ws Workspace) (string, error)
+	HasUnpushedCommits(ctx context.Context, ws Workspace) (bool, error)
+	VerifyHygiene(ctx context.Context, ws Workspace) error
+	PushBranch(ctx context.Context, ws Workspace, branch string) (string, error)
+	ReleaseTask(ctx context.Context, taskKey string) error
 }
 
 // Agent translates a neutral AgentRunSpec into a harness-specific CLI command and config files.

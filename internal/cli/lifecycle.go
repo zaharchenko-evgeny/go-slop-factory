@@ -83,16 +83,34 @@ func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args
 func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []string) error {
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	fg := fs.Bool("foreground", false, "keep loop attached to foreground")
+	fg := fs.Bool("foreground", true, "run loop in foreground (default)")
+	bg := fs.Bool("background", false, "detach loop into a background daemon")
+	plain := fs.Bool("plain", false, "stream plain log lines instead of interactive TUI")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
+	foreground := *fg && !*bg
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		dirs = []string{dir}
 	}
-	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
+	if foreground && !*plain && len(dirs) == 1 && isInteractiveTTY(a.Stdin, a.Stdout) {
+		def, err := plugins.LoadDefinition(dirs[0])
+		if err != nil {
+			return err
+		}
+		surf, surfName, err := a.resolveSurface(def, surfaceOverride)
+		if err != nil {
+			return err
+		}
+		return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
+	}
+	if foreground {
+		restore := watchForegroundStop(sigCtx, cancel, a.Stdin)
+		defer restore()
+	}
 	for _, d := range dirs {
 		def, err := plugins.LoadDefinition(d)
 		if err != nil {
@@ -102,10 +120,14 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
-		if err := surf.Start(sigCtx, def, core.StartOpts{Foreground: *fg}); err != nil {
+		if err := surf.Start(sigCtx, def, core.StartOpts{Foreground: foreground}); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Stdout, "started %s on surface %s\n", def.Factory.Name, surfName)
+		if foreground {
+			fmt.Fprintf(a.Stdout, "stopped %s on surface %s\n", def.Factory.Name, surfName)
+		} else {
+			fmt.Fprintf(a.Stdout, "started %s on surface %s\n", def.Factory.Name, surfName)
+		}
 	}
 	return nil
 }

@@ -949,3 +949,55 @@ printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
 		t.Fatalf("runs after recovery = %+v, want original run %s succeeded", runs, originalID)
 	}
 }
+
+type failOnceStartExecutor struct {
+	runtimekit.Executor
+	fail *atomic.Bool
+}
+
+func (e failOnceStartExecutor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
+	if e.fail.Load() {
+		return runtimekit.RunHandle{}, errors.New("sandbox blocked by network rule")
+	}
+	return e.Executor.Start(ctx, ws, cmd)
+}
+
+// A pre-launch infrastructure failure (Prepare/Start before the agent runs) records RunStateLost,
+// releases start_key, and automatically retries once infrastructure is fixed.
+func TestInfraLaunchFailureReleasesStartKeyForRetry(t *testing.T) {
+	f := newFixture(t, devScript)
+	delete(f.def.Workflow.Nodes, "review")
+
+	var fail atomic.Bool
+	fail.Store(true)
+	runtimekit.RegisterExecutor(f.reg, "flaky-infra", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
+		base, err := runtimekit.NewExecutor(f.reg, name, runtimekit.ExecutorConfig{Type: "worktree"})
+		if err != nil {
+			return nil, err
+		}
+		return failOnceStartExecutor{Executor: base, fail: &fail}, nil
+	})
+	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "flaky-infra"})
+
+	ctx := context.Background()
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err == nil {
+		t.Fatal("expected infrastructure launch error on first attempt")
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateLost || f.task().Stage != "in-dev" {
+		t.Fatalf("after infra failure: runs=%+v stage=%q, want 1 lost run in in-dev", runs, f.task().Stage)
+	}
+
+	// Fix infrastructure and re-drive: the same start_key must be reclaimed and move the task forward.
+	fail.Store(false)
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatalf("retry after infra fix: %v", err)
+	}
+	if f.task().Stage != "in-review" {
+		t.Fatalf("stage after retry = %q, want in-review", f.task().Stage)
+	}
+	runs = f.runs()
+	if len(runs) != 2 || runs[0].State != core.RunStateSucceeded || runs[1].State != core.RunStateLost || runs[0].StartKey != runs[1].StartKey {
+		t.Fatalf("runs after retry = %+v, want newest run succeeded on same start_key as lost run", runs)
+	}
+}

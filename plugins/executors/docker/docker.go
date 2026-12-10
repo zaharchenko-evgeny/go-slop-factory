@@ -52,10 +52,11 @@ type Executor struct {
 	getenv func(string) string
 	uid    string // "uid:gid" the container runs as
 
-	mu      sync.Mutex
-	running map[core.RunID]bool
-	stopped map[core.RunID]bool
-	built   bool
+	mu       sync.Mutex
+	running  map[core.RunID]bool
+	stopped  map[core.RunID]bool
+	execRuns map[core.RunID]*execRun
+	built    bool
 }
 
 var _ runtimekit.Executor = (*Executor)(nil)
@@ -74,6 +75,12 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	var c Config
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	if err := c.ValidateCheckout(); err != nil {
+		return nil, fmt.Errorf("executor %q: %w", name, err)
+	}
+	if c.Dockerfile != "" && !filepath.IsAbs(c.Dockerfile) && cfg.BaseDir != "" {
+		c.Dockerfile = filepath.Join(cfg.BaseDir, c.Dockerfile)
 	}
 	return NewWithRunner(name, c, DefaultRunner)
 }
@@ -94,7 +101,7 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 func (e *Executor) Name() string { return e.name }
 
 func (e *Executor) Caps() runtimekit.Caps {
-	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
 }
 
 func (e *Executor) containerName(id core.RunID) string {
@@ -122,10 +129,18 @@ func (e *Executor) image(ctx context.Context) (string, error) {
 	return tag, nil
 }
 
-// Prepare builds the host worktrees. An allowlist cannot be enforced by plain docker, so it is refused.
+// Prepare builds the workspace (host worktrees or container-local paths). An allowlist cannot be enforced by plain docker, so it is refused.
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
+	}
+	if e.cfg.ContainerCheckout() {
+		ws, err := common.ContainerWorkspace(spec)
+		if err != nil {
+			return ws, err
+		}
+		e.book.Record(spec, ws)
+		return ws, nil
 	}
 	return e.book.Prepare(ctx, spec)
 }
@@ -221,6 +236,14 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		e.mu.Unlock()
 	}
 
+	if e.cfg.ContainerCheckout() {
+		h, err := e.startContainerMode(ctx, entry, ws, cmd)
+		if err != nil {
+			releaseRunning()
+			return runtimekit.RunHandle{}, err
+		}
+		return h, nil
+	}
 	image, err := e.image(ctx)
 	if err != nil {
 		releaseRunning()
@@ -253,6 +276,9 @@ func isNoSuch(err error) bool {
 
 // Collect waits for the container, then fetches its logs and outcome.json.
 func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
+	if e.cfg.ContainerCheckout() {
+		return e.collectContainerMode(ctx, ws)
+	}
 	out := runtimekit.RunOutput{RunID: ws.RunID}
 	name := e.containerName(ws.RunID)
 	waitCtx := ctx
@@ -328,23 +354,58 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 	e.mu.Lock()
 	e.stopped[id] = true
+	r := e.execRuns[id]
 	e.mu.Unlock()
-	if _, err := e.run(ctx, "stop", "-t", "10", e.containerName(id)); err != nil && !isNoSuch(err) {
+	if r != nil {
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		r.cancel()
+		return nil
+	}
+	if _, err := e.run(ctx, "stop", "-t", "10", e.targetContainerName(id)); err != nil && !isNoSuch(err) {
 		return err
 	}
 	return nil
 }
 
-// Teardown removes the container and the host worktrees.
+// Teardown removes the container and any host worktrees (keeping reused per-task containers until ReleaseTask).
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	var rerr error
-	if _, err := e.run(ctx, "rm", "-f", e.containerName(id)); err != nil && !isNoSuch(err) {
-		rerr = err
+	e.mu.Lock()
+	r := e.execRuns[id]
+	e.mu.Unlock()
+	if r != nil {
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		r.cancel()
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			rerr = ctx.Err()
+		}
+	}
+	reusedTask := false
+	if e.cfg.Reuse {
+		if entry, ok := e.book.Get(id); ok && entry.Spec.TaskKey != "" {
+			reusedTask = true
+		}
+	}
+	if !reusedTask {
+		if _, err := e.run(ctx, "rm", "-f", e.targetContainerName(id)); err != nil && !isNoSuch(err) {
+			rerr = errors.Join(rerr, err)
+		}
 	}
 	e.mu.Lock()
 	delete(e.running, id)
 	delete(e.stopped, id)
+	delete(e.execRuns, id)
 	e.mu.Unlock()
+	if e.cfg.ContainerCheckout() {
+		e.book.Forget(id)
+		return rerr
+	}
 	return errors.Join(rerr, e.book.Teardown(ctx, id))
 }
 

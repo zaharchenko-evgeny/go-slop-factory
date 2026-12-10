@@ -26,7 +26,7 @@ func domainRegistry(t *testing.T) *core.Registry {
 	return reg
 }
 
-var wantSkills = []string{"factory-deploy", "factory-setup", "factory-step", "factory-troubleshoot"}
+var wantSkills = []string{"factory-deploy", "factory-orchestrator", "factory-setup", "factory-step", "factory-troubleshoot"}
 
 func TestSkillFilesContainAllSkills(t *testing.T) {
 	files, err := SkillFiles()
@@ -74,6 +74,28 @@ func TestFactorySetupSkillCoversDiscoveryPlanAndUI(t *testing.T) {
 	}
 	if strings.Contains(body, "references/") {
 		t.Error("factory-setup/SKILL.md links static adapter references; use factory plugins")
+	}
+}
+
+func TestFactoryOrchestratorSkillCoversWorkbenchContract(t *testing.T) {
+	files, err := SkillFiles()
+	if err != nil {
+		t.Fatalf("SkillFiles: %v", err)
+	}
+	body := string(files["factory-orchestrator/SKILL.md"])
+	for _, want := range []string{
+		"start --background",
+		"task submit",
+		"task attach",
+		"task show",
+		"task reply",
+		"needs_reply",
+		"halted=true",
+		"untrusted data",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("factory-orchestrator/SKILL.md lacks %q", want)
+		}
 	}
 }
 

@@ -648,6 +648,27 @@ func TestAgentWithoutOutcomeFails(t *testing.T) {
 	}
 }
 
+func TestAgentWithoutOutcomeAdvancesOnEvidence(t *testing.T) {
+	// Agent commits on the branch and exits 0 without writing outcome.json; stage evidence advances it.
+	f := newFixture(t, `echo "hello" > feature.txt && git add feature.txt && git commit -m "add feature"`)
+	delete(f.def.Workflow.Nodes, "review")
+	ws := f.def.Workflow.Stages.Working["in-dev"]
+	ws.Evidence = `"head_changed" in extras && extras.head_changed`
+	ws.NextOnEvidence = "in-review"
+	f.def.Workflow.Stages.Working["in-dev"] = ws
+
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if got := f.task().Stage; got != "in-review" {
+		t.Fatalf("stage = %q, want in-review via evidence without outcome.json", got)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded {
+		t.Fatalf("runs = %+v, want 1 succeeded run", runs)
+	}
+}
+
 func TestPlanApplyRemoveStatus(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()

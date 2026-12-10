@@ -5,7 +5,7 @@ import (
 	"io/fs"
 )
 
-//go:embed .agents/skills/factory-deploy .agents/skills/factory-setup .agents/skills/factory-step .agents/skills/factory-troubleshoot
+//go:embed .agents/skills/factory-deploy .agents/skills/factory-orchestrator .agents/skills/factory-setup .agents/skills/factory-step .agents/skills/factory-troubleshoot
 var rawSkillsFS embed.FS
 
 // SkillsFS returns the bundled agent skills rooted at .agents/skills.

@@ -24,67 +24,72 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printUsage()
 		return nil
 	}
-	cmd, subArgs := rest[0], rest[1:]
+	return a.dispatch(ctx, *dir, *surfaceOverride, rest[0], rest[1:], *jsonOut)
+}
+
+func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, subArgs []string, jsonOut bool) error {
 	switch cmd {
 	case "help", "-h", "--help":
 		a.printUsage()
 		return nil
 	case "plugins":
-		return a.cmdPlugins(subArgs, *jsonOut)
+		return a.cmdPlugins(subArgs, jsonOut)
 	case "init":
-		return a.cmdInit(*dir, subArgs)
+		return a.cmdInit(dir, subArgs)
 	case "skills":
-		return a.cmdSkills(*dir, subArgs)
+		return a.cmdSkills(dir, subArgs)
 	case "doctor":
-		return a.cmdDoctor(*dir, *surfaceOverride, *jsonOut)
+		return a.cmdDoctor(dir, surfaceOverride, jsonOut)
 	case "validate":
-		return a.cmdValidate(*dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdValidate(dir, surfaceOverride, subArgs, jsonOut)
 	case "deploy":
-		return a.cmdDeploy(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdDeploy(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "undeploy":
-		return a.cmdUndeploy(ctx, *dir, *surfaceOverride, subArgs)
+		return a.cmdUndeploy(ctx, dir, surfaceOverride, subArgs)
 	case "start":
-		return a.cmdStart(ctx, *dir, *surfaceOverride, subArgs)
+		return a.cmdStart(ctx, dir, surfaceOverride, subArgs)
 	case "stop":
-		return a.cmdStop(ctx, *dir, *surfaceOverride, subArgs)
+		return a.cmdStop(ctx, dir, surfaceOverride, subArgs)
 	case "halt":
-		return a.cmdHalt(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdHalt(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "resume":
-		return a.cmdResume(ctx, *dir, *surfaceOverride, *jsonOut)
+		return a.cmdResume(ctx, dir, surfaceOverride, jsonOut)
 	case "status":
-		return a.cmdStatus(ctx, *dir, *surfaceOverride, *jsonOut)
+		return a.cmdStatus(ctx, dir, surfaceOverride, jsonOut)
 	case "overview":
-		return a.cmdOverview(ctx, *dir, *surfaceOverride, *jsonOut)
+		return a.cmdOverview(ctx, dir, surfaceOverride, jsonOut)
 	case "registry":
-		return a.cmdRegistry(subArgs, *jsonOut)
+		return a.cmdRegistry(subArgs, jsonOut)
 	case "task":
-		return a.cmdTask(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdTask(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "run":
-		return a.cmdRun(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdRun(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "trigger":
-		return a.cmdTrigger(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdTrigger(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "begin":
-		return a.cmdBegin(ctx, *dir, *surfaceOverride, subArgs)
+		return a.cmdBegin(ctx, dir, surfaceOverride, subArgs)
 	case "describe":
-		return a.cmdDescribe(*dir, subArgs, *jsonOut)
+		return a.cmdDescribe(dir, subArgs, jsonOut)
 	case "outcome":
-		return a.cmdOutcome(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdOutcome(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "ask":
-		return a.cmdAsk(ctx, *dir, *surfaceOverride, subArgs)
+		return a.cmdAsk(ctx, dir, surfaceOverride, subArgs)
 	case "tick":
-		return a.cmdTick(ctx, *dir, *surfaceOverride, subArgs, *jsonOut)
+		return a.cmdTick(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "reconcile": // alias for `tick --all`
-		return a.cmdTick(ctx, *dir, *surfaceOverride, append([]string{"--all"}, subArgs...), *jsonOut)
+		return a.cmdTick(ctx, dir, surfaceOverride, append([]string{"--all"}, subArgs...), jsonOut)
 	case "replay":
-		return a.cmdReplay(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdReplay(ctx, dir, subArgs, jsonOut)
 	case "mcp":
-		return a.cmdMCP(ctx, *dir, subArgs)
+		return a.cmdMCP(ctx, dir, subArgs)
 	case "ui":
-		return a.cmdUI(ctx, *dir, subArgs)
+		return a.cmdUI(ctx, dir, subArgs)
+	case "tui":
+		return a.cmdTUI(ctx, dir, surfaceOverride, subArgs)
 	case "analyze":
-		return a.cmdAnalyze(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdAnalyze(ctx, dir, subArgs, jsonOut)
 	case "eval":
-		return a.cmdEval(ctx, *dir, subArgs, *jsonOut)
+		return a.cmdEval(ctx, dir, subArgs, jsonOut)
 	default:
 		return &ExitError{Code: 2, Err: fmt.Errorf("unknown command %q (run 'factory help')", cmd)}
 	}

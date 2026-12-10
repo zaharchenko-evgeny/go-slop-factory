@@ -8,6 +8,11 @@ Host worktrees are bind-mounted at their own paths. The agent command runs with 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `docker-sandbox`. |
+| `template` | string | no | agent default | Container image or `sbx template` tag passed as `--template`. Wins over `dockerfile`. |
+| `dockerfile` | string | no | | Dockerfile (for example extending `docker.io/sbx/shell-image:latest`) built once with `docker build` + `docker image save` + `sbx template load`, then launched with `--template <tag> --pull never`. |
+| `pull` | string | no | `never` (with `dockerfile`) | Image pull policy passed as `--pull` (`always`, `missing`, `never`). |
+| `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the microVM (no host mirrors or worktrees). |
+| `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one sandbox per task across runs until the task reaches a final stage. |
 | `cpus` | int | no | sbx default | Passed as `--cpus` to `sbx create`. |
 | `memory` | string | no | sbx default | Passed as `--memory` to `sbx create`. |
 | `timeout` | int (seconds) | no | none | Cancels `sbx exec` and runs `sbx stop` after this many seconds. The run fails. |
@@ -17,7 +22,7 @@ Host worktrees are bind-mounted at their own paths. The agent command runs with 
 | `network.mode` | string | no | open | `none` denies all hosts. `allowlist` denies all, then allows `network.allow`. |
 | `network.allow` | list of string | no | | Hosts allowed with `sbx policy allow network` in `allowlist` mode. |
 
-`image`, `dockerfile` and `sbx_version` are not read.
+`image` and `sbx_version` are not read.
 
 ## Environment
 

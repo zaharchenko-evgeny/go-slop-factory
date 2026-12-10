@@ -39,6 +39,7 @@ const (
 	EffectPROpen             = "pr.open"
 	EffectReviewPut          = "review.put"
 	EffectPRRequestReviewers = "pr.request_reviewers"
+	EffectPRResolveThreads   = "pr.resolve_threads"
 	EffectPRMirrorStage      = "pr.mirror_stage"
 	EffectBranchUpdate       = "branch.update"
 	EffectMerge              = "merge"
@@ -78,23 +79,31 @@ type Review struct {
 
 // PRFacts holds fresh pull request state read from a VCS host.
 type PRFacts struct {
-	Number                    int      `json:"number"`
-	Repo                      string   `json:"repo"`
-	Branch                    string   `json:"branch"`
-	Head                      string   `json:"head"`
-	Base                      string   `json:"base"`
-	Author                    string   `json:"author"`
-	CI                        string   `json:"ci"`                // "green", "red", "pending", "none"
-	CIMode                    string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
-	Reviews                   []Review `json:"reviews"`
-	ApprovedAtHead            bool     `json:"approved_at_head"`
-	ChangesRequestedAtHead    bool     `json:"changes_requested_at_head"`
-	ProductChanged            bool     `json:"product_changed"`
-	Conflicting               bool     `json:"conflicting"`
-	Behind                    bool     `json:"behind"`
-	Merged                    bool     `json:"merged"`
-	ExternalReviewWaitExpired bool     `json:"external_review_wait_expired"`
-	URL                       string   `json:"url"`
+	Number                      int      `json:"number"`
+	Repo                        string   `json:"repo"`
+	Branch                      string   `json:"branch"`
+	Head                        string   `json:"head"`
+	Base                        string   `json:"base"`
+	Author                      string   `json:"author"`
+	CI                          string   `json:"ci"`                // "green", "red", "pending", "none"
+	CIMode                      string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
+	Reviews                     []Review `json:"reviews"`
+	ApprovedAtHead              bool     `json:"approved_at_head"`
+	ChangesRequestedAtHead      bool     `json:"changes_requested_at_head"`
+	BotReviewedAtHead           bool     `json:"bot_reviewed_at_head"`
+	BotChangesRequestedAtHead   bool     `json:"bot_changes_requested_at_head"`
+	HumanApprovedAtHead         bool     `json:"human_approved_at_head"`
+	HumanChangesRequestedAtHead bool     `json:"human_changes_requested_at_head"`
+	ReviewersAtHead             []string `json:"reviewers_at_head,omitempty"`
+	ApproversAtHead             []string `json:"approvers_at_head,omitempty"`
+	ChangesRequestedByAtHead    []string `json:"changes_requested_by_at_head,omitempty"`
+	UnresolvedThreads           int      `json:"unresolved_threads"`
+	ProductChanged              bool     `json:"product_changed"`
+	Conflicting                 bool     `json:"conflicting"`
+	Behind                      bool     `json:"behind"`
+	Merged                      bool     `json:"merged"`
+	ExternalReviewWaitExpired   bool     `json:"external_review_wait_expired"`
+	URL                         string   `json:"url"`
 }
 
 // ToFactMap projects PRFacts into a CEL/interpolation map (implements core.FactMap).
@@ -103,23 +112,38 @@ func (p *PRFacts) ToFactMap() map[string]any {
 		return nil
 	}
 	return map[string]any{
-		"number":                       int64(p.Number),
-		"repo":                         p.Repo,
-		"branch":                       p.Branch,
-		"head":                         p.Head,
-		"base":                         p.Base,
-		"author":                       p.Author,
-		"ci":                           p.CI,
-		"ci_mode":                      p.CIMode,
-		"approved_at_head":             p.ApprovedAtHead,
-		"changes_requested_at_head":    p.ChangesRequestedAtHead,
-		"product_changed":              p.ProductChanged,
-		"conflicting":                  p.Conflicting,
-		"behind":                       p.Behind,
-		"merged":                       p.Merged,
-		"external_review_wait_expired": p.ExternalReviewWaitExpired,
-		"url":                          p.URL,
+		"number":                          int64(p.Number),
+		"repo":                            p.Repo,
+		"branch":                          p.Branch,
+		"head":                            p.Head,
+		"base":                            p.Base,
+		"author":                          p.Author,
+		"ci":                              p.CI,
+		"ci_mode":                         p.CIMode,
+		"approved_at_head":                p.ApprovedAtHead,
+		"changes_requested_at_head":       p.ChangesRequestedAtHead,
+		"bot_reviewed_at_head":            p.BotReviewedAtHead,
+		"bot_changes_requested_at_head":   p.BotChangesRequestedAtHead,
+		"human_approved_at_head":          p.HumanApprovedAtHead,
+		"human_changes_requested_at_head": p.HumanChangesRequestedAtHead,
+		"reviewers_at_head":               nonNilStrings(p.ReviewersAtHead),
+		"approvers_at_head":               nonNilStrings(p.ApproversAtHead),
+		"changes_requested_by_at_head":    nonNilStrings(p.ChangesRequestedByAtHead),
+		"unresolved_threads":              int64(p.UnresolvedThreads),
+		"product_changed":                 p.ProductChanged,
+		"conflicting":                     p.Conflicting,
+		"behind":                          p.Behind,
+		"merged":                          p.Merged,
+		"external_review_wait_expired":    p.ExternalReviewWaitExpired,
+		"url":                             p.URL,
 	}
+}
+
+func nonNilStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return in
 }
 
 // VCS reads pull request / branch state and applies git/PR mutations.
@@ -193,6 +217,16 @@ func PRTarget(env, repo, branch string) core.Ref {
 		attrs["branch"] = branch
 	}
 	return core.Ref{Kind: "pr", Env: env, Attrs: attrs}
+}
+
+// PRTargetForRepo constructs a PR target carrying the repo URL so adapters can derive owner/name
+// even when RepoSpec.Name is a single directory name.
+func PRTargetForRepo(env string, repo core.RepoSpec, branch string) core.Ref {
+	ref := PRTarget(env, repo.Name, branch)
+	if repo.URL != "" {
+		ref.Attrs["repo_url"] = repo.URL
+	}
+	return ref
 }
 
 // TargetRepo returns the repository name attached to eff.Target.

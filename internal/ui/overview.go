@@ -22,6 +22,7 @@ func (r *Reader) Tasks(ctx context.Context) (TasksInfo, error)         { return 
 func (r *Reader) TaskDetail(ctx context.Context, tracker, id string) (TaskDetail, error) {
 	return r.srv.taskDetail(ctx, tracker, id)
 }
+func (r *Reader) Runs(ctx context.Context) ([]RunView, error)           { return r.srv.runs(ctx) }
 func (r *Reader) Factories(ctx context.Context) ([]FactoryEntry, error) { return r.srv.factories(ctx) }
 
 // FilterTasks keeps only tasks matching envFilter and stageFilter (empty matches all),

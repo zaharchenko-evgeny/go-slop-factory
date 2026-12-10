@@ -214,7 +214,7 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*v
 		return nil, err
 	}
 	f := &vcs.PRFacts{
-		Number: pr.Number, Repo: repo.Name, Branch: branch, Head: pr.Head.SHA, Base: pr.Base.Ref,
+		Number: pr.Number, Repo: r, Branch: branch, Head: pr.Head.SHA, Base: pr.Base.Ref,
 		Author: pr.User.Login, URL: pr.HTMLURL, Merged: pr.MergedAt != nil, CI: "none",
 		Conflicting: (pr.Mergeable != nil && !*pr.Mergeable) || pr.MergeableState == "dirty",
 		Behind:      pr.MergeableState == "behind",
@@ -222,18 +222,8 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*v
 	if f.Reviews, err = v.reviews(ctx, r, pr.Number); err != nil {
 		return nil, err
 	}
-	for _, rv := range f.Reviews {
-		if rv.Head != f.Head {
-			continue
-		}
-		switch rv.Verdict {
-		case "approve":
-			f.ApprovedAtHead = true
-		case "request_changes":
-			f.ChangesRequestedAtHead = true
-		}
-	}
-	f.ApprovedAtHead = f.ApprovedAtHead && !f.ChangesRequestedAtHead
+	summarizeReviews(f)
+	f.UnresolvedThreads = v.unresolvedThreadCount(ctx, r, pr.Number)
 	if f.CI, err = v.ciState(ctx, r, f.Head); err != nil {
 		return nil, err
 	}
@@ -278,6 +268,11 @@ func str(x any) string { return trackerkit.Str(x) }
 func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 	repo, branch := vcs.TargetRepo(eff), vcs.TargetBranch(eff)
 	if strings.Count(repo, "/") != 1 {
+		if resolved, err := slug(core.RepoSpec{Name: repo, URL: eff.Target.Attr("repo_url")}); err == nil {
+			repo = resolved
+		}
+	}
+	if strings.Count(repo, "/") != 1 {
 		return fmt.Errorf("effect %s: target repo %q must be owner/name", eff.Kind, repo)
 	}
 	if branch == "" {
@@ -287,7 +282,7 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 		return v.open(ctx, repo, branch, eff)
 	}
 	switch eff.Kind {
-	case vcs.EffectReviewPut, vcs.EffectPRRequestReviewers, vcs.EffectPRMirrorStage, vcs.EffectBranchUpdate, vcs.EffectMerge:
+	case vcs.EffectReviewPut, vcs.EffectPRRequestReviewers, vcs.EffectPRResolveThreads, vcs.EffectPRMirrorStage, vcs.EffectBranchUpdate, vcs.EffectMerge:
 	default:
 		return fmt.Errorf("vcs %s: unsupported effect %q", v.name, eff.Kind)
 	}
@@ -303,6 +298,8 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 		return v.review(ctx, repo, pr, eff)
 	case vcs.EffectPRRequestReviewers:
 		return v.requestReviewers(ctx, repo, pr, eff)
+	case vcs.EffectPRResolveThreads:
+		return v.resolveThreads(ctx, eff)
 	case vcs.EffectPRMirrorStage:
 		return v.mirrorStage(ctx, repo, pr, str(eff.Args["value"]))
 	case vcs.EffectBranchUpdate:

@@ -17,10 +17,10 @@ The binary is `factory`. Use `factory -C <dir> <command>` when the definition is
 
 ## 0. Discover capabilities
 
-Do not rely on memory for adapters, config keys or capabilities. Ask the binary. It reports only what it was built with.
+Verify the binary first, then query it for every adapter, config key and capability.
 
-1. Run `factory plugins`. It prints the compact index: trackers, VCS, surfaces, journals, executors, agents, effect handlers, notification channels and event sources.
-2. Run `factory plugins <kind>` to compare the options of one kind. Kinds: `tracker`, `vcs`, `surface`, `journal`, `executor`, `agent`, `effect_handler`, `notification_channel`, `event_source`. The output includes live caps, for example an executor's isolation level and network policy, or the effects a surface supports.
+1. Run `factory plugins`. Confirm it is the Go `go-slop-factory` binary (if `factory` on `PATH` fails or prints the legacy Python CLI, build or point at the Go binary from `./cmd/factory` and report the `PATH` clash to the user).
+2. Run `factory plugins <kind>` to compare the options of one kind. Kinds: `tracker`, `vcs`, `surface`, `journal`, `executor`, `agent`, `effect_handler`, `observer`, `evaluator`, `run_stats`, `notification_channel`, `event_source`. The output includes live caps, for example an executor's isolation level and network policy, or the effects a surface supports.
 3. Run `factory plugins <kind> <name>` for each provider you choose. It prints the config path, config keys, env vars, caveats and YAML examples.
 4. Run `factory plugins core factory`, `factory plugins core workflow`, `factory plugins core effects` and `factory plugins core events`. They describe the core YAML structure, stages, outcomes, effects, event kinds and CEL variables.
 
@@ -28,14 +28,14 @@ Add `--json` when you need to parse the output.
 
 ## 1. Interview
 
-Ask one round at a time. Give a recommended answer for each question. Ground each recommendation in facts you look up yourself: git remotes, default branches, existing CI workflows, and any existing `factory.yaml` or `workflow.yaml`. Ask the user only for decisions.
+Ask one round at a time. Give a recommended answer for each question. Ground each recommendation in facts you look up yourself: git remotes, default branches, existing CI workflows, local agent model configs, and any existing `factory.yaml` or `workflow.yaml`. Ask the user only for decisions.
 
-1. Repositories and environments. List every repository, its URL and default branch. Mark each one writable or read-only context. Group them into environments (the checkouts a node gets) and set each environment's scope. Recommended: one writable repository and one environment.
+1. Repositories and environments. List every repository, its URL and default branch. Mark each one writable or read-only context. Group them into environments (the checkouts a node gets) and set a distinct `scope:` on each writable environment when several environments share one tracker. For multi-repo factories where the user submits tasks without picking a repository, add an unscoped read-only `intake` environment containing all repositories and assign `intake` to it so `intake` sets the target environment's scope field via `field.set`. On the `local` surface, use single-segment directory names for `repos[].name` (no `/`; `vcs: github` derives `owner/name` from `repos[].url`). Recommended: one writable repository and one environment (or one per repo plus an unscoped `intake` environment).
 2. Tracker and VCS. Pick from `factory plugins tracker` and `factory plugins vcs`. Recommended: the tracker the team already uses, and the VCS host of its remote.
-3. Surface, journal and executor. Pick from `factory plugins surface`, `factory plugins journal` and `factory plugins executor`. Weigh isolation against speed: compare the `isolation` and `network_policy` caps. Recommended: the `local` surface with the fastest executor that gives the isolation the team needs.
+3. Surface, journal and executor. Pick from `factory plugins surface`, `factory plugins journal` and `factory plugins executor`. Weigh isolation against speed: compare the `isolation` and `network_policy` caps. For `docker` or `docker-sandbox`, prefer `checkout: container` (clones inside `/workspace` in the container/microVM so zero git mirrors or worktrees land on the host) with `reuse: true` (reuses one container per task across runs until a `final` stage, checkpoints mid-run agent sessions for resume on restart, and recovers automatically if deleted or stopped). Customize the runtime image natively with `dockerfile:` (or `image:` on `docker`, `template:` + `pull:` on `docker-sandbox`, bundling the agent CLI and Linux `factory` binary). Check how the agent reaches its models and credentials: `auth_files` takes explicit comma-separated absolute host paths (no `~` or `auto`), and host loopback proxies (`127.0.0.1`) are unreachable inside containers/microVMs unless bridged or replaced with direct upstream endpoints. Recommended: the `local` surface with the fastest executor that gives the isolation the team needs.
 4. Agents. Pick harnesses from `factory plugins agent`. Define model aliases in `models` (the only place a model ID appears), the roles, and the agents that combine a role, a model and a harness.
-5. Workflow. Define the stages: `final`, `waiting` (each with a `wait` condition) and `working` (each with its `node`, `timeout` and `evidence`). Define the nodes, their outcomes, the gate and risk rules (for example which risk may merge without a person), and the limits in `settings.limits`.
-6. Notifications and events. Pick from `factory plugins effect_handler`, `factory plugins notification_channel` and `factory plugins event_source`. Cover run logs (`logs`), webhooks and custom `exec` plugins. Recommended: no webhooks and one notification channel.
+5. Workflow and human-in-the-loop. Define the stages: `final`, `waiting` (each with a `wait` condition) and `working` (each with its `node`, `timeout` and `evidence`). Define the nodes, their outcomes, the gate and risk rules (for example `pr.reviewers_at_head`, `pr.approvers_at_head`, `pr.unresolved_threads`, `pr.resolve_threads`, and `pr.request_reviewers` when gating on specific automatic or human reviewers), and the limits in `settings.limits`. Decide how `needs-answers`, `blocked` and `needs-human` reach the operator and how they answer back: on offline trackers (`sqlite`, `markdown`) the operator replies with `factory task reply <id> "<answer>"` or hands back with `factory task handback <id> --outcome <O> --note "<answer>"`. Prefer async waiting stages with isolated executors (`factory ask --wait` uses a host Unix socket `ask.sock` that does not cross container or microVM boundaries).
+6. Notifications, observability and events. Pick from `factory plugins effect_handler`, `factory plugins notification_channel`, `factory plugins observer` and `factory plugins event_source`. Cover run logs (`logs`), webhooks and custom `exec` plugins. Recommended: no webhooks and one notification channel.
 7. MCP servers, tools, skills and environment variables. Name each secret by its environment variable, never by its value. Recommended: no MCP servers until a role needs one.
 
 ## 2. Scaffold and edit
@@ -48,31 +48,37 @@ factory init <name> --tracker <T> --surface <S> --template <minimal|multi-repo>
 
 `minimal` is one repository, one developer role and one node. `multi-repo` adds a read-only repository and a reviewer node. `init` refuses to overwrite existing files.
 
-For an existing definition, edit it in place. Never overwrite a file that has local edits without showing the user the diff first.
+For an existing definition, edit it in place. Show the user the diff before changing a file that has local edits.
 
 Then apply the interview answers:
 
 - Fill each provider block with the keys `factory plugins <kind> <name>` documents.
-- Keep role prompts generic. A role prompt names no repository, model or harness. Those live in `factory.yaml` and reach the prompt as settings.
-- Every outcome an agent can report needs an entry under its node's `outcomes`.
-- Reference secrets through env var names (for example `token_env: GH_TOKEN`). Never commit a secret value.
+- Keep role prompts generic: name no repository, model or harness in a role file. Keep those in `factory.yaml` and pass them as settings.
+- For agent-driven workflows where agents run `git push`, `gh pr create`, and `gh api` themselves (using skills such as `pr`), omit `output:` on nodes and rely on working stage `evidence` + `next_on_evidence` (such as `"head_changed" in extras && extras.head_changed` or `pr != null && pr.unresolved_threads == 0`) so clean exits advance without requiring an `outcome.json` artifact. Keep `outcomes:` on multi-branch decision nodes (`intake`, `review`).
+- Give every outcome an agent can report an entry under its node's `outcomes`.
+- Pass single dotted `$path` expressions in effect arguments (for example `"$task.title"` or `"$run.summary"`). Mixed strings such as `"$task.id: $task.title"` are not interpolated and resolve to empty.
+- Pair each `stages.waiting.<name>.wait` condition with a `rules:` entry on its wake event (for example `comment.by_person` or `label.added`) to transition the task to its next stage.
+- Add a `run.finished` rule for `event.outcome == "failed"` (posting `$run.note` and moving to `blocked`) so a failed run never leaves a task silently parked in a working stage with its `start_key` consumed.
+- Guard side-effect-only rules (such as `notify`) that do not change `task.stage` with a label check (`!hasLabel("factory:notified")` + `label.set: "factory:notified"`), and unset that label when the task wakes; synthetic probes repeat without a ledger and will otherwise hit the 20-iteration drive cap.
+- Use absolute paths (or set `dir:`) for `exec` plugin commands so `factory -C <dir>` works from any working directory.
+- Reference secrets through env var names (for example `token_env: GH_TOKEN`). Keep secret values out of files.
 - Run `factory skills install --agent <harness>` if the user's own harness should get the engine skills.
 
 ## 3. Plan and apply
 
-1. Run `factory doctor`. It checks the definition, CEL rules, plugins, skills, prompts and env. Fix every error and run it again until it passes. Report each warning.
+1. Run `factory doctor` and `factory validate --all-surfaces`. They check the definition, CEL rules, trigger placement (`native`/`bridged`/`unsupported`), plugins, skills, prompts and env. Fix every error and re-run until clean. Report each warning.
 2. Run `factory deploy --plan`. Show the user the full diff.
 3. Get explicit approval before you apply. A deploy can change external infrastructure, such as Air automations and environments.
 4. Run `factory deploy`.
 
-On Air, the engine manages only resources named `<factory name>/...`. Never create, change or delete an automation or environment outside that prefix.
+On Air, the engine manages only resources named `<factory name>/...`. Keep every automation and environment change inside that prefix.
 
 ## 4. Verify
 
 1. Run `factory doctor` again.
 2. Run `factory describe <node>` for the key nodes. Check each node's outcomes, effects, guards and flags.
 3. Run one dry pass: `factory tick --all --dry-run`, or `factory run <task> --dry-run` on one representative task.
-4. Report the actual results, any errors, and the gaps that remain. A definition that passes `doctor` is accepted, not proven to work.
+4. Report the actual results, any errors, and the gaps that remain (for example unset credentials, unverified sandbox/container startup, agent CLI availability inside sandboxes, or model proxy reachability). A definition that passes `doctor` is accepted, not proven to work live.
 
 Starting the loop (`factory start`) is a separate step. See the `factory-deploy` skill.
 

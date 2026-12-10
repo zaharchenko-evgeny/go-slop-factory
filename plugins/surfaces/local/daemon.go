@@ -28,22 +28,7 @@ var executablePath = os.Executable
 // daemonStartTimeout bounds how long Start waits for the background daemon to take the lock.
 const daemonStartTimeout = 5 * time.Second
 
-func waitUnlocked(ctx context.Context, sd *statekit.StateDir, d time.Duration) bool {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if _, ok := sd.ReadLockPID(); !ok {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	return false
-}
-
-// Start runs the poll + reconcile loop until ctx ends, SIGINT/SIGTERM arrives or Stop is called.
+// Start runs the poll + reconcile loop until ctx ends, SIGINT/SIGTERM/SIGHUP arrives or Stop is called.
 // Without opts.Foreground it starts that loop in a detached `start --foreground` process instead
 // and returns once the process holds the state lock; a running daemon makes Start a no-op.
 func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.StartOpts) error {
@@ -79,13 +64,14 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	}
 	defer d.close(ctx)
 
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	active.Store(sd.Root(), cancel)
 	defer active.Delete(sd.Root())
 
+	s.logf("started %s (surface=%s poll=%s) — press Esc or Ctrl-C to stop", def.Factory.Name, s.name, interval)
 	d.recoverStale(ctx)
 	l := &loop{d: d, inflight: map[string]bool{}, queued: map[string][]*core.Delivery{}, since: map[string]time.Time{}}
 	l.startSources(ctx)
@@ -101,6 +87,7 @@ loop:
 			l.pass(ctx)
 		}
 	}
+	s.logf("stopping %s...", def.Factory.Name)
 	l.wg.Wait()
 	return nil
 }
@@ -385,6 +372,7 @@ func (l *loop) pass(ctx context.Context) {
 					d.s.logf("accept event %s: %v", ev.Key, err)
 					accepted = false
 				} else if fresh {
+					d.s.logf("event %s env=%s task=%s", ev.Kind, envName, ev.Task.ID)
 					l.spawn(ctx, envName, ev.Task, &dl)
 				}
 			}
