@@ -259,7 +259,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	if err := e.prepareContainerCheckout(ctx, entry, ws, envFile); err != nil {
+	if err := e.prepareContainerCheckout(ctx, created, entry, ws, envFile); err != nil {
 		if created {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
 		}

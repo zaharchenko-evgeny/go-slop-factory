@@ -277,3 +277,48 @@ export interface TickResult {
 export type TriggerResult =
   | { mode: "local"; webhook: string; tick: TickResult | null; queued?: boolean }
   | { mode: "remote"; webhook: string; status: number; response: unknown };
+
+/** `factory task followup --json` result. */
+export interface FollowupResult {
+  run_id: string;
+  tracker: string;
+  task_id: string;
+  environment: string;
+  node?: string;
+  agent: string;
+  model?: string;
+  harness: string;
+  executor: string;
+  branch?: string;
+  container?: string;
+  session_id?: string;
+  resumed?: boolean;
+  state: string;
+  exit_code: number;
+  stdout?: string;
+  stderr?: string;
+  log_path?: string;
+  usage?: RunUsage;
+  pushed?: boolean;
+  head_sha?: string;
+  tick?: TickResult | null;
+  queued?: boolean;
+}
+
+/** `factory task exec --json` result. */
+export interface ExecTaskResult {
+  run_id: string;
+  tracker: string;
+  task_id: string;
+  environment: string;
+  executor: string;
+  branch?: string;
+  work_dir?: string;
+  container?: string;
+  exit_code: number;
+  stdout?: string;
+  stderr?: string;
+  log_path?: string;
+  pushed?: boolean;
+  head_sha?: string;
+}

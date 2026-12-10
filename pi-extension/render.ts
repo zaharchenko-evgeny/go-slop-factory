@@ -6,7 +6,9 @@ import type {
   DeployItem,
   DeployPlan,
   DoctorReport,
+  ExecTaskResult,
   FactoryStatus,
+  FollowupResult,
   HandbackResult,
   Overview,
   OverviewFactory,
@@ -422,6 +424,28 @@ function replyTaskView(details: unknown, text: string, theme: ToolTheme): Result
   return { collapsed: [head], expanded: isTick(r.tick) ? [head, ...tickView(r.tick, theme).expanded.map((l) => `  ${l}`)] : [head] };
 }
 
+function followupTaskView(details: unknown, text: string, theme: ToolTheme): ResultView {
+  if (!isRecord(details) || typeof details.tracker !== "string" || typeof details.task_id !== "string") return textView(text, theme);
+  const f = details as unknown as FollowupResult;
+  const color = f.state === "succeeded" ? "success" : "error";
+  const tags = [f.resumed ? "resumed" : "fresh", f.container, f.pushed ? "pushed" : ""].filter(Boolean).join(" · ");
+  const head = `${theme.fg(color, `followup ${f.state}`)} ${theme.fg("accent", `${f.tracker}/${f.task_id}`)}${tags ? ` ${theme.fg("dim", `(${tags})`)}` : ""}`;
+  const body = (f.stdout || f.stderr || "").trim();
+  const expanded = body ? [head, ...body.split("\n").map((l) => `  ${l}`)] : [head];
+  return { collapsed: [head], expanded };
+}
+
+function execTaskView(details: unknown, text: string, theme: ToolTheme): ResultView {
+  if (!isRecord(details) || typeof details.tracker !== "string" || typeof details.task_id !== "string") return textView(text, theme);
+  const e = details as unknown as ExecTaskResult;
+  const color = e.exit_code === 0 ? "success" : "error";
+  const tags = [e.container, e.pushed ? "pushed" : ""].filter(Boolean).join(" · ");
+  const head = `${theme.fg(color, `exec exit=${e.exit_code}`)} ${theme.fg("accent", `${e.tracker}/${e.task_id}`)}${tags ? ` ${theme.fg("dim", `(${tags})`)}` : ""}`;
+  const body = [e.stdout?.trim(), e.stderr?.trim()].filter(Boolean).join("\n");
+  const expanded = body ? [head, ...body.split("\n").map((l) => `  ${l}`)] : [head];
+  return { collapsed: [head], expanded };
+}
+
 function resultView(toolName: string, details: unknown, text: string, theme: ToolTheme): ResultView {
   switch (toolName) {
     case "factory_overview":
@@ -436,6 +460,10 @@ function resultView(toolName: string, details: unknown, text: string, theme: Too
       return showTaskView(details, text, theme);
     case "factory_task_reply":
       return replyTaskView(details, text, theme);
+    case "factory_task_followup":
+      return followupTaskView(details, text, theme);
+    case "factory_task_exec":
+      return execTaskView(details, text, theme);
     case "factory_open_task":
       return openView(details, text, theme);
     case "factory_handback_task":

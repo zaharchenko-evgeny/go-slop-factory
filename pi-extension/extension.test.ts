@@ -349,6 +349,8 @@ test("extension stays idle on session_start and polls only when watch is request
     "factory_open_task",
     "factory_overview",
     "factory_submit_task",
+    "factory_task_exec",
+    "factory_task_followup",
     "factory_task_reply",
     "factory_task_show",
   ]);
@@ -550,6 +552,8 @@ const FACTORY_TOOLS = [
   "factory_lifecycle",
   "factory_task_show",
   "factory_task_reply",
+  "factory_task_followup",
+  "factory_task_exec",
   "factory_open_task",
   "factory_handback_task",
 ];
@@ -747,4 +751,65 @@ test("factory_task_show, factory_task_reply, and restart action call the CLI and
   assert.equal(restarted.details.done, true);
   assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["stop"])));
   assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["start", "--background"])));
+});
+
+test("factory_task_followup and factory_task_exec forward flags and parse JSON results", async () => {
+  const fake = fakePi((args) => {
+    if (args[0] === "task" && args[1] === "followup") {
+      return {
+        run_id: "followup-1",
+        tracker: "local",
+        task_id: "T-1",
+        environment: "app",
+        agent: "dev",
+        harness: "pi",
+        executor: "sbx",
+        container: "factory-sbx-task-app-T-1",
+        resumed: true,
+        state: "succeeded",
+        exit_code: 0,
+        stdout: "tests added",
+        pushed: true,
+      };
+    }
+    if (args[0] === "task" && args[1] === "exec") {
+      return {
+        run_id: "exec-1",
+        tracker: "local",
+        task_id: "T-1",
+        environment: "app",
+        executor: "sbx",
+        container: "factory-sbx-task-app-T-1",
+        work_dir: "/workspace/app",
+        exit_code: 0,
+        stdout: "ok",
+        pushed: true,
+      };
+    }
+    return overview;
+  });
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
+  const { ctx } = fakeCtx([]);
+
+  const fu = await fake.tools
+    .get("factory_task_followup")
+    .execute("f1", { ref: "local:T-1", prompt: "Add tests", resume: false, push: true, outcome: "done" }, undefined, undefined, ctx);
+  assert.match(fu.content[0].text, /followup local\/T-1 \(succeeded, resumed, pushed, factory-sbx-task-app-T-1\)/);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), [
+    "task",
+    "followup",
+    "local:T-1",
+    "--prompt",
+    "Add tests",
+    "--no-resume",
+    "--push",
+    "--outcome",
+    "done",
+  ]);
+
+  const ex = await fake.tools
+    .get("factory_task_exec")
+    .execute("e1", { ref: "local:T-1", command: ["git", "status", "-s"], push: true }, undefined, undefined, ctx);
+  assert.match(ex.content[0].text, /exec local\/T-1 exit=0 \(factory-sbx-task-app-T-1\) pushed/);
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["task", "exec", "local:T-1", "--push", "--", "git", "status", "-s"]);
 });

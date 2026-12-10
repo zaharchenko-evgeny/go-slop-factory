@@ -281,8 +281,8 @@ func (e *Executor) envFileFor(ws runtimekit.Workspace) string {
 	return ""
 }
 
-func (e *Executor) prepareContainerCheckout(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, envFile string) error {
-	if !e.cfg.ContainerCheckout() || len(entry.Spec.Environment.Repos) == 0 || entry.Spec.Restore {
+func (e *Executor) prepareContainerCheckout(ctx context.Context, created bool, entry common.Entry, ws runtimekit.Workspace, envFile string) error {
+	if !e.cfg.ContainerCheckout() || len(entry.Spec.Environment.Repos) == 0 || (!created && entry.Spec.Restore) {
 		return nil
 	}
 	_, err := e.execShell(ctx, ws, envFile, common.ContainerPrepareScript(entry.Spec, ws))

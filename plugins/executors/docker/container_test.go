@@ -243,3 +243,86 @@ func TestDockerReadOnlyEnvSkipsReuseAndRemovesOnTeardown(t *testing.T) {
 		t.Fatalf("ranName=%q rmName=%q, want factory-dk-run-ro-1", ranName, rmName)
 	}
 }
+
+func TestDockerContainerRestorePreparesOnlyWhenCreated(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var prepareExecs int
+	containers := map[string]string{}
+
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch args[0] {
+		case "ps":
+			for name, state := range containers {
+				if strings.Contains(strings.Join(args, " "), name) {
+					return Result{Stdout: state}, nil
+				}
+			}
+			return Result{}, nil
+		case "run":
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--name" {
+					containers[args[i+1]] = "running"
+				}
+			}
+			return Result{Stdout: "cid-1"}, nil
+		case "exec":
+			if strings.Contains(strings.Join(args, " "), "git clone") {
+				prepareExecs++
+			}
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}
+
+	ex, err := NewWithRunner("dk", Config{
+		Config: common.Config{Checkout: "container", Reuse: true},
+		Image:  "alpine:latest",
+	}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	specFor := func(id core.RunID) runtimekit.WorkspaceSpec {
+		outDir := filepath.Join(stateDir, string(id), "out")
+		cfgDir := filepath.Join(stateDir, string(id), "cfg")
+		_ = os.MkdirAll(outDir, 0o755)
+		_ = os.MkdirAll(cfgDir, 0o755)
+		return runtimekit.WorkspaceSpec{
+			FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-9",
+			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+			Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
+		}
+	}
+
+	ws1, err := ex.Prepare(ctx, specFor("r1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws1, runtimekit.AgentCmd{Binary: "echo", Args: []string{"hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Collect(ctx, ws1); err != nil {
+		t.Fatal(err)
+	}
+	_ = ex.Teardown(ctx, "r1")
+
+	ws2, err := ex.Prepare(ctx, specFor("r2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws2, runtimekit.AgentCmd{Binary: "echo", Args: []string{"hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Collect(ctx, ws2); err != nil {
+		t.Fatal(err)
+	}
+	_ = ex.Teardown(ctx, "r2")
+
+	if prepareExecs != 1 {
+		t.Fatalf("prepareExecs = %d, want 1 (run when created, skipped when reused with Restore=true)", prepareExecs)
+	}
+}

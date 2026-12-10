@@ -118,5 +118,5 @@ PY
    - Set `notified_reply: true`, `notified_waiting: true`, or `notified_overdue: true` for alerts just shown to the user so the next watcher keeps monitoring other tasks without re-firing on the same alert.
    - Clear `notified_reply: false` once a user reply is sent.
    - Remove finished tasks from `tracked`.
-2. Route each wake event through Sections 4 and 5 of `SKILL.md`.
+2. Route each wake event through Sections 4 and 6 of `SKILL.md`.
 3. If `tracked` still has active tasks and the daemon is running, spawn the next background watcher and yield control immediately.

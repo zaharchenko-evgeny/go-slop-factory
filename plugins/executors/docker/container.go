@@ -128,7 +128,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 	if err != nil {
 		return runtimekit.RunHandle{}, err
 	}
-	if len(entry.Spec.Environment.Repos) > 0 && !entry.Spec.Restore {
+	if len(entry.Spec.Environment.Repos) > 0 && (created || !entry.Spec.Restore) {
 		if _, err := e.dockerExecShell(ctx, ws, envFile, common.ContainerPrepareScript(entry.Spec, ws)); err != nil {
 			if created {
 				_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)

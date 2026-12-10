@@ -367,6 +367,81 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
   });
 
   rt.pi.registerTool({
+    ...factoryTool("factory_task_followup"),
+    label: "Factory task followup",
+    description:
+      "Run a follow-up agent turn for a go-slop-factory task inside its configured executor (host worktree, Docker container, or sandbox), reusing the task container and resuming the latest agent session when available.",
+    promptSnippet: "Run a follow-up agent turn inside a task's sandbox or container",
+    parameters: Type.Object({
+      ref: Type.String({ description: "Task reference, e.g. T-1 or local:T-1" }),
+      prompt: Type.String({ description: "Follow-up instructions for the agent" }),
+      node: Type.Optional(Type.String({ description: "Workflow node to run as (inferred if omitted)" })),
+      agent: Type.Optional(Type.String({ description: "Agent name from factory.yaml (overrides node agent)" })),
+      branch: Type.Optional(Type.String({ description: "Branch override" })),
+      resume: Type.Optional(Type.Boolean({ description: "Resume the prior agent session when available (default true)" })),
+      session: Type.Optional(Type.String({ description: "Explicit agent session ID to resume" })),
+      push: Type.Optional(Type.Boolean({ description: "Verify git hygiene and push branch after a successful follow-up" })),
+      outcome: Type.Optional(Type.String({ description: "Optional workflow outcome to submit after a successful follow-up" })),
+      note: Type.Optional(Type.String({ description: "Optional note for outcome" })),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, signal, onUpdate, ctx) {
+      onUpdate?.(progress(`running follow-up on ${params.ref}…`));
+      const res = await clientFor(ctx, params.dir).followupTask(
+        params.ref,
+        params.prompt,
+        {
+          node: params.node,
+          agent: params.agent,
+          branch: params.branch,
+          resume: params.resume,
+          session: params.session,
+          push: params.push,
+          outcome: params.outcome,
+          note: params.note,
+          env: params.env,
+          tracker: params.tracker,
+        },
+        { signal },
+      );
+      if (rt.settings.watching) void rt.refresh(ctx);
+      const summary = `followup ${res.tracker}/${res.task_id} (${res.state}${res.resumed ? ", resumed" : ""}${res.pushed ? ", pushed" : ""}${res.container ? `, ${res.container}` : ""})`;
+      return result(res.stdout?.trim() ? `${summary}\n${res.stdout.trim()}` : summary, res);
+    },
+  });
+
+  rt.pi.registerTool({
+    ...factoryTool("factory_task_exec"),
+    label: "Factory task exec",
+    description:
+      "Run a command inside a go-slop-factory task's executor workspace (reusing its Docker container or sandbox when checkout: container and reuse: true are configured).",
+    promptSnippet: "Run a command inside a task's sandbox, Docker image, or worktree",
+    parameters: Type.Object({
+      ref: Type.String({ description: "Task reference, e.g. T-1 or local:T-1" }),
+      command: Type.Array(Type.String(), { minItems: 1, description: "Command and arguments to execute, e.g. ['git', 'status']" }),
+      branch: Type.Optional(Type.String({ description: "Branch override" })),
+      push: Type.Optional(Type.Boolean({ description: "Verify git hygiene and push branch after a zero-exit command" })),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, signal, onUpdate, ctx) {
+      onUpdate?.(progress(`executing in ${params.ref}…`));
+      const res = await clientFor(ctx, params.dir).execTask(
+        params.ref,
+        params.command,
+        { branch: params.branch, push: params.push, env: params.env, tracker: params.tracker },
+        { signal },
+      );
+      const out = [res.stdout?.trim(), res.stderr?.trim()].filter(Boolean).join("\n");
+      const head = `exec ${res.tracker}/${res.task_id} exit=${res.exit_code}${res.container ? ` (${res.container})` : ""}${res.pushed ? " pushed" : ""}`;
+      return result(out ? `${head}\n${out}` : head, res);
+    },
+  });
+
+  rt.pi.registerTool({
     ...factoryTool("factory_handback_task"),
     label: "Factory handback task",
     description: "Hand the locally open go-slop-factory task back: releases the lease, optionally reports an outcome and pushes the branch.",

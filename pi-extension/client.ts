@@ -6,7 +6,9 @@ import type {
   DoctorReport,
   ExecFn,
   ExecResult,
+  ExecTaskResult,
   FactoryStatus,
+  FollowupResult,
   HandbackResult,
   OpenedTask,
   Overview,
@@ -262,5 +264,62 @@ export class FactoryClient {
       ...(opts.push ? ["--push"] : []),
       ...targetFlags(opts),
     ]);
+  }
+
+  followupTask(
+    ref: string,
+    prompt: string,
+    opts: TaskTarget & {
+      node?: string;
+      agent?: string;
+      branch?: string;
+      resume?: boolean;
+      session?: string;
+      push?: boolean;
+      outcome?: string;
+      note?: string;
+    } = {},
+    run?: RunOptions,
+  ): Promise<FollowupResult> {
+    return this.runJson(
+      [
+        "task",
+        "followup",
+        ref,
+        "--prompt",
+        prompt,
+        ...flag("--node", opts.node),
+        ...flag("--agent", opts.agent),
+        ...flag("--branch", opts.branch),
+        ...(opts.resume === false ? ["--no-resume"] : []),
+        ...flag("--session", opts.session),
+        ...(opts.push ? ["--push"] : []),
+        ...flag("--outcome", opts.outcome),
+        ...flag("--note", opts.note),
+        ...targetFlags(opts),
+      ],
+      run,
+    );
+  }
+
+  execTask(
+    ref: string,
+    command: string[],
+    opts: TaskTarget & { branch?: string; push?: boolean } = {},
+    run?: RunOptions,
+  ): Promise<ExecTaskResult> {
+    return this.runJson(
+      [
+        "task",
+        "exec",
+        ref,
+        ...flag("--branch", opts.branch),
+        ...(opts.push ? ["--push"] : []),
+        ...targetFlags(opts),
+        "--",
+        ...command,
+      ],
+      run,
+    );
   }
 }
