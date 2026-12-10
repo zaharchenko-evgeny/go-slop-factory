@@ -338,6 +338,8 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 	for _, mode := range []string{"accept", "finish"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t, devScript)
+			// The review start would race the stop below; this test only asserts the recovered dev run.
+			delete(f.def.Workflow.Nodes, "review")
 			ctx := context.Background()
 			var fail atomic.Bool
 			fail.Store(true)
@@ -719,6 +721,8 @@ func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
 // collects it; it must not delete it and run the agent again.
 func TestRestartCollectsOutcomeOfAgentThatFinishedWhileDown(t *testing.T) {
 	f := newFixture(t, devScript)
+	// The review start would race the stop below; this test only asserts the recovered dev run.
+	delete(f.def.Workflow.Nodes, "review")
 	script := filepath.Join(t.TempDir(), "agent.sh")
 	body := `#!/bin/sh
 set -eu

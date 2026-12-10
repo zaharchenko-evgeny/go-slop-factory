@@ -281,6 +281,7 @@ func TestCLIOutcomeTwiceRecordsTwoRunsAndBeginWritesNoHalfRun(t *testing.T) {
 	dir, telPath := writeAnalyzeEvalFactory(t, false, "")
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	t.Setenv("FACTORY_OUT", "")
+	t.Setenv("FACTORY_RUN_ID", "") // two CLI calls must record two runs, also when the suite runs inside a factory run
 	tasksDir := filepath.Join(dir, "tasks")
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
 		t.Fatal(err)
