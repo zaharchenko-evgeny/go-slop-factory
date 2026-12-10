@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // TaskUsage aggregates run counts, token totals, and dollar spend for one task.
@@ -27,6 +28,12 @@ type RunStatsConfig struct {
 type RunStatsProvider interface {
 	Name() string
 	TaskUsage(ctx context.Context, env string, task TaskRef, fixNodes []string) (TaskUsage, error)
+}
+
+// LimitResetter clears one task's usage window without deleting its run history. A provider that
+// implements it counts only runs that started after the newest reset for the task and environment.
+type LimitResetter interface {
+	ResetTaskLimits(ctx context.Context, env string, task TaskRef, at time.Time, reason string) error
 }
 
 func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason string, exceeded bool) {

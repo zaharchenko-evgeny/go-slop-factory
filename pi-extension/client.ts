@@ -219,8 +219,16 @@ export class FactoryClient {
     return this.runJson(["task", "show", ref, ...targetFlags(target)]);
   }
 
-  replyTask(ref: string, message: string, target?: TaskTarget & { author?: string }): Promise<ReplyResult> {
-    return this.runJson(["task", "reply", ref, message, ...flag("--author", target?.author), ...targetFlags(target)]);
+  replyTask(ref: string, message: string, target?: TaskTarget & { author?: string; resetLimits?: boolean }): Promise<ReplyResult> {
+    return this.runJson([
+      "task",
+      "reply",
+      ref,
+      message,
+      ...(target?.resetLimits ? ["--reset-limits"] : []),
+      ...flag("--author", target?.author),
+      ...targetFlags(target),
+    ]);
   }
 
   openTask(ref: string, target?: TaskTarget): Promise<OpenedTask> {

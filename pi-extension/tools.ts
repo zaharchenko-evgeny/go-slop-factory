@@ -323,6 +323,9 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       ref: Type.String({ description: "Task reference, e.g. T-1 or local:T-1" }),
       message: Type.String({ description: "The human's answer to record on the task" }),
       author: Type.Optional(Type.String({ description: "Optional comment author override" })),
+      resetLimits: Type.Optional(
+        Type.Boolean({ description: "Reset the task's usage limits (agent runs, fix rounds, spend) before waking it" }),
+      ),
       env: envParam,
       tracker: trackerParam,
       dir: dirParam,
@@ -330,6 +333,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const replied = await clientFor(ctx, params.dir).replyTask(params.ref, params.message, {
         author: params.author,
+        resetLimits: params.resetLimits,
         env: params.env,
         tracker: params.tracker,
       });

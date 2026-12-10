@@ -24,8 +24,11 @@ Lifecycle commands:
   status                          Show deployed/running state
   overview                        Show status and tasks across all registered factories
   registry <list|add|remove>      Manage the local factory registry
-  task <submit|attach|stage|list|show|open|handback|reply|followup|exec> [args]
-                                  Submit, attach, change stage, inspect, open locally, reply to, follow up, exec in sandbox, and hand back tasks
+  task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
+                                  Submit, attach, change stage, inspect, open locally, reply to, reset limits,
+                                  follow up, exec in sandbox, and hand back tasks
+  task reset-limits <ref> [--env E] [--tracker T] [--reason R]
+                                  Reset a task's agent-run, fix-round, and spend counters without deleting run history
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
   trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]

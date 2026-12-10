@@ -194,6 +194,8 @@ export interface ReplyResult {
   comment: TaskComment;
   tick?: TickResult | null;
   queued?: boolean;
+  limits_reset?: boolean;
+  reset_at?: string;
 }
 
 export interface CreatedTask {
