@@ -55,6 +55,7 @@ type Config struct {
 	Harness            string         `yaml:"harness,omitempty"`
 	MaxParallel        int            `yaml:"max_parallel,omitempty"`
 	PollInterval       string         `yaml:"poll_interval,omitempty"`
+	ReconcileInterval  string         `yaml:"reconcile_interval,omitempty"`
 	WorktreeRoot       string         `yaml:"worktree_root,omitempty"`
 	Extra              map[string]any `yaml:"extra,omitempty"`
 }
@@ -82,13 +83,14 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("surface %q: %w", name, err)
 	}
+	if _, _, err := parseIntervals(name, c); err != nil {
+		return nil, err
+	}
 	return &Surface{name: name, cfg: c, reg: reg, logf: func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }}, nil
 }
 
-func (s *Surface) Name() string { return s.name }
-
-func (s *Surface) ExecutorName() string { return s.cfg.Executor }
-
+func (s *Surface) Name() string                { return s.name }
+func (s *Surface) ExecutorName() string        { return s.cfg.Executor }
 func (s *Surface) DefaultExecutorType() string { return "worktree" }
 
 func stageNames(cw *core.CompiledWorkflow) []string {
@@ -474,32 +476,4 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 		return core.SubmitResult{}, err
 	}
 	return core.SubmitResult{Tick: pr.Tick}, err
-}
-
-// resolveEnv binds the task to its environment and tracker through the engine.
-func resolveEnv(ctx context.Context, eng *core.Engine, ref core.TaskRef, opts core.RunOpts) (string, core.TaskRef, error) {
-	envName, _, tracker, err := eng.ResolveEnvironment(ctx, opts.Environment, ref.Tracker, ref.ID)
-	if err != nil {
-		return "", ref, err
-	}
-	ref.Tracker = tracker
-	return envName, ref, nil
-}
-
-// dryTick decides the first probe event that yields effects, applying none.
-func dryTick(ctx context.Context, eng *core.Engine, envName string, ref core.TaskRef) (*core.TickResult, error) {
-	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
-	if err != nil {
-		return nil, err
-	}
-	var res *core.TickResult
-	for _, ev := range core.ProbeEvents(eng.Workflow(), envName, core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}, facts.Task.Stage, "0") {
-		if res, err = eng.Tick(ctx, ev, nil, core.ProcessOpts{DryRun: true}); err != nil {
-			return nil, err
-		}
-		if len(res.Effects) > 0 {
-			break
-		}
-	}
-	return res, nil
 }

@@ -85,6 +85,26 @@ func (d *driver) teardownHostWorktree(ctx context.Context, id core.RunID) error 
 	return d.wm.Teardown(ctx, runtimekit.Workspace{RootDir: d.wm.RunRoot(d.def.Factory.Name, id)})
 }
 
+func (d *driver) stopTaskWorkspaceIfIdle(ctx context.Context, envName, taskID string, launched, released *bool) {
+	if *launched && !*released {
+		d.stopTaskWorkspace(ctx, envName, taskID)
+	}
+}
+
+func (d *driver) stopTaskWorkspace(ctx context.Context, envName, taskID string) {
+	cex, ok := d.containerExecutor()
+	if !ok || !cex.ReusesTask() || taskID == "" {
+		return
+	}
+	taskKey := taskWorkspaceKey(envName, taskID)
+	if taskKey == "" {
+		return
+	}
+	if err := cex.StopTask(ctx, taskKey); err != nil {
+		d.s.logf("stop task container %s: %v", taskKey, err)
+	}
+}
+
 func (d *driver) releaseTaskWorkspace(ctx context.Context, envName, taskID string) {
 	cex, ok := d.containerExecutor()
 	if !ok || !cex.ReusesTask() || taskID == "" {
@@ -257,4 +277,105 @@ func effectKindsSummary(tr *core.TickResult) string {
 		kinds = append(kinds, ef.Kind)
 	}
 	return strings.Join(kinds, ",")
+}
+
+func (l *loop) collectKeepTaskKeys(ctx context.Context) ([]string, error) {
+	d := l.d
+	envs := d.envNames()
+	seen := map[string]bool{}
+	add := func(k string) {
+		if k != "" {
+			seen[k] = true
+		}
+	}
+	leases, err := d.sd.ListLeases()
+	if err != nil {
+		return nil, fmt.Errorf("list leases: %w", err)
+	}
+	for _, ls := range leases {
+		if ls.Environment != "" {
+			add(taskWorkspaceKey(ls.Environment, ls.TaskID))
+		} else {
+			for _, env := range envs {
+				add(taskWorkspaceKey(env, ls.TaskID))
+			}
+		}
+	}
+	activeRuns, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list active runs: %w", err)
+	}
+	for _, r := range activeRuns {
+		add(taskWorkspaceKey(r.Environment, r.TaskID))
+	}
+	completions, err := d.j.ListPendingCompletions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list pending completions: %w", err)
+	}
+	for _, r := range completions {
+		add(taskWorkspaceKey(r.Environment, r.TaskID))
+	}
+	lockedIDs, err := d.sd.ListLockedTaskIDs()
+	if err != nil {
+		return nil, fmt.Errorf("list locked tasks: %w", err)
+	}
+	for _, id := range lockedIDs {
+		for _, env := range envs {
+			add(taskWorkspaceKey(env, id))
+		}
+	}
+	l.mu.Lock()
+	for k := range l.inflight {
+		if env, refStr, ok := strings.Cut(k, "|"); ok {
+			_, id, hasColon := strings.Cut(refStr, ":")
+			if !hasColon {
+				id = refStr
+			}
+			add(taskWorkspaceKey(env, id))
+		}
+	}
+	l.mu.Unlock()
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+func (l *loop) pruneIdle(ctx context.Context, now time.Time) {
+	cex, ok := l.d.containerExecutor()
+	if !ok {
+		return
+	}
+	l.mu.Lock()
+	if l.pruning || (!l.lastPrune.IsZero() && now.Sub(l.lastPrune) < idlePruneInterval) {
+		l.mu.Unlock()
+		return
+	}
+	l.pruning = true
+	l.lastPrune = now
+	l.mu.Unlock()
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		defer func() {
+			l.mu.Lock()
+			l.pruning = false
+			l.mu.Unlock()
+		}()
+		keep, err := l.collectKeepTaskKeys(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				l.d.s.logf("prune idle containers: %v", err)
+			}
+			return
+		}
+		pruned, err := cex.PruneIdle(ctx, keep)
+		if err != nil && ctx.Err() == nil {
+			l.d.s.logf("prune idle containers: %v", err)
+		}
+		if pruned > 0 {
+			l.d.s.logf("pruned %d idle task container(s)", pruned)
+		}
+	}()
 }

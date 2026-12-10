@@ -3,12 +3,14 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
@@ -225,6 +227,9 @@ func (e *Executor) ensureSandbox(ctx context.Context, name string, entry common.
 					if _, perr := e.sbx(ctx, "exec", name, "true"); perr == nil {
 						return false, nil
 					}
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
 					_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
 					break
 				}
@@ -334,6 +339,17 @@ func (e *Executor) PushBranch(ctx context.Context, ws runtimekit.Workspace, bran
 	return strings.TrimSpace(lines[len(lines)-1]), nil
 }
 
+// StopTask stops a reused per-task sandbox without removing its disk state.
+func (e *Executor) StopTask(ctx context.Context, taskKey string) error {
+	if taskKey == "" {
+		return nil
+	}
+	if _, err := e.sbx(ctx, "stop", e.taskSandboxName(taskKey)); err != nil && !isNoSuch(err) {
+		return fmt.Errorf("stop task sandbox %s: %w", taskKey, err)
+	}
+	return nil
+}
+
 func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
 	if taskKey == "" {
 		return nil
@@ -342,4 +358,84 @@ func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
 		return err
 	}
 	return nil
+}
+
+// PruneIdle removes stopped per-task sandboxes of this executor that have been idle longer than
+// reuse_ttl (excluding any taskKey in keepTaskKeys or active in this process), then prunes
+// unreferenced template images if any sandbox was removed.
+func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
+	ttl := e.cfg.ReuseTTLDuration()
+	if ttl <= 0 {
+		return 0, nil
+	}
+	res, err := e.sbx(ctx, "ls", "--json")
+	if err != nil {
+		return 0, fmt.Errorf("prune idle sandboxes: list: %w", err)
+	}
+	raw := strings.TrimSpace(res.Stdout)
+	if raw == "" {
+		return 0, nil
+	}
+	var items []struct {
+		Name       string    `json:"name"`
+		Status     string    `json:"status"`
+		LastUsedAt time.Time `json:"last_used_at"`
+		CreatedAt  time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return 0, fmt.Errorf("prune idle sandboxes: parse ls --json: %w", err)
+	}
+	keep := make(map[string]bool, len(keepTaskKeys))
+	for _, k := range keepTaskKeys {
+		if k != "" {
+			keep[strings.ToLower(e.taskSandboxName(k))] = true
+		}
+	}
+	taskPrefix := e.prefix() + "task-"
+	now := e.nowTime()
+	pruned := 0
+	var errs []error
+	for _, item := range items {
+		if !strings.HasPrefix(item.Name, taskPrefix) || !strings.EqualFold(item.Status, "stopped") || keep[strings.ToLower(item.Name)] {
+			continue
+		}
+		ts := item.LastUsedAt
+		if ts.IsZero() {
+			ts = item.CreatedAt
+		}
+		if ts.IsZero() || now.Sub(ts) < ttl || e.activeSandboxNames("")[item.Name] {
+			continue
+		}
+		// Re-check live state right before forced rm so a concurrently restarted sandbox is skipped.
+		ins, err := e.sbx(ctx, "inspect", "--json", item.Name)
+		if err != nil {
+			if !isNoSuch(err) {
+				errs = append(errs, fmt.Errorf("prune idle sandbox %s: inspect: %w", item.Name, err))
+			}
+			continue
+		}
+		var detail struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(ins.Stdout)), &detail); err != nil {
+			errs = append(errs, fmt.Errorf("prune idle sandbox %s: parse inspect: %w", item.Name, err))
+			continue
+		}
+		if !strings.EqualFold(detail.State, "stopped") || e.activeSandboxNames("")[item.Name] {
+			continue
+		}
+		if _, err := e.sbx(ctx, "rm", "-f", item.Name); err != nil {
+			if !isNoSuch(err) {
+				errs = append(errs, fmt.Errorf("prune idle sandbox %s: %w", item.Name, err))
+			}
+			continue
+		}
+		pruned++
+	}
+	if pruned > 0 {
+		if _, err := e.sbx(ctx, "template", "prune", "--force"); err != nil {
+			errs = append(errs, fmt.Errorf("prune unused sandbox templates: %w", err))
+		}
+	}
+	return pruned, errors.Join(errs...)
 }

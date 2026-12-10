@@ -68,7 +68,7 @@ func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws
 		}
 		args = append(args, mount(m.Path, mode)...)
 	}
-	args = append(args, image, "sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600; done")
+	args = append(args, image, "sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done")
 	return args
 }
 
@@ -82,6 +82,9 @@ func (e *Executor) ensureContainer(ctx context.Context, name, image string, entr
 			case state != "":
 				if _, serr := e.run(ctx, "start", name); serr == nil {
 					return false, nil
+				}
+				if ctx.Err() != nil {
+					return false, ctx.Err()
 				}
 				_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)
 			}
@@ -270,6 +273,17 @@ func (e *Executor) PushBranch(ctx context.Context, ws runtimekit.Workspace, bran
 	return strings.TrimSpace(lines[len(lines)-1]), nil
 }
 
+// StopTask stops a reused per-task container without removing its disk state.
+func (e *Executor) StopTask(ctx context.Context, taskKey string) error {
+	if taskKey == "" {
+		return nil
+	}
+	if _, err := e.run(ctx, "stop", "-t", "10", e.taskContainerName(taskKey)); err != nil && !isNoSuch(err) {
+		return fmt.Errorf("stop task container %s: %w", taskKey, err)
+	}
+	return nil
+}
+
 func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
 	if taskKey == "" {
 		return nil
@@ -278,4 +292,104 @@ func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
 		return err
 	}
 	return nil
+}
+
+func isRunningContainerErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "is running") || strings.Contains(m, "running container")
+}
+
+func (e *Executor) nowTime() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+func (e *Executor) activeContainerNames(exclude core.RunID) map[string]bool {
+	e.mu.Lock()
+	ids := make([]core.RunID, 0, len(e.execRuns)+len(e.running))
+	for id, r := range e.execRuns {
+		if id == exclude {
+			continue
+		}
+		select {
+		case <-r.done:
+		default:
+			ids = append(ids, id)
+		}
+	}
+	for id := range e.running {
+		if id != exclude {
+			ids = append(ids, id)
+		}
+	}
+	e.mu.Unlock()
+	active := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		active[e.targetContainerName(id)] = true
+	}
+	return active
+}
+
+// PruneIdle removes exited per-task containers of this executor that have been stopped longer than
+// reuse_ttl, excluding any taskKey in keepTaskKeys or active in this process.
+func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
+	ttl := e.cfg.ReuseTTLDuration()
+	if ttl <= 0 {
+		return 0, nil
+	}
+	res, err := e.run(ctx, "ps", "-a", "--filter", "label=factory.name="+e.name, "--filter", "status=exited", "--format", "{{.Names}}")
+	if err != nil {
+		return 0, fmt.Errorf("prune idle containers: list: %w", err)
+	}
+	keep := make(map[string]bool, len(keepTaskKeys))
+	for _, k := range keepTaskKeys {
+		if k != "" {
+			keep[strings.ToLower(e.taskContainerName(k))] = true
+		}
+	}
+	taskPrefix := "factory-" + common.Sanitize(e.name) + "-task-"
+	active := e.activeContainerNames("")
+	var candidates []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		name := strings.TrimSpace(line)
+		if name != "" && strings.HasPrefix(name, taskPrefix) && !active[name] && !keep[strings.ToLower(name)] {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	inspectArgs := append([]string{"inspect", "--format", "{{.Name}} {{.State.FinishedAt}}"}, candidates...)
+	ins, err := e.run(ctx, inspectArgs...)
+	if err != nil && (!isNoSuch(err) || strings.TrimSpace(ins.Stdout) == "") {
+		return 0, fmt.Errorf("prune idle containers: inspect: %w", err)
+	}
+	now := e.nowTime()
+	pruned := 0
+	var errs []error
+	for _, line := range strings.Split(ins.Stdout, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[0], "/")
+		finishedAt, err := time.Parse(time.RFC3339Nano, fields[1])
+		if err != nil || finishedAt.IsZero() || now.Sub(finishedAt) < ttl || e.activeContainerNames("")[name] {
+			continue
+		}
+		// Omit -f so Docker atomically refuses to delete a container restarted concurrently.
+		if _, err := e.run(ctx, "rm", name); err != nil {
+			if !isNoSuch(err) && !isRunningContainerErr(err) {
+				errs = append(errs, fmt.Errorf("prune idle container %s: %w", name, err))
+			}
+			continue
+		}
+		pruned++
+	}
+	return pruned, errors.Join(errs...)
 }

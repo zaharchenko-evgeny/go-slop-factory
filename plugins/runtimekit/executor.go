@@ -153,7 +153,9 @@ type ContainerExecutor interface {
 	HasUnpushedCommits(ctx context.Context, ws Workspace) (bool, error)
 	VerifyHygiene(ctx context.Context, ws Workspace) error
 	PushBranch(ctx context.Context, ws Workspace, branch string) (string, error)
+	StopTask(ctx context.Context, taskKey string) error
 	ReleaseTask(ctx context.Context, taskKey string) error
+	PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error)
 }
 
 // Agent translates a neutral AgentRunSpec into a harness-specific CLI command and config files.

@@ -169,6 +169,8 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 	rs := d.newRunSet(ctx, func(done runCompletion) {
 		wt.completeRun(ctx, done.runID, done.err)
 	})
+	var released, waveLaunched bool
+	defer d.stopTaskWorkspaceIfIdle(context.WithoutCancel(ctx), envName, ref.ID, &waveLaunched, &released)
 	defer wt.settleAll(ctx)
 	defer rs.Close()
 
@@ -178,7 +180,6 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		prevProbeSig  string
 		probeCount    int
 		noAgentProbes int
-		waveLaunched  bool
 	)
 
 	handleProcess := func(pr *core.ProcessResult) []core.RunID {
@@ -295,16 +296,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 		if terminal {
 			d.releaseTaskWorkspace(ctx, envName, ref.ID)
+			released = true
 			return last, nil
 		}
 		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
-			for _, ev := range core.ProbeEvents(d.cw, envName, ref, facts.Task.Stage, fmt.Sprint(probeCount)) {
-				if pr, err = d.processEvent(ctx, ev, core.ProcessOpts{}, rs); err != nil {
-					return last, err
-				}
-				if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
-					break
-				}
+			if pr, err = d.probeTask(ctx, envName, ref, facts.Task.Stage, probeCount, rs); err != nil {
+				return last, err
 			}
 		}
 		probeCount++
@@ -406,4 +403,18 @@ func firstNonEmpty(ss ...string) string {
 		}
 	}
 	return ""
+}
+
+func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet) (*core.ProcessResult, error) {
+	var pr *core.ProcessResult
+	for _, ev := range core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount)) {
+		var err error
+		if pr, err = d.processEvent(ctx, ev, core.ProcessOpts{}, rs); err != nil {
+			return nil, err
+		}
+		if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
+			break
+		}
+	}
+	return pr, nil
 }

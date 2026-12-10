@@ -339,6 +339,46 @@ func readPID(path string) (int, bool) {
 	return pid, true
 }
 
+// ListLockedTaskIDs returns the lowercased task IDs (the suffix after "--" in task-locks)
+// whose task lock file names a live holder PID (without taking LOCK_EX).
+func (s *StateDir) ListLockedTaskIDs() ([]string, error) {
+	dir := filepath.Join(s.root, "task-locks")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read task-locks dir: %w", err)
+	}
+	var locked []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lock") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read task lock %s: %w", e.Name(), err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if kerr := syscall.Kill(pid, 0); kerr != nil && !errors.Is(kerr, syscall.EPERM) {
+			continue
+		}
+		stem := strings.TrimSuffix(e.Name(), ".lock")
+		if _, taskID, ok := strings.Cut(stem, "--"); ok && taskID != "" {
+			locked = append(locked, taskID)
+		}
+	}
+	sort.Strings(locked)
+	return locked, nil
+}
+
 // ListFactories returns the names of initialised factories under baseDir, sorted.
 func ListFactories(baseDir string) ([]string, error) {
 	entries, err := os.ReadDir(baseDir)

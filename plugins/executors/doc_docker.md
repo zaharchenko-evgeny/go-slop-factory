@@ -9,7 +9,8 @@ Every path is mounted at its host location, so worktree gitdir pointers and `FAC
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `docker`. |
 | `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the container (no host mirrors or worktrees). |
-| `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one container per task across runs until the task reaches a final stage. |
+| `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one container per task across runs until the task reaches a final stage. Idle reused containers are stopped once the task drive finishes to release RAM. |
+| `reuse_ttl` | duration | no | none | Requires `reuse: true`. Must be positive (for example `2h`). Removes exited reused task containers idle longer than this Go duration (dropping any unpushed in-container commits on non-leased tasks) during periodic daemon sweeps. |
 | `image` | string | one of `image`, `dockerfile` | | Image to run. Wins over `dockerfile`. |
 | `dockerfile` | string | one of `image`, `dockerfile` | | Dockerfile built once per process as `factory-<factory name>:latest`. The build context is the Dockerfile's directory. |
 | `cpus` | int | no | unlimited | Passed as `--cpus`. |

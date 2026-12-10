@@ -22,6 +22,7 @@ executor: sbx
 harness: codex
 max_parallel: 3
 poll_interval: 1m
+reconcile_interval: 5m
 worktree_root: /tmp/worktrees
 journal: memory
 extra: {listen_addr: "127.0.0.1:0"}
@@ -35,13 +36,28 @@ project_id: not-read
 	}
 	got := s.cfg
 	got.SurfaceConfig = core.SurfaceConfig{}
-	want := Config{Executor: "sbx", Harness: "codex", MaxParallel: 3, PollInterval: "1m",
+	want := Config{Executor: "sbx", Harness: "codex", MaxParallel: 3, PollInterval: "1m", ReconcileInterval: "5m",
 		WorktreeRoot: "/tmp/worktrees", Extra: map[string]any{"listen_addr": "127.0.0.1:0"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("cfg = %+v, want %+v", got, want)
 	}
 	if s.cfg.Type != "local" || s.cfg.Journal != "memory" || s.ExecutorName() != "sbx" {
 		t.Fatalf("type = %q, journal = %q, executor = %q", s.cfg.Type, s.cfg.Journal, s.ExecutorName())
+	}
+}
+
+func TestNewRejectsInvalidIntervals(t *testing.T) {
+	for name, cfg := range map[string]map[string]any{
+		"bad poll":           {"poll_interval": "soon"},
+		"zero poll":          {"poll_interval": "0s"},
+		"negative poll":      {"poll_interval": "-1m"},
+		"bad reconcile":      {"reconcile_interval": "later"},
+		"zero reconcile":     {"reconcile_interval": "0s"},
+		"negative reconcile": {"reconcile_interval": "-5m"},
+	} {
+		if _, err := New("local", core.SurfaceConfig{Type: Type, Config: cfg}, core.NewRegistry()); err == nil {
+			t.Errorf("%s: expected error from New", name)
+		}
 	}
 }
 

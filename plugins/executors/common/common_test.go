@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -74,4 +75,24 @@ func TestConcurrentPrepareSharesMirrorLock(t *testing.T) {
 		t.Fatalf("mirrors = %v, want exactly one", mirrors)
 	}
 	git(t, mirrors[0], "fsck")
+}
+
+func TestValidateCheckoutReuseTTL(t *testing.T) {
+	valid := Config{Checkout: "container", Reuse: true, ReuseTTL: "2h"}
+	if err := valid.ValidateCheckout(); err != nil {
+		t.Fatalf("valid config failed: %v", err)
+	}
+	if got := valid.ReuseTTLDuration(); got != 2*time.Hour {
+		t.Fatalf("ReuseTTLDuration = %v, want 2h", got)
+	}
+	for name, cfg := range map[string]Config{
+		"without reuse": {Checkout: "container", ReuseTTL: "2h"},
+		"bad duration":  {Checkout: "container", Reuse: true, ReuseTTL: "soon"},
+		"zero":          {Checkout: "container", Reuse: true, ReuseTTL: "0s"},
+		"negative":      {Checkout: "container", Reuse: true, ReuseTTL: "-5m"},
+	} {
+		if err := cfg.ValidateCheckout(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
 }

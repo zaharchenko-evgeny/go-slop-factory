@@ -50,6 +50,7 @@ type Executor struct {
 	run    Runner
 	book   common.Book
 	getenv func(string) string
+	now    func() time.Time
 	uid    string // "uid:gid" the container runs as
 
 	mu       sync.Mutex
@@ -91,7 +92,7 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 		return nil, fmt.Errorf("executor %q: docker needs image or dockerfile", name)
 	}
 	return &Executor{
-		name: name, cfg: cfg, run: run, getenv: os.Getenv,
+		name: name, cfg: cfg, run: run, getenv: os.Getenv, now: time.Now,
 		uid:     strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		running: map[core.RunID]bool{},
 		stopped: map[core.RunID]bool{},
@@ -369,7 +370,8 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 	return nil
 }
 
-// Teardown removes the container and any host worktrees (keeping reused per-task containers until ReleaseTask).
+// Teardown removes single-run containers and host worktrees (keeping reused per-task containers
+// until StopTask, ReleaseTask, or PruneIdle).
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	var rerr error
 	e.mu.Lock()
@@ -390,16 +392,17 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
 		reusedTask = true
 	}
-	if !reusedTask {
-		if _, err := e.run(ctx, "rm", "-f", e.targetContainerName(id)); err != nil && !isNoSuch(err) {
-			rerr = errors.Join(rerr, err)
-		}
-	}
+	targetName := e.targetContainerName(id)
 	e.mu.Lock()
 	delete(e.running, id)
 	delete(e.stopped, id)
 	delete(e.execRuns, id)
 	e.mu.Unlock()
+	if !reusedTask {
+		if _, err := e.run(ctx, "rm", "-f", targetName); err != nil && !isNoSuch(err) {
+			rerr = errors.Join(rerr, err)
+		}
+	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)
 		return rerr

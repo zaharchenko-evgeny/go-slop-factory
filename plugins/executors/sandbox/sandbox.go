@@ -283,7 +283,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		r.res, r.err = res, err
 		r.timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
 		r.mu.Unlock()
-		if r.timedOut {
+		if r.timedOut && (!e.isReusedRun(ws.RunID) || !e.activeSandboxNames(ws.RunID)[name]) {
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, _ = e.sbx(stopCtx, "stop", name)
 			stopCancel()
@@ -368,7 +368,13 @@ func isNoSuch(err error) bool {
 	return strings.Contains(m, "no such") || strings.Contains(m, "not found")
 }
 
-// Teardown removes the sandbox and any host worktrees (keeping reused per-task sandboxes until ReleaseTask).
+func (e *Executor) isReusedRun(id core.RunID) bool {
+	entry, ok := e.book.Get(id)
+	return ok && e.cfg.ReusesSpec(entry.Spec)
+}
+
+// Teardown removes single-run sandboxes and host worktrees (keeping reused per-task sandboxes
+// until StopTask, ReleaseTask, or PruneIdle).
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	var rerr error
 	if r := e.run(id); r != nil {
@@ -382,23 +388,42 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 			rerr = ctx.Err()
 		}
 	}
-	reusedTask := false
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		reusedTask = true
-	}
-	if !reusedTask {
-		if _, err := e.sbx(ctx, "rm", "-f", e.targetSandboxName(id)); err != nil && !isNoSuch(err) {
-			rerr = errors.Join(rerr, err)
-		}
-	}
+	reusedTask := e.isReusedRun(id)
+	targetName := e.targetSandboxName(id)
 	e.mu.Lock()
 	delete(e.runs, id)
 	e.mu.Unlock()
+	if !reusedTask {
+		if _, err := e.sbx(ctx, "rm", "-f", targetName); err != nil && !isNoSuch(err) {
+			rerr = errors.Join(rerr, err)
+		}
+	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)
 		return rerr
 	}
 	return errors.Join(rerr, e.book.Teardown(ctx, id))
+}
+
+func (e *Executor) activeSandboxNames(exclude core.RunID) map[string]bool {
+	e.mu.Lock()
+	ids := make([]core.RunID, 0, len(e.runs))
+	for id, r := range e.runs {
+		if id == exclude {
+			continue
+		}
+		select {
+		case <-r.done:
+		default:
+			ids = append(ids, id)
+		}
+	}
+	e.mu.Unlock()
+	active := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		active[e.targetSandboxName(id)] = true
+	}
+	return active
 }
 
 // List returns the run ids of this executor's sandboxes.

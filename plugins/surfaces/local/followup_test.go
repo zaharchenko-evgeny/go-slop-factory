@@ -213,6 +213,7 @@ type fakeContainerExec struct {
 	cmds        []runtimekit.AgentCmd
 	pushed      []string
 	teardowns   []core.RunID
+	stopped     []string
 	reusedCount int
 }
 
@@ -263,7 +264,14 @@ func (f *fakeContainerExec) PushBranch(_ context.Context, _ runtimekit.Workspace
 	f.pushed = append(f.pushed, branch)
 	return "deadbeef", nil
 }
-func (f *fakeContainerExec) ReleaseTask(context.Context, string) error { return nil }
+func (f *fakeContainerExec) StopTask(_ context.Context, taskKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, taskKey)
+	return nil
+}
+func (f *fakeContainerExec) ReleaseTask(context.Context, string) error        { return nil }
+func (f *fakeContainerExec) PruneIdle(context.Context, []string) (int, error) { return 0, nil }
 
 func TestExecTaskUsesContainerExecutorRestoreAndPush(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
@@ -329,5 +337,8 @@ func TestExecTaskUsesContainerExecutorRestoreAndPush(t *testing.T) {
 	}
 	if len(fake.specs) != 1 || !fake.specs[0].Restore || fake.specs[0].TaskKey != "app-T-1" {
 		t.Fatalf("expected Restore=true with TaskKey=app-T-1, got %+v", fake.specs)
+	}
+	if len(fake.stopped) != 1 || fake.stopped[0] != "app-T-1" {
+		t.Fatalf("expected StopTask(app-T-1) after ExecTask, got %v", fake.stopped)
 	}
 }

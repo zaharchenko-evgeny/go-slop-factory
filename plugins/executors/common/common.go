@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -23,14 +24,15 @@ import (
 // config struct embeds it inline.
 type Config struct {
 	TimeoutSec int                `yaml:"timeout,omitempty"`
-	Checkout   string             `yaml:"checkout,omitempty"` // "host" (default) or "container"
-	Reuse      bool               `yaml:"reuse,omitempty"`    // reuse one container per task (requires checkout: container)
+	Checkout   string             `yaml:"checkout,omitempty"`  // "host" (default) or "container"
+	Reuse      bool               `yaml:"reuse,omitempty"`     // reuse one container per task (requires checkout: container)
+	ReuseTTL   string             `yaml:"reuse_ttl,omitempty"` // prune stopped reused task containers idle for this long (requires reuse: true)
 	Secrets    map[string]string  `yaml:"secrets,omitempty"`
 	Env        []string           `yaml:"env,omitempty"`
 	Network    core.NetworkPolicy `yaml:"network,omitempty"`
 }
 
-// ValidateCheckout validates Checkout and Reuse settings.
+// ValidateCheckout validates Checkout, Reuse, and ReuseTTL settings.
 func (c Config) ValidateCheckout() error {
 	switch c.Checkout {
 	case "", "host", "container":
@@ -40,7 +42,31 @@ func (c Config) ValidateCheckout() error {
 	if c.Reuse && c.Checkout != "container" {
 		return errors.New("reuse requires checkout: container")
 	}
+	if c.ReuseTTL != "" {
+		if !c.Reuse {
+			return errors.New("reuse_ttl requires reuse: true")
+		}
+		d, err := time.ParseDuration(c.ReuseTTL)
+		if err != nil {
+			return fmt.Errorf("invalid reuse_ttl %q: %w", c.ReuseTTL, err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("reuse_ttl %q must be positive", c.ReuseTTL)
+		}
+	}
 	return nil
+}
+
+// ReuseTTLDuration returns the parsed reuse_ttl duration, or 0 when unset.
+func (c Config) ReuseTTLDuration() time.Duration {
+	if c.ReuseTTL == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(c.ReuseTTL)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
 
 // ContainerCheckout reports whether git checkouts live inside the container/sandbox.

@@ -222,6 +222,7 @@ func (s *Surface) FollowupTask(ctx context.Context, def core.Definition, ref cor
 	}
 	res, err := tw.runFollowup(ctx, runID, ag, ws, opts, resumeID)
 	tw.d.cleanupRun(context.WithoutCancel(ctx), runID)
+	tw.d.stopTaskWorkspace(context.WithoutCancel(ctx), tw.envName, tw.ref.ID)
 	if err != nil {
 		return res, err
 	}

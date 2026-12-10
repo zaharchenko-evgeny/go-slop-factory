@@ -40,12 +40,22 @@ func TestContainerCheckoutAndPerTaskReuse(t *testing.T) {
 				}
 			}
 			return Result{}, nil
+		case "stop":
+			if _, ok := sandboxes[args[len(args)-1]]; ok {
+				sandboxes[args[len(args)-1]] = "stopped"
+			}
+			return Result{}, nil
 		case "rm":
 			delete(sandboxes, args[len(args)-1])
 			return Result{}, nil
 		case "exec":
-			if len(args) >= 3 && args[2] == "true" && sandboxes[args[1]] == "stopped" {
-				return Result{ExitCode: 1}, errors.New("sandbox is stopped")
+			if len(args) >= 3 && args[2] == "true" {
+				switch sandboxes[args[1]] {
+				case "broken":
+					return Result{ExitCode: 1}, errors.New("sandbox is broken")
+				case "stopped":
+					sandboxes[args[1]] = "running" // real sbx exec auto-starts stopped sandboxes
+				}
 			}
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "rev-list --count") {
@@ -128,7 +138,18 @@ func TestContainerCheckoutAndPerTaskReuse(t *testing.T) {
 		t.Fatalf("Teardown 1: %v", err)
 	}
 
-	// Run 2: review on the same task reuses the existing task sandbox (no second `sbx create`).
+	// StopTask stops the idle microVM without deleting disk state; Run 2 reuses it (sbx exec auto-starts).
+	if err := ex.StopTask(ctx, "jbeval-T-1"); err != nil {
+		t.Fatalf("StopTask: %v", err)
+	}
+	mu.Lock()
+	stAfterStop := sandboxes["factory-sbx-task-jbeval-T-1"]
+	mu.Unlock()
+	if stAfterStop != "stopped" {
+		t.Fatalf("state after StopTask = %q, want stopped", stAfterStop)
+	}
+
+	// Run 2: review on the same task reuses the stopped task sandbox (no second `sbx create`).
 	ws2, err := ex.Prepare(ctx, specFor("run-2", true))
 	if err != nil {
 		t.Fatalf("Prepare 2: %v", err)
@@ -143,27 +164,29 @@ func TestContainerCheckoutAndPerTaskReuse(t *testing.T) {
 		t.Fatalf("Teardown 2: %v", err)
 	}
 
-	// Count `create` and `rm` calls before ReleaseTask.
-	creates, rms := 0, 0
+	// Teardown must NOT stop or remove reused task sandboxes (only StopTask / ReleaseTask do).
+	creates, stops, rms := 0, 0, 0
 	for _, c := range calls {
-		if c[0] == "create" {
+		switch c[0] {
+		case "create":
 			creates++
 			if strings.Contains(strings.Join(c, " "), "mirrors") {
 				t.Fatalf("create must not mount host mirrors: %v", c)
 			}
-		}
-		if c[0] == "rm" {
+		case "stop":
+			stops++
+		case "rm":
 			rms++
 		}
 	}
-	if creates != 1 || rms != 0 {
-		t.Fatalf("before ReleaseTask: creates=%d rms=%d, want 1 and 0", creates, rms)
+	if creates != 1 || stops != 1 || rms != 0 {
+		t.Fatalf("before ReleaseTask: creates=%d stops=%d rms=%d, want 1, 1, 0", creates, stops, rms)
 	}
 
-	// Simulate sandbox being stopped (non-executable) before Run 3: must rm + recreate cleanly.
+	// Simulate sandbox being broken (non-executable) before Run 3: must rm + recreate cleanly.
 	mu.Lock()
 	for k := range sandboxes {
-		sandboxes[k] = "stopped"
+		sandboxes[k] = "broken"
 	}
 	mu.Unlock()
 	ws3, err := ex.Prepare(ctx, specFor("run-3", false))
@@ -640,5 +663,124 @@ func TestSandboxRestorePreparesOnlyWhenCreated(t *testing.T) {
 	}
 	if prepareExecs != 1 {
 		t.Fatalf("prepareExecs = %d, want 1 (run when created, skipped when reused with Restore=true)", prepareExecs)
+	}
+}
+
+func TestSandboxEnsurePreservesOnCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	rms := 0
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		switch args[0] {
+		case "ls":
+			return Result{Stdout: "factory-sbx-task-app-T-1"}, nil
+		case "exec":
+			cancel()
+			return Result{ExitCode: -1}, context.Canceled
+		case "rm":
+			rms++
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}
+
+	ex, err := NewWithRunner("sbx", Config{Config: common.Config{Checkout: "container", Reuse: true}}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
+	_ = os.MkdirAll(outDir, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	ws, err := ex.Prepare(context.Background(), runtimekit.WorkspaceSpec{
+		FactoryName: "demo", RunID: "r1", EnvironmentName: "app", TaskKey: "app-T-1",
+		TaskRoot: stateDir, Branch: "ez/T-1", StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "echo"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start err = %v, want context.Canceled", err)
+	}
+	if rms != 0 {
+		t.Fatalf("context cancellation must not rm existing sandbox, rms=%d", rms)
+	}
+}
+
+func TestSandboxPruneIdleRemovesExpiredStoppedOnly(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+	var removed []string
+	templatePruned := 0
+
+	payload, err := json.Marshal([]map[string]any{
+		{"name": "factory-sbx-task-app-T-old", "status": "stopped", "last_used_at": now.Add(-3 * time.Hour)},
+		{"name": "factory-sbx-task-app-T-restarted", "status": "stopped", "last_used_at": now.Add(-3 * time.Hour)},
+		{"name": "factory-sbx-task-app-T-leased", "status": "stopped", "last_used_at": now.Add(-4 * time.Hour)},
+		{"name": "factory-sbx-task-app-T-fresh", "status": "stopped", "last_used_at": now.Add(-30 * time.Minute)},
+		{"name": "factory-sbx-task-app-T-running", "status": "running", "last_used_at": now.Add(-5 * time.Hour)},
+		{"name": "factory-other-task-app-T-1", "status": "stopped", "last_used_at": now.Add(-5 * time.Hour)},
+		{"name": "personal-sandbox", "status": "stopped", "last_used_at": now.Add(-5 * time.Hour)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		switch args[0] {
+		case "ls":
+			return Result{Stdout: string(payload)}, nil
+		case "inspect":
+			name := args[len(args)-1]
+			if name == "factory-sbx-task-app-T-restarted" {
+				return Result{Stdout: `{"state":"running"}`}, nil
+			}
+			return Result{Stdout: `{"state":"stopped"}`}, nil
+		case "rm":
+			removed = append(removed, args[len(args)-1])
+			return Result{}, nil
+		case "template":
+			if len(args) >= 2 && args[1] == "prune" {
+				templatePruned++
+			}
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}
+
+	ex, err := NewWithRunner("sbx", Config{
+		Config:       common.Config{Checkout: "container", Reuse: true, ReuseTTL: "2h"},
+		EnvTemplates: true,
+	}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.now = func() time.Time { return now }
+
+	// Keep key uses different case to verify case-insensitive matching against lock/lease IDs.
+	pruned, err := ex.PruneIdle(ctx, []string{"app-t-leased"})
+	if err != nil {
+		t.Fatalf("PruneIdle: %v", err)
+	}
+	if pruned != 1 || len(removed) != 1 || removed[0] != "factory-sbx-task-app-T-old" {
+		t.Fatalf("pruned=%d removed=%v, want 1 [factory-sbx-task-app-T-old]", pruned, removed)
+	}
+	if templatePruned != 1 {
+		t.Fatalf("templatePruned=%d, want 1", templatePruned)
+	}
+
+	// Without reuse_ttl, PruneIdle must be a complete no-op (must not run store-wide template prune).
+	templatePruned = 0
+	exNoTTL, err := NewWithRunner("sbx", Config{
+		Config:       common.Config{Checkout: "container", Reuse: true},
+		EnvTemplates: true,
+	}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := exNoTTL.PruneIdle(ctx, nil); err != nil || p != 0 || templatePruned != 0 {
+		t.Fatalf("PruneIdle without reuse_ttl: pruned=%d err=%v templatePruned=%d, want 0/nil/0", p, err, templatePruned)
 	}
 }
