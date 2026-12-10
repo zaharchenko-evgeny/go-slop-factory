@@ -20,6 +20,7 @@ Keys sit under `surfaces.<name>.extra`.
 - It polls every repo of every environment whose `vcs` uses the `github` adapter. With no such environment it does nothing.
 - The first poll starts when the surface starts. Old history is not replayed.
 - Each window overlaps the last one by one minute. Event keys remove the repeats.
+- Poll GETs revalidate with `If-None-Match` from the shared GitHub cache. When nothing changed, GitHub answers `304 Not Modified`, which costs no REST quota; the cached body is decoded instead. The same cache serves `factory overview` and the daemon, so a watching Pi session does not multiply the poll cost.
 - Events: `pr.opened`, `pr.pushed`, `pr.reviewed`, `pr.merged`, `ci.updated`.
 - `ci.updated` covers only failed workflow runs: `failure`, `timed_out`, `startup_failure`.
 - A failed poll is logged and retried on the next tick.

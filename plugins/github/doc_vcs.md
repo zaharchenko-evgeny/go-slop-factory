@@ -12,6 +12,9 @@ Keys sit under `vcs.<name>`.
 | url | string | no | `https://api.github.com` | REST API base URL. Set it for GitHub Enterprise. |
 | token_env | string | no | | Name of the env var that holds the API token. |
 | extra.label_prefix | string | no | `stage:` | Prefix of the PR label set by `pr.mirror_stage`. |
+| extra.cache_dir | string | no | per-user state cache | Directory shared by processes for ETag validators and PR snapshots. `FACTORY_GITHUB_CACHE_DIR` overrides it. |
+| extra.cache_ttl | duration | no | `15s` | How long a PR snapshot is reused before it is read again. `0s` disables snapshots (ETag revalidation stays on). |
+| extra.cache_entries | int | no | `256` | Maximum cached URLs and PR snapshots. Oldest entries are evicted first. |
 
 ## Environment variables
 
@@ -24,6 +27,9 @@ Keys sit under `vcs.<name>`.
 - Effects reject a target repo that is not `owner/name`. Set `repos[].name` to `owner/name`.
 - Push runs `git push origin <branch>` in the worktree with `GIT_TERMINAL_PROMPT=0`. Git credentials come from the worktree, not from `token_env`.
 - CI state combines check runs and the commit status.
+- GET responses are cached by URL with their `ETag` in a bounded, per-token cache on disk. Later reads send `If-None-Match`; a `304 Not Modified` costs no GitHub REST quota and is decoded from the cached body. The cache is shared by the daemon, the event source and a fresh `factory overview` process.
+- `ReadPR` also keeps a short-lived snapshot (`extra.cache_ttl`, default 15s), including a cached "no PR" result, so repeated overview and reconcile reads do not hit REST. Any write through this VCS (open, review, merge, branch update, stage mirror, push) drops the snapshots, and so does a poll that observes a change; the next read is fresh.
+- Bounded: each entry is at most 1 MiB and the cache keeps at most `extra.cache_entries` entries, evicting the oldest.
 - The `github-vcs` event source polls repos of environments that use this VCS.
 
 ## Example

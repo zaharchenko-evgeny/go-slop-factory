@@ -20,7 +20,7 @@ const { FactoryClient } = await import("./client.ts");
 const { createBoardState, formatStatusBar, formatWidgetLines, renderBoardLines } = await import("./board.ts");
 const { formatDoctor, parseCommandArgs, parseTaskLines } = await import("./commands.ts");
 const { LOCAL_TASK_ENTRY, restoreActiveLocalTask } = await import("./local-work.ts");
-const { createFactoryExtension } = await import("./index.ts");
+const { createFactoryExtension, OVERVIEW_POLL_MS } = await import("./index.ts");
 
 type ExecCall = { command: string; args: string[] };
 
@@ -360,6 +360,25 @@ test("extension polls the overview from session_start until session_shutdown", a
   const calls = fake.execCalls.length;
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(fake.execCalls.length, calls, "polling stopped");
+});
+
+test("overview poll defaults to 60s and pollMs overrides it", async () => {
+  assert.equal(OVERVIEW_POLL_MS, 60_000);
+  const slow = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory" })(slow.pi as any);
+  const first = fakeCtx([]);
+  await slow.emit("session_start", { reason: "startup" }, first.ctx);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(slow.execCalls.length, 1, "the default poll is one minute");
+  await slow.emit("session_shutdown", { reason: "quit" }, first.ctx);
+
+  const fast = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fast.pi as any);
+  const second = fakeCtx([]);
+  await fast.emit("session_start", { reason: "startup" }, second.ctx);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(fast.execCalls.length >= 2, "pollMs overrides the default");
+  await fast.emit("session_shutdown", { reason: "quit" }, second.ctx);
 });
 
 test("extension does not poll without a UI", async () => {

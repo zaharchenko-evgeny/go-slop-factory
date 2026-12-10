@@ -18,7 +18,7 @@ import {
 import { registerFactoryTools } from "./tools.ts";
 import type { Overview } from "./types.ts";
 
-export const OVERVIEW_POLL_MS = 15_000;
+export const OVERVIEW_POLL_MS = 60_000;
 const OVERVIEW_TIMEOUT_MS = 30_000;
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +31,7 @@ export interface FactoryExtensionOptions {
 
 function defaultBinaryResolver(): () => Promise<string> {
   let resolved: Promise<string> | undefined;
-  // A failed resolution stays cached so the poll does not rebuild or redownload every 15s; /reload retries.
+  // A failed resolution stays cached so the poll does not rebuild or redownload every 60s; /reload retries.
   return () =>
     (resolved ??= (async () => {
       const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };

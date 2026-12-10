@@ -22,14 +22,16 @@ import (
 // VCS implements core.VCS over GitHub.
 type VCS struct {
 	name        string
-	c           *trackerkit.Client
+	c           *client
 	labelPrefix string
 }
 
 // NewVCS builds the adapter. cfg.Extra["label_prefix"] (default "stage:") is used by pr.mirror_stage.
 func NewVCS(name string, cfg vcs.Config) (*VCS, error) {
-	c := trackerkit.NewClient(cfg.URL, defaultURL, cfg.TokenEnv)
-	c.Accept = "application/vnd.github+json"
+	c, err := newClient(cfg.URL, defaultURL, cfg.TokenEnv, cfg.Extra)
+	if err != nil {
+		return nil, fmt.Errorf("vcs %q: %w", name, err)
+	}
 	prefix := trackerkit.Str(cfg.Extra["label_prefix"])
 	if prefix == "" {
 		prefix = "stage:"
@@ -204,44 +206,6 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 	return "none", nil
 }
 
-func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
-	r, err := slug(repo)
-	if err != nil {
-		return nil, err
-	}
-	pr, err := v.findPR(ctx, r, branch)
-	if err != nil || pr == nil {
-		return nil, err
-	}
-	f := &vcs.PRFacts{
-		Number: pr.Number, Repo: r, Branch: branch, Head: pr.Head.SHA, Base: pr.Base.Ref,
-		Author: pr.User.Login, URL: pr.HTMLURL, Merged: pr.MergedAt != nil, CI: "none",
-		Conflicting: (pr.Mergeable != nil && !*pr.Mergeable) || pr.MergeableState == "dirty",
-		Behind:      pr.MergeableState == "behind",
-	}
-	if f.Reviews, err = v.reviews(ctx, r, pr.Number); err != nil {
-		return nil, err
-	}
-	summarizeReviews(f)
-	f.UnresolvedThreads = v.unresolvedThreadCount(ctx, r, pr.Number)
-	if f.CI, err = v.ciState(ctx, r, f.Head); err != nil {
-		return nil, err
-	}
-	files, err := getAll[struct {
-		Filename string `json:"filename"`
-	}](ctx, v.c, fmt.Sprintf("/repos/%s/pulls/%d/files", r, pr.Number))
-	if err != nil {
-		return nil, err
-	}
-	for _, fl := range files {
-		if !strings.HasPrefix(fl.Filename, ".factory/") {
-			f.ProductChanged = true
-			break
-		}
-	}
-	return f, nil
-}
-
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
 	run := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
@@ -256,6 +220,7 @@ func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, 
 	if _, err := run("push", "origin", branch); err != nil {
 		return "", err
 	}
+	v.c.cache.invalidateSnapshots()
 	sha, err := run("rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
 		return run("rev-parse", "HEAD")
@@ -537,6 +502,10 @@ func (v *VCS) PollEvents(ctx context.Context, repo core.RepoSpec, since time.Tim
 		}
 		add(vcs.EventCIUpdated, wr.UpdatedAt, map[string]any{"conclusion": wr.Conclusion, "workflow_name": wr.Name,
 			"branch": wr.HeadBranch, "head": wr.HeadSHA}, fmt.Sprint(wr.ID), wr.Conclusion)
+	}
+	if len(out) > 0 {
+		// Whatever changed must be visible to the facts read that handles these events.
+		v.c.cache.invalidateSnapshots()
 	}
 	return out, nil
 }
