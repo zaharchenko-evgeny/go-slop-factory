@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -112,6 +114,22 @@ func (e EnvironmentSpec) WriteRepo() (RepoSpec, bool) {
 		}
 	}
 	return RepoSpec{}, false
+}
+
+// OrderedEnvironments lists environment names with more-specific scopes before less-specific or
+// unscoped catch-all environments (such as intake), breaking ties by name.
+func OrderedEnvironments(envs map[string]EnvironmentSpec) []string {
+	names := make([]string, 0, len(envs))
+	for n := range envs {
+		names = append(names, n)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if d := len(envs[b].Scope) - len(envs[a].Scope); d != 0 {
+			return d
+		}
+		return strings.Compare(a, b)
+	})
+	return names
 }
 
 // SurfaceConfig configures a named surface instance. Type picks the surface plugin, which decodes

@@ -742,3 +742,18 @@ func TestRegistryProbeAndWaitWakeKinds(t *testing.T) {
 		t.Fatalf("explicit kinds = %+v", evs)
 	}
 }
+
+func TestOrderedEnvironmentsScopedBeforeUnscoped(t *testing.T) {
+	envs := map[string]core.EnvironmentSpec{
+		"intake":       {},
+		"harbor-infra": {Scope: map[string]string{"env": "harbor-infra"}},
+		"jbeval":       {Scope: map[string]string{"env": "jbeval"}},
+		"strict":       {Scope: map[string]string{"env": "jbeval", "team": "eval"}},
+		"aaa-catchall": {},
+	}
+	got := core.OrderedEnvironments(envs)
+	want := []string{"strict", "harbor-infra", "jbeval", "aaa-catchall", "intake"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("OrderedEnvironments = %v, want %v", got, want)
+	}
+}

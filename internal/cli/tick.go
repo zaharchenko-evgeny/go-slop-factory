@@ -160,14 +160,9 @@ func (a *App) printTickResults(results []*core.TickResult, jsonOut bool) error {
 // rule always has effects does not starve the other trigger sites of the task.
 func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement) ([][]core.Event, error) {
 	envs := eng.Workflow().Definition.Factory.Environments
-	names := make([]string, 0, len(envs))
-	for n := range envs {
-		names = append(names, n)
-	}
-	sort.Strings(names)
 	now := eng.Now()
 	var out [][]core.Event
-	for _, envName := range names {
+	for _, envName := range core.OrderedEnvironments(envs) {
 		tr, ok := eng.Tracker(envs[envName].Tracker)
 		if !ok {
 			continue

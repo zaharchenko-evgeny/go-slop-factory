@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"sync"
 	"time"
 
@@ -172,14 +171,9 @@ func newRunID() string {
 
 func runFinishedKey(id core.RunID) string { return core.EffectKey(core.EventRunFinished, string(id)) }
 
-// envNames lists the factory's environments in name order.
+// envNames lists the factory's environments with scoped environments before unscoped catch-alls.
 func (d *driver) envNames() []string {
-	envs := make([]string, 0, len(d.def.Factory.Environments))
-	for n := range d.def.Factory.Environments {
-		envs = append(envs, n)
-	}
-	sort.Strings(envs)
-	return envs
+	return core.OrderedEnvironments(d.def.Factory.Environments)
 }
 
 // taskForBranch finds the active task in envs whose PR branch is branch.

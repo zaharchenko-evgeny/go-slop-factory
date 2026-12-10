@@ -228,7 +228,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 	out := TasksInfo{Stages: []StageGroup{}, Errors: []string{}}
 	groups := map[string]*StageGroup{}
 	seen := map[string]bool{}
-	for _, envName := range sortedKeys(def.Factory.Environments) {
+	for _, envName := range core.OrderedEnvironments(def.Factory.Environments) {
 		env := def.Factory.Environments[envName]
 		tr, ok := s.opts.Engine.Tracker(env.Tracker)
 		if !ok {
