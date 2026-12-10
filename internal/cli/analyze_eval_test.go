@@ -280,6 +280,7 @@ func TestCLIEmptyAnalyzeUsesEmptyArraysNotNull(t *testing.T) {
 func TestCLIOutcomeTwiceRecordsTwoRunsAndBeginWritesNoHalfRun(t *testing.T) {
 	dir, telPath := writeAnalyzeEvalFactory(t, false, "")
 	t.Setenv("FACTORY_STATE", t.TempDir())
+	t.Setenv("FACTORY_OUT", "")
 	tasksDir := filepath.Join(dir, "tasks")
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
 		t.Fatal(err)

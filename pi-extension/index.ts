@@ -7,7 +7,7 @@ import { resolveFactoryBinary } from "./binary.ts";
 import { formatStatusBar, formatWidgetLines } from "./board.ts";
 import { FactoryClient } from "./client.ts";
 import { errorText, openBoard, registerFactoryCommand, SETTINGS_ENTRY, type FactoryRuntime, type FactorySettings } from "./commands.ts";
-import { diffOverviews, formatDeltaNotification } from "./events.ts";
+import { actionableDeltas, diffOverviews, formatAgentWakeMessage, formatDeltaNotification } from "./events.ts";
 import {
   checkLocalTaskToolCall,
   formatLocalTaskPrompt,
@@ -51,9 +51,23 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
 
     const renderProgress = (ctx: ExtensionContext) => {
       if (!ctx.hasUI) return;
-      ctx.ui.setStatus("factory", formatStatusBar(overview, store.current));
-      const lines = formatWidgetLines(overview);
+      const visibleOverview = settings.watching ? overview : undefined;
+      ctx.ui.setStatus("factory", formatStatusBar(visibleOverview, store.current));
+      const lines = formatWidgetLines(visibleOverview);
       ctx.ui.setWidget("factory", lines.length ? lines : undefined);
+    };
+
+    const stopPolling = () => {
+      clearInterval(timer);
+      timer = undefined;
+    };
+
+    const startPolling = (ctx: ExtensionContext) => {
+      if (!ctx.hasUI) return;
+      stopPolling();
+      void rt.refresh(ctx);
+      timer = setInterval(() => void rt.refresh(ctx), options.pollMs ?? OVERVIEW_POLL_MS);
+      timer.unref?.();
     };
 
     const rt: FactoryRuntime = {
@@ -70,22 +84,42 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
               const prev = overview;
               overview = next;
               renderProgress(ctx);
-              const deltas = diffOverviews(prev, next);
-              pi.events?.emit("factory:overview", { overview: next, deltas });
-              if (ctx.hasUI) {
-                const note = formatDeltaNotification(deltas);
-                if (note) ctx.ui.notify(note.message, note.level);
+              if (settings.watching) {
+                const deltas = diffOverviews(prev, next);
+                pi.events?.emit("factory:overview", { overview: next, deltas });
+                if (ctx.hasUI) {
+                  const note = formatDeltaNotification(deltas);
+                  if (note) ctx.ui.notify(note.message, note.level);
+                }
+                const wake = formatAgentWakeMessage(deltas);
+                if (wake && typeof pi.sendMessage === "function") {
+                  pi.sendMessage(
+                    { customType: "factory:event", content: wake, display: true, details: { deltas: actionableDeltas(deltas) } },
+                    { triggerTurn: true, deliverAs: "followUp" },
+                  );
+                }
               }
               return next;
             },
             (error: unknown) => {
-              if (ctx.hasUI) ctx.ui.setStatus("factory", `factory: ${errorText(error).split("\n")[0]}`);
+              if (ctx.hasUI && settings.watching) ctx.ui.setStatus("factory", `factory: ${errorText(error).split("\n")[0]}`);
               return undefined;
             },
           )
           .finally(() => {
             inFlight = undefined;
           })),
+      setWatching: (ctx, enabled) => {
+        settings.watching = enabled;
+        pi.appendEntry<FactorySettings>(SETTINGS_ENTRY, { ...settings });
+        if (enabled) {
+          startPolling(ctx);
+        } else {
+          stopPolling();
+          overview = undefined;
+          renderProgress(ctx);
+        }
+      },
       renderLocal: (ctx) => {
         renderLocalTaskWidget(ctx, store);
         renderProgress(ctx);
@@ -101,12 +135,17 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
         if (entry.type === "custom" && entry.customType === SETTINGS_ENTRY) saved = (entry.data as FactorySettings | undefined) ?? {};
       }
       settings.surface = saved.surface;
+      settings.watching = saved.watching === true;
+      if (!settings.watching) {
+        stopPolling();
+        overview = undefined;
+      }
       rt.renderLocal(ctx);
     };
 
     registerFactoryCommand(rt);
     registerFactoryTools(rt);
-    pi.registerShortcut?.("ctrl+shift+f", { description: "Open go-slop-factory board", handler: async (ctx) => openBoard(rt, ctx) });
+    pi.registerShortcut?.("ctrl+alt+f", { description: "Open go-slop-factory board", handler: async (ctx) => openBoard(rt, ctx) });
 
     pi.on("session_start", async (_event, ctx) => {
       restore(ctx);
@@ -115,17 +154,16 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
         autocompleteRegistered = true;
         ctx.ui.addAutocompleteProvider?.(createTaskAutocompleteProvider(() => overview));
       }
-      clearInterval(timer);
-      void rt.refresh(ctx);
-      timer = setInterval(() => void rt.refresh(ctx), options.pollMs ?? OVERVIEW_POLL_MS);
-      timer.unref?.();
+      if (settings.watching) startPolling(ctx);
     });
 
-    pi.on("session_tree", async (_event, ctx) => restore(ctx));
+    pi.on("session_tree", async (_event, ctx) => {
+      restore(ctx);
+      if (ctx.hasUI && settings.watching) startPolling(ctx);
+    });
 
     pi.on("session_shutdown", async () => {
-      clearInterval(timer);
-      timer = undefined;
+      stopPolling();
     });
 
     pi.on("tool_call", async (event, ctx) => {

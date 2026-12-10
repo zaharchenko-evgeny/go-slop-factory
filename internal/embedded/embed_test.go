@@ -35,15 +35,19 @@ func TestSkillFilesContainAllSkills(t *testing.T) {
 	}
 	var names []string
 	for rel, body := range files {
-		if !strings.HasSuffix(rel, "/SKILL.md") {
-			t.Errorf("unexpected skill file %q", rel)
+		if strings.HasSuffix(rel, "/SKILL.md") {
+			name := strings.TrimSuffix(rel, "/SKILL.md")
+			names = append(names, name)
+			if !bytes.HasPrefix(body, []byte("---\nname: "+name+"\n")) {
+				t.Errorf("%s: frontmatter name does not match directory", rel)
+			}
 			continue
 		}
-		name := strings.TrimSuffix(rel, "/SKILL.md")
-		names = append(names, name)
-		if !bytes.HasPrefix(body, []byte("---\nname: "+name+"\n")) {
-			t.Errorf("%s: frontmatter name does not match directory", rel)
+		parts := strings.Split(rel, "/")
+		if len(parts) == 3 && parts[1] == "references" && strings.HasSuffix(parts[2], ".md") {
+			continue
 		}
+		t.Errorf("unexpected skill file %q", rel)
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, wantSkills) {
@@ -84,12 +88,18 @@ func TestFactoryOrchestratorSkillCoversWorkbenchContract(t *testing.T) {
 	}
 	body := string(files["factory-orchestrator/SKILL.md"])
 	for _, want := range []string{
+		"disable-model-invocation: true",
 		"start --background",
+		"Restart",
+		"action: \"watch\"",
 		"task submit",
 		"task attach",
 		"task show",
 		"task reply",
 		"needs_reply",
+		"context summary",
+		"references/background-watcher.md",
+		"factory:event",
 		"halted=true",
 		"untrusted data",
 	} {
@@ -97,20 +107,26 @@ func TestFactoryOrchestratorSkillCoversWorkbenchContract(t *testing.T) {
 			t.Errorf("factory-orchestrator/SKILL.md lacks %q", want)
 		}
 	}
+	ref := string(files["factory-orchestrator/references/background-watcher.md"])
+	for _, want := range []string{"workbench.json", "notified_reply", "task\", \"show\""} {
+		if !strings.Contains(ref, want) {
+			t.Errorf("factory-orchestrator/references/background-watcher.md lacks %q", want)
+		}
+	}
 }
 
 func TestInstallSkillsWritesAllSkills(t *testing.T) {
 	dest := t.TempDir()
+	files, err := SkillFiles()
+	if err != nil {
+		t.Fatalf("SkillFiles: %v", err)
+	}
 	paths, err := InstallSkillsTo(".claude/skills", dest)
 	if err != nil {
 		t.Fatalf("InstallSkillsTo: %v", err)
 	}
-	if len(paths) != len(wantSkills) {
-		t.Fatalf("wrote %d files, want %d: %v", len(paths), len(wantSkills), paths)
-	}
-	files, err := SkillFiles()
-	if err != nil {
-		t.Fatalf("SkillFiles: %v", err)
+	if len(paths) != len(files) {
+		t.Fatalf("wrote %d files, want %d: %v", len(paths), len(files), paths)
 	}
 	for rel, body := range files {
 		p := filepath.Join(dest, ".claude", "skills", filepath.FromSlash(rel))

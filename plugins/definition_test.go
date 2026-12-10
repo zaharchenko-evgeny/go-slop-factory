@@ -21,6 +21,8 @@ func writeDefinition(t *testing.T, factoryYAML string) string {
 }
 
 func TestLoadDefinitionFallsBackToLocalSQLiteTracker(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("FACTORY_STATE", stateRoot)
 	def, err := plugins.LoadDefinition(writeDefinition(t, `
 name: f
 environments:
@@ -30,15 +32,55 @@ environments:
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantPath := filepath.Join(stateRoot, "f", "tasks.sqlite")
 	local, ok := def.Factory.Trackers["local"]
-	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Config["path"] != filepath.Join(def.Dir, ".factory", "tasks.sqlite") {
-		t.Fatalf("trackers = %+v", def.Factory.Trackers)
+	if len(def.Factory.Trackers) != 1 || !ok || local.Adapter != "sqlite" || local.Config["path"] != wantPath {
+		t.Fatalf("trackers = %+v, want path %q", def.Factory.Trackers, wantPath)
 	}
 	if got := def.Factory.Environments["a"].Tracker; got != "local" {
 		t.Fatalf("env a tracker = %q, want local", got)
 	}
 	if got := def.Factory.Environments["b"].Tracker; got != "other" {
 		t.Fatalf("env b tracker = %q, want other kept", got)
+	}
+}
+
+func TestLoadDefinitionDefaultsPathlessSQLiteTrackersToStateDir(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("FACTORY_STATE", stateRoot)
+
+	// Single pathless sqlite tracker gets tasks.sqlite in StateDir; explicit path is untouched.
+	def, err := plugins.LoadDefinition(writeDefinition(t, `
+name: demo
+trackers:
+  main: { adapter: sqlite }
+  explicit: { adapter: sqlite, path: custom.sqlite }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := def.Factory.Trackers["main"].Config["path"], filepath.Join(stateRoot, "demo", "tasks.sqlite"); got != want {
+		t.Fatalf("main path = %v, want %q", got, want)
+	}
+	if got := def.Factory.Trackers["explicit"].Config["path"]; got != "custom.sqlite" {
+		t.Fatalf("explicit path = %v, want custom.sqlite", got)
+	}
+
+	// Multiple pathless sqlite trackers get distinct files under StateDir.
+	multi, err := plugins.LoadDefinition(writeDefinition(t, `
+name: demo
+trackers:
+  a: { adapter: sqlite }
+  b: { adapter: sqlite }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b"} {
+		want := filepath.Join(stateRoot, "demo", "tasks-"+name+".sqlite")
+		if got := multi.Factory.Trackers[name].Config["path"]; got != want {
+			t.Fatalf("%s path = %v, want %q", name, got, want)
+		}
 	}
 }
 

@@ -117,15 +117,19 @@ func TestEmbeddedSkillFiles(t *testing.T) {
 	wantSkills := []string{"factory-deploy", "factory-orchestrator", "factory-setup", "factory-step", "factory-troubleshoot"}
 	var names []string
 	for rel, body := range files {
-		if !strings.HasSuffix(rel, "/SKILL.md") {
-			t.Errorf("unexpected skill file %q", rel)
+		if strings.HasSuffix(rel, "/SKILL.md") {
+			name := strings.TrimSuffix(rel, "/SKILL.md")
+			names = append(names, name)
+			if !bytes.HasPrefix(body, []byte("---\nname: "+name+"\n")) {
+				t.Errorf("%s: frontmatter name does not match directory", rel)
+			}
 			continue
 		}
-		name := strings.TrimSuffix(rel, "/SKILL.md")
-		names = append(names, name)
-		if !bytes.HasPrefix(body, []byte("---\nname: "+name+"\n")) {
-			t.Errorf("%s: frontmatter name does not match directory", rel)
+		parts := strings.Split(rel, "/")
+		if len(parts) == 3 && parts[1] == "references" && strings.HasSuffix(parts[2], ".md") {
+			continue
 		}
+		t.Errorf("unexpected skill file %q", rel)
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, wantSkills) {

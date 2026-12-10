@@ -171,7 +171,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       const tasks = params.tasks?.length ? params.tasks : params.title ? [{ title: params.title, body: params.body, labels: params.labels }] : [];
       if (tasks.length === 0) throw new Error("give ref, title, or tasks");
       const submitted = await client.submitTasks(tasks, target);
-      void rt.refresh(ctx);
+      if (rt.settings.watching) void rt.refresh(ctx);
       return result(`submitted ${submitted.created.length} task(s):\n${formatCreated(submitted.created)}`, submitted);
     },
   });
@@ -185,7 +185,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
     parameters: Type.Object({ dir: dirParam, env: envParam, stage: Type.Optional(Type.String()) }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!params.dir) {
-        const overview = (await rt.refresh(ctx)) ?? (await clientFor(ctx).overview());
+        const overview = rt.settings.watching ? ((await rt.refresh(ctx)) ?? (await clientFor(ctx).overview())) : await clientFor(ctx).overview();
         return result(JSON.stringify(overview, null, 2), overview);
       }
       const tasks = await clientFor(ctx, params.dir).listTasks({ env: params.env, stage: params.stage });
@@ -197,12 +197,22 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
     ...factoryTool("factory_lifecycle"),
     label: "Factory lifecycle",
     description:
-      "Start, stop, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations); run drives one task (ref) to a waiting or final stage; trigger fires a configured webhook (POST to url, otherwise processed locally).",
-    promptSnippet: "Start, stop, undeploy or check a go-slop-factory; run one task or fire a webhook",
+      "Start, stop, restart, undeploy or check the status of a go-slop-factory on its surface (local loop or Air automations); watch/unwatch toggles background monitoring in this Pi session; run drives one task (ref) to a waiting or final stage; trigger fires a configured webhook (POST to url, otherwise processed locally).",
+    promptSnippet: "Start, stop, restart, watch, unwatch, undeploy or check a go-slop-factory; run one task or fire a webhook",
     promptGuidelines: ["Use factory_lifecycle run or trigger with dryRun true first to preview the effects."],
     parameters: Type.Object({
       action: Type.Union(
-        [Type.Literal("status"), Type.Literal("start"), Type.Literal("stop"), Type.Literal("undeploy"), Type.Literal("run"), Type.Literal("trigger")],
+        [
+          Type.Literal("status"),
+          Type.Literal("start"),
+          Type.Literal("stop"),
+          Type.Literal("restart"),
+          Type.Literal("watch"),
+          Type.Literal("unwatch"),
+          Type.Literal("undeploy"),
+          Type.Literal("run"),
+          Type.Literal("trigger"),
+        ],
         { description: "Lifecycle action" },
       ),
       ref: Type.Optional(Type.String({ description: "run: task reference" })),
@@ -213,7 +223,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       webhook: Type.Optional(Type.String({ description: "trigger: webhook name from factory.yaml" })),
       payload: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "trigger: JSON payload" })),
       url: Type.Optional(Type.String({ description: "trigger: receiver base URL; omit to process locally" })),
-      now: Type.Optional(Type.Boolean({ description: "stop: do not wait for active runs" })),
+      now: Type.Optional(Type.Boolean({ description: "stop/restart: do not wait for active runs" })),
       purge: Type.Optional(
         Type.Boolean({ description: "undeploy: delete the entire state directory (journal, logs, and leased local checkouts)" }),
       ),
@@ -225,7 +235,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
         if (!params.ref) throw new Error("run needs ref");
         onUpdate?.(progress(`running ${params.ref}${params.dryRun ? " (dry-run)" : ""}…`));
         const tick = await client.runTask(params.ref, { step: params.step, dryRun: params.dryRun, env: params.env, tracker: params.tracker }, { signal });
-        if (!params.dryRun) void rt.refresh(ctx);
+        if (!params.dryRun && rt.settings.watching) void rt.refresh(ctx);
         const usage = extractTickUsage(tick);
         return { ...result(formatTick(tick), tick), ...(usage ? { usage } : {}) };
       }
@@ -243,6 +253,14 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       if (params.action === "status") {
         const status = await client.status({ signal });
         return result(formatStatus(status), status);
+      }
+      if (params.action === "watch" || params.action === "unwatch") {
+        const enabled = params.action === "watch";
+        rt.setWatching(ctx, enabled);
+        return result(
+          enabled ? "background factory monitoring started for this session" : "background factory monitoring stopped for this session",
+          { action: params.action, done: true, watching: enabled },
+        );
       }
       if (params.action === "undeploy") {
         if (params.purge && !ctx.hasUI) {
@@ -265,9 +283,61 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       }
       onUpdate?.(progress(`${params.action}…`));
       const output =
-        params.action === "start" ? await client.start() : params.action === "stop" ? await client.stop({ now: params.now }) : await client.undeploy({ purge: params.purge });
-      void rt.refresh(ctx);
+        params.action === "start"
+          ? await client.start()
+          : params.action === "stop"
+            ? await client.stop({ now: params.now })
+            : params.action === "restart"
+              ? await client.restart({ now: params.now }, { signal })
+              : await client.undeploy({ purge: params.purge });
+      if (rt.settings.watching) void rt.refresh(ctx);
       return result(output || `${params.action}: done`, { action: params.action, done: true, output });
+    },
+  });
+
+  rt.pi.registerTool({
+    ...factoryTool("factory_task_show"),
+    label: "Factory task show",
+    description:
+      "Inspect one go-slop-factory task in detail: stage, labels, body, PR and CI status, comments (including open agent questions), stage history, and runs.",
+    promptSnippet: "Show full details, comments, and runs for one go-slop-factory task",
+    parameters: Type.Object({
+      ref: Type.String({ description: "Task reference, e.g. T-1 or local:T-1" }),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const detail = await clientFor(ctx, params.dir).showTask(params.ref, { env: params.env, tracker: params.tracker });
+      return result(JSON.stringify(detail, null, 2), detail);
+    },
+  });
+
+  rt.pi.registerTool({
+    ...factoryTool("factory_task_reply"),
+    label: "Factory task reply",
+    description:
+      "Send a human reply to a go-slop-factory task waiting for answers (works on offline trackers such as sqlite and markdown; wakes waiting stages and factory ask --wait).",
+    promptSnippet: "Reply to a go-slop-factory task that asked a question",
+    parameters: Type.Object({
+      ref: Type.String({ description: "Task reference, e.g. T-1 or local:T-1" }),
+      message: Type.String({ description: "The human's answer to record on the task" }),
+      author: Type.Optional(Type.String({ description: "Optional comment author override" })),
+      env: envParam,
+      tracker: trackerParam,
+      dir: dirParam,
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const replied = await clientFor(ctx, params.dir).replyTask(params.ref, params.message, {
+        author: params.author,
+        env: params.env,
+        tracker: params.tracker,
+      });
+      if (rt.settings.watching) void rt.refresh(ctx);
+      return result(
+        `replied ${replied.tracker}/${replied.id} (${replied.queued ? "queued" : "applied"})`,
+        replied,
+      );
     },
   });
 
@@ -311,7 +381,7 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       const { task, result: handback } = await handbackTask(localWorkDeps(rt, ctx), clientFor(ctx), params);
       rt.pi.events?.emit("factory:task-handed-back", { task, result: handback });
       rt.renderLocal(ctx);
-      void rt.refresh(ctx);
+      if (rt.settings.watching) void rt.refresh(ctx);
       return result(`handed back ${task.tracker}/${task.taskId}${params.outcome ? ` with ${params.outcome}` : ""}`, handback);
     },
   });

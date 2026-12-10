@@ -34,7 +34,7 @@ logs: [jsonl]
 name: demo
 logs:
   - name: jsonl
-    path: .factory/runs.jsonl
+    path: /var/log/factory/runs.jsonl
 ```
 
 ```yaml workflow

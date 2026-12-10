@@ -73,6 +73,7 @@ export interface TaskCard {
   stage_age_minutes: number;
   timeout_minutes?: number;
   overdue: boolean;
+  needs_reply?: boolean;
   pr?: PRSummary;
   cost_usd?: number;
 }
@@ -142,15 +143,27 @@ export interface RunFacts {
 }
 
 export interface RunView {
+  run_id?: string;
   id?: string;
   node?: string;
   agent?: string;
+  model?: string;
+  state?: string;
   status?: string;
   outcome?: string;
+  note?: string;
   started_at?: string;
   finished_at?: string;
   cost_usd?: number;
   usage?: RunUsage;
+}
+
+export interface TaskComment {
+  id?: string;
+  author?: string;
+  is_bot?: boolean;
+  body?: string;
+  created_at?: string;
 }
 
 /** Same shape as Pi's `Usage`. */
@@ -165,12 +178,22 @@ export interface PiUsage {
 
 export interface TaskDetail {
   task: TaskFacts;
+  labels?: string[] | null;
+  body?: string;
   pr?: (Partial<PRSummary> & { branch?: string }) | null;
   history: unknown[] | null;
-  comments: unknown[] | null;
+  comments: TaskComment[] | null;
   runs: RunView[] | null;
   branch?: string;
   work_dir?: string;
+}
+
+export interface ReplyResult {
+  tracker: string;
+  id: string;
+  comment: TaskComment;
+  tick?: TickResult | null;
+  queued?: boolean;
 }
 
 export interface CreatedTask {

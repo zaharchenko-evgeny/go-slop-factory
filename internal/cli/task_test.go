@@ -55,6 +55,9 @@ func makeBareRepo(t *testing.T) string {
 
 func execCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	if os.Getenv("FACTORY_STATE") == "" {
+		t.Setenv("FACTORY_STATE", t.TempDir())
+	}
 	var stdout, stderr bytes.Buffer
 	app, err := cli.NewApp(strings.NewReader(""), &stdout, &stderr)
 	if err != nil {

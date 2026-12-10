@@ -20,12 +20,16 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 func runCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	if os.Getenv("FACTORY_STATE") == "" {
+		t.Setenv("FACTORY_STATE", t.TempDir())
+	}
 	var out, errBuf bytes.Buffer
 	app, err := cli.NewApp(strings.NewReader(""), &out, &errBuf)
 	if err != nil {
@@ -345,16 +349,31 @@ nodes:
 }
 
 func TestInitWritesTrackerPath(t *testing.T) {
-	for tracker, want := range map[string]string{"markdown": "path: tasks", "sqlite": "path: tracker.sqlite"} {
-		for _, tmpl := range []string{"minimal", "multi-repo"} {
-			dir := t.TempDir()
-			if _, _, err := runCLI(t, "-C", dir, "init", "demo", "--tracker", tracker, "--template", tmpl); err != nil {
-				t.Fatalf("init %s/%s: %v", tracker, tmpl, err)
-			}
-			data, err := os.ReadFile(filepath.Join(dir, "factory.yaml"))
-			if err != nil || !strings.Contains(string(data), want) {
-				t.Fatalf("%s/%s factory.yaml lacks %q (err %v):\n%s", tracker, tmpl, want, err, data)
-			}
+	stateRoot := t.TempDir()
+	t.Setenv("FACTORY_STATE", stateRoot)
+	for _, tmpl := range []string{"minimal", "multi-repo"} {
+		mdDir := t.TempDir()
+		if _, _, err := runCLI(t, "-C", mdDir, "init", "demo", "--tracker", "markdown", "--template", tmpl); err != nil {
+			t.Fatalf("init markdown/%s: %v", tmpl, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(mdDir, "factory.yaml")); err != nil || !strings.Contains(string(data), "path: tasks") {
+			t.Fatalf("markdown/%s factory.yaml lacks path: tasks (err %v):\n%s", tmpl, err, data)
+		}
+
+		sqlDir := t.TempDir()
+		if _, _, err := runCLI(t, "-C", sqlDir, "init", "demo", "--tracker", "sqlite", "--template", tmpl); err != nil {
+			t.Fatalf("init sqlite/%s: %v", tmpl, err)
+		}
+		data, err := os.ReadFile(filepath.Join(sqlDir, "factory.yaml"))
+		if err != nil || strings.Contains(string(data), "path:") {
+			t.Fatalf("sqlite/%s factory.yaml should omit project-local path (err %v):\n%s", tmpl, err, data)
+		}
+		def, err := plugins.LoadDefinition(sqlDir)
+		if err != nil {
+			t.Fatalf("load sqlite/%s: %v", tmpl, err)
+		}
+		if got, want := def.Factory.Trackers["main"].Config["path"], filepath.Join(stateRoot, "demo", "tasks.sqlite"); got != want {
+			t.Fatalf("sqlite/%s resolved path = %v, want %q", tmpl, got, want)
 		}
 	}
 }

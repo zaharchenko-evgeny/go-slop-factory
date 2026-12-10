@@ -68,7 +68,7 @@ func TestPluginRegistersAndPersistsAcrossReopen(t *testing.T) {
 func TestCreateTaskOnFreshDatabasePersistsAcrossReopen(t *testing.T) {
 	r := core.NewRegistry()
 	must(t, r.Register(Plugin()))
-	dbPath := filepath.Join(t.TempDir(), ".factory", "tasks.sqlite")
+	dbPath := filepath.Join(t.TempDir(), "sub", "tasks.sqlite")
 	cfg := core.ProviderConfig{Adapter: "sqlite", Config: map[string]any{"path": dbPath}}
 	ctx := context.Background()
 	tr, err := r.NewTracker("local", cfg)

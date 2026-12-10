@@ -91,6 +91,7 @@ test("resolveFactoryBinary prefers FACTORY_BIN, then package binary, then PATH",
 
   const pathDir = join(root, "pathbin");
   const onPath = executable(join(pathDir, "factory"));
+  mkdirSync(join(root, "factory"), { recursive: true });
   assert.deepEqual(await resolveFactoryBinary({ ...base, env: { PATH: pathDir } }), { path: onPath, source: "path" });
 
   const packaged = executable(join(root, "bin", "factory"));
@@ -218,6 +219,7 @@ test("FactoryClient reports CLI failures and bad JSON readably", async () => {
   await assert.rejects(garbage.client.overview(), /returned invalid JSON/);
   const text = fakeClient(() => ({ stdout: "started pid 42\n" }));
   assert.equal(await text.client.start(), "started pid 42");
+  assert.deepEqual(afterJson(text.calls[0].args), ["start", "--background"]);
 });
 
 test("board formatters summarize factories and tasks", () => {
@@ -266,6 +268,7 @@ function fakePi(respond: (args: string[]) => unknown) {
   const execCalls: string[][] = [];
   const shortcuts = new Map<string, any>();
   const emitted: { channel: string; data: unknown }[] = [];
+  const sentMessages: { message: any; options: any }[] = [];
   const listeners = new Map<string, ((data: unknown) => void)[]>();
   const events = {
     emit: (channel: string, data: unknown) => {
@@ -284,6 +287,7 @@ function fakePi(respond: (args: string[]) => unknown) {
     registerCommand: (name: string, command: any) => commands.set(name, command),
     registerShortcut: (key: string, options: any) => shortcuts.set(key, options),
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+    sendMessage: (message: any, options?: any) => sentMessages.push({ message, options }),
     exec: async (_command: string, args: string[]) => {
       execCalls.push(args);
       return { stdout: JSON.stringify(respond(args.slice(args.indexOf("--json") + 1))), stderr: "", code: 0, killed: false };
@@ -294,7 +298,7 @@ function fakePi(respond: (args: string[]) => unknown) {
     for (const h of handlers.get(name) ?? []) last = await h(event, ctx);
     return last;
   };
-  return { pi, tools, commands, shortcuts, entries, execCalls, emitted, emit };
+  return { pi, tools, commands, shortcuts, entries, execCalls, emitted, sentMessages, emit };
 }
 
 function fakeCtx(branch: unknown[]) {
@@ -333,7 +337,7 @@ function fakeCtx(branch: unknown[]) {
   };
 }
 
-test("extension polls the overview from session_start until session_shutdown", async () => {
+test("extension stays idle on session_start and polls only when watch is requested", async () => {
   const fake = fakePi(() => overview);
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
   assert.deepEqual([...fake.commands.keys()], ["factory"]);
@@ -345,28 +349,42 @@ test("extension polls the overview from session_start until session_shutdown", a
     "factory_open_task",
     "factory_overview",
     "factory_submit_task",
+    "factory_task_reply",
+    "factory_task_show",
   ]);
   assert.equal(fake.execCalls.length, 0, "nothing runs at load time");
 
   const { ctx, status, widgets } = fakeCtx([]);
   await fake.emit("session_start", { reason: "startup" }, ctx);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(fake.execCalls.length, 0, "must not poll automatically on session_start");
+  assert.equal(status.get("factory"), undefined);
+  assert.equal(widgets.get("factory"), undefined);
+
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, ctx);
   await new Promise((r) => setTimeout(r, 30));
-  assert.ok(fake.execCalls.length >= 2, "initial refresh plus polling");
+  assert.ok(fake.execCalls.length >= 2, "initial refresh plus polling after watch");
   assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
   assert.deepEqual((widgets.get("factory") as string[])[0], "● slop [local] running · 1 tasks · 1 overdue");
 
-  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+  await fake.tools.get("factory_lifecycle").execute("w2", { action: "unwatch" }, undefined, undefined, ctx);
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(status.get("factory"), undefined, "unwatch hides status bar");
+  assert.equal(widgets.get("factory"), undefined, "unwatch hides widget");
   const calls = fake.execCalls.length;
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(fake.execCalls.length, calls, "polling stopped");
+  assert.equal(fake.execCalls.length, calls, "polling stopped after unwatch");
+
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
 });
 
-test("extension does not poll without a UI", async () => {
+test("extension does not poll without a UI even when watch is requested", async () => {
   const fake = fakePi(() => overview);
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
   const { ctx } = fakeCtx([]);
-  await fake.emit("session_start", { reason: "startup" }, { ...ctx, hasUI: false });
+  const headless = { ...ctx, hasUI: false };
+  await fake.emit("session_start", { reason: "startup" }, headless);
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, headless);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(fake.execCalls.length, 0);
 });
@@ -509,6 +527,8 @@ const FACTORY_TOOLS = [
   "factory_submit_task",
   "factory_overview",
   "factory_lifecycle",
+  "factory_task_show",
+  "factory_task_reply",
   "factory_open_task",
   "factory_handback_task",
 ];
@@ -632,6 +652,7 @@ test("overview polling emits factory:overview and notifies only on new overdue t
   const { ctx, notes, autocomplete } = fakeCtx([]);
 
   await fake.emit("session_start", { reason: "startup" }, ctx);
+  await fake.commands.get("factory").handler("watch", ctx);
   await new Promise((r) => setTimeout(r, 40));
   await fake.emit("session_shutdown", { reason: "quit" }, ctx);
   await new Promise((r) => setTimeout(r, 10));
@@ -640,25 +661,69 @@ test("overview polling emits factory:overview and notifies only on new overdue t
   assert.ok(polled.length >= 2, "initial poll plus at least one more");
   assert.deepEqual(polled[0].deltas, [], "the first poll has nothing to compare");
   assert.deepEqual(polled[1].deltas.map((d) => d.kind).sort(), ["factory_error", "task_overdue"]);
-  assert.equal(notes.length, 1, "notified once, for the change");
-  assert.equal(notes[0].level, "warning");
-  assert.match(notes[0].message, /gh\/12 overdue/);
-  assert.match(notes[0].message, /no factory\.yaml/);
+  const warnings = notes.filter((n) => n.level === "warning");
+  assert.equal(warnings.length, 1, "notified once, for the change");
+  assert.match(warnings[0].message, /gh\/12 overdue/);
+  assert.match(warnings[0].message, /no factory\.yaml/);
+  assert.equal(fake.sentMessages.length, 1, "wakes the agent once via non-blocking followUp");
+  assert.equal(fake.sentMessages[0].message.customType, "factory:event");
+  assert.deepEqual(fake.sentMessages[0].options, { triggerTurn: true, deliverAs: "followUp" });
+  assert.match(fake.sentMessages[0].message.content, /OVERDUE: slop gh:12/);
 
-  await fake.emit("session_start", { reason: "resume" }, ctx);
-  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+  // Resuming a session that persisted watching=true keeps overview and autocomplete working.
+  const resumed = fakeCtx(fake.entries);
+  await fake.emit("session_start", { reason: "resume" }, resumed.ctx);
+  await new Promise((r) => setTimeout(r, 15));
+  await fake.emit("session_shutdown", { reason: "quit" }, resumed.ctx);
   assert.equal(autocomplete.length, 1, "autocomplete registers once per extension");
   const fallback = { getSuggestions: async () => null, applyCompletion: () => ({}) };
   const suggestions = await autocomplete[0](fallback).getSuggestions(["see #12"], 0, 7, {});
   assert.deepEqual(suggestions.items.map((i: any) => i.value), ["gh/12"]);
 });
 
-test("ctrl+shift+f opens the factory board", async () => {
+test("ctrl+alt+f opens the factory board", async () => {
   const fake = fakePi(() => overview);
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
-  const shortcut = fake.shortcuts.get("ctrl+shift+f");
+  const shortcut = fake.shortcuts.get("ctrl+alt+f");
   assert.equal(shortcut?.description, "Open go-slop-factory board");
   const { ctx, notes } = fakeCtx([]);
   await shortcut.handler({ ...ctx, mode: "rpc" });
   assert.match(notes.at(-1)?.message ?? "", /needs the interactive TUI/);
+});
+
+test("factory_task_show, factory_task_reply, and restart action call the CLI and refresh", async () => {
+  let running = true;
+  const fake = fakePi((args) => {
+    if (args[0] === "stop") {
+      running = false;
+      return "stopped";
+    }
+    if (args[0] === "status") return { surface: "local", deployed: true, running, active_runs: 0 };
+    if (args[0] === "start") {
+      running = true;
+      return "started";
+    }
+    if (args[0] === "task" && args[1] === "show") {
+      return { task: { id: "T-1", tracker: "local", title: "Add API", stage: "needs-answers" }, comments: [{ author: "bot", is_bot: true, body: "A or B?" }], runs: [], history: [] };
+    }
+    if (args[0] === "task" && args[1] === "reply") {
+      return { tracker: "local", id: "T-1", comment: { id: "c2", body: "Use A" }, queued: false };
+    }
+    return overview;
+  });
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 60_000 })(fake.pi as any);
+  const { ctx } = fakeCtx([]);
+
+  const shown = await fake.tools.get("factory_task_show").execute("s1", { ref: "local:T-1" }, undefined, undefined, ctx);
+  assert.equal(shown.details.task.stage, "needs-answers");
+  assert.deepEqual(afterJson(fake.execCalls.at(-1)), ["task", "show", "local:T-1"]);
+
+  const replied = await fake.tools.get("factory_task_reply").execute("r1", { ref: "local:T-1", message: "Use A" }, undefined, undefined, ctx);
+  assert.match(replied.content[0].text, /replied local\/T-1 \(applied\)/);
+  assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["task", "reply", "local:T-1", "Use A"])));
+
+  const restarted = await fake.tools.get("factory_lifecycle").execute("l1", { action: "restart" }, undefined, undefined, ctx);
+  assert.equal(restarted.details.done, true);
+  assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["stop"])));
+  assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["start", "--background"])));
 });

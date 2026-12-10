@@ -1,37 +1,82 @@
 package plugins
 
 import (
-	"path/filepath"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // DefaultTracker names the tracker a definition without a trackers block gets.
 const DefaultTracker = "local"
 
 // LoadDefinition is core.LoadDefinition with the bundle default: a definition without trackers gets
-// a sqlite tracker named DefaultTracker at <dir>/.factory/tasks.sqlite, and every environment without
-// a tracker uses it.
+// a sqlite tracker named DefaultTracker at <state>/<factory>/tasks.sqlite, and every environment
+// without a tracker uses it. Any configured sqlite tracker with no path also defaults there.
 func LoadDefinition(dir string) (core.Definition, error) {
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
 		return def, err
 	}
 	normalizeFixNodes(&def.Workflow)
-	if len(def.Factory.Trackers) > 0 {
+	if len(def.Factory.Trackers) == 0 {
+		p, err := defaultSQLiteTrackerPath(def.Factory.Name, "")
+		if err != nil {
+			return def, err
+		}
+		def.Factory.Trackers = map[string]core.ProviderConfig{
+			DefaultTracker: {Adapter: "sqlite", Config: map[string]any{"path": p}},
+		}
+		for name, env := range def.Factory.Environments {
+			if env.Tracker == "" {
+				env.Tracker = DefaultTracker
+				def.Factory.Environments[name] = env
+			}
+		}
 		return def, nil
 	}
-	def.Factory.Trackers = map[string]core.ProviderConfig{
-		DefaultTracker: {Adapter: "sqlite", Config: map[string]any{"path": filepath.Join(def.Dir, ".factory", "tasks.sqlite")}},
-	}
-	for name, env := range def.Factory.Environments {
-		if env.Tracker == "" {
-			env.Tracker = DefaultTracker
-			def.Factory.Environments[name] = env
+	var pathless []string
+	for name, tc := range def.Factory.Trackers {
+		if tc.Adapter != "sqlite" {
+			continue
+		}
+		if p, _ := tc.Config["path"].(string); p == "" {
+			pathless = append(pathless, name)
 		}
 	}
+	for _, name := range pathless {
+		suffix := ""
+		if len(pathless) > 1 {
+			suffix = name
+		}
+		p, err := defaultSQLiteTrackerPath(def.Factory.Name, suffix)
+		if err != nil {
+			return def, err
+		}
+		tc := def.Factory.Trackers[name]
+		if tc.Config == nil {
+			tc.Config = map[string]any{}
+		}
+		tc.Config["path"] = p
+		def.Factory.Trackers[name] = tc
+	}
 	return def, nil
+}
+
+func defaultSQLiteTrackerPath(factoryName, suffix string) (string, error) {
+	sd, err := statekit.NewStateDir(factoryName)
+	if err != nil {
+		return "", fmt.Errorf("default sqlite tracker path: %w", err)
+	}
+	if suffix == "" {
+		return sd.File("tasks.sqlite"), nil
+	}
+	if strings.ContainsAny(suffix, `/\`) || suffix == "." || suffix == ".." {
+		return "", fmt.Errorf("default sqlite tracker path: invalid tracker name %q", suffix)
+	}
+	return sd.File("tasks-" + suffix + ".sqlite"), nil
 }
 
 // Workflow files written before fix_nodes used the fix node name or mode to identify fix rounds.

@@ -5,7 +5,7 @@ import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-
 
 import { createTaskAutocompleteProvider } from "./autocomplete.ts";
 import type { FactoryClient } from "./client.ts";
-import { diffOverviews, formatDeltaNotification } from "./events.ts";
+import { diffOverviews, formatAgentWakeMessage, formatDeltaNotification } from "./events.ts";
 import {
   checkLocalTaskToolCall,
   isPathInsideTask,
@@ -262,6 +262,34 @@ test("diffOverviews reports a changed factory error", () => {
   assert.deepEqual(diffOverviews(overview([], { error: "a" }), overview([], { error: "b" })), [
     { kind: "factory_error", factory: "f", error: "b" },
   ]);
+});
+
+test("diffOverviews reports needs_reply and task_finished, and skips finished on factory errors", () => {
+  const prev = overview([card("1"), card("2", { stage: "in-dev" })]);
+  const next = overview([card("1", { stage: "needs-answers", needs_reply: true })]);
+  assert.deepEqual(diffOverviews(prev, next), [
+    { kind: "task_needs_reply", factory: "f", dir: "/f", tracker: "local", id: "1", title: "Task 1", stage: "needs-answers", environment: "dev" },
+    { kind: "task_stage_changed", factory: "f", tracker: "local", id: "1", title: "Task 1", from: "build", to: "needs-answers" },
+    { kind: "task_finished", factory: "f", dir: "/f", tracker: "local", id: "2", title: "Task 2", from: "in-dev", environment: "dev" },
+  ]);
+
+  // A tracker error emptying the stage list must not look like finished tasks.
+  const errored = diffOverviews(prev, overview([], { taskErrors: ["tracker offline"] }));
+  assert.deepEqual(errored, [{ kind: "factory_error", factory: "f", error: "tracker offline" }]);
+});
+
+test("formatAgentWakeMessage wakes only on actionable deltas", () => {
+  assert.equal(formatAgentWakeMessage([]), undefined);
+  assert.equal(
+    formatAgentWakeMessage([{ kind: "task_stage_changed", factory: "f", tracker: "local", id: "1", title: "T", from: "a", to: "b" }]),
+    undefined,
+  );
+  const wake = formatAgentWakeMessage([
+    { kind: "task_needs_reply", factory: "f", dir: "/f", tracker: "local", id: "1", title: "Need input", stage: "needs-answers", environment: "dev" },
+    { kind: "task_finished", factory: "f", dir: "/f", tracker: "local", id: "2", title: "Done", from: "in-review", environment: "dev" },
+  ]);
+  assert.match(wake ?? "", /NEEDS REPLY: f \(dir=\/f\) local:1 \[needs-answers\] Need input/);
+  assert.match(wake ?? "", /FINISHED: f \(dir=\/f\) local:2 \(left in-review\) Done/);
 });
 
 test("formatDeltaNotification picks the level and caps at five lines", () => {

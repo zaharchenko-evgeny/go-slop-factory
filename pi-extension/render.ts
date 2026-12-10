@@ -11,9 +11,11 @@ import type {
   Overview,
   OverviewFactory,
   PiUsage,
+  ReplyResult,
   StageGroup,
   SubmitResult,
   TaskCard,
+  TaskDetail,
   TaskFacts,
   TasksInfo,
   TickResult,
@@ -157,6 +159,7 @@ function withNote(line: string, note: string | undefined, theme: ToolTheme): str
 
 function taskCardLine(t: TaskCard, theme: ToolTheme): string {
   const extra = [
+    t.needs_reply ? theme.fg("warning", "needs reply") : "",
     t.overdue ? theme.fg("warning", "overdue") : "",
     t.pr ? `PR #${t.pr.number}${t.pr.ci ? ` ${t.pr.ci}` : ""}` : "",
     t.assignee ? `@${t.assignee}` : "",
@@ -396,6 +399,29 @@ function configureView(details: unknown, text: string, theme: ToolTheme): Result
   return textView(text, theme);
 }
 
+function showTaskView(details: unknown, text: string, theme: ToolTheme): ResultView {
+  if (!isRecord(details) || !isRecord(details.task)) return textView(text, theme);
+  const d = details as unknown as TaskDetail;
+  const head = `${theme.fg("accent", `${d.task.tracker}/${d.task.id}`)} [${d.task.stage}] ${d.task.title}`;
+  const runs = d.runs ?? [];
+  const comments = d.comments ?? [];
+  const summary = `  ${theme.fg("muted", `${runs.length} runs · ${comments.length} comments`)}${d.pr?.url ? ` · ${theme.fg("dim", d.pr.url)}` : ""}`;
+  const expanded = [head, summary];
+  if (d.body?.trim()) expanded.push(...d.body.trim().split("\n").slice(0, 6).map((l) => `  ${theme.fg("toolOutput", l)}`));
+  for (const c of comments.slice(-3)) {
+    const who = c.author || (c.is_bot ? "bot" : "human");
+    expanded.push(`  ${theme.fg("dim", `[${who}]`)} ${(c.body ?? "").trim().split("\n")[0] ?? ""}`);
+  }
+  return { collapsed: [head, summary], expanded };
+}
+
+function replyTaskView(details: unknown, text: string, theme: ToolTheme): ResultView {
+  if (!isRecord(details) || typeof details.tracker !== "string" || typeof details.id !== "string") return textView(text, theme);
+  const r = details as unknown as ReplyResult;
+  const head = `${theme.fg("success", "replied")} ${theme.fg("accent", `${r.tracker}/${r.id}`)} ${theme.fg("dim", `(${r.queued ? "queued" : "applied"})`)}`;
+  return { collapsed: [head], expanded: isTick(r.tick) ? [head, ...tickView(r.tick, theme).expanded.map((l) => `  ${l}`)] : [head] };
+}
+
 function resultView(toolName: string, details: unknown, text: string, theme: ToolTheme): ResultView {
   switch (toolName) {
     case "factory_overview":
@@ -406,6 +432,10 @@ function resultView(toolName: string, details: unknown, text: string, theme: Too
       return lifecycleView(details, text, theme);
     case "factory_submit_task":
       return submitView(details, text, theme);
+    case "factory_task_show":
+      return showTaskView(details, text, theme);
+    case "factory_task_reply":
+      return replyTaskView(details, text, theme);
     case "factory_open_task":
       return openView(details, text, theme);
     case "factory_handback_task":

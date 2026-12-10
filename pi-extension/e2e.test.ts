@@ -221,6 +221,18 @@ nodes:
     const detailT2 = await client.showTask("T-2");
     assert.equal(detailT2.runs?.length ?? 0, 0, "daemon must not run automated nodes on leased T-2");
 
+    // Reply to T-3 (offline sqlite tracker) and verify the human comment lands cleanly.
+    const replied = await client.replyTask("T-3", "Proceed after T-2");
+    assert.equal(replied.id, "T-3");
+    const detailT3 = await client.showTask("T-3");
+    assert.ok(detailT3.comments?.some((c) => c.body === "Proceed after T-2"), JSON.stringify(detailT3.comments));
+
+    // Restart the daemon cleanly and confirm a new PID comes up.
+    await client.restart();
+    const stRestarted = await client.status();
+    assert.equal(stRestarted.running, true);
+    assert.ok((stRestarted.pid ?? 0) > 0);
+
     await client.stop();
     // Wait briefly for SIGTERM shutdown.
     let stopped = false;

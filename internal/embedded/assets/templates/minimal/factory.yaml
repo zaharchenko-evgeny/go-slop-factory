@@ -6,8 +6,6 @@ trackers:
     adapter: {{.Tracker}}
 {{- if eq .Tracker "markdown"}}
     path: tasks
-{{- else if eq .Tracker "sqlite"}}
-    path: tracker.sqlite
 {{- end}}
 
 models:

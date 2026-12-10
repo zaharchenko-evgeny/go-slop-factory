@@ -15,8 +15,14 @@ function factoryIcon(f: OverviewFactory): string {
   return f.status.running ? "●" : "○";
 }
 
+function needsReplyCount(f: OverviewFactory): number {
+  return flattenTasks(f).filter((t) => t.needs_reply).length;
+}
+
 function factorySummary(f: OverviewFactory): string {
   const parts = [`${factoryIcon(f)} ${f.name} [${f.surface}] ${f.error ? `error: ${f.error}` : statusLabel(f)}`, `${f.tasks.total} tasks`];
+  const waiting = needsReplyCount(f);
+  if (waiting) parts.push(`${waiting} needs reply`);
   if (f.tasks.overdue) parts.push(`${f.tasks.overdue} overdue`);
   const errors = f.tasks.errors?.length ?? 0;
   if (errors) parts.push(`${errors} errors`);
@@ -32,9 +38,11 @@ export function formatStatusBar(overview: Overview | undefined, active?: ActiveL
     const fs = overview.factories;
     const running = fs.filter((f) => f.status.running).length;
     const total = fs.reduce((n, f) => n + f.tasks.total, 0);
+    const waiting = fs.reduce((n, f) => n + needsReplyCount(f), 0);
     const overdue = fs.reduce((n, f) => n + f.tasks.overdue, 0);
     const errors = fs.filter((f) => f.error || (f.tasks.errors?.length ?? 0) > 0).length;
     parts.push(`factory ${running}/${fs.length} running`, `${total} tasks`);
+    if (waiting) parts.push(`${waiting} needs reply`);
     if (overdue) parts.push(`${overdue} overdue`);
     if (errors) parts.push(`${errors} with errors`);
     const cost = formatCostUSD(extractOverviewCost(overview));
@@ -113,6 +121,7 @@ const DETAIL_RUNS = 5;
 
 function taskLine(t: TaskCard): string {
   const extra = [
+    t.needs_reply ? "needs reply" : "",
     t.overdue ? "overdue" : "",
     t.pr ? `PR #${t.pr.number}${t.pr.ci ? ` ${t.pr.ci}` : ""}` : "",
     t.assignee ? `@${t.assignee}` : "",

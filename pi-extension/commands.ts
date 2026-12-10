@@ -6,9 +6,10 @@ import type { CreatedTask, DeployPlan, DoctorReport, FactoryStatus, Overview, Ta
 
 export const SETTINGS_ENTRY = "factory:settings";
 
-/** Session settings persisted with pi.appendEntry; `surface` overrides the factory's configured surface. */
+/** Session settings persisted with pi.appendEntry; `surface` overrides the factory's configured surface and `watching` enables background polling in this session. */
 export interface FactorySettings {
   surface?: string;
+  watching?: boolean;
 }
 
 /** What commands, tools and the board share for one session. */
@@ -17,8 +18,10 @@ export interface FactoryRuntime {
   store: LocalTaskStore;
   settings: FactorySettings;
   client(dir: string): FactoryClient;
-  /** Fetches the multi-factory overview and updates the status bar and widget. */
+  /** Fetches the multi-factory overview and updates the status bar and widget (when watching is enabled). */
   refresh(ctx: ExtensionContext): Promise<Overview | undefined>;
+  /** Enables or disables background overview polling, widgets, and wake messages for this session. */
+  setWatching(ctx: ExtensionContext, enabled: boolean): void;
   /** Updates the local task widget, the status bar and the working message. */
   renderLocal(ctx: ExtensionContext): void;
 }
@@ -41,12 +44,17 @@ export function localWorkDeps(rt: FactoryRuntime, ctx: ExtensionContext): LocalW
 
 export const FACTORY_SUBCOMMANDS: Record<string, string> = {
   board: "Multi-factory progress board (default)",
+  watch: "Start or stop background monitoring in this session: [on|off]",
+  unwatch: "Stop background monitoring and hide the factory widget in this session",
   setup: "Create a new factory definition (factory init)",
   config: "Doctor, surface (local/air) and overview registry",
   deploy: "Preview the deploy plan and apply it after confirmation",
   submit: "Submit tasks: [title] [--body B] [--stage S] [--env E] [--tracker T] [--labels a,b] | --ref R",
   start: "Start the factory loop or enable automations",
   stop: "Stop the factory loop [--now]",
+  restart: "Stop and restart the factory loop [--now]",
+  show: "Show one task's details, comments, and runs: <ref> [--env E] [--tracker T]",
+  reply: "Reply to a task waiting for answers: <ref> <message> [--env E] [--tracker T]",
   open: "Open a task locally: <ref> [--pane] [--env E] [--tracker T]",
   handback: "Hand the local task back: [--outcome O] [--note N] [--push]",
   status: "Deployed/running state of this factory",
@@ -262,6 +270,21 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
   switch (sub) {
     case "board":
       return openBoard(rt, ctx);
+    case "watch": {
+      const arg = (args.positional[0] ?? "on").toLowerCase();
+      if (arg === "off" || arg === "stop") {
+        rt.setWatching(ctx, false);
+        ctx.ui.notify("factory monitoring stopped for this session", "info");
+        return;
+      }
+      rt.setWatching(ctx, true);
+      ctx.ui.notify("factory monitoring started for this session", "info");
+      return;
+    }
+    case "unwatch":
+      rt.setWatching(ctx, false);
+      ctx.ui.notify("factory monitoring stopped for this session", "info");
+      return;
     case "setup":
       return setup(rt, ctx, client, args);
     case "config":
@@ -299,6 +322,29 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
       ctx.ui.notify((await client.stop({ now: args.flags.now === true })) || "factory stopped", "info");
       await rt.refresh(ctx);
       return;
+    case "restart":
+      ctx.ui.notify((await client.restart({ now: args.flags.now === true })) || "factory restarted", "info");
+      await rt.refresh(ctx);
+      return;
+    case "show": {
+      const ref = args.positional[0] ?? (await ctx.ui.input("Task reference", ""));
+      if (!ref) return;
+      const detail = await client.showTask(ref, target);
+      const runs = detail.runs?.length ?? 0;
+      const comments = detail.comments?.length ?? 0;
+      ctx.ui.notify(`${detail.task.tracker}/${detail.task.id} [${detail.task.stage}] ${detail.task.title} · ${runs} runs · ${comments} comments`, "info");
+      return;
+    }
+    case "reply": {
+      const ref = args.positional[0] ?? (await ctx.ui.input("Task reference to reply to", ""));
+      if (!ref) return;
+      const message = args.positional.slice(1).join(" ").trim() || (await ctx.ui.input(`Reply to ${ref}`, ""))?.trim();
+      if (!message) return;
+      const res = await client.replyTask(ref, message, { ...target, author: str(args.flags.author) });
+      ctx.ui.notify(`replied ${res.tracker}/${res.id} (${res.queued ? "queued" : "applied"})`, "info");
+      await rt.refresh(ctx);
+      return;
+    }
     case "open": {
       const ref = args.positional[0] ?? (await ctx.ui.input("Task reference to open locally", ""));
       if (!ref) return;
@@ -359,7 +405,7 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
 
 export function registerFactoryCommand(rt: FactoryRuntime): void {
   rt.pi.registerCommand("factory", {
-    description: "go-slop-factory: board, setup, config, deploy, submit, start, stop, open, handback, status, run, trigger",
+    description: "go-slop-factory: board, watch, unwatch, setup, config, deploy, submit, start, stop, restart, show, reply, open, handback, status, run, trigger",
     getArgumentCompletions: (prefix: string) => {
       if (prefix.includes(" ")) return null;
       const items = Object.entries(FACTORY_SUBCOMMANDS)

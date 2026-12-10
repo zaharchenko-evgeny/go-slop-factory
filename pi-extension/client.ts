@@ -11,6 +11,7 @@ import type {
   OpenedTask,
   Overview,
   PluginsInfo,
+  ReplyResult,
   SubmitResult,
   TaskDetail,
   TaskFacts,
@@ -136,11 +137,25 @@ export class FactoryClient {
   }
 
   start(): Promise<string> {
-    return this.runText(["start"]);
+    return this.runText(["start", "--background"]);
   }
 
   stop(opts: { now?: boolean } = {}): Promise<string> {
     return this.runText(opts.now ? ["stop", "--now"] : ["stop"]);
+  }
+
+  /** Stops the local daemon, waits until it exits, then starts it again in the background. */
+  async restart(opts: { now?: boolean; timeoutMs?: number } = {}, run?: RunOptions): Promise<string> {
+    await this.stop({ now: opts.now });
+    const deadline = Date.now() + (opts.timeoutMs ?? 15_000);
+    while (Date.now() < deadline) {
+      const st = await this.status(run);
+      if (!st.running) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const st = await this.status(run);
+    if (st.running) throw new Error("factory stop timed out before restart; daemon is still running");
+    return this.start();
   }
 
   status(run?: RunOptions): Promise<FactoryStatus> {
@@ -200,6 +215,10 @@ export class FactoryClient {
 
   showTask(ref: string, target?: TaskTarget): Promise<TaskDetail> {
     return this.runJson(["task", "show", ref, ...targetFlags(target)]);
+  }
+
+  replyTask(ref: string, message: string, target?: TaskTarget & { author?: string }): Promise<ReplyResult> {
+    return this.runJson(["task", "reply", ref, message, ...flag("--author", target?.author), ...targetFlags(target)]);
   }
 
   openTask(ref: string, target?: TaskTarget): Promise<OpenedTask> {
