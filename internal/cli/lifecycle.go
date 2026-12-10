@@ -10,8 +10,16 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
+
+type lifecycleResult struct {
+	Factory string `json:"factory"`
+	Surface string `json:"surface"`
+	Action  string `json:"action"`
+	Now     bool   `json:"now,omitempty"`
+	Purge   bool   `json:"purge,omitempty"`
+}
 
 func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
@@ -58,7 +66,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	return nil
 }
 
-func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args []string) error {
+func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("undeploy", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	purge := fs.Bool("purge", false, "also delete journal and logs")
@@ -76,11 +84,29 @@ func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args
 	if err := surf.Remove(ctx, def, *purge); err != nil {
 		return err
 	}
+	if jsonOut {
+		return writeJSON(a.Stdout, lifecycleResult{
+			Factory: def.Factory.Name,
+			Surface: surfName,
+			Action:  "undeployed",
+			Purge:   *purge,
+		})
+	}
 	fmt.Fprintf(a.Stdout, "undeployed %s from surface %s\n", def.Factory.Name, surfName)
 	return nil
 }
 
-func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []string) error {
+func (a *App) writeLifecycleResults(results []lifecycleResult, jsonOut bool) error {
+	if !jsonOut {
+		return nil
+	}
+	if len(results) == 1 {
+		return writeJSON(a.Stdout, results[0])
+	}
+	return writeJSON(a.Stdout, results)
+}
+
+func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	fg := fs.Bool("foreground", true, "run loop in foreground (default)")
@@ -96,7 +122,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	}
 	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	if foreground && !*plain && len(dirs) == 1 && isInteractiveTTY(a.Stdin, a.Stdout) {
+	if foreground && !*plain && !jsonOut && len(dirs) == 1 && isInteractiveTTY(a.Stdin, a.Stdout) {
 		def, err := plugins.LoadDefinition(dirs[0])
 		if err != nil {
 			return err
@@ -105,34 +131,51 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
-		return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
+		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec {
+			return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
+		}
 	}
-	if foreground {
-		restore := watchForegroundStop(sigCtx, cancel, a.Stdin)
-		defer restore()
-	}
+	results := make([]lifecycleResult, 0, len(dirs))
 	for _, d := range dirs {
-		def, err := plugins.LoadDefinition(d)
+		res, err := a.startOne(sigCtx, cancel, d, surfaceOverride, foreground, jsonOut)
 		if err != nil {
 			return err
 		}
-		surf, surfName, err := a.resolveSurface(def, surfaceOverride)
-		if err != nil {
-			return err
-		}
-		if err := surf.Start(sigCtx, def, core.StartOpts{Foreground: foreground}); err != nil {
-			return err
-		}
-		if foreground {
-			fmt.Fprintf(a.Stdout, "stopped %s on surface %s\n", def.Factory.Name, surfName)
-		} else {
-			fmt.Fprintf(a.Stdout, "started %s on surface %s\n", def.Factory.Name, surfName)
-		}
+		results = append(results, res)
 	}
-	return nil
+	return a.writeLifecycleResults(results, jsonOut)
 }
 
-func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []string) error {
+func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, jsonOut bool) (lifecycleResult, error) {
+	def, err := plugins.LoadDefinition(dir)
+	if err != nil {
+		return lifecycleResult{}, err
+	}
+	surf, surfName, err := a.resolveSurface(def, surfaceOverride)
+	if err != nil {
+		return lifecycleResult{}, err
+	}
+	_, isExec := surf.(runtimekit.ExecutorSurface)
+	blocking := foreground && isExec
+	if blocking {
+		restore := watchForegroundStop(ctx, cancel, a.Stdin)
+		defer restore()
+	}
+	if err := surf.Start(ctx, def, core.StartOpts{Foreground: blocking}); err != nil {
+		return lifecycleResult{}, err
+	}
+	action := "started"
+	if blocking {
+		action = "stopped"
+	}
+	res := lifecycleResult{Factory: def.Factory.Name, Surface: surfName, Action: action}
+	if !jsonOut {
+		fmt.Fprintf(a.Stdout, "%s %s on surface %s\n", action, def.Factory.Name, surfName)
+	}
+	return res, nil
+}
+
+func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	now := fs.Bool("now", false, "cancel active runs immediately")
@@ -143,6 +186,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	if len(dirs) == 0 {
 		dirs = []string{dir}
 	}
+	results := make([]lifecycleResult, 0, len(dirs))
 	for _, d := range dirs {
 		def, err := plugins.LoadDefinition(d)
 		if err != nil {
@@ -155,9 +199,12 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 		if err := surf.Stop(ctx, def, *now); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Stdout, "stopped %s on surface %s\n", def.Factory.Name, surfName)
+		results = append(results, lifecycleResult{Factory: def.Factory.Name, Surface: surfName, Action: "stopped", Now: *now})
+		if !jsonOut {
+			fmt.Fprintf(a.Stdout, "stopped %s on surface %s\n", def.Factory.Name, surfName)
+		}
 	}
-	return nil
+	return a.writeLifecycleResults(results, jsonOut)
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
@@ -173,8 +220,8 @@ func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOu
 	if err != nil {
 		return err
 	}
-	if sd, serr := statekit.NewStateDir(def.Factory.Name); serr == nil {
-		if hs, herr := sd.ReadHalt(); herr != nil {
+	if hsSurf, ok := surf.(core.HaltSurface); ok {
+		if hs, herr := hsSurf.ReadHalt(ctx, def); herr != nil {
 			st.Detail = strings.TrimSpace(st.Detail + " halted=error(" + herr.Error() + ")")
 		} else if hs.Halted {
 			st.Detail = strings.TrimSpace(st.Detail + " halted=true")

@@ -3,17 +3,22 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// cmdDescribe prints a node's declared outcomes, effects, guards, and required CLI flags.
-func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
+// cmdDescribe prints the factory summary (environments, stages, workflow, capabilities),
+// or a single node's declared outcomes, effects, guards, and required CLI flags.
+func (a *App) cmdDescribe(dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
@@ -33,17 +38,149 @@ func (a *App) cmdDescribe(dir string, args []string, jsonOut bool) error {
 		return err
 	}
 	if target == "" {
-		names := make([]string, 0, len(def.Workflow.Nodes))
-		for k := range def.Workflow.Nodes {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		if jsonOut {
-			return writeJSON(a.Stdout, map[string]any{"nodes": names})
-		}
-		fmt.Fprintf(a.Stdout, "nodes: %s\n", strings.Join(names, ", "))
-		return nil
+		return a.writeFactoryDescription(cw, surfaceOverride, jsonOut)
 	}
+	return a.writeNodeDescription(cw, target, jsonOut)
+}
+
+type cliSurfaceCapabilities struct {
+	Halt     bool `json:"halt"`
+	Followup bool `json:"followup"`
+	Exec     bool `json:"exec"`
+	Executor bool `json:"executor"`
+	Journal  bool `json:"journal"`
+}
+
+type cliTrackerCapability struct {
+	Name        string `json:"name"`
+	Adapter     string `json:"adapter"`
+	CanCreate   bool   `json:"can_create"`
+	CanCLIReply bool   `json:"can_cli_reply"`
+	Error       string `json:"error,omitempty"`
+}
+
+type cliFactoryDescription struct {
+	Name              string                 `json:"name"`
+	Description       string                 `json:"description,omitempty"`
+	Dir               string                 `json:"dir"`
+	Owner             string                 `json:"owner,omitempty"`
+	Surface           string                 `json:"surface"`
+	SurfaceType       string                 `json:"surface_type"`
+	Surfaces          []string               `json:"surfaces"`
+	DefaultEntryStage string                 `json:"default_entry_stage,omitempty"`
+	Capabilities      cliSurfaceCapabilities `json:"capabilities"`
+	Trackers          []cliTrackerCapability `json:"trackers"`
+	Environments      []ui.EnvInfo           `json:"environments"`
+	Stages            []ui.StageInfo         `json:"stages"`
+	Workflow          ui.WorkflowInfo        `json:"workflow"`
+}
+
+func (a *App) buildFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride string) (cliFactoryDescription, error) {
+	def := cw.Definition
+	surfName, surfCfg := resolveSurfaceConfig(def, surfaceOverride)
+	surf, _, err := a.resolveSurface(def, surfaceOverride)
+	if err != nil {
+		return cliFactoryDescription{}, err
+	}
+	info := ui.BuildFactoryInfo(cw)
+	rec := factoryRecordFromDef(def)
+	return cliFactoryDescription{
+		Name:              info.Name,
+		Description:       info.Description,
+		Dir:               def.Dir,
+		Owner:             info.Owner,
+		Surface:           surfName,
+		SurfaceType:       surfCfg.Type,
+		Surfaces:          rec.Surfaces,
+		DefaultEntryStage: defaultEntryStage(def.Workflow),
+		Capabilities:      surfaceCapabilities(surf, surfCfg),
+		Trackers:          a.trackerCapabilities(def),
+		Environments:      info.Environments,
+		Stages:            info.Stages,
+		Workflow:          info.Workflow,
+	}, nil
+}
+
+func surfaceCapabilities(surf core.Surface, surfCfg core.SurfaceConfig) cliSurfaceCapabilities {
+	caps := cliSurfaceCapabilities{}
+	_, caps.Halt = surf.(core.HaltSurface)
+	_, hasTaskWork := surf.(runtimekit.TaskWorkSurface)
+	caps.Followup = hasTaskWork
+	caps.Exec = hasTaskWork
+	_, caps.Executor = surf.(runtimekit.ExecutorSurface)
+	kind := surfCfg.Journal
+	if kind == "" {
+		if js, ok := surf.(core.JournalSurface); ok {
+			kind = js.DefaultJournal()
+		}
+	}
+	caps.Journal = kind != "" && kind != "none"
+	return caps
+}
+
+func (a *App) trackerCapabilities(def core.Definition) []cliTrackerCapability {
+	names := make([]string, 0, len(def.Factory.Trackers))
+	for n := range def.Factory.Trackers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]cliTrackerCapability, 0, len(names))
+	for _, n := range names {
+		pc := def.Factory.Trackers[n]
+		capEntry := cliTrackerCapability{Name: n, Adapter: pc.Adapter}
+		tr, err := a.Reg.NewTracker(n, pc)
+		if err != nil {
+			capEntry.Error = err.Error()
+		} else {
+			_, capEntry.CanCreate = tr.(core.TaskCreator)
+			_, capEntry.CanCLIReply = tr.(trackerkit.HumanCommenter)
+			if closer, ok := tr.(io.Closer); ok {
+				_ = closer.Close()
+			}
+		}
+		out = append(out, capEntry)
+	}
+	return out
+}
+
+func (a *App) writeFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride string, jsonOut bool) error {
+	desc, err := a.buildFactoryDescription(cw, surfaceOverride)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return writeJSON(a.Stdout, desc)
+	}
+	fmt.Fprintf(a.Stdout, "factory=%s surface=%s (%s) dir=%s\n", desc.Name, desc.Surface, desc.SurfaceType, desc.Dir)
+	if desc.Description != "" {
+		fmt.Fprintf(a.Stdout, "description: %s\n", desc.Description)
+	}
+	if desc.DefaultEntryStage != "" {
+		fmt.Fprintf(a.Stdout, "entry_stage: %s\n", desc.DefaultEntryStage)
+	}
+	if len(desc.Environments) > 0 {
+		envs := make([]string, 0, len(desc.Environments))
+		for _, e := range desc.Environments {
+			envs = append(envs, fmt.Sprintf("%s(tracker=%s)", e.Name, e.Tracker))
+		}
+		fmt.Fprintf(a.Stdout, "environments: %s\n", strings.Join(envs, ", "))
+	}
+	if len(desc.Stages) > 0 {
+		stages := make([]string, 0, len(desc.Stages))
+		for _, s := range desc.Stages {
+			stages = append(stages, fmt.Sprintf("%s(%s)", s.Name, s.Kind))
+		}
+		fmt.Fprintf(a.Stdout, "stages: %s\n", strings.Join(stages, ", "))
+	}
+	nodeNames := make([]string, 0, len(desc.Workflow.Nodes))
+	for _, n := range desc.Workflow.Nodes {
+		nodeNames = append(nodeNames, n.Name)
+	}
+	fmt.Fprintf(a.Stdout, "nodes: %s\n", strings.Join(nodeNames, ", "))
+	return nil
+}
+
+func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jsonOut bool) error {
 	desc, err := core.DescribeNode(cw, target)
 	if err != nil {
 		return err

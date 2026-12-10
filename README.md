@@ -243,7 +243,7 @@ Lifecycle:
 | `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |
 | `status`, `overview` | Show deployed/running status for one factory or across all registered factories. |
 | `registry <list\|add\|remove>` | Manage the local factory registry. |
-| `task <submit\|attach\|list\|show\|open\|handback>` | Create, inspect, lease locally, and hand back tasks. |
+| `task <submit\|attach\|stage\|list\|show\|open\|handback\|reply\|followup\|exec>` | Create, attach, move stages, inspect, lease locally, reply, follow up, exec in sandbox, and hand back tasks. |
 | `run <task> [--step] [--dry-run]` | Drive one task once (`Surface.RunTask`). |
 | `trigger <webhook> [--local]` | POST a webhook or submit it directly to the surface locally. |
 
@@ -252,7 +252,7 @@ Agent and automation:
 | Command | Action |
 | --- | --- |
 | `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
-| `describe [--node <N>]` | Print a node's outcomes, effects, guards, and CLI flags. |
+| `describe [--node <N>]` | Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes, effects, guards, and CLI flags. |
 | `outcome <name> [--apply]` | Write `outcome.json` to `$FACTORY_OUT` or apply the transition via `Surface.Submit`. |
 | `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
 | `mcp [--out <dir>]` | Serve stdio JSON-RPC MCP tools (`factory_outcome`, `factory_status`). |

@@ -89,11 +89,17 @@ func TestFactoryOrchestratorSkillCoversWorkbenchContract(t *testing.T) {
 	body := string(files["factory-orchestrator/SKILL.md"])
 	for _, want := range []string{
 		"disable-model-invocation: true",
+		"registry list",
+		"-F <name>",
+		"--json describe",
+		"description",
+		"capabilities",
 		"start --background",
 		"Restart",
 		"action: \"watch\"",
 		"task submit",
 		"task attach",
+		"task stage",
 		"task show",
 		"task reply",
 		"needs_reply",

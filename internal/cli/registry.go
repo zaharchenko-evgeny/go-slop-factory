@@ -16,11 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
-func (a *App) registerDefinition(def core.Definition) error {
-	path, err := state.RegistryPath()
-	if err != nil {
-		return err
-	}
+func factoryRecordFromDef(def core.Definition) state.FactoryRecord {
 	surfaces := make([]string, 0, len(def.Factory.Surfaces))
 	for name := range def.Factory.Surfaces {
 		surfaces = append(surfaces, name)
@@ -32,12 +28,68 @@ func (a *App) registerDefinition(def core.Definition) error {
 	if len(surfaces) == 0 {
 		surfaces = []string{defSurf}
 	}
-	return state.UpsertFactory(path, state.FactoryRecord{
+	sort.Strings(surfaces)
+	return state.FactoryRecord{
 		Name:           def.Factory.Name,
+		Description:    def.Factory.Description,
 		Dir:            def.Dir,
 		DefaultSurface: defSurf,
 		Surfaces:       surfaces,
-	})
+	}
+}
+
+func (a *App) registerDefinition(def core.Definition) error {
+	path, err := state.RegistryPath()
+	if err != nil {
+		return err
+	}
+	return state.UpsertFactory(path, factoryRecordFromDef(def))
+}
+
+// refreshFactoryRecord fills description and surfaces from factory.yaml on disk when readable.
+func refreshFactoryRecord(rec state.FactoryRecord) state.FactoryRecord {
+	if rec.Dir == "" {
+		return rec
+	}
+	def, err := plugins.LoadDefinition(rec.Dir)
+	if err != nil {
+		return rec
+	}
+	fresh := factoryRecordFromDef(def)
+	fresh.Name = rec.Name
+	fresh.Dir = rec.Dir
+	fresh.UpdatedAt = rec.UpdatedAt
+	return fresh
+}
+
+func resolveFactoryDir(dirFlag, factoryName string, dirExplicit bool) (string, error) {
+	if factoryName == "" {
+		return dirFlag, nil
+	}
+	if dirExplicit {
+		return "", &ExitError{Code: 2, Err: errors.New("cannot use both -C and -F")}
+	}
+	path, err := state.RegistryPath()
+	if err != nil {
+		return "", err
+	}
+	reg, err := state.LoadRegistry(path)
+	if err != nil {
+		return "", err
+	}
+	rec, ok := reg.Factories[factoryName]
+	if !ok {
+		names := make([]string, 0, len(reg.Factories))
+		for n := range reg.Factories {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		if len(names) == 0 {
+			return "", &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (no factories registered; run 'factory registry add <dir>')", factoryName)}
+		}
+		return "", &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (registered: %s)", factoryName, strings.Join(names, ", "))}
+	}
+	return rec.Dir, nil
 }
 
 func (a *App) cmdRegistry(args []string, jsonOut bool) error {
@@ -94,6 +146,9 @@ func (a *App) printRegistryList(path string, jsonOut bool) error {
 	if err != nil {
 		return err
 	}
+	for n, r := range reg.Factories {
+		reg.Factories[n] = refreshFactoryRecord(r)
+	}
 	if jsonOut {
 		return writeJSON(a.Stdout, reg)
 	}
@@ -108,7 +163,11 @@ func (a *App) printRegistryList(path string, jsonOut bool) error {
 	sort.Strings(names)
 	for _, n := range names {
 		r := reg.Factories[n]
-		fmt.Fprintf(a.Stdout, "%s\tsurface=%s\tdir=%s\n", r.Name, r.DefaultSurface, r.Dir)
+		if r.Description != "" {
+			fmt.Fprintf(a.Stdout, "%s\tsurface=%s\tdir=%s\tdescription=%s\n", r.Name, r.DefaultSurface, r.Dir, r.Description)
+		} else {
+			fmt.Fprintf(a.Stdout, "%s\tsurface=%s\tdir=%s\n", r.Name, r.DefaultSurface, r.Dir)
+		}
 	}
 	return nil
 }
@@ -124,19 +183,11 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 	}
 	records := make([]state.FactoryRecord, 0, len(reg.Factories))
 	for _, rec := range reg.Factories {
-		records = append(records, rec)
+		records = append(records, refreshFactoryRecord(rec))
 	}
 	if len(records) == 0 {
 		if def, err := plugins.LoadDefinition(dir); err == nil {
-			surf := def.Factory.Surface
-			if surf == "" {
-				surf = "local"
-			}
-			records = append(records, state.FactoryRecord{
-				Name:           def.Factory.Name,
-				Dir:            def.Dir,
-				DefaultSurface: surf,
-			})
+			records = append(records, factoryRecordFromDef(def))
 		}
 	}
 
@@ -177,9 +228,10 @@ func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride stri
 			surfName = "local"
 		}
 		inputs = append(inputs, ui.OverviewInput{
-			Name:    rec.Name,
-			Dir:     rec.Dir,
-			Surface: surfName,
+			Name:        rec.Name,
+			Description: rec.Description,
+			Dir:         rec.Dir,
+			Surface:     surfName,
 			Load: func(ctx context.Context) (core.SurfaceStatus, ui.TasksInfo, error) {
 				return a.loadFactorySnapshot(ctx, rec.Dir, surfaceOverride)
 			},

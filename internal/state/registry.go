@@ -15,6 +15,7 @@ import (
 // FactoryRecord is one factory known to this machine, whichever surface runs it.
 type FactoryRecord struct {
 	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
 	Dir            string   `json:"dir"`
 	DefaultSurface string   `json:"default_surface"`
 	Surfaces       []string `json:"surfaces"`

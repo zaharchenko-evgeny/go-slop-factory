@@ -66,6 +66,7 @@ Every other top-level key must be claimed by a registered domain (Domain.Section
 key fails Compile.
 
 - name: factory name (required); used for state dirs and surface objects.
+- description: short human-readable summary of what this factory handles; shown by registry list, overview, and describe.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see

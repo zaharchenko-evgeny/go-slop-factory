@@ -9,25 +9,31 @@ import (
 )
 
 type EnvInfo struct {
-	Name    string   `json:"name"`
-	Tracker string   `json:"tracker"`
-	VCS     string   `json:"vcs,omitempty"`
-	Repos   []string `json:"repos"`
+	Name      string            `json:"name"`
+	Tracker   string            `json:"tracker"`
+	VCS       string            `json:"vcs,omitempty"`
+	Scope     map[string]string `json:"scope,omitempty"`
+	Repos     []string          `json:"repos"`
+	WriteRepo string            `json:"write_repo,omitempty"`
 }
 
 type StageInfo struct {
-	Name           string  `json:"name"`
-	Kind           string  `json:"kind"`
-	Owner          string  `json:"owner,omitempty"`
-	TimeoutMinutes float64 `json:"timeout_minutes,omitempty"`
-	Wait           string  `json:"wait,omitempty"`
+	Name           string           `json:"name"`
+	Kind           string           `json:"kind"`
+	Owner          string           `json:"owner,omitempty"`
+	TimeoutMinutes float64          `json:"timeout_minutes,omitempty"`
+	Wait           string           `json:"wait,omitempty"`
+	NextStates     []NextTransition `json:"next_states,omitempty"`
 }
 
 type NodeInfo struct {
 	Name         string   `json:"name"`
 	Agent        string   `json:"agent"`
+	Human        bool     `json:"human,omitempty"`
 	Environments []string `json:"environments"`
 	On           []string `json:"on"`
+	After        []string `json:"after,omitempty"`
+	When         string   `json:"when,omitempty"`
 	Output       string   `json:"output,omitempty"`
 	Outcomes     []string `json:"outcomes"`
 }
@@ -56,6 +62,7 @@ type WorkflowInfo struct {
 // FactoryInfo is the /api/factory payload.
 type FactoryInfo struct {
 	Name         string       `json:"name"`
+	Description  string       `json:"description,omitempty"`
 	Surface      string       `json:"surface"`
 	Owner        string       `json:"owner,omitempty"`
 	Environments []EnvInfo    `json:"environments"`

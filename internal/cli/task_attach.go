@@ -29,6 +29,9 @@ func (a *App) cmdTaskAttach(ctx context.Context, dir, surfaceOverride string, ar
 		return err
 	}
 	defer f.Close(ctx)
+	if err := validateWorkflowStage(f.Workflow, *stage); err != nil {
+		return err
+	}
 	ref := parseTaskRef(cleanIssueRef(fs.Arg(0)), *trackerName)
 	envResolved, ref, err := bindTask(ctx, f.Engine, *envName, ref)
 	if err != nil {

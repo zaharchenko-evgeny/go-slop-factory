@@ -51,12 +51,13 @@ func FilterTasks(info TasksInfo, envFilter, stageFilter string) TasksInfo {
 
 // FactorySummary is one factory in an Overview.
 type FactorySummary struct {
-	Name    string             `json:"name"`
-	Dir     string             `json:"dir"`
-	Surface string             `json:"surface"`
-	Status  core.SurfaceStatus `json:"status"`
-	Tasks   TasksInfo          `json:"tasks"`
-	Error   string             `json:"error,omitempty"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Dir         string             `json:"dir"`
+	Surface     string             `json:"surface"`
+	Status      core.SurfaceStatus `json:"status"`
+	Tasks       TasksInfo          `json:"tasks"`
+	Error       string             `json:"error,omitempty"`
 }
 
 // Overview summarizes several factories at one moment.
@@ -67,10 +68,11 @@ type Overview struct {
 
 // OverviewInput names one factory and how to load its status and tasks.
 type OverviewInput struct {
-	Name    string
-	Dir     string
-	Surface string
-	Load    func(ctx context.Context) (core.SurfaceStatus, TasksInfo, error)
+	Name        string
+	Description string
+	Dir         string
+	Surface     string
+	Load        func(ctx context.Context) (core.SurfaceStatus, TasksInfo, error)
 }
 
 // CollectOverview loads every entry, sorted by name. A failing Load is recorded in
@@ -80,7 +82,7 @@ func CollectOverview(ctx context.Context, now func() time.Time, entries []Overvi
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	out := Overview{GeneratedAt: now(), Factories: []FactorySummary{}}
 	for _, e := range sorted {
-		sum := FactorySummary{Name: e.Name, Dir: e.Dir, Surface: e.Surface}
+		sum := FactorySummary{Name: e.Name, Description: e.Description, Dir: e.Dir, Surface: e.Surface}
 		status, tasks, err := e.Load(ctx)
 		sum.Status, sum.Tasks = status, tasks
 		if err != nil {

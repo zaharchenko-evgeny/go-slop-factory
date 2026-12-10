@@ -159,6 +159,14 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if fallbackStage == "" {
 		fallbackStage = defaultEntryStage(f.Def.Workflow)
 	}
+	if err := validateWorkflowStage(f.Workflow, fallbackStage); err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		if err := validateWorkflowStage(f.Workflow, spec.Stage); err != nil {
+			return err
+		}
+	}
 	out, err := createTasks(ctx, tr, creator, envSpec, fallbackStage, specs)
 	if err != nil {
 		return err

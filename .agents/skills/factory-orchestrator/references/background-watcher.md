@@ -1,6 +1,6 @@
 # Background watcher reference
 
-Use this reference only when Pi's `factory_*` extension tools are not loaded and your harness supports async background subagents (or background shell jobs).
+Use this reference when Pi's `factory_*` extension watch is unavailable (for example, another agent CLI or an `air` target) and your agent runtime supports async background subagents or background shell jobs.
 
 ## Single-writer state file
 
@@ -19,20 +19,20 @@ Store tracked tasks at `${FACTORY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/f
 }
 ```
 
-- Submitting or attaching a task adds its `tracker:id` entry to `workbench.json`.
-- If no watcher is running and `tracked` is non-empty, spawn one async background watcher (`async: true`, cheap model if configured) running the script below, then return control to the user immediately.
+- Submitting, attaching, or moving a task adds its `tracker:id` entry to `workbench.json`.
+- If no watcher is running and `tracked` is non-empty, spawn one async background watcher running the script below, then return control to the user immediately.
 - If a watcher is already running, do not kill or duplicate it when adding tasks or sending replies. It re-reads `workbench.json` on each 15s tick and picks up changes automatically.
 
 ## Read-only watch script
 
-`factory task list` returns only active (non-final) tasks, so the script checks any tracked task missing from `task list` via `factory task show <ref>` whenever `task list` returns no errors.
+Works on both `local` and `air` targets by polling `factory status --json`, `factory task list --json`, and `factory task show <ref> --json` for tracked tasks that leave active stages. Pass either `-F <factory-name>` or `-C <dir>` via `TARGET_FLAG` and `TARGET_VAL`.
 
 ```sh
-python3 - "$DIR" "$SURFACE" "$WORKBENCH_JSON" <<'PY'
+python3 - "$TARGET_FLAG" "$TARGET_VAL" "$SURFACE" "$WORKBENCH_JSON" <<'PY'
 import json, os, subprocess, sys, time
 
-dir_path, surface, state_path = sys.argv[1:4]
-base = ["factory", "-C", dir_path] + (["--surface", surface] if surface else []) + ["--json"]
+target_flag, target_val, surface, state_path = sys.argv[1:5]
+base = ["factory", target_flag, target_val] + (["--surface", surface] if surface else []) + ["--json"]
 deadline = time.monotonic() + 600
 
 def run_json(*args):
@@ -64,14 +64,15 @@ while True:
             if key in refs:
                 live[key] = {
                     "stage": t["stage"], "kind": g.get("kind", "unknown"),
-                    "title": t.get("title", ""), "needs_reply": bool(t.get("needs_reply")),
+                    "title": t.get("title", ""), "url": t.get("url", ""),
+                    "needs_reply": bool(t.get("needs_reply")),
                     "overdue": bool(t.get("overdue")), "age_m": round(t.get("stage_age_minutes", 0), 1),
                     "pr": t.get("pr"),
                 }
 
     reasons = []
     if not st.get("running") or "halted=true" in (st.get("detail") or ""):
-        reasons.append("daemon_stopped_or_halted")
+        reasons.append("factory_stopped_or_halted")
     if tl.get("errors"):
         reasons.append("task_list_errors")
 
@@ -84,8 +85,9 @@ while True:
             t = detail.get("task") or {}
             live[key] = {
                 "stage": t.get("stage", ""), "kind": "final",
-                "title": t.get("title", ""), "needs_reply": False,
-                "overdue": False, "age_m": 0, "pr": detail.get("pr"),
+                "title": t.get("title", ""), "url": t.get("url", ""),
+                "needs_reply": False, "overdue": False, "age_m": 0,
+                "pr": detail.get("pr"),
             }
 
     for key, t in live.items():
@@ -119,4 +121,4 @@ PY
    - Clear `notified_reply: false` once a user reply is sent.
    - Remove finished tasks from `tracked`.
 2. Route each wake event through Sections 4 and 6 of `SKILL.md`.
-3. If `tracked` still has active tasks and the daemon is running, spawn the next background watcher and yield control immediately.
+3. If `tracked` still has active tasks and `status.running` is true, spawn the next background watcher and yield control immediately.

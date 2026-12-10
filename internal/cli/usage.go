@@ -8,7 +8,7 @@ func (a *App) printUsage() {
 	fmt.Fprintln(a.Stdout, `factory - pluggable event-driven software factory
 
 Usage:
-  factory [-C dir] [--surface name] [--json] <command> [args]
+  factory [-C dir | -F name] [--surface name] [--json] <command> [args]
 
 Lifecycle commands:
   validate [--surface S | --all-surfaces] [--json]
@@ -24,8 +24,8 @@ Lifecycle commands:
   status                          Show deployed/running state
   overview                        Show status and tasks across all registered factories
   registry <list|add|remove>      Manage the local factory registry
-  task <submit|attach|list|show|open|handback|reply|followup|exec> [args]
-                                  Submit, inspect, open locally, reply to, follow up, exec in sandbox, and hand back tasks
+  task <submit|attach|stage|list|show|open|handback|reply|followup|exec> [args]
+                                  Submit, attach, change stage, inspect, open locally, reply to, follow up, exec in sandbox, and hand back tasks
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
                                   Drive one task to a waiting or final stage
   trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]
@@ -36,7 +36,7 @@ Agent & automation commands:
   begin --node N [--task ID] [--env E] [--tracker T]
                                   (--task may be omitted for schedule, webhook and after: nodes)
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
-  describe [--node N | N]         Print a node's possible outcomes, effects, guards, and CLI flags
+  describe [--node N | N]         Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes and CLI flags
   outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
   ask [channels] "<question>" [--wait 30m] [--interval 5m]
                                   Send a question to tracker/notify channels and optionally wait for a reply

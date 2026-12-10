@@ -14,6 +14,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("factory", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	dir := fs.String("C", ".", "factory definition directory")
+	factoryName := fs.String("F", "", "registered factory name (from factory registry list)")
 	surfaceOverride := fs.String("surface", "", "override configured surface")
 	jsonOut := fs.Bool("json", false, "output JSON where supported")
 	if err := fs.Parse(args); err != nil {
@@ -24,7 +25,17 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printUsage()
 		return nil
 	}
-	return a.dispatch(ctx, *dir, *surfaceOverride, rest[0], rest[1:], *jsonOut)
+	dirExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "C" {
+			dirExplicit = true
+		}
+	})
+	resolvedDir, err := resolveFactoryDir(*dir, *factoryName, dirExplicit)
+	if err != nil {
+		return err
+	}
+	return a.dispatch(ctx, resolvedDir, *surfaceOverride, rest[0], rest[1:], *jsonOut)
 }
 
 func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, subArgs []string, jsonOut bool) error {
@@ -45,11 +56,11 @@ func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, su
 	case "deploy":
 		return a.cmdDeploy(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "undeploy":
-		return a.cmdUndeploy(ctx, dir, surfaceOverride, subArgs)
+		return a.cmdUndeploy(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "start":
-		return a.cmdStart(ctx, dir, surfaceOverride, subArgs)
+		return a.cmdStart(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "stop":
-		return a.cmdStop(ctx, dir, surfaceOverride, subArgs)
+		return a.cmdStop(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "halt":
 		return a.cmdHalt(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "resume":
@@ -69,7 +80,7 @@ func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, su
 	case "begin":
 		return a.cmdBegin(ctx, dir, surfaceOverride, subArgs)
 	case "describe":
-		return a.cmdDescribe(dir, subArgs, jsonOut)
+		return a.cmdDescribe(dir, surfaceOverride, subArgs, jsonOut)
 	case "outcome":
 		return a.cmdOutcome(ctx, dir, surfaceOverride, subArgs, jsonOut)
 	case "ask":

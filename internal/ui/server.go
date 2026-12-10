@@ -144,28 +144,7 @@ func (s *Server) factoryInfo(ctx context.Context) (FactoryInfo, error) {
 	if s.opts.Engine == nil {
 		return FactoryInfo{}, errors.New("no engine configured")
 	}
-	def := s.def()
-	cw := s.opts.Engine.Workflow()
-	info := FactoryInfo{
-		Name: def.Factory.Name, Surface: def.Factory.Surface, Owner: def.Factory.Owner,
-		Environments: []EnvInfo{}, Stages: []StageInfo{},
-	}
-	for _, name := range sortedKeys(def.Factory.Environments) {
-		e := def.Factory.Environments[name]
-		env := EnvInfo{Name: name, Tracker: e.Tracker, VCS: e.VCS, Repos: []string{}}
-		for _, r := range e.Repos {
-			env.Repos = append(env.Repos, r.Name)
-		}
-		info.Environments = append(info.Environments, env)
-	}
-	for _, name := range sortedKeys(cw.Stages) {
-		st := cw.Stages[name]
-		info.Stages = append(info.Stages, StageInfo{
-			Name: st.Name, Kind: string(st.Kind), Owner: st.OwnerNode,
-			TimeoutMinutes: st.Timeout.Minutes(), Wait: st.WaitSource,
-		})
-	}
-	info.Workflow = workflowInfo(def, cw)
+	info := BuildFactoryInfo(s.opts.Engine.Workflow())
 	if s.opts.Journal != nil {
 		active, err := s.opts.Journal.ListActiveRuns(ctx)
 		if err != nil {
@@ -174,49 +153,6 @@ func (s *Server) factoryInfo(ctx context.Context) (FactoryInfo, error) {
 		info.ActiveRuns = len(active)
 	}
 	return info, nil
-}
-
-func workflowInfo(def core.Definition, cw *core.CompiledWorkflow) WorkflowInfo {
-	wf := WorkflowInfo{Nodes: []NodeInfo{}, Rules: []RuleInfo{}, Edges: []Edge{}}
-	for _, name := range sortedKeys(def.Workflow.Nodes) {
-		n := def.Workflow.Nodes[name]
-		wf.Nodes = append(wf.Nodes, NodeInfo{
-			Name: name, Agent: n.Agent, Environments: nonNil(def.Workflow.EffectiveEnvironments(n, def.Factory.Environments)),
-			On: nonNil(n.On), Output: string(vcs.NodeOutput(n)), Outcomes: nonNil(sortedKeys(n.Outcomes)),
-		})
-		for _, oc := range sortedKeys(n.Outcomes) {
-			for _, to := range stageSets(n.Outcomes[oc].Do) {
-				wf.Edges = append(wf.Edges, Edge{From: name, To: to, Kind: "sets", Label: oc})
-			}
-		}
-	}
-	for _, r := range def.Workflow.Rules {
-		wf.Rules = append(wf.Rules, RuleInfo{ID: r.ID, On: nonNil(r.On), When: r.When, Environments: r.Environments})
-		for _, to := range stageSets(r.Do) {
-			wf.Edges = append(wf.Edges, Edge{From: r.ID, To: to, Kind: "sets", Label: "rule"})
-		}
-	}
-	for _, name := range sortedKeys(cw.Stages) {
-		st := cw.Stages[name]
-		if st.Kind == core.StageWorking {
-			wf.Edges = append(wf.Edges, Edge{From: name, To: st.OwnerNode, Kind: "owns"})
-			if st.NextOnEvidence != "" {
-				wf.Edges = append(wf.Edges, Edge{From: name, To: st.NextOnEvidence, Kind: "sets", Label: "evidence"})
-			}
-		}
-	}
-	return wf
-}
-
-// stageSets lists target stages of `stage.set` entries in an authored do-list.
-func stageSets(do []map[string]any) []string {
-	var out []string
-	for _, item := range do {
-		if v, ok := item[core.EffectStageSet].(string); ok {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {

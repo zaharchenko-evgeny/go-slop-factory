@@ -49,10 +49,11 @@ func decodeValue(v, dst any) error {
 
 // FactoryConfig represents factory.yaml: providers, environments and surfaces. Every other top-level key belongs to a domain (see Section).
 type FactoryConfig struct {
-	Name     string                    `yaml:"name" json:"name"`
-	Owner    string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface  string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	Name        string                    `yaml:"name" json:"name"`
+	Description string                    `yaml:"description,omitempty" json:"description,omitempty"`
+	Owner       string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface     string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
+	Trackers    map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`

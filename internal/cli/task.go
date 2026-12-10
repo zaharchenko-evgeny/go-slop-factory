@@ -68,7 +68,7 @@ type ReplyResult struct {
 
 func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	if len(args) == 0 {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|list|show|open|handback|reply|followup|exec> [args]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|stage|list|show|open|handback|reply|followup|exec> [args]")}
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -76,6 +76,8 @@ func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []s
 		return a.cmdTaskSubmit(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "attach":
 		return a.cmdTaskAttach(ctx, dir, surfaceOverride, rest, jsonOut)
+	case "stage":
+		return a.cmdTaskStage(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "list":
 		return a.cmdTaskList(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "show":
@@ -91,6 +93,6 @@ func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []s
 	case "exec":
 		return a.cmdTaskExec(ctx, dir, surfaceOverride, rest, jsonOut)
 	default:
-		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, list, show, open, handback, reply, followup, exec)", sub)}
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, stage, list, show, open, handback, reply, followup, exec)", sub)}
 	}
 }
