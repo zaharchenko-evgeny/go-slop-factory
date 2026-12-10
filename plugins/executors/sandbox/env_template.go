@@ -267,7 +267,8 @@ func (e *Executor) buildEnvTemplate(ctx context.Context, baseTag, basePull, envK
 	}
 	args = append(args, agent)
 	if builderEnvFile != "" {
-		args = append(args, tmpDir+":ro")
+		// sbx requires the primary workspace to be read/write; tmpDir is ephemeral and deleted on return.
+		args = append(args, tmpDir)
 	}
 
 	if _, err := e.sbx(ctx, args...); err != nil {

@@ -514,6 +514,9 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	for _, c := range sbxCalls {
 		j := strings.Join(c, " ")
 		if c[0] == "create" && strings.Contains(j, "-envbuild-harbor-infra-") && strings.Contains(j, "--template "+baseTag) {
+			if strings.HasSuffix(c[len(c)-1], ":ro") {
+				t.Fatalf("builder create mounted primary workspace read-only (rejected by sbx): %v", c)
+			}
 			sawBuilderCreate = true
 		}
 		if c[0] == "exec" && strings.Contains(c[1], "-envbuild-harbor-infra-") && strings.Contains(j, "uv sync") {
@@ -569,5 +572,73 @@ func TestSandboxEnvTemplateConfigValidation(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected error for invalid env_template_ttl %q, got nil", bad)
 		}
+	}
+}
+
+func TestSandboxRestorePreparesOnlyWhenCreated(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var prepareExecs int
+	sandboxes := map[string]bool{}
+
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch args[0] {
+		case "ls":
+			names := make([]string, 0, len(sandboxes))
+			for n := range sandboxes {
+				names = append(names, n)
+			}
+			return Result{Stdout: strings.Join(names, "\n")}, nil
+		case "create":
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--name" {
+					sandboxes[args[i+1]] = true
+				}
+			}
+			return Result{}, nil
+		case "exec":
+			if strings.Contains(strings.Join(args, " "), "git clone") {
+				prepareExecs++
+			}
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}
+
+	ex, err := NewWithRunner("sbx", Config{Config: common.Config{Checkout: "container", Reuse: true}}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	specFor := func(id core.RunID) runtimekit.WorkspaceSpec {
+		outDir := filepath.Join(stateDir, string(id), "out")
+		cfgDir := filepath.Join(stateDir, string(id), "cfg")
+		_ = os.MkdirAll(outDir, 0o755)
+		_ = os.MkdirAll(cfgDir, 0o755)
+		return runtimekit.WorkspaceSpec{
+			FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-9",
+			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+			Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
+		}
+	}
+
+	for _, id := range []core.RunID{"r1", "r2"} {
+		ws, err := ex.Prepare(ctx, specFor(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "echo", Args: []string{"hi"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ex.Collect(ctx, ws); err != nil {
+			t.Fatal(err)
+		}
+		_ = ex.Teardown(ctx, id)
+	}
+	if prepareExecs != 1 {
+		t.Fatalf("prepareExecs = %d, want 1 (run when created, skipped when reused with Restore=true)", prepareExecs)
 	}
 }
