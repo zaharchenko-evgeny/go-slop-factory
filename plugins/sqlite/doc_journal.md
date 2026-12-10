@@ -25,6 +25,7 @@ The file path is not configurable. The surface passes `journal.sqlite` in its st
 - An accepted event stays pending, with its full payload, until it is completed or retired after its last failed attempt.
 - The effect ledger records each effect applied for an event, keyed by event key and effect key.
 - The `decisions` table stores the effects each tick of an event's chain first decided, keyed by event key and tick key. A replay resumes them. They are deleted when the event is completed or retired.
+- The `task_limit_resets` table stores per-task reset watermarks. A reset keeps every run row and only moves the usage window that `TaskUsage` counts.
 - Opening a journal whose schema is current writes nothing.
 - A journal from an older version keeps its `inbox` keys as completed events. The `inbox` and `outbox` tables are dropped.
 - The `air` surface passes no path. Use `none` there.

@@ -75,7 +75,15 @@ CREATE TABLE IF NOT EXISTS decisions (
 	effects_json TEXT NOT NULL,
 	decided_at   TEXT NOT NULL,
 	PRIMARY KEY (event_key, tick_key)
-);`
+);
+CREATE TABLE IF NOT EXISTS task_limit_resets (
+	tracker     TEXT NOT NULL,
+	task_id     TEXT NOT NULL,
+	environment TEXT NOT NULL DEFAULT '',
+	reset_at    TEXT NOT NULL,
+	reason      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS task_limit_resets_task ON task_limit_resets (tracker, task_id);`
 
 // Event states in the events table.
 const (
@@ -101,6 +109,7 @@ var (
 	_ runtimekit.RunCompletionStore = (*Journal)(nil)
 	_ runtimekit.UsageRecorder      = (*Journal)(nil)
 	_ core.RunStatsProvider         = (*Journal)(nil)
+	_ core.LimitResetter            = (*Journal)(nil)
 )
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
@@ -124,8 +133,8 @@ func openJournal(path string) (*Journal, error) {
 const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
-		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions') OR
-		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'runs_pending_completion', 'events_pending')) = 9
+		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions', 'task_limit_resets') OR
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'runs_pending_completion', 'events_pending', 'task_limit_resets_task')) = 11
 	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'recovery_json', 'completion_json')) = 11
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
 

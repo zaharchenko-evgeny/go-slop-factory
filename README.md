@@ -243,7 +243,7 @@ Lifecycle:
 | `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |
 | `status`, `overview` | Show deployed/running status for one factory or across all registered factories. |
 | `registry <list\|add\|remove>` | Manage the local factory registry. |
-| `task <submit\|attach\|stage\|list\|show\|open\|handback\|reply\|followup\|exec>` | Create, attach, move stages, inspect, lease locally, reply, follow up, exec in sandbox, and hand back tasks. |
+| `task <submit\|attach\|stage\|list\|show\|open\|handback\|reply\|reset-limits\|followup\|exec>` | Create, attach, move stages, inspect, lease locally, reply, reset usage limits, follow up, exec in sandbox, and hand back tasks. |
 | `run <task> [--step] [--dry-run]` | Drive one task once (`Surface.RunTask`). |
 | `trigger <webhook> [--local]` | POST a webhook or submit it directly to the surface locally. |
 

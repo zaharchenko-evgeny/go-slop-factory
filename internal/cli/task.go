@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
@@ -59,16 +60,18 @@ type HandbackResult struct {
 
 // ReplyResult is the JSON payload of `factory task reply`.
 type ReplyResult struct {
-	Tracker string           `json:"tracker"`
-	ID      string           `json:"id"`
-	Comment any              `json:"comment"`
-	Tick    *core.TickResult `json:"tick,omitempty"`
-	Queued  bool             `json:"queued,omitempty"`
+	Tracker     string           `json:"tracker"`
+	ID          string           `json:"id"`
+	Comment     any              `json:"comment"`
+	Tick        *core.TickResult `json:"tick,omitempty"`
+	Queued      bool             `json:"queued,omitempty"`
+	LimitsReset bool             `json:"limits_reset,omitempty"`
+	ResetAt     *time.Time       `json:"reset_at,omitempty"`
 }
 
 func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
 	if len(args) == 0 {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|stage|list|show|open|handback|reply|followup|exec> [args]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]")}
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -88,11 +91,13 @@ func (a *App) cmdTask(ctx context.Context, dir, surfaceOverride string, args []s
 		return a.cmdTaskHandback(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "reply":
 		return a.cmdTaskReply(ctx, dir, surfaceOverride, rest, jsonOut)
+	case "reset-limits":
+		return a.cmdTaskResetLimits(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "followup":
 		return a.cmdTaskFollowup(ctx, dir, surfaceOverride, rest, jsonOut)
 	case "exec":
 		return a.cmdTaskExec(ctx, dir, surfaceOverride, rest, jsonOut)
 	default:
-		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, stage, list, show, open, handback, reply, followup, exec)", sub)}
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown task subcommand %q (want submit, attach, stage, list, show, open, handback, reply, reset-limits, followup, exec)", sub)}
 	}
 }

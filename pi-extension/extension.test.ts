@@ -747,6 +747,12 @@ test("factory_task_show, factory_task_reply, and restart action call the CLI and
   assert.match(replied.content[0].text, /replied local\/T-1 \(applied\)/);
   assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["task", "reply", "local:T-1", "Use A"])));
 
+  const resetReply = await fake.tools.get("factory_task_reply").execute("r2", { ref: "local:T-1", message: "Try again", resetLimits: true }, undefined, undefined, ctx);
+  assert.match(resetReply.content[0].text, /replied local\/T-1 \(applied\)/);
+  assert.ok(
+    fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["task", "reply", "local:T-1", "Try again", "--reset-limits"])),
+  );
+
   const restarted = await fake.tools.get("factory_lifecycle").execute("l1", { action: "restart" }, undefined, undefined, ctx);
   assert.equal(restarted.details.done, true);
   assert.ok(fake.execCalls.some((c) => JSON.stringify(afterJson(c)) === JSON.stringify(["stop"])));

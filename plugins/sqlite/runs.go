@@ -153,13 +153,62 @@ func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.
 	return checkAffected(res, err)
 }
 
+// ResetTaskLimits records a usage-window watermark for one task. TaskUsage ignores runs that
+// started at or before the newest watermark, while the runs table keeps every run.
+func (j *Journal) ResetTaskLimits(ctx context.Context, env string, task core.TaskRef, at time.Time, reason string) error {
+	if task.ID == "" {
+		return errors.New("task id must not be empty")
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err := j.db.ExecContext(ctx,
+		`INSERT INTO task_limit_resets (tracker, task_id, environment, reset_at, reason) VALUES (?,?,?,?,?)`,
+		task.Tracker, task.ID, env, ts(at), reason)
+	if err != nil {
+		return fmt.Errorf("record limit reset for %s:%s: %w", task.Tracker, task.ID, err)
+	}
+	return nil
+}
+
+// limitResetAt returns the newest reset watermark that applies to env and the task.
+func (j *Journal) limitResetAt(ctx context.Context, env string, task core.TaskRef) (time.Time, error) {
+	q := `SELECT reset_at FROM task_limit_resets WHERE tracker = ? AND task_id = ?`
+	args := []any{task.Tracker, task.ID}
+	if env != "" {
+		q += ` AND (environment = ? OR environment = '')`
+		args = append(args, env)
+	}
+	rows, err := j.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	var out time.Time
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return time.Time{}, err
+		}
+		if at := parseTS(raw); at.After(out) {
+			out = at
+		}
+	}
+	return out, rows.Err()
+}
+
 func (j *Journal) Name() string { return adapter }
 
 // TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
 // FixRounds counts runs whose node is listed in fixNodes. Lost runs, such as a launch that failed
 // before an agent started, keep their recorded usage but do not count as agent runs or fix rounds.
+// A task limit reset moves the window: only runs that started after it are counted.
 func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, fixNodes []string) (core.TaskUsage, error) {
-	q := `SELECT state, node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
+	resetAt, err := j.limitResetAt(ctx, env, task)
+	if err != nil {
+		return core.TaskUsage{}, err
+	}
+	q := `SELECT state, node, input_tokens, output_tokens, cost_usd, started_at FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
 	args := []any{task.Tracker, task.ID}
 	if env != "" {
 		q += ` AND (environment = ? OR environment = '')`
@@ -172,11 +221,14 @@ func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, 
 	defer rows.Close()
 	var out core.TaskUsage
 	for rows.Next() {
-		var state, node string
+		var state, node, started string
 		var inTok, outTok int64
 		var cost float64
-		if err := rows.Scan(&state, &node, &inTok, &outTok, &cost); err != nil {
+		if err := rows.Scan(&state, &node, &inTok, &outTok, &cost, &started); err != nil {
 			return core.TaskUsage{}, err
+		}
+		if !resetAt.IsZero() && !parseTS(started).After(resetAt) {
+			continue
 		}
 		if core.RunState(state) != core.RunStateLost {
 			out.AgentRuns++

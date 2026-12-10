@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -88,6 +89,74 @@ func TestTaskUsageKeepsLostRunUsage(t *testing.T) {
 	}
 	if tu.TokensIn != 600 || tu.TokensOut != 110 || tu.CostUSD != 1.0 {
 		t.Fatalf("lost run usage dropped: %+v", tu)
+	}
+}
+
+// A limit reset moves the usage window without deleting the runs that came before it.
+func TestTaskUsageRespectsResetWatermark(t *testing.T) {
+	j := openJ(t, jpath(t))
+	defer j.Close()
+	ctx := context.Background()
+	ref := core.TaskRef{Tracker: "gh", ID: "42"}
+	resetAt := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+
+	run := func(id, node string, at time.Time, usage core.RunUsage) {
+		finishRun(t, j, runtimekit.RunRecord{
+			RunID: core.RunID(id), Environment: "main", Tracker: ref.Tracker, TaskID: ref.ID, Stage: "in-dev", Node: node, StartedAt: at,
+		}, core.RunStateSucceeded, "done", "", usage)
+	}
+	run("before-implement", "implement", resetAt.Add(-time.Hour), core.RunUsage{InputTokens: 100, OutputTokens: 10, CostUSD: 0.5})
+	run("before-fix", "fix", resetAt.Add(-30*time.Minute), core.RunUsage{InputTokens: 50, OutputTokens: 5, CostUSD: 0.25})
+	run("at-boundary", "implement", resetAt, core.RunUsage{InputTokens: 999, OutputTokens: 99, CostUSD: 9.99})
+	run("after-implement", "implement", resetAt.Add(time.Minute), core.RunUsage{InputTokens: 200, OutputTokens: 20, CostUSD: 1.0})
+	run("after-fix", "fix", resetAt.Add(2*time.Minute), core.RunUsage{InputTokens: 20, OutputTokens: 2, CostUSD: 0.1})
+
+	if err := j.ResetTaskLimits(ctx, "main", ref, resetAt, "human grant"); err != nil {
+		t.Fatalf("ResetTaskLimits: %v", err)
+	}
+	tu, err := j.TaskUsage(ctx, "main", ref, []string{"fix"})
+	if err != nil {
+		t.Fatalf("TaskUsage: %v", err)
+	}
+	if tu.AgentRuns != 2 || tu.FixRounds != 1 {
+		t.Fatalf("reset window counted before-boundary runs: %+v, want agent_runs=2 fix_rounds=1", tu)
+	}
+	if tu.TokensIn != 220 || tu.TokensOut != 22 || tu.CostUSD != 1.1 {
+		t.Fatalf("reset window tokens/spend = %+v, want tokens_in=220 tokens_out=22 cost_usd=1.1", tu)
+	}
+
+	runs, err := j.ListRuns(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if len(runs) != 5 {
+		t.Fatalf("reset deleted run history: got %d runs, want 5", len(runs))
+	}
+	if _, err := j.GetRun(ctx, "before-implement"); err != nil {
+		t.Fatalf("run before the reset is gone: %v", err)
+	}
+}
+
+// A reset for one environment leaves another environment's usage window alone.
+func TestTaskUsageResetScopesByEnvironment(t *testing.T) {
+	j := openJ(t, jpath(t))
+	defer j.Close()
+	ctx := context.Background()
+	ref := core.TaskRef{Tracker: "gh", ID: "42"}
+	resetAt := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	finishRun(t, j, runtimekit.RunRecord{
+		RunID: "main-run", Environment: "main", Tracker: ref.Tracker, TaskID: ref.ID, Stage: "in-dev", Node: "implement", StartedAt: resetAt.Add(-time.Hour),
+	}, core.RunStateSucceeded, "done", "", core.RunUsage{CostUSD: 0.4})
+
+	if err := j.ResetTaskLimits(ctx, "other", ref, resetAt, "other env"); err != nil {
+		t.Fatalf("ResetTaskLimits: %v", err)
+	}
+	tu, err := j.TaskUsage(ctx, "main", ref, nil)
+	if err != nil {
+		t.Fatalf("TaskUsage: %v", err)
+	}
+	if tu.AgentRuns != 1 || tu.CostUSD != 0.4 {
+		t.Fatalf("reset for another environment changed main usage: %+v", tu)
 	}
 }
 
