@@ -62,3 +62,29 @@ func TestRunBranchHonorsResultsBranchPrefix(t *testing.T) {
 		t.Fatalf("taskless RunBranchForRun = %q, want air/hook/run-42", got)
 	}
 }
+
+func TestExplicitBranchFieldOverridesPattern(t *testing.T) {
+	def := core.Definition{
+		Factory: runtimekit.Set(core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{
+			"main": {Settings: map[string]any{"branch_pattern": "ez/factory/{ticket}-{slug}"}},
+		}}, runtimekit.Declared{}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{
+			"review":  {Agent: "rev"},
+			"fan-out": {Agent: "dev", Settings: map[string]any{"branch_pattern": "ez/factory/{ticket}-{slug}--{node}"}},
+		}},
+	}
+	task := core.TaskFacts{ID: "T-7", Title: "Existing PR", Fields: map[string]string{"branch": "ez/proxy-usage-cost-breakdown"}}
+	if got := vcs.CanonicalBranch(def, "main", task); got != "ez/proxy-usage-cost-breakdown" {
+		t.Fatalf("CanonicalBranch = %q", got)
+	}
+	if got := vcs.RunBranchForRun(def, "main", "review", task, ""); got != "ez/proxy-usage-cost-breakdown" {
+		t.Fatalf("RunBranchForRun(review) = %q", got)
+	}
+	if got := vcs.RunBranchForRun(def, "main", "fan-out", task, ""); got != "ez/proxy-usage-cost-breakdown--fan-out" {
+		t.Fatalf("RunBranchForRun(fan-out) = %q", got)
+	}
+	unsafe := core.TaskFacts{ID: "T-8", Title: "Unsafe", Fields: map[string]string{"branch": "--upload-pack=evil"}}
+	if got := vcs.CanonicalBranch(def, "main", unsafe); got != "ez/factory/t-8-unsafe" {
+		t.Fatalf("unsafe branch override was not rejected: %q", got)
+	}
+}

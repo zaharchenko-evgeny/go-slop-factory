@@ -43,8 +43,20 @@ func envSettings(def core.Definition, envName string) map[string]any {
 	)
 }
 
+// explicitBranch returns a safe task-level branch override from task.Fields["branch"], if any.
+func explicitBranch(task core.TaskFacts) string {
+	b := strings.TrimSpace(task.Fields["branch"])
+	if b == "" || strings.HasPrefix(b, "-") || strings.ContainsAny(b, " \t\r\n") {
+		return ""
+	}
+	return b
+}
+
 // CanonicalBranch resolves the canonical branch for a task in envName from merged environment settings.
 func CanonicalBranch(def core.Definition, envName string, task core.TaskFacts) string {
+	if b := explicitBranch(task); b != "" {
+		return b
+	}
 	pattern, _ := envSettings(def, envName)["branch_pattern"].(string)
 	return expandBranch(pattern, task.ID, task.Title, "")
 }
@@ -65,6 +77,12 @@ func RunBranchForRun(def core.Definition, envName, nodeName string, task core.Ta
 		return prefix + "/run"
 	}
 	pattern, _ := runtimekit.NodeSettings(def, envName, nodeName)["branch_pattern"].(string)
+	if b := explicitBranch(task); b != "" {
+		if strings.Contains(pattern, "{node}") && nodeName != "" {
+			return DisambiguateNodeBranch(b, nodeName)
+		}
+		return b
+	}
 	return expandBranch(pattern, task.ID, task.Title, nodeName)
 }
 
