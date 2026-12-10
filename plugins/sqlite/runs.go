@@ -156,9 +156,10 @@ func (j *Journal) RecordRunUsage(ctx context.Context, id core.RunID, usage core.
 func (j *Journal) Name() string { return adapter }
 
 // TaskUsage aggregates run counts, fix rounds, tokens, and spend for one task from the runs table.
-// FixRounds counts runs whose node is listed in fixNodes.
+// FixRounds counts runs whose node is listed in fixNodes. Lost runs, such as a launch that failed
+// before an agent started, keep their recorded usage but do not count as agent runs or fix rounds.
 func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, fixNodes []string) (core.TaskUsage, error) {
-	q := `SELECT node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
+	q := `SELECT state, node, input_tokens, output_tokens, cost_usd FROM runs WHERE tracker = ? AND task_id = ? AND state != 'cancelled'`
 	args := []any{task.Tracker, task.ID}
 	if env != "" {
 		q += ` AND (environment = ? OR environment = '')`
@@ -171,15 +172,17 @@ func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, 
 	defer rows.Close()
 	var out core.TaskUsage
 	for rows.Next() {
-		var node string
+		var state, node string
 		var inTok, outTok int64
 		var cost float64
-		if err := rows.Scan(&node, &inTok, &outTok, &cost); err != nil {
+		if err := rows.Scan(&state, &node, &inTok, &outTok, &cost); err != nil {
 			return core.TaskUsage{}, err
 		}
-		out.AgentRuns++
-		if slices.Contains(fixNodes, node) {
-			out.FixRounds++
+		if core.RunState(state) != core.RunStateLost {
+			out.AgentRuns++
+			if slices.Contains(fixNodes, node) {
+				out.FixRounds++
+			}
 		}
 		out.TokensIn += inTok
 		out.TokensOut += outTok
