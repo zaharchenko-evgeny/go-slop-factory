@@ -60,6 +60,7 @@ func execCLI(t *testing.T, args ...string) (string, string, error) {
 	}
 	t.Setenv("FACTORY_OUT", "")
 	t.Setenv("FACTORY_RUN_ID", "")
+	t.Setenv("FACTORY_NODE", "")
 	var stdout, stderr bytes.Buffer
 	app, err := cli.NewApp(strings.NewReader(""), &stdout, &stderr)
 	if err != nil {

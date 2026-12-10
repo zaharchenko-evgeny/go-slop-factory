@@ -167,7 +167,7 @@ Every stage a task can be in must be declared exactly once:
 - environments: default environments for nodes that name none.
 - limits: {agent_runs_per_ticket, fix_rounds, fix_nodes, max_cost_usd_per_ticket, on_exceeded, run_timeout_minutes, prompt_lines}.
   List nodes counted by fix_rounds in fix_nodes. on_exceeded is an optional effect list with $extras.limit.kind and $extras.limit.reason available.
-  Clear a spent window with `factory task reset-limits` (or `factory task reply --reset-limits`); run and spend history stays in the journal.
+  Clear a spent window with factory task reset-limits (or factory task reply --reset-limits); run and spend history stays in the journal.
 - extra: free-form settings.
 
 ## nodes
