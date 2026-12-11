@@ -116,6 +116,8 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		return &ExitError{Code: 2, Err: err}
 	}
 	foreground := *fg && !*bg
+	explicitFg := false
+	fs.Visit(func(f *flag.Flag) { explicitFg = explicitFg || f.Name == "foreground" })
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		dirs = []string{dir}
@@ -131,13 +133,13 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
-		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec {
+		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec && (explicitFg || !startsRemotely(surf)) {
 			return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
 		}
 	}
 	results := make([]lifecycleResult, 0, len(dirs))
 	for _, d := range dirs {
-		res, err := a.startOne(sigCtx, cancel, d, surfaceOverride, foreground, jsonOut)
+		res, err := a.startOne(sigCtx, cancel, d, surfaceOverride, foreground, explicitFg, jsonOut)
 		if err != nil {
 			return err
 		}
@@ -146,7 +148,16 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	return a.writeLifecycleResults(results, jsonOut)
 }
 
-func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, jsonOut bool) (lifecycleResult, error) {
+// remoteHost is implemented by a surface that hosts the loop elsewhere, in a cluster: a plain `start`
+// then starts it there, and only an explicit `start --foreground` runs the loop in this process.
+type remoteHost interface{ StartsRemotely() bool }
+
+func startsRemotely(surf core.Surface) bool {
+	r, ok := surf.(remoteHost)
+	return ok && r.StartsRemotely()
+}
+
+func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, explicitFg, jsonOut bool) (lifecycleResult, error) {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return lifecycleResult{}, err
@@ -156,7 +167,7 @@ func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surf
 		return lifecycleResult{}, err
 	}
 	_, isExec := surf.(runtimekit.ExecutorSurface)
-	blocking := foreground && isExec
+	blocking := foreground && isExec && (explicitFg || !startsRemotely(surf))
 	if blocking {
 		restore := watchForegroundStop(ctx, cancel, a.Stdin)
 		defer restore()
