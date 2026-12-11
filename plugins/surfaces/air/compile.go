@@ -283,7 +283,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, s.hasHeartbeat(cw, nodeName)),
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, s.hasHeartbeat(cw, nodeName), r.primary, r.others),
 					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {
@@ -310,8 +310,8 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		r := repos[envs[0]]
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
-			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
-				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
+			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name, r.primary, r.others),
+				Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
 				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
 	}
