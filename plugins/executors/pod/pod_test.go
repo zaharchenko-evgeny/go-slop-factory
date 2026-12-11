@@ -35,7 +35,7 @@ func newExec(t *testing.T, cfg Config, k *fakeKube) *Executor {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.retryDelay = time.Millisecond
+	e.retryDelay, e.policyWait = time.Millisecond, 0
 	k.listIDs = func() []string {
 		var ids []string
 		for _, id := range e.book.IDs() {
@@ -334,12 +334,18 @@ func TestContainerExecutorScripts(t *testing.T) {
 	}
 }
 
-func TestPrepareRefusesNetworkPolicies(t *testing.T) {
+func TestPrepareRefusesNetworkPoliciesWithoutEnforcement(t *testing.T) {
 	e := newExec(t, Config{}, newFakeKube(t))
 	sp := specFor(t, "r")
 	sp.Environment.Network = core.NetworkPolicy{Mode: "none"}
-	if _, err := e.Prepare(context.Background(), sp); err == nil || !strings.Contains(err.Error(), "network") {
+	if _, err := e.Prepare(context.Background(), sp); err == nil || !strings.Contains(err.Error(), "network_enforced") {
 		t.Fatalf("err = %v", err)
+	}
+	if e.Caps().NetworkPolicy {
+		t.Fatal("Caps.NetworkPolicy without network_enforced")
+	}
+	if !newExec(t, Config{NetworkEnforced: true}, newFakeKube(t)).Caps().NetworkPolicy {
+		t.Fatal("Caps.NetworkPolicy with network_enforced")
 	}
 }
 

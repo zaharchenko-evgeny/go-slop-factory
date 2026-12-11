@@ -25,6 +25,7 @@ type Config struct {
 	Isolation       string `yaml:"isolation,omitempty"`
 	FactoryImage    string `yaml:"factory_image,omitempty"`
 	ReadyTimeoutSec int    `yaml:"ready_timeout,omitempty"`
+	NetworkEnforced bool   `yaml:"network_enforced,omitempty"`
 }
 
 // normalize fills defaults and refuses what this executor cannot honour.
@@ -39,12 +40,8 @@ func (c *Config) normalize() error {
 	if err := c.ValidateCheckout(); err != nil {
 		return err
 	}
-	switch c.Network.Mode {
-	case "", "open":
-	case "none", "allowlist":
-		return fmt.Errorf("network mode %q is not supported yet: the pod executor does not create a NetworkPolicy", c.Network.Mode)
-	default:
-		return fmt.Errorf("invalid network mode %q", c.Network.Mode)
+	if err := c.checkNetwork(c.Network); err != nil {
+		return err
 	}
 	switch c.Isolation {
 	case "":
@@ -73,14 +70,29 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	}
 	var raw []byte
 	if c.PodTemplate != "" {
-		p := c.PodTemplate
-		if !filepath.IsAbs(p) && cfg.BaseDir != "" {
-			p = filepath.Join(cfg.BaseDir, p)
-		}
 		var err error
-		if raw, err = os.ReadFile(p); err != nil {
-			return nil, fmt.Errorf("executor %q: read pod_template: %w", name, err)
+		if raw, err = readTemplate(resolvePath(cfg.BaseDir, c.PodTemplate)); err != nil {
+			return nil, fmt.Errorf("executor %q: %w", name, err)
 		}
 	}
-	return NewWithRunner(name, c, raw, DefaultRunner)
+	e, err := NewWithRunner(name, c, raw, DefaultRunner)
+	if e != nil {
+		e.baseDir = cfg.BaseDir
+	}
+	return e, err
+}
+
+func resolvePath(base, p string) string {
+	if !filepath.IsAbs(p) && base != "" {
+		return filepath.Join(base, p)
+	}
+	return p
+}
+
+func readTemplate(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read pod_template: %w", err)
+	}
+	return raw, nil
 }
