@@ -289,9 +289,6 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 		Comments: nonNil(trackerkit.Comments(facts.Task)),
 		Runs:     []RunView{},
 	}
-	info := trackerkit.ReadTaskData(facts.Task)
-	d.Blockers = s.taskEdges(ctx, tracker, info.Blockers)
-	d.Children = s.taskEdges(ctx, tracker, info.Children)
 	runs, err := s.runs(ctx)
 	if err != nil {
 		return d, err
@@ -302,25 +299,6 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 		}
 	}
 	return d, nil
-}
-
-// taskEdges resolves each ref to its open or closed state; an unreadable ref is missing.
-func (s *Server) taskEdges(ctx context.Context, tracker string, ids []string) []TaskEdge {
-	tr, ok := s.opts.Engine.Tracker(tracker)
-	if !ok {
-		return []TaskEdge{}
-	}
-	out := make([]TaskEdge, 0, len(ids))
-	for _, id := range ids {
-		e := TaskEdge{ID: id}
-		if f, err := tr.ReadTask(ctx, core.TaskRef{Tracker: tracker, ID: id}); err != nil {
-			e.Missing = true
-		} else {
-			e.Closed = f.Closed
-		}
-		out = append(out, e)
-	}
-	return out
 }
 
 func (s *Server) runs(ctx context.Context) ([]RunView, error) {

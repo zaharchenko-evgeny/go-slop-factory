@@ -139,15 +139,6 @@ type TaskDetail struct {
 	History  []trackerkit.StageTransition `json:"history"`
 	Comments []trackerkit.Comment         `json:"comments"`
 	Runs     []RunView                    `json:"runs"`
-	Blockers []TaskEdge                   `json:"blockers"`
-	Children []TaskEdge                   `json:"children"`
-}
-
-// TaskEdge is one dependency ref of a task, resolved to its state.
-type TaskEdge struct {
-	ID      string `json:"id"`
-	Closed  bool   `json:"closed"`
-	Missing bool   `json:"missing,omitempty"`
 }
 
 // FactoryEntry is one row of /api/factories.

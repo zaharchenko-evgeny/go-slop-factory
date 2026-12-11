@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
-	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 )
 
 // writeDepsFactory builds a local factory with the default sqlite tracker and a waiting stage.
@@ -151,7 +150,7 @@ func TestTaskShowJSONListsDependencyEdges(t *testing.T) {
 	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Dependent", "--blocked-by", "T-1"); err != nil {
 		t.Fatalf("submit dependent: %v\n%s", err, errOut)
 	}
-	edges := func(args ...string) []ui.TaskEdge {
+	edges := func(args ...string) []cli.TaskEdge {
 		t.Helper()
 		out, errOut, err := execCLI(t, args...)
 		if err != nil {
