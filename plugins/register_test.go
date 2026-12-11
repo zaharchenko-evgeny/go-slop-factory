@@ -39,7 +39,7 @@ func TestRegisterAllRegistersEveryBuiltIn(t *testing.T) {
 		{"vcs", vcs.ListAdapters(r), []string{"exec", "github", "local-git"}},
 		{"agents", runtimekit.ListAgents(r), []string{"claude", "codex", "command", "junie", "pi", "shell"}},
 		{"executors", runtimekit.ListExecutors(r), []string{"docker", "docker-sandbox", "pod", "worktree"}},
-		{"surfaces", r.ListSurfaces(), []string{"air", "local"}},
+		{"surfaces", r.ListSurfaces(), []string{"air", "kubernetes", "local"}},
 		{"effect handlers", r.ListEffectHandlers(), []string{"air", "ask", "exec", "jsonl", "notifications", "webhook"}},
 		{"observers", r.ListObservers(), []string{"decisions", "jsonl", "otel"}},
 		{"evaluators", core.ListSlot(r, evalkit.Slot), []string{"harbor"}},

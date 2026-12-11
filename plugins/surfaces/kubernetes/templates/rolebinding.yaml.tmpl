@@ -1,0 +1,14 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{json .Name}}
+  namespace: {{json .Namespace}}
+  labels: {{json .Labels}}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{json .Name}}
+subjects:
+  - kind: ServiceAccount
+    name: {{json .Name}}
+    namespace: {{json .Namespace}}

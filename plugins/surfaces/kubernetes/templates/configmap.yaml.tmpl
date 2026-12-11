@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{json .DefinitionName}}
+  namespace: {{json .Namespace}}
+  labels: {{json .Labels}}
+{{- if .Data}}
+data: {{json .Data}}
+{{- end}}
+{{- if .BinaryData}}
+binaryData: {{json .BinaryData}}
+{{- end}}

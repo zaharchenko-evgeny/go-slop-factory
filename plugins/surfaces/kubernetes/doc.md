@@ -1,0 +1,104 @@
+# kubernetes surface
+
+Runs the factory in a Kubernetes cluster, on its own, the way `air` does.
+`factory deploy` puts the orchestrator in the cluster as a one-replica StatefulSet.
+It runs the same loop as `local`, with the same delivery guarantee, and starts every agent run as a pod through the `pod` executor.
+You manage it from a laptop with `kubectl` access only: no client library, no operator.
+
+## What `deploy` creates
+
+All objects carry `app.kubernetes.io/part-of=<factory>` and `app.kubernetes.io/managed-by=go-slop-factory`.
+
+| Object | Name | Purpose |
+| --- | --- | --- |
+| ServiceAccount, Role, RoleBinding | `factory-<factory>` | Pods, `pods/exec`, `pods/log` and NetworkPolicies in the namespace: what the `pod` executor needs. |
+| ConfigMap | `factory-<factory>-definition` | The definition directory, mounted read-only at `/etc/factory/definition`. |
+| StatefulSet | `factory-<factory>` | One pod, `replicas` 0 or 1 only. A volume claim `state` holds `/var/lib/factory`. |
+| Service, Ingress | `factory-<factory>` | Only when `webhooks` is set. |
+| your `manifests` | | Applied as they are, plus the two labels. |
+
+The namespace is created when it is missing and is never deleted.
+The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs checkpoint on SIGTERM first.
+`deploy` never changes the replica count: a new factory is deployed with 0 replicas, `start` scales it to 1.
+
+## Config options (`surfaces.<name>`)
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `kubernetes`. |
+| `image` | string | yes | | Orchestrator image: the `factory` binary with `sh`, `git` and `kubectl`. Build it from the `Dockerfile` in this repository. |
+| `context` | string | no | current kubectl context | kubeconfig context for `deploy`, `start`, `stop`, `status` and `undeploy`. Set it: a wrong current context deploys to the wrong cluster. |
+| `namespace` | string | no | `default` | Namespace of the orchestrator and, by default, of the agent pods. |
+| `storage.size` | quantity | no | `1Gi` | Size of the state PVC (journal, run dirs, logs, a sqlite or markdown tracker). |
+| `storage.class` | string | no | cluster default | StorageClass of the PVC. |
+| `grace_period` | duration | no | `10m` | `terminationGracePeriodSeconds`: how long the loop has to checkpoint runs after SIGTERM. |
+| `env_from` | list of string | no | | Secrets injected with `envFrom`: tracker, VCS and model tokens. The daemon never depends on a laptop shell. |
+| `manifests` | list of string | no | | Kustomize directories in the definition directory, for shared services such as a model server. Applied with `kubectl kustomize`; `undeploy` deletes what carries the factory's labels, so keep them namespaced. |
+| `webhooks.service` | bool | no | `false` | Adds a Service for the webhook event source and sets its `listen_addr` to `0.0.0.0:8080`, unless `extra.listen_addr` sets a port. |
+| `webhooks.ingress.host` | string | no | | Adds an Ingress for this host; implies `webhooks.service`. |
+| `executor` | string | no | zero-config `pod` | Key in `executors`. Use a `pod` executor. |
+| `harness`, `max_parallel`, `poll_interval`, `reconcile_interval`, `extra` | | no | | The same as on the `local` surface. |
+| `journal` | string | no | `sqlite` | Journal plugin. The journal lives on the PVC. A journal that is not durable fails. |
+
+An unknown key fails. `worktree_root` is not read.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `deploy [--plan]` | Renders the manifests and shows `kubectl diff --server-side`. Without `--plan` it applies them. A definition above 1 MiB fails: ConfigMaps cannot hold more. |
+| `start` | Scales the StatefulSet to 1 and waits for the rollout. The pod ensures the tracker stages, then runs the loop. |
+| `start --foreground` | Runs the loop in this process. Only the orchestrator pod does it (`POD_NAME` must be `factory-<factory>-0`); anywhere else it fails, so a laptop never runs a second driver. |
+| `stop [--now]` | Scales to 0. `--now` also force-deletes the pod. |
+| `status` | StatefulSet state, the image, the deployed and local definition hashes, and when the pod is ready its own `status` (active runs). |
+| `undeploy [--purge]` | Deletes everything labelled with the factory. The PVC, and with it the journal, stays unless `--purge`. |
+
+`submit`, `run`, `halt` and `resume` need the journal, so they run in the orchestrator pod.
+Outside it they fail with the `kubectl exec` line to use, for example
+`kubectl -n factory exec -i factory-demo-0 -c factory -- factory -C /etc/factory/definition --surface cluster task submit ...`.
+
+## Environment in the pod
+
+- `FACTORY_STATE=/var/lib/factory`: each factory keeps its state in `/var/lib/factory/<factory>/` on the PVC.
+- `POD_NAME`, `POD_NAMESPACE`: from the downward API.
+- `FACTORY_IMAGE`: the orchestrator image. The `pod` executor uses it as its default `factory_image`, so agent pods get the matching `factory` binary.
+- The container runs as uid 10001 with `fsGroup` 10001, which the supplied image expects.
+
+## Liveness
+
+The loop touches `<state>/heartbeat` at the start and end of every pass. The liveness probe fails when the file is older than three poll intervals, at least two minutes, and the kubelet restarts the pod. The daemon logs to stdout: `kubectl logs`.
+
+## Caveats
+
+- The orchestrator needs `pods/exec` in its namespace. Run agents in a dedicated namespace. Anyone who can exec into the orchestrator pod can read every token it holds.
+- A `sqlite` or `markdown` tracker lives on the PVC, where agent pods cannot read it, so `factory ask --wait` fails in agent pods. `plan` warns about it.
+- The definition mount is read-only. Nothing may write into the definition directory.
+- Changing `storage.size` of an existing factory is refused by Kubernetes: StatefulSet volume claim templates are immutable.
+- `undeploy` does not delete agent pods an interrupted run left behind; the `pod` executor labels them `factory.name`.
+- An orchestrator restart does not reattach to a running agent pod; the run is recovered as lost and retried.
+
+## Example
+
+```yaml factory
+name: demo
+surface: cluster
+surfaces:
+  cluster:
+    type: kubernetes
+    context: prod-eu
+    namespace: factory
+    image: ghcr.io/example/factory:v1
+    storage:
+      size: 10Gi
+    executor: agents
+    max_parallel: 4
+    poll_interval: 1m
+    grace_period: 10m
+    env_from: [factory-tokens]
+    webhooks:
+      service: true
+executors:
+  agents:
+    type: pod
+    image: ghcr.io/example/agent:latest
+```
