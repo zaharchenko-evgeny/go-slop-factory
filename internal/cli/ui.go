@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
@@ -30,7 +32,9 @@ func (a *App) cmdUI(ctx context.Context, dir, surfaceOverride string, args []str
 	if *exportDir == "" {
 		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
 			if remote, ok := surf.(core.RemoteUISurface); ok {
-				if served, err := remote.ServeUI(ctx, def, *addr, a.Stdout); served || err != nil {
+				sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+				defer stop()
+				if served, err := remote.ServeUI(sigCtx, def, *addr, a.Stdout); served || err != nil {
 					return err
 				}
 			}

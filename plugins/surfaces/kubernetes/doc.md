@@ -53,9 +53,16 @@ An unknown key fails. `worktree_root` is not read.
 | `status` | StatefulSet state, the image, the deployed and local definition hashes, and when the pod is ready its own `status` (active runs). |
 | `undeploy [--purge]` | Deletes everything labelled with the factory. The PVC, and with it the journal, stays unless `--purge`. |
 
-`submit`, `run`, `halt` and `resume` need the journal, so they run in the orchestrator pod.
-Outside it they fail with the `kubectl exec` line to use, for example
-`kubectl -n factory exec -i factory-demo-0 -c factory -- factory -C /etc/factory/definition --surface cluster task submit ...`.
+## Commands that read the state
+
+The journal, task locks and executor live on the PVC, in the orchestrator pod. The CLI therefore runs every state command there, with `kubectl exec -i` into `factory-<factory>-0` against the deployed definition, and streams its output and exit code back: `task *`, `run`, `tick`, `reconcile`, `halt`, `resume`, `outcome --apply`, `replay`, `analyze`, `logs` and `tui`.
+Laptop files named by `--body @file`, `--prompt @file`, `--batch file` and the `outcome` payload flags are read on the laptop and sent through stdin.
+Run these with `factory --surface <name> ...` as for any other surface; the factory must be started, or the command fails and says to run `factory start`.
+
+- `status` and `overview` stay on the laptop and merge the StatefulSet with the pod's own `status` and `task list`.
+- `ui` runs `kubectl port-forward` to the `ui` container of the pod and prints the local URL (`--addr`, default `127.0.0.1:8765`). That container mounts the state volume read-only; `ui --export` is forwarded.
+- `task open` and `task handback` are refused: they would lease a checkout on the laptop, which the pod never sees. Use `task followup` and `task exec`, which run in the pod executor.
+- `describe --json` reports `capabilities.remote: true`.
 
 ## Environment in the pod
 

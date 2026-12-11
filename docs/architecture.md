@@ -192,6 +192,12 @@ PVC, so the one-driver rule holds by structure: the loop starts only inside its 
 `factory-<factory>-0`), and `start` from any other machine scales the StatefulSet. The manifests are embedded
 templates rendered by a pure function, and every call to the cluster is a `kubectl` subprocess (`plugins/surfaces/kubernetes`).
 
+A surface whose state lives elsewhere implements `core.RemoteSurface`. The CLI's command table (`internal/cli/commands.go`)
+sorts each command into laptop, state or agent placement; a state command is handed to `Forward`, which runs the same CLI
+next to the journal (`kubectl exec` into the orchestrator pod) and returns its exit code. Inside that pod `Forward` reports
+`forwarded: false` and the command runs in process. `describe` reports this as `capabilities.remote`. `core.RemoteUISurface`
+serves the progress UI the same way, with a port-forward to a read-only `ui` container of the pod.
+
 Fail-closed contract for `runtimekit.RuntimeSurface`: when a workflow has agent-running (non-human)
 nodes and the selected surface does not implement `runtimekit.RuntimeSurface`, validation fails closed
 naming the surface and its type rather than silently skipping isolation or harness checks. (A human-only
