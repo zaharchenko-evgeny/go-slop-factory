@@ -249,10 +249,8 @@ func (tw *taskWorkContext) finalizeFollowupRun(runID core.RunID, ag resolvedFoll
 			_ = d.checkpoint(bg, runID, recovery)
 		}
 	}
-	if parser, ok := ag.harness.(runtimekit.UsageParser); ok && out.Usage.IsZero() {
-		if parsed, ok := parser.ParseUsage(*out); ok {
-			out.Usage = parsed
-		}
+	if parsed, ok := d.parseRunUsage(ag.harness, runID, *out); ok {
+		out.Usage = parsed
 	}
 	if rec, ok := d.j.(runtimekit.UsageRecorder); ok && !out.Usage.IsZero() {
 		_ = rec.RecordRunUsage(bg, runID, out.Usage)

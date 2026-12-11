@@ -2,6 +2,7 @@ package agents_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -31,9 +32,9 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 	t.Run("claude single JSON result", func(t *testing.T) {
 		p := getParser("claude")
 		u, ok := p.ParseUsage(runtimekit.RunOutput{
-			Stdout: `{"type":"result","total_cost_usd":0.42,"usage":{"input_tokens":1200,"output_tokens":300,"cache_read_input_tokens":500}}`,
+			Stdout: `{"type":"result","total_cost_usd":0.42,"usage":{"input_tokens":1200,"output_tokens":300,"cache_read_input_tokens":500,"cache_creation_input_tokens":200}}`,
 		})
-		if !ok || u.InputTokens != 1200 || u.OutputTokens != 300 || u.CacheTokens != 500 || math.Abs(u.CostUSD-0.42) > 1e-9 {
+		if !ok || u.InputTokens != 1200 || u.OutputTokens != 300 || u.CacheTokens != 700 || math.Abs(u.CostUSD-0.42) > 1e-9 {
 			t.Fatalf("unexpected usage: ok=%v u=%+v", ok, u)
 		}
 	})
@@ -54,6 +55,31 @@ func TestAgentsParseUsageAcrossFormats(t *testing.T) {
 		u, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: stdout})
 		if !ok || u.InputTokens != 400 || u.OutputTokens != 90 || u.CacheTokens != 1000 || math.Abs(u.CostUSD-0.035) > 1e-9 {
 			t.Fatalf("unexpected usage: ok=%v u=%+v", ok, u)
+		}
+	})
+
+	t.Run("pi --mode json counts message_end and compaction_end without double counting deltas or turn_end", func(t *testing.T) {
+		p := getParser("pi")
+		stdout := strings.Join([]string{
+			`{"type":"session","version":3,"id":"sess-1"}`,
+			`{"type":"agent_start"}`,
+			`{"type":"turn_start"}`,
+			`{"type":"message_start","message":{"role":"user","content":"hi"}}`,
+			`{"type":"message_end","message":{"role":"user","content":"hi"}}`,
+			`{"type":"message_start","message":{"role":"assistant","usage":{"input":10,"output":0,"cost":{"total":0.001}}}}`,
+			`{"type":"message_update","usage":{"input":100,"output":10,"cacheRead":50,"cacheWrite":25,"cost":{"total":0.01}},"assistantMessageEvent":{"type":"text_delta","delta":"hel"}}`,
+			`{"type":"message_update","usage":{"input":100,"output":40,"cacheRead":50,"cacheWrite":25,"cost":{"total":0.03}},"assistantMessageEvent":{"type":"text_delta","delta":"lo"}}`,
+			`{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"output":40,"cacheRead":50,"cacheWrite":25,"cost":{"total":0.03}}}}`,
+			`{"type":"turn_end","message":{"role":"assistant","usage":{"input":100,"output":40,"cacheRead":50,"cacheWrite":25,"cost":{"total":0.03}}},"toolResults":[]}`,
+			`{"type":"compaction_end","reason":"threshold","result":{"summary":"...","usage":{"input":500,"output":60,"cacheRead":100,"cacheWrite":0,"cost":{"total":0.02}}}}`,
+			`{"type":"message_end","message":{"role":"assistant","usage":{"input":200,"output":80,"cacheRead":300,"cacheWrite":10,"cost":{"total":0.05}}}}`,
+			`{"type":"turn_end","message":{"role":"assistant","usage":{"input":200,"output":80,"cacheRead":300,"cacheWrite":10,"cost":{"total":0.05}}},"toolResults":[]}`,
+			`{"type":"agent_end","messages":[]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")
+		u, ok := p.ParseUsage(runtimekit.RunOutput{Stdout: stdout})
+		if !ok || u.InputTokens != 800 || u.OutputTokens != 180 || u.CacheTokens != 485 || math.Abs(u.CostUSD-0.10) > 1e-9 {
+			t.Fatalf("unexpected pi stream usage: ok=%v u=%+v", ok, u)
 		}
 	})
 

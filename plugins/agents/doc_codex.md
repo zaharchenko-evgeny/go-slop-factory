@@ -1,6 +1,6 @@
 # codex harness
 
-Runs `codex exec [--model M] [-c model_reasoning_effort=R] -`. The trailing `-` reads the prompt from stdin.
+Runs `codex exec --json [--model M] [-c model_reasoning_effort=R] -`. The trailing `-` reads the prompt from stdin.
 
 ## Config options (`agents.<name>`)
 

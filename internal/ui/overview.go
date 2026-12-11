@@ -43,6 +43,7 @@ func FilterTasks(info TasksInfo, envFilter, stageFilter string) TasksInfo {
 			if t.Overdue {
 				out.Overdue++
 			}
+			out.CostUSD += t.CostUSD
 		}
 		out.Stages = append(out.Stages, kept)
 	}
@@ -57,6 +58,7 @@ type FactorySummary struct {
 	Surface     string             `json:"surface"`
 	Status      core.SurfaceStatus `json:"status"`
 	Tasks       TasksInfo          `json:"tasks"`
+	CostUSD     float64            `json:"cost_usd,omitempty"`
 	Error       string             `json:"error,omitempty"`
 }
 
@@ -84,7 +86,7 @@ func CollectOverview(ctx context.Context, now func() time.Time, entries []Overvi
 	for _, e := range sorted {
 		sum := FactorySummary{Name: e.Name, Description: e.Description, Dir: e.Dir, Surface: e.Surface}
 		status, tasks, err := e.Load(ctx)
-		sum.Status, sum.Tasks = status, tasks
+		sum.Status, sum.Tasks, sum.CostUSD = status, tasks, tasks.CostUSD
 		if err != nil {
 			sum.Error = err.Error()
 		}

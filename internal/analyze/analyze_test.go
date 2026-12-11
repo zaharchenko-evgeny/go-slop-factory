@@ -3,6 +3,7 @@ package analyze
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -383,5 +384,33 @@ func TestFormatText(t *testing.T) {
 	}
 	if empty := FormatText(Report{}); !strings.Contains(empty, "Suggestions: none") || !strings.Contains(empty, "sources: none") {
 		t.Fatalf("empty report: %s", empty)
+	}
+}
+
+func TestFromDataAndFormatTextAggregateUsage(t *testing.T) {
+	r1 := jrun("a", "1", "implement", core.RunStateSucceeded, "done", time.Minute)
+	r1.Usage = core.RunUsage{InputTokens: 1000, OutputTokens: 200, CacheTokens: 500, CostUSD: 0.12}
+	r2 := jrun("b", "1", "implement", core.RunStateSucceeded, "done", time.Minute)
+	telemetry := []observerkit.TelemetryRecord{{
+		Type: observerkit.TelemetryTypeRunEnd,
+		At:   t0,
+		RunEnd: &core.RunEndObservation{
+			RunID: "b", Node: "implement", State: core.RunStateSucceeded, Outcome: "done",
+			Usage: core.RunUsage{InputTokens: 500, OutputTokens: 100, CostUSD: 0.08},
+		},
+	}}
+	rep := FromData([]runtimekit.RunRecord{r1, r2}, telemetry, Options{Now: t0})
+	if rep.Usage.InputTokens != 1500 || rep.Usage.OutputTokens != 300 || rep.Usage.CacheTokens != 500 || math.Abs(rep.Usage.CostUSD-0.20) > 1e-9 {
+		t.Fatalf("report usage = %+v", rep.Usage)
+	}
+	if len(rep.Nodes) != 1 || rep.Nodes[0].Usage != rep.Usage {
+		t.Fatalf("node usage = %+v", rep.Nodes)
+	}
+	if len(rep.Tasks) != 1 || rep.Tasks[0].Usage != rep.Usage {
+		t.Fatalf("task usage = %+v", rep.Tasks)
+	}
+	out := FormatText(rep)
+	if !strings.Contains(out, "in:1500 out:300 $0.2000") {
+		t.Fatalf("FormatText missing usage summary:\n%s", out)
 	}
 }

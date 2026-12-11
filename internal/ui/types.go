@@ -94,6 +94,7 @@ type TaskCard struct {
 	Overdue         bool       `json:"overdue"`
 	NeedsReply      bool       `json:"needs_reply,omitempty"`
 	PR              *PRSummary `json:"pr,omitempty"`
+	CostUSD         float64    `json:"cost_usd,omitempty"`
 }
 
 type StageGroup struct {
@@ -108,6 +109,7 @@ type TasksInfo struct {
 	Total   int          `json:"total"`
 	Overdue int          `json:"overdue"`
 	Errors  []string     `json:"errors"`
+	CostUSD float64      `json:"cost_usd,omitempty"`
 }
 
 type RunView struct {

@@ -82,13 +82,24 @@ func extractUsageJSON(raw []byte) (core.RunUsage, bool, bool) {
 		return core.RunUsage{}, false, false
 	}
 	kind, _ := top["type"].(string)
+	// Pi emits cumulative streaming deltas on message_update, empty messages on message_start,
+	// and repeats the completed message on turn_end; message_end is authoritative.
+	switch kind {
+	case "message_start", "message_update", "turn_end":
+		return core.RunUsage{}, false, false
+	}
 	isSummary := kind == "result" || kind == "summary" || kind == "run.completed"
 
-	// Some envelopes nest usage under "message" (e.g. pi session JSONL).
+	// Some envelopes nest usage under "message" (pi message_end / session JSONL) or "result" (pi compaction_end).
 	usageObj, _ := top["usage"].(map[string]any)
 	if usageObj == nil {
 		if msg, ok := top["message"].(map[string]any); ok {
 			usageObj, _ = msg["usage"].(map[string]any)
+		}
+	}
+	if usageObj == nil {
+		if res, ok := top["result"].(map[string]any); ok {
+			usageObj, _ = res["usage"].(map[string]any)
 		}
 	}
 	var u core.RunUsage
@@ -101,7 +112,8 @@ func extractUsageJSON(raw []byte) (core.RunUsage, bool, bool) {
 	if usageObj != nil {
 		u.InputTokens = firstInt64(usageObj, "input_tokens", "input", "prompt_tokens")
 		u.OutputTokens = firstInt64(usageObj, "output_tokens", "output", "completion_tokens")
-		u.CacheTokens = firstInt64(usageObj, "cache_read_input_tokens", "cached_input_tokens", "cacheRead", "cache_tokens")
+		u.CacheTokens = firstInt64(usageObj, "cache_read_input_tokens", "cached_input_tokens", "cacheRead", "cache_tokens") +
+			firstInt64(usageObj, "cache_creation_input_tokens", "cacheWrite")
 		if u.CostUSD == 0 {
 			u.CostUSD = firstFloat(usageObj, "total_cost_usd", "cost_usd")
 			if u.CostUSD == 0 {
@@ -113,7 +125,8 @@ func extractUsageJSON(raw []byte) (core.RunUsage, bool, bool) {
 	} else {
 		u.InputTokens = firstInt64(top, "input_tokens", "prompt_tokens")
 		u.OutputTokens = firstInt64(top, "output_tokens", "completion_tokens")
-		u.CacheTokens = firstInt64(top, "cache_read_input_tokens", "cached_input_tokens", "cache_tokens")
+		u.CacheTokens = firstInt64(top, "cache_read_input_tokens", "cached_input_tokens", "cache_tokens") +
+			firstInt64(top, "cache_creation_input_tokens", "cacheWrite")
 	}
 
 	return u, !u.IsZero(), isSummary

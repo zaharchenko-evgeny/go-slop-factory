@@ -46,10 +46,10 @@ func TestBuildCommandPerHarness(t *testing.T) {
 		wantBinary string
 		wantArgs   []string
 	}{
-		{claude, "claude", []string{"-p", "--model", "claude-sonnet-5-5", "--effort", "high"}},
-		{codex, "codex", []string{"exec", "--model", "claude-sonnet-5-5", "-c", "model_reasoning_effort=high", "-"}},
-		{pi, "pi", []string{"-p", "--model", "claude-sonnet-5-5", "--thinking", "high"}},
-		{junie, "junie", []string{"--task=do the thing"}},
+		{claude, "claude", []string{"-p", "--output-format", "json", "--model", "claude-sonnet-5-5", "--effort", "high"}},
+		{codex, "codex", []string{"exec", "--json", "--model", "claude-sonnet-5-5", "-c", "model_reasoning_effort=high", "-"}},
+		{pi, "pi", []string{"-p", "--mode", "json", "--model", "claude-sonnet-5-5", "--thinking", "high"}},
+		{junie, "junie", []string{"--task=do the thing", "--output-format", "json-stream"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.agent.Name(), func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestBuildCommandOmitsUnsetModelAndReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
-	if want := []string{"-p"}; !slices.Equal(cmd.Args, want) {
+	if want := []string{"-p", "--mode", "json"}; !slices.Equal(cmd.Args, want) {
 		t.Fatalf("Args = %v, want %v", cmd.Args, want)
 	}
 }

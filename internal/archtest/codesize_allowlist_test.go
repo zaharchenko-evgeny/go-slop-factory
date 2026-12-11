@@ -4,7 +4,6 @@ package archtest
 
 // oversizedFiles maps a non-test .go file over 450 lines to its current line count.
 var oversizedFiles = map[string]int{
-	"internal/analyze/analyze.go":           488,
 	"plugins/askkit/ask.go":                 482,
 	"plugins/eval/harbor/harbor.go":         593,
 	"plugins/github/tracker.go":             598,
@@ -22,7 +21,7 @@ var oversizedFiles = map[string]int{
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.
 var oversizedFuncs = map[string]int{
-	"internal/analyze/analyze.go:FromData":                  226,
+	"internal/analyze/analyze.go:FromData":                  217,
 	"internal/analyze/analyze.go:suggest":                   97,
 	"plugins/agents/command.go:buildCustom":                 109,
 	"plugins/eval/harbor/harbor.go:evaluator.Run":           83,
@@ -35,7 +34,7 @@ var oversizedFuncs = map[string]int{
 	"plugins/surfaces/air/compile.go:Surface.desired":       125,
 	"plugins/surfaces/local/drive.go:driver.drive":          159,
 	"plugins/surfaces/local/execute.go:driver.execute":      97,
-	"plugins/surfaces/local/execute.go:driver.executeAgent": 162,
+	"plugins/surfaces/local/execute.go:driver.executeAgent": 160,
 	"plugins/trackerkit/kittest/kittest.go:RunWithOptions":  418,
 	"plugins/vcs/kittest/kittest.go:Run":                    129,
 	"plugins/workspacekit/workspace.go:Manager.Prepare":     120,

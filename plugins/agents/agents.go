@@ -75,7 +75,7 @@ var (
 		session:  assignedSession,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			// Claude Code has no reasoning flag in this adapter; --effort is passed when set.
-			args := []string{"-p"}
+			args := []string{"-p", "--output-format", "json"}
 			args = appendFlag(args, "--model", s.Model)
 			args = appendFlag(args, "--effort", s.Reasoning)
 			if s.ResumeSessionID != "" {
@@ -85,7 +85,7 @@ var (
 		},
 		mcpFormat: runtimekit.MCPFormatTyped,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
-		summary:   "Claude Code CLI (claude -p) with --model, --effort and --mcp-config",
+		summary:   "Claude Code CLI (claude -p --output-format json) with --model, --effort and --mcp-config",
 		doc:       docClaude,
 	}
 
@@ -105,9 +105,7 @@ var (
 			if s.ResumeSessionID != "" {
 				args = append(args, "resume")
 			}
-			if s.TrackSession {
-				args = append(args, "--json")
-			}
+			args = append(args, "--json")
 			args = appendFlag(args, "--model", s.Model)
 			if s.Reasoning != "" {
 				args = append(args, "-c", "model_reasoning_effort="+s.Reasoning)
@@ -118,7 +116,7 @@ var (
 			return append(args, "-"), nil // "-" reads the prompt from stdin
 		},
 		mcpFormat: runtimekit.MCPFormatStandard,
-		summary:   "Codex CLI (codex exec) with --model and model_reasoning_effort",
+		summary:   "Codex CLI (codex exec --json) with --model and model_reasoning_effort",
 		doc:       docCodex,
 	}
 
@@ -129,7 +127,7 @@ var (
 		stdin:    true,
 		session:  assignedSession,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
-			args := []string{"-p"}
+			args := []string{"-p", "--mode", "json"}
 			args = appendFlag(args, "--model", s.Model)
 			args = appendFlag(args, "--thinking", s.Reasoning)
 			if s.ResumeSessionID != "" {
@@ -139,7 +137,7 @@ var (
 		},
 		mcpFormat: runtimekit.MCPFormatStandard,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
-		summary:   "Pi coding agent (pi -p) with --model, --thinking and --mcp-config",
+		summary:   "Pi coding agent (pi -p --mode json) with --model, --thinking and --mcp-config",
 		doc:       docPi,
 	}
 
@@ -158,10 +156,7 @@ var (
 				return nil, errors.New("junie takes the prompt as --task text; PromptText is empty")
 			}
 			// Junie has no model or MCP flag here, so the model and MCP config are not applied.
-			args := []string{"--task=" + s.PromptText}
-			if s.TrackSession {
-				args = append(args, "--output-format", "json-stream")
-			}
+			args := []string{"--task=" + s.PromptText, "--output-format", "json-stream"}
 			if s.ResumeSessionID != "" {
 				args = append(args, "--session-id", s.ResumeSessionID, "--resume")
 			}

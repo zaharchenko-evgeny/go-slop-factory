@@ -84,6 +84,24 @@ func writeTaskShowText(w io.Writer, view TaskShowView) {
 	if view.PR != nil && view.PR.URL != "" {
 		fmt.Fprintf(w, "pr: %s (ci=%s)\n", view.PR.URL, view.PR.CI)
 	}
+	if len(view.Runs) > 0 {
+		var inTok, outTok, cacheTok int64
+		var cost float64
+		for _, r := range view.Runs {
+			inTok += r.Usage.InputTokens
+			outTok += r.Usage.OutputTokens
+			cacheTok += r.Usage.CacheTokens
+			cost += r.Usage.CostUSD
+		}
+		fmt.Fprintf(w, "runs: %d", len(view.Runs))
+		if inTok > 0 || outTok > 0 || cacheTok > 0 {
+			fmt.Fprintf(w, " (in=%d out=%d cache=%d)", inTok, outTok, cacheTok)
+		}
+		if cost > 0 {
+			fmt.Fprintf(w, " cost=$%.4f", cost)
+		}
+		fmt.Fprintln(w)
+	}
 	if strings.TrimSpace(view.Body) != "" {
 		fmt.Fprintf(w, "\n%s\n", strings.TrimSpace(view.Body))
 	}

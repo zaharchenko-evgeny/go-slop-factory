@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestReaderTasksAndTaskDetail(t *testing.T) {
@@ -98,5 +99,47 @@ func TestCollectOverviewSurvivesFailingFactory(t *testing.T) {
 	}
 	if z.Name != "zeta" || z.Error != "" || !z.Status.Running || z.Tasks.Total != 4 || z.Dir != "/z" {
 		t.Fatalf("ok factory = %+v", z)
+	}
+}
+
+func TestTasksAndOverviewAggregateCosts(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	rec, ok := e.journal.(runtimekit.UsageRecorder)
+	if !ok {
+		t.Fatal("journal does not implement UsageRecorder")
+	}
+	must(t, rec.RecordRunUsage(ctx, "run-1", core.RunUsage{InputTokens: 1000, OutputTokens: 200, CostUSD: 1.25}))
+
+	r := &Reader{srv: e.srv}
+	info, err := r.Tasks(ctx)
+	must(t, err)
+	if info.CostUSD != 1.25 {
+		t.Fatalf("Tasks.CostUSD = %v, want 1.25", info.CostUSD)
+	}
+	var gotCard float64
+	for _, g := range info.Stages {
+		for _, tc := range g.Tasks {
+			if tc.ID == "T-1" {
+				gotCard = tc.CostUSD
+			}
+		}
+	}
+	if gotCard != 1.25 {
+		t.Fatalf("T-1 CostUSD = %v, want 1.25", gotCard)
+	}
+	filtered := FilterTasks(info, "main", "in-dev")
+	if filtered.CostUSD != 1.25 {
+		t.Fatalf("FilterTasks CostUSD = %v, want 1.25", filtered.CostUSD)
+	}
+
+	ov := CollectOverview(ctx, func() time.Time { return now }, []OverviewInput{{
+		Name: "demo", Dir: "/d", Surface: "local",
+		Load: func(ctx context.Context) (core.SurfaceStatus, TasksInfo, error) {
+			return core.SurfaceStatus{Running: true}, info, nil
+		},
+	}})
+	if ov.Factories[0].CostUSD != 1.25 {
+		t.Fatalf("Overview factory CostUSD = %v, want 1.25", ov.Factories[0].CostUSD)
 	}
 }

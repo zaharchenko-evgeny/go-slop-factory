@@ -1,6 +1,6 @@
 # junie harness
 
-Runs `junie --task=<rendered prompt>`. The prompt text goes in the argument, not only on stdin.
+Runs `junie --task=<rendered prompt> --output-format json-stream`. The prompt text goes in the argument, not only on stdin.
 
 ## Config options (`agents.<name>`)
 

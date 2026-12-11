@@ -28,86 +28,41 @@ const (
 	severityLow       = "low"
 )
 
-// Options filters the input. Now only stamps Report.GeneratedAt so FromData stays pure.
-type Options struct {
-	Factory string // when non-empty, keep only records for this factory (or empty factory)
-	Since   time.Time
-	Now     time.Time
-}
-
-type Report struct {
-	GeneratedAt time.Time                     `json:"generated_at"`
-	Window      string                        `json:"window"`
-	Sources     []string                      `json:"sources"`
-	TotalRuns   int                           `json:"total_runs"`
-	Nodes       []NodeStats                   `json:"nodes"`
-	Stages      []StageStats                  `json:"stages"`
-	Tasks       []TaskStats                   `json:"tasks"`
-	Effects     EffectStats                   `json:"effects"`
-	Evals       []observerkit.EvalObservation `json:"evals"`
-	Suggestions []Suggestion                  `json:"suggestions"`
-	Prometheus  *PrometheusSnapshot           `json:"prometheus,omitempty"`
-}
-
-// NodeStats aggregates finished runs of one node on one agent/model/harness route.
-type NodeStats struct {
-	Node          string         `json:"node"`
-	Agent         string         `json:"agent,omitempty"`
-	Model         string         `json:"model,omitempty"`
-	Harness       string         `json:"harness,omitempty"`
-	Runs          int            `json:"runs"`
-	Succeeded     int            `json:"succeeded"`
-	Failed        int            `json:"failed"`
-	Cancelled     int            `json:"cancelled"`
-	Lost          int            `json:"lost"`
-	SuccessRate   float64        `json:"success_rate"`
-	P50DurationMs int64          `json:"p50_duration_ms"`
-	P90DurationMs int64          `json:"p90_duration_ms"`
-	Outcomes      map[string]int `json:"outcomes"`
-}
-
-// StageStats aggregates transitions out of a stage and how long tasks sat in it.
-type StageStats struct {
-	Stage         string  `json:"stage"`
-	Transitions   int     `json:"transitions"`
-	P50AgeMinutes float64 `json:"p50_age_minutes"`
-	P90AgeMinutes float64 `json:"p90_age_minutes"`
-}
-
-// TaskStats counts finished runs per task. FixRounds sums, over nodes, finished runs beyond the
-// first (matching runtimekit.TaskFixRounds).
-type TaskStats struct {
-	Task       string   `json:"task"`
-	Runs       int      `json:"runs"`
-	FixRounds  int      `json:"fix_rounds"`
-	FailedRuns int      `json:"failed_runs"`
-	Nodes      []string `json:"nodes"`
-}
-
-type EffectStats struct {
-	Applied            int            `json:"applied"`
-	PreconditionFailed int            `json:"precondition_failed"`
-	Errors             int            `json:"errors"`
-	ByKind             map[string]int `json:"by_kind"`
-}
-
-type Suggestion struct {
-	Category       string `json:"category"` // reliability, routing, stage_bottleneck, eval_regression, preconditions
-	Severity       string `json:"severity"` // high, medium, low
-	Target         string `json:"target"`   // node route, task, effect kind, or eval suite
-	Title          string `json:"title"`
-	Evidence       string `json:"evidence"`
-	Recommendation string `json:"recommendation"`
-}
-
 // run is one execution merged from the journal and telemetry.
 type run struct {
 	node, agent, model, harness string
 	task                        string
 	state                       core.RunState
 	outcome                     string
+	usage                       core.RunUsage
 	at                          time.Time
 	duration                    time.Duration // 0 when unknown
+}
+
+func addUsage(dst *core.RunUsage, u core.RunUsage) {
+	dst.InputTokens += u.InputTokens
+	dst.OutputTokens += u.OutputTokens
+	dst.CacheTokens += u.CacheTokens
+	dst.CostUSD += u.CostUSD
+}
+
+func mergeJournalRuns(runs []runtimekit.RunRecord, sameFactory func(string) bool, get func(core.RunID) *run) {
+	for _, rr := range runs {
+		if !sameFactory(rr.Factory) {
+			continue
+		}
+		r := get(rr.RunID)
+		r.node, r.agent, r.model, r.harness = rr.Node, rr.Agent, rr.Model, rr.Harness
+		r.task = core.TaskRef{Tracker: rr.Tracker, ID: rr.TaskID}.String()
+		r.state, r.outcome, r.usage = rr.State, rr.Outcome, rr.Usage
+		r.at = rr.StartedAt
+		if !rr.FinishedAt.IsZero() {
+			r.at = rr.FinishedAt
+			if !rr.StartedAt.IsZero() {
+				r.duration = rr.FinishedAt.Sub(rr.StartedAt)
+			}
+		}
+	}
 }
 
 func (r run) active() bool {
@@ -168,22 +123,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 		order = append(order, id)
 		return r
 	}
-	for _, rr := range runs {
-		if !sameFactory(rr.Factory) {
-			continue
-		}
-		r := get(rr.RunID)
-		r.node, r.agent, r.model, r.harness = rr.Node, rr.Agent, rr.Model, rr.Harness
-		r.task = core.TaskRef{Tracker: rr.Tracker, ID: rr.TaskID}.String()
-		r.state, r.outcome = rr.State, rr.Outcome
-		r.at = rr.StartedAt
-		if !rr.FinishedAt.IsZero() {
-			r.at = rr.FinishedAt
-			if !rr.StartedAt.IsZero() {
-				r.duration = rr.FinishedAt.Sub(rr.StartedAt)
-			}
-		}
-	}
+	mergeJournalRuns(runs, sameFactory, get)
 
 	stageAges := map[string][]float64{}
 	stageCount := map[string]int{}
@@ -220,6 +160,9 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 				r.state = e.State
 			}
 			setIf(&r.outcome, e.Outcome)
+			if !e.Usage.IsZero() {
+				r.usage = e.Usage
+			}
 			if e.Duration > 0 {
 				r.duration = e.Duration
 			}
@@ -272,6 +215,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 			continue
 		}
 		rep.TotalRuns++
+		addUsage(&rep.Usage, r.usage)
 		k := routeKey{r.node, r.agent, r.model, r.harness}
 		ns := nodes[k]
 		if ns == nil {
@@ -279,6 +223,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 			nodes[k] = ns
 		}
 		ns.Runs++
+		addUsage(&ns.Usage, r.usage)
 		switch r.state {
 		case core.RunStateSucceeded:
 			ns.Succeeded++
@@ -304,6 +249,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 			tasks[r.task] = ta
 		}
 		ta.stats.Runs++
+		addUsage(&ta.stats.Usage, r.usage)
 		ta.byNode[r.node]++
 		if r.failed() {
 			ta.stats.FailedRuns++

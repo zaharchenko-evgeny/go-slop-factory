@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 // FormatText renders the report for a terminal.
@@ -12,7 +14,11 @@ func FormatText(r Report) string {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 
-	w("Factory telemetry report (%s, %d runs, sources: %s)", r.Window, r.TotalRuns, orNone(strings.Join(r.Sources, ", ")))
+	usagePart := ""
+	if u := formatUsage(r.Usage); u != "" {
+		usagePart = ", " + u
+	}
+	w("Factory telemetry report (%s, %d runs%s, sources: %s)", r.Window, r.TotalRuns, usagePart, orNone(strings.Join(r.Sources, ", ")))
 	if !r.GeneratedAt.IsZero() {
 		w("Generated %s", r.GeneratedAt.UTC().Format(time.RFC3339))
 	}
@@ -31,9 +37,9 @@ func FormatText(r Report) string {
 	if len(r.Nodes) > 0 {
 		w("\nNodes:")
 		for _, n := range r.Nodes {
-			w("  %-32s runs %3d  ok %3.0f%%  fail %d  lost %d  p50 %s  p90 %s%s",
+			w("  %-32s runs %3d  ok %3.0f%%  fail %d  lost %d  p50 %s  p90 %s%s%s",
 				route(n), n.Runs, n.SuccessRate*100, n.Failed, n.Lost,
-				ms(n.P50DurationMs), ms(n.P90DurationMs), outcomes(n.Outcomes))
+				ms(n.P50DurationMs), ms(n.P90DurationMs), formatUsageTag(n.Usage), outcomes(n.Outcomes))
 		}
 	}
 	if len(r.Stages) > 0 {
@@ -45,7 +51,7 @@ func FormatText(r Report) string {
 	if len(r.Tasks) > 0 {
 		w("\nTasks with most rework:")
 		for _, t := range r.Tasks {
-			w("  %-20s runs %3d  fix rounds %d  failed %d  nodes %s", t.Task, t.Runs, t.FixRounds, t.FailedRuns, strings.Join(t.Nodes, ","))
+			w("  %-20s runs %3d  fix rounds %d  failed %d%s  nodes %s", t.Task, t.Runs, t.FixRounds, t.FailedRuns, formatUsageTag(t.Usage), strings.Join(t.Nodes, ","))
 		}
 	}
 	e := r.Effects
@@ -79,6 +85,27 @@ func orNone(s string) string {
 }
 
 func ms(v int64) string { return (time.Duration(v) * time.Millisecond).Round(time.Second).String() }
+
+func formatUsage(u core.RunUsage) string {
+	if u.IsZero() {
+		return ""
+	}
+	var parts []string
+	if u.InputTokens > 0 || u.OutputTokens > 0 {
+		parts = append(parts, fmt.Sprintf("in:%d out:%d", u.InputTokens, u.OutputTokens))
+	}
+	if u.CostUSD > 0 {
+		parts = append(parts, fmt.Sprintf("$%.4f", u.CostUSD))
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatUsageTag(u core.RunUsage) string {
+	if s := formatUsage(u); s != "" {
+		return "  " + s
+	}
+	return ""
+}
 
 func outcomes(m map[string]int) string {
 	if len(m) == 0 {

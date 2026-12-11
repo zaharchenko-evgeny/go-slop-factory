@@ -162,6 +162,16 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 	cw, def := s.opts.Engine.Workflow(), s.def()
 	now := s.now()
 	out := TasksInfo{Stages: []StageGroup{}, Errors: []string{}}
+	taskCost := map[string]float64{}
+	if s.opts.Journal != nil {
+		if recs, err := s.opts.Journal.ListRuns(ctx, 500); err == nil {
+			for _, r := range recs {
+				if r.TaskID != "" && r.Usage.CostUSD > 0 {
+					taskCost[r.Tracker+"/"+r.TaskID] += r.Usage.CostUSD
+				}
+			}
+		}
+	}
 	groups := map[string]*StageGroup{}
 	seen := map[string]bool{}
 	for _, envName := range core.OrderedEnvironments(def.Factory.Environments) {
@@ -190,6 +200,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 				continue
 			}
 			card := card(facts, envName, cw, now)
+			card.CostUSD = taskCost[key]
 			g := groups[card.Stage]
 			if g == nil {
 				g = &StageGroup{Stage: card.Stage, Kind: string(cw.Stages[card.Stage].Kind), Tasks: []TaskCard{}}
@@ -203,6 +214,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 			if card.Overdue {
 				out.Overdue++
 			}
+			out.CostUSD += card.CostUSD
 		}
 	}
 	// Every configured stage appears (kind order: waiting, working, final), then unknown stages.

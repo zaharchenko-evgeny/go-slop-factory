@@ -394,10 +394,8 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	}
 	if out.Outcome != nil && out.Outcome.Usage != nil {
 		out.Usage = *out.Outcome.Usage
-	} else if parser, ok := harness.(runtimekit.UsageParser); ok && out.Usage.IsZero() {
-		if parsed, ok := parser.ParseUsage(out); ok {
-			out.Usage = parsed
-		}
+	} else if parsed, ok := d.parseRunUsage(harness, runID, out); ok {
+		out.Usage = parsed
 	}
 	return out, recovery, d.checkRunResult(ctx, meta, ws, preHead, &out)
 }

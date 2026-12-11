@@ -1,6 +1,6 @@
 # pi harness
 
-Runs `pi -p [--model M] [--thinking R] [--mcp-config <run config dir>/mcp-config.json]`. The prompt arrives on stdin.
+Runs `pi -p --mode json [--model M] [--thinking R] [--mcp-config <run config dir>/mcp-config.json]`. The prompt arrives on stdin.
 
 ## Config options (`agents.<name>`)
 

@@ -1058,6 +1058,38 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	}
 }
 
+func TestLocalUsageReadsFullLogWhenStdoutTruncated(t *testing.T) {
+	// Exceed worktree's 1 MiB LimitedBuffer so the usage event only survives in output.log.
+	script := devScript + "\nhead -c 1100000 /dev/zero | tr '\\0' 'x'\n" +
+		`printf '\n{"type":"message_end","message":{"role":"assistant","usage":{"input":400,"output":60,"cost":{"total":0.35}}}}\n'` + "\n"
+	f := newFixture(t, script)
+	rec := &recordingObserver{}
+	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
+	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "usage-spy"}}
+
+	ctx := context.Background()
+	plan, err := f.surf.Plan(ctx, f.def)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	rec.mu.Lock()
+	runs := append([]core.RunEndObservation(nil), rec.ends...)
+	rec.mu.Unlock()
+	if len(runs) != 1 {
+		t.Fatalf("expected 1 run, got %d", len(runs))
+	}
+	u := runs[0].Usage
+	if u.InputTokens != 400 || u.OutputTokens != 60 || u.CostUSD < 0.349 || u.CostUSD > 0.351 {
+		t.Fatalf("expected usage parsed from full output.log after truncation, got %+v", u)
+	}
+}
+
 func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done") // keep the daemon idle

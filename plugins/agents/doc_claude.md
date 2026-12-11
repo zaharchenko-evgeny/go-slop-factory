@@ -1,6 +1,6 @@
 # claude harness
 
-Runs Claude Code in print mode: `claude -p [--model M] [--effort R] [--mcp-config <run config dir>/mcp-config.json]`. The prompt arrives on stdin.
+Runs Claude Code in print mode: `claude -p --output-format json [--model M] [--effort R] [--mcp-config <run config dir>/mcp-config.json]`. The prompt arrives on stdin.
 
 ## Config options (`agents.<name>`)
 

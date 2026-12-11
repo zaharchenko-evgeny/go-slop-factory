@@ -209,8 +209,12 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 		} else if f.Status.Deployed {
 			stateLabel = "deployed"
 		}
-		fmt.Fprintf(a.Stdout, "%s [%s] %s | tasks=%d overdue=%d\n",
-			f.Name, f.Surface, stateLabel, f.Tasks.Total, f.Tasks.Overdue)
+		costPart := ""
+		if f.CostUSD > 0 {
+			costPart = fmt.Sprintf(" cost=$%.2f", f.CostUSD)
+		}
+		fmt.Fprintf(a.Stdout, "%s [%s] %s | tasks=%d overdue=%d%s\n",
+			f.Name, f.Surface, stateLabel, f.Tasks.Total, f.Tasks.Overdue, costPart)
 	}
 	return nil
 }
