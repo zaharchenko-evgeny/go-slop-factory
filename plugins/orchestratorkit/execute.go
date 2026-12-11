@@ -174,17 +174,17 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	var toolDirs []string
 	if caps.Isolation == "host" {
 		d.toolsMu.Lock()
-		bin, err := runtimekit.EnsureHostTools(ctx, d.def, envName, roleName, d.sd.ToolsDir())
+		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), runtimekit.ResolveTools(d.def, envName, roleName))
 		d.toolsMu.Unlock()
 		if err != nil {
 			return nil, nil, fmt.Errorf("install tools: %w", err)
 		}
-		toolDirs = []string{bin}
+		toolDirs = bins
 	}
 	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, envName, roleName),
+		ToolBinDirs: toolDirs,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: prepare workspace: %w", errInfraLaunch, err)
