@@ -36,7 +36,7 @@ The pod template carries a hash of the definition as an annotation, so `deploy` 
 | `manifests` | list of string | no | | Kustomize directories in the definition directory, for shared services such as a model server. Applied with `kubectl kustomize`; `undeploy` deletes what carries the factory's labels, so keep them namespaced. |
 | `webhooks.service` | bool | no | `false` | Adds a Service for the webhook event source and sets its `listen_addr` to `0.0.0.0:8080`, unless `extra.listen_addr` sets a port. |
 | `webhooks.ingress.host` | string | no | | Adds an Ingress for this host; implies `webhooks.service`. |
-| `executor` | string | no | zero-config `pod` | Key in `executors`. Use a `pod` executor. |
+| `executor` | string | yes | | Key in `executors`. Use a `pod` executor with an image or a `pod_template`. |
 | `harness`, `max_parallel`, `poll_interval`, `reconcile_interval`, `extra` | | no | | The same as on the `local` surface. |
 | `journal` | string | no | `sqlite` | Journal plugin. The journal lives on the PVC. A journal that is not durable fails. |
 

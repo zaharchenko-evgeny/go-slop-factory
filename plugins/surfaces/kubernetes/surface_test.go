@@ -457,7 +457,7 @@ func TestRemoveDeletesByLabelAndPurgeTakesTheClaims(t *testing.T) {
 
 func TestNewRejectsBadBlocks(t *testing.T) {
 	reg := core.NewRegistry()
-	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type, Config: map[string]any{}}, reg); err == nil || !strings.Contains(err.Error(), "image is required") {
+	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type, Config: map[string]any{"executor": "a"}}, reg); err == nil || !strings.Contains(err.Error(), "image is required") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type}, nil); err == nil {

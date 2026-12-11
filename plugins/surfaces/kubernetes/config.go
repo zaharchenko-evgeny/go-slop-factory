@@ -86,6 +86,9 @@ func decodeConfig(name string, sc core.SurfaceConfig) (Config, orchestratorkit.C
 		return fail("%v", err)
 	}
 
+	if rt.Executor == "" {
+		return fail("executor is required: a key in executors, with type pod and an image")
+	}
 	if c.Namespace == "" {
 		c.Namespace = defaultNamespace
 	}
