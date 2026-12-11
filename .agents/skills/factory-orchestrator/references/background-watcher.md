@@ -27,6 +27,8 @@ Store tracked tasks at `${FACTORY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/f
 
 Works on both `local` and `air` targets by polling `factory status --json`, `factory task list --json`, and `factory task show <ref> --json` for tracked tasks that leave active stages. Pass either `-F <factory-name>` or `-C <dir>` via `TARGET_FLAG` and `TARGET_VAL`.
 
+On `air`, every poll needs Air credentials. Export `AIR_BACKEND_TOKEN` / `AIR_AUTOMATIONS_TOKEN` / `AIR_GATEWAY_TOKEN` (or `AIR_API_TOKEN`) for the watcher's process, or make sure `jcp-mcp-bridge token --env prod --audience <audience>` works there (`JCP_MCP_CONFIG_DIR` set, browser login done). One `factory` process caches a minted token per audience for `extra.token_ttl` (default `10m`); each new `factory` invocation in the loop mints again, so a long watch is only cheap when the env token does not expire.
+
 ```sh
 python3 - "$TARGET_FLAG" "$TARGET_VAL" "$SURFACE" "$WORKBENCH_JSON" <<'PY'
 import json, os, subprocess, sys, time
