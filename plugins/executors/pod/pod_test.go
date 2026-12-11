@@ -377,6 +377,17 @@ func TestPodManifestMountsTheDefinitionOnlyInsideTheOrchestrator(t *testing.T) {
 		t.Errorf("mount = %v", m)
 	}
 
+	e.cfg.Namespace = "factory" // a dedicated namespace is fine when it is the orchestrator's own
+	if _, mounts = renderedVolumes(t, e, entry); mounts["definition"] == nil {
+		t.Error("no definition mount in the orchestrator's own namespace")
+	}
+
+	other := newExec(t, Config{Namespace: "elsewhere"}, newFakeKube(t))
+	other.definitionDir, other.getenv = dir, inCluster
+	if volumes, mounts = renderedVolumes(t, other, entry); volumes["definition"] != nil || mounts["definition"] != nil {
+		t.Errorf("definition mount in another namespace: %v %v", volumes, mounts)
+	}
+
 	e.getenv = func(string) string { return "" }
 	volumes, mounts = renderedVolumes(t, e, entry)
 	if volumes["definition"] != nil || mounts["definition"] != nil {

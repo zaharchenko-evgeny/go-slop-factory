@@ -146,7 +146,8 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 		return nil, err
 	}
 	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann}
-	if e.getenv("POD_NAMESPACE") != "" {
+	// The ConfigMap exists only in the orchestrator's namespace, so a pod elsewhere would never start.
+	if ns := e.getenv("POD_NAMESPACE"); ns != "" && (e.cfg.Namespace == "" || e.cfg.Namespace == ns) {
 		files, err := kubekit.CollectFiles(e.definitionDir)
 		if err != nil {
 			return nil, fmt.Errorf("read definition for agent pods: %w", err)
@@ -157,7 +158,7 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 		in.DefinitionName = kubekit.DefinitionName(entry.Spec.FactoryName)
 	} else {
 		e.noDefinition.Do(func() {
-			log.Printf("pod executor %s: FACTORY_DIR %s is unavailable in pods outside the orchestrator; agents run without the definition", e.name, e.definitionDir)
+			log.Printf("pod executor %s: FACTORY_DIR %s is unavailable in pods, which see it only in the orchestrator pod's namespace", e.name, e.definitionDir)
 		})
 	}
 	return tmpl.Render(in)

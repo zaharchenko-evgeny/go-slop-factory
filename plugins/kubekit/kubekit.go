@@ -75,57 +75,77 @@ func ConfigMapItems(files map[string][]byte) (data, binary map[string]string, it
 var skipDirs = map[string]bool{".git": true, "node_modules": true}
 
 // CollectFiles reads the definition directory: every regular file, by slash-separated relative path.
-// A file that a ConfigMap mount links to its payload counts as regular, and ".." names are skipped,
-// which is how such a mount hides its payload.
+// A ConfigMap mount links each top-level entry to its payload in "..data", so the mount is followed:
+// a link inside the directory may be a nested directory. ".." names and links that leave the
+// directory or dangle are skipped.
 func CollectFiles(dir string) (map[string][]byte, error) {
-	files := map[string][]byte{}
-	total := 0
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if p != dir && strings.HasPrefix(d.Name(), "..") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if p != dir && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() && d.Type()&fs.ModeSymlink != 0 {
-			if info, err = os.Stat(p); err != nil {
-				return err
-			}
-		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		if total += int(info.Size()); total > MaxDefinitionBytes {
-			return fmt.Errorf("definition directory %s is above the %d byte ConfigMap limit", dir, MaxDefinitionBytes)
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		files[filepath.ToSlash(rel)] = b
-		return nil
-	})
+	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read definition %s: %w", dir, err)
 	}
+	files := map[string][]byte{}
+	total := 0
+	seen := map[string]bool{root: true}
+	var walk func(real, rel string) error
+	walk = func(real, rel string) error {
+		entries, err := os.ReadDir(real)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, "..") || skipDirs[name] {
+				continue
+			}
+			target, err := filepath.EvalSymlinks(filepath.Join(real, name))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !within(root, target) {
+				continue
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				return err
+			}
+			path := filepath.Join(rel, name)
+			if info.IsDir() {
+				if seen[target] {
+					continue
+				}
+				seen[target] = true
+				if err := walk(target, path); err != nil {
+					return err
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if total += int(info.Size()); total > MaxDefinitionBytes {
+				return fmt.Errorf("definition directory %s is above the %d byte ConfigMap limit", dir, MaxDefinitionBytes)
+			}
+			b, err := os.ReadFile(target)
+			if err != nil {
+				return err
+			}
+			files[filepath.ToSlash(path)] = b
+		}
+		return nil
+	}
+	if err := walk(root, ""); err != nil {
+		return nil, fmt.Errorf("read definition %s: %w", dir, err)
+	}
 	return files, nil
+}
+
+// within reports whether p is dir or below it.
+func within(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Call is one kubectl invocation; Stdin feeds `apply -f -` and `exec -i`. A non-nil Stdout or Stderr

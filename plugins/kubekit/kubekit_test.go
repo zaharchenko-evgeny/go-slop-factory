@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+// kubelet's AtomicWriter links each top-level entry to its payload in "..data", so a nested
+// directory is one symlink, not one per file.
 func TestCollectFilesReadsAConfigMapMount(t *testing.T) {
 	dir := t.TempDir()
 	payload := filepath.Join(dir, "..2026_01_01_00_00_00.0000000000")
@@ -16,16 +18,23 @@ func TestCollectFilesReadsAConfigMapMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(payload, p), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		link := filepath.Join(dir, p)
-		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join(payload, p), link); err != nil {
+	}
+	for _, name := range []string{"factory.yaml", "roles"} {
+		if err := os.Symlink(filepath.Join("..data", name), filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.Symlink(payload, filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "leak.md")
+	if err := os.WriteFile(outside, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"leak.md": outside, "dangling": filepath.Join(dir, "missing")} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	files, err := CollectFiles(dir)

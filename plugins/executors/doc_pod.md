@@ -9,7 +9,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `pod`. |
-| `namespace` | string | no | kubeconfig default | Namespace of the pods. Inside a cluster it is the orchestrator's namespace. |
+| `namespace` | string | no | kubeconfig default | Namespace of the pods. Inside a cluster it must be empty or the orchestrator's namespace, or the pods get no definition mount. |
 | `context` | string | no | current context | kubeconfig context. Leave empty in a cluster. |
 | `image` | string | one of `image`, `pod_template` | | Agent image. Overrides the image of the agent container in the template. |
 | `pod_template` | string | no | | Path to a v1 `Pod` or `PodTemplate` YAML, relative to the definition directory. |
@@ -58,7 +58,7 @@ With `network_enforced: true`, a run whose effective network mode (the environme
 
 ## Definition
 
-In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's definition ConfigMap read-only at `/etc/factory/definition`, the path the orchestrator uses, so `FACTORY_DIR` names the same files. Outside a cluster it mounts nothing and logs once that `FACTORY_DIR` is unavailable in pods.
+In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's definition ConfigMap read-only at `/etc/factory/definition`, the path the orchestrator uses, so `FACTORY_DIR` names the same files. The ConfigMap lives in the orchestrator's namespace, so this happens only when the executor's `namespace` is empty (the pod's own namespace) or equals `POD_NAMESPACE`; otherwise, and outside a cluster, the pod mounts nothing and the executor logs once that `FACTORY_DIR` is unavailable in pods.
 
 ## Environment
 
