@@ -1,0 +1,243 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+)
+
+// forward runs a state command through the surface's RemoteSurface, when it has one. It reports false
+// when the command must run in this process: the surface is not remote, forwards nothing from here, or
+// the definition or surface cannot be resolved (the command then reports that error itself).
+func (a *App) forward(ctx context.Context, c invocation, name string) (exit int, forwarded bool, err error) {
+	def, err := plugins.LoadDefinition(c.dir)
+	if err != nil {
+		return 0, false, nil
+	}
+	surf, _, err := a.resolveSurface(def, c.surface)
+	if err != nil {
+		return 0, false, nil
+	}
+	remote, ok := surf.(core.RemoteSurface)
+	if !ok {
+		return 0, false, nil
+	}
+	args, stdin, err := a.expandFileArgs(c.dir, name, c.args)
+	if err != nil {
+		return 0, false, &ExitError{Code: 2, Err: err}
+	}
+	if stdin == nil {
+		stdin = a.Stdin
+	}
+	var global []string
+	if c.surface != "" {
+		global = append(global, "--surface", c.surface)
+	}
+	if c.json {
+		global = append(global, "--json")
+	}
+	req := core.ForwardRequest{
+		Args:   append(append(global, name), args...),
+		Stdin:  stdin,
+		Stdout: a.Stdout,
+		Stderr: a.Stderr,
+		TTY:    isInteractiveTTY(a.Stdin, a.Stdout),
+	}
+	return remote.Forward(ctx, def, req)
+}
+
+// flagKind is how a forwarded flag's laptop file argument becomes literal input.
+type flagKind int
+
+const (
+	kindText     flagKind = iota // @path is replaced by the file's text
+	kindBatch                    // a path is replaced by "-" and the file goes to stdin
+	kindJSONFile                 // --x-file path becomes --x with the JSON text
+	kindJSON                     // @path or a bare path becomes the JSON text
+	kindField                    // key=@path becomes key=text
+)
+
+// expandFileArgs replaces the laptop files named in args with their content, because the remote side
+// cannot read them. It returns the new args and the stdin to forward (nil means the caller's stdin).
+func (a *App) expandFileArgs(dir, name string, args []string) ([]string, io.Reader, error) {
+	key := name
+	if name == "task" && len(args) > 0 {
+		key = "task " + args[0]
+	}
+	lookup, anyAt := a.forwardFlagLookup(dir, key, args)
+	if lookup == nil {
+		return args, nil, nil
+	}
+
+	var stdin io.Reader
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
+			out = append(out, arg)
+			continue
+		}
+		prefix := "--"
+		if !strings.HasPrefix(arg, "--") {
+			prefix = "-"
+		}
+		flagName, val, eq := strings.Cut(strings.TrimPrefix(arg, prefix), "=")
+		kind, newName, known := lookup(flagName)
+		if !known && !anyAt {
+			out = append(out, arg)
+			continue
+		}
+		if !known {
+			kind, newName = kindText, flagName
+		}
+		if !eq {
+			// A known flag takes the next argument; an unknown outcome flag only when it is an @file.
+			if i+1 >= len(args) || (!known && !strings.HasPrefix(args[i+1], "@")) {
+				out = append(out, arg)
+				continue
+			}
+			i++
+			val = args[i]
+		}
+		if kind == kindBatch {
+			if val != "-" {
+				b, err := os.ReadFile(val)
+				if err != nil {
+					return nil, nil, fmt.Errorf("read --%s: %w", flagName, err)
+				}
+				stdin = bytes.NewReader(b)
+				val = "-"
+			}
+		} else {
+			var err error
+			if val, err = expandValue(kind, flagName, val); err != nil {
+				return nil, nil, err
+			}
+		}
+		if eq {
+			out = append(out, prefix+newName+"="+val)
+		} else {
+			out = append(out, prefix+newName, val)
+		}
+	}
+	return out, stdin, nil
+}
+
+// expandValue reads the file a flag value names and returns the literal value the remote side expects.
+func expandValue(kind flagKind, flagName, val string) (string, error) {
+	switch kind {
+	case kindField:
+		k, v, ok := strings.Cut(val, "=")
+		if !ok || !strings.HasPrefix(v, "@") {
+			return val, nil
+		}
+		text, err := readForwardText(flagName, v)
+		return k + "=" + text, err
+	case kindJSONFile:
+		return readForwardJSON(flagName, val)
+	case kindJSON:
+		if path, ok := strings.CutPrefix(val, "@"); ok {
+			return readForwardJSON(flagName, path)
+		}
+		if t := strings.TrimSpace(val); t != "" && !strings.ContainsAny(t[:1], jsonLead) {
+			return readForwardJSON(flagName, val)
+		}
+		return val, nil
+	default:
+		if !strings.HasPrefix(val, "@") {
+			return val, nil
+		}
+		return readForwardText(flagName, val)
+	}
+}
+
+// jsonLead holds the first characters the outcome parser accepts as inline JSON.
+const jsonLead = `{["-0123456789tfn`
+
+func readForwardText(flagName, val string) (string, error) {
+	b, err := os.ReadFile(strings.TrimPrefix(val, "@"))
+	if err != nil {
+		return "", fmt.Errorf("read --%s %s: %w", flagName, val, err)
+	}
+	// The remote side would read a text that starts with @ as another file name.
+	if strings.HasPrefix(string(b), "@") {
+		return "", fmt.Errorf("cannot forward --%s %s: the file text starts with @", flagName, val)
+	}
+	return string(b), nil
+}
+
+func readForwardJSON(flagName, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read --%s %s: %w", flagName, path, err)
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, b); err != nil {
+		return "", fmt.Errorf("parse --%s %s: %w", flagName, path, err)
+	}
+	return buf.String(), nil
+}
+
+// outcomeJSONFlags names the JSON-typed payload flags of the node that `outcome` targets.
+func (a *App) outcomeJSONFlags(dir string, args []string) map[string]bool {
+	hint := peekFlag(args, "node")
+	if hint == "" {
+		hint = os.Getenv("FACTORY_NODE")
+	}
+	cw, _ := a.tryCompileWorkflow(dir)
+	flags := map[string]bool{}
+	for _, in := range core.DescribeInputs(cw, hint) {
+		if in.Type == core.ArgJSON {
+			flags[strings.ReplaceAll(in.Field, "_", "-")] = true
+		}
+	}
+	return flags
+}
+
+type flagLookup func(flag string) (kind flagKind, newName string, ok bool)
+
+// forwardFlagLookup says which flags of the command key carry laptop files. anyAt is set when an
+// unknown flag with an @file value must be expanded too (the outcome payload flags depend on the node).
+func (a *App) forwardFlagLookup(dir, key string, args []string) (lookup flagLookup, anyAt bool) {
+	switch key {
+	case "task submit":
+		return func(f string) (flagKind, string, bool) {
+			switch f {
+			case "body":
+				return kindText, f, true
+			case "batch":
+				return kindBatch, f, true
+			}
+			return 0, "", false
+		}, false
+	case "task followup":
+		return func(f string) (flagKind, string, bool) { return kindText, f, f == "prompt" }, false
+	case "outcome":
+		jsonFlags := a.outcomeJSONFlags(dir, args)
+		return func(f string) (flagKind, string, bool) {
+			switch {
+			case f == "note":
+				return kindText, f, true
+			case f == "field":
+				return kindField, f, true
+			case jsonFlags[f]:
+				return kindJSON, f, true
+			case strings.HasSuffix(f, "-file") && jsonFlags[strings.TrimSuffix(f, "-file")]:
+				return kindJSONFile, strings.TrimSuffix(f, "-file"), true
+			}
+			return 0, "", false
+		}, true
+	}
+	return nil, false
+}
