@@ -107,6 +107,23 @@ type HaltSurface interface {
 	ReadHalt(ctx context.Context, def Definition) (HaltState, error)
 }
 
+// RemoteSurface is optionally implemented by a Surface whose journal, task locks, and executor live
+// elsewhere. Forward runs the factory CLI next to them. It reports forwarded false when this process is
+// already there, and the CLI then runs the command itself.
+type RemoteSurface interface {
+	Forward(ctx context.Context, def Definition, req ForwardRequest) (exit int, forwarded bool, err error)
+}
+
+// ForwardRequest is one CLI invocation to run where the surface's state lives.
+type ForwardRequest struct {
+	// Args are the global flags other than -F and -C, then the subcommand and its arguments.
+	// Laptop file arguments are already expanded: the remote side cannot read them.
+	Args           []string
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	TTY            bool
+}
+
 // EffectHandler applies one or more effect kinds (e.g. log.put, notify, custom plugins).
 // Implementations must be safe for concurrent use by several goroutines.
 type EffectHandler interface {
