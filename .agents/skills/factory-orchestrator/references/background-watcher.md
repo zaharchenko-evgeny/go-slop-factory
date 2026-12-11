@@ -27,6 +27,8 @@ Store tracked tasks at `${FACTORY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/f
 
 Works on both `local` and `air` targets by polling `factory status --json`, `factory task list --json`, and `factory task show <ref> --json` for tracked tasks that leave active stages. Pass either `-F <factory-name>` or `-C <dir>` via `TARGET_FLAG` and `TARGET_VAL`.
 
+When a watch spans several factories, pass the same selection the Pi extension uses to every `overview` call: `factory --json overview --only <name>[,<name>]` (repeatable, and `-F <name> overview` means only that factory; an unknown name exits 2). Narrow the watch instead of running `factory registry remove`, which would silence the factory for every other session too. A factory that cannot initialize here (for example `air` without `AIR_BACKEND_TOKEN`) then no longer turns each tick into an error wake.
+
 ```sh
 python3 - "$TARGET_FLAG" "$TARGET_VAL" "$SURFACE" "$WORKBENCH_JSON" <<'PY'
 import json, os, subprocess, sys, time
