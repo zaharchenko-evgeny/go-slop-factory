@@ -131,7 +131,8 @@ func (e *Executor) targetPod(id core.RunID) string {
 }
 
 func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) ([]byte, error) {
-	labels := map[string]string{labelName: labelValue(e.name)}
+	labels := factoryLabels(entry.Spec.FactoryName)
+	labels[labelName] = labelValue(e.name)
 	ann := map[string]string{}
 	if e.cfg.ReusesSpec(entry.Spec) {
 		labels[labelTask] = labelValue(entry.Spec.TaskKey)

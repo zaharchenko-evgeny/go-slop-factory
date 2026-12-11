@@ -96,7 +96,7 @@ func (c Config) checkNetwork(p core.NetworkPolicy) error {
 
 // netPolicy renders the NetworkPolicy that confines the pod chosen by selector (a label and its
 // value). Ingress is always denied; egress is denied except for the allowlist rules.
-func netPolicy(name, executor, labelKey, labelVal string, p core.NetworkPolicy) ([]byte, error) {
+func netPolicy(name, executor, factory, labelKey, labelVal string, p core.NetworkPolicy) ([]byte, error) {
 	egress := []any{}
 	if p.Mode == "allowlist" {
 		for _, a := range p.Allow {
@@ -130,7 +130,7 @@ func netPolicy(name, executor, labelKey, labelVal string, p core.NetworkPolicy) 
 	}
 	return json.Marshal(obj{
 		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-		"metadata": obj{"name": name, "labels": obj{labelName: labelValue(executor)}},
+		"metadata": obj{"name": name, "labels": policyLabels(executor, factory)},
 		"spec":     spec,
 	})
 }
@@ -151,7 +151,7 @@ func (e *Executor) applyPolicy(ctx context.Context, pod string, entry common.Ent
 	if e.cfg.ReusesSpec(entry.Spec) {
 		key, val = labelTask, labelValue(entry.Spec.TaskKey)
 	}
-	doc, err := netPolicy(pod, e.name, key, val, p)
+	doc, err := netPolicy(pod, e.name, entry.Spec.FactoryName, key, val, p)
 	if err != nil {
 		return err
 	}
@@ -223,4 +223,12 @@ func (e *Executor) templateFor(spec runtimekit.WorkspaceSpec) (*Template, error)
 	}
 	e.envTmpl[path] = t
 	return t, nil
+}
+
+func policyLabels(executor, factory string) obj {
+	l := obj{labelName: labelValue(executor)}
+	for k, v := range factoryLabels(factory) {
+		l[k] = v
+	}
+	return l
 }

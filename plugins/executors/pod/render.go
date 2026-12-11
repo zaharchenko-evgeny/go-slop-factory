@@ -21,7 +21,20 @@ const (
 	labelName = "factory.name"
 	labelRun  = "factory.run"
 	labelTask = "factory.task"
+
+	// labelPartOf and labelManagedBy are the labels `undeploy` of the kubernetes surface selects by.
+	labelPartOf    = "app.kubernetes.io/part-of"
+	labelManagedBy = "app.kubernetes.io/managed-by"
+	managedBy      = "go-slop-factory"
 )
+
+// factoryLabels labels an object as part of factory, so that undeploying it removes the object.
+func factoryLabels(factory string) map[string]string {
+	if factory == "" {
+		return map[string]string{}
+	}
+	return map[string]string{labelPartOf: labelValue(factory), labelManagedBy: managedBy}
+}
 
 type obj = map[string]any
 
@@ -107,7 +120,7 @@ func (t *Template) validate(c Config) error {
 	}
 	for _, field := range []string{"labels", "annotations"} {
 		for k := range asObj(meta[field]) {
-			if strings.HasPrefix(k, labelPrefix) {
+			if strings.HasPrefix(k, labelPrefix) || (field == "labels" && (k == labelPartOf || k == labelManagedBy)) {
 				return fmt.Errorf("pod_template: %s key %q is reserved for the executor", field, k)
 			}
 		}
