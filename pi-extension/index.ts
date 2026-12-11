@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTaskAutocompleteProvider } from "./autocomplete.ts";
 import { resolveFactoryBinary } from "./binary.ts";
-import { formatStatusBar, formatWidgetLines } from "./board.ts";
+import { formatAge, formatStatusBar, formatWidgetLines } from "./board.ts";
 import { FactoryClient } from "./client.ts";
 import { errorText, openBoard, registerFactoryCommand, SETTINGS_ENTRY, type FactoryRuntime, type FactorySettings } from "./commands.ts";
 import { actionableDeltas, diffOverviews, formatAgentWakeMessage, formatDeltaNotification } from "./events.ts";
@@ -27,6 +27,8 @@ export interface FactoryExtensionOptions {
   /** Overrides binary discovery (tests, embedding). */
   resolveBinary?: () => Promise<string>;
   pollMs?: number;
+  /** Poll budget for `factory --json overview`; defaults to `OVERVIEW_TIMEOUT_MS`, overridable with `FACTORY_OVERVIEW_TIMEOUT_MS`. */
+  overviewTimeoutMs?: number;
 }
 /** Minimal exec surface so the seeding helper stays testable without a Pi runtime. */
 export type SeedExec = (
@@ -68,16 +70,32 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
     const store: LocalTaskStore = {};
     const settings: FactorySettings = {};
     let overview: Overview | undefined;
+    let overviewAt = 0;
+    let pollFailures = 0;
+    let pollError: string | undefined;
+    let failedAt = 0;
+    let lastUI: ExtensionContext | undefined;
+    const lastCounts = new Map<string, { total: number; at: number }>();
     let inFlight: Promise<Overview | undefined> | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let autocompleteRegistered = false;
 
-    const renderProgress = (ctx: ExtensionContext) => {
-      if (!ctx.hasUI) return;
+    const renderProgress = (ctx?: ExtensionContext) => {
+      if (ctx?.hasUI) lastUI = ctx;
+      const target = lastUI;
+      if (!target) return;
       const visibleOverview = settings.watching ? overview : undefined;
-      ctx.ui.setStatus("factory", formatStatusBar(visibleOverview, store.current));
-      const lines = formatWidgetLines(visibleOverview);
-      ctx.ui.setWidget("factory", lines.length ? lines : undefined);
+      const stale =
+        settings.watching && pollFailures > 0
+          ? { ageText: formatAge(Date.now() - (overview ? overviewAt : failedAt)), error: pollError }
+          : undefined;
+      const lastKnown = new Map<string, { total: number; ageText: string }>();
+      if (visibleOverview) {
+        for (const [name, seen] of lastCounts) lastKnown.set(name, { total: seen.total, ageText: formatAge(Date.now() - seen.at) });
+      }
+      target.ui.setStatus("factory", formatStatusBar(visibleOverview, store.current, stale));
+      const lines = formatWidgetLines(visibleOverview, 5, { stale, lastKnown });
+      target.ui.setWidget("factory", lines.length ? lines : undefined);
     };
 
     const stopPolling = () => {
@@ -85,11 +103,24 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
       timer = undefined;
     };
 
+    const dropSnapshot = () => {
+      overview = undefined;
+      overviewAt = 0;
+      pollFailures = 0;
+      pollError = undefined;
+      failedAt = 0;
+      lastCounts.clear();
+    };
+
     const startPolling = (ctx: ExtensionContext) => {
-      if (!ctx.hasUI) return;
+      if (ctx.hasUI) lastUI = ctx;
       stopPolling();
       void rt.refresh(ctx);
-      timer = setInterval(() => void rt.refresh(ctx), options.pollMs ?? OVERVIEW_POLL_MS);
+      // Without any UI context there is nothing to paint, so the timer skips the expensive poll until one appears.
+      timer = setInterval(() => {
+        const target = lastUI;
+        if (target) void rt.refresh(target);
+      }, options.pollMs ?? OVERVIEW_POLL_MS);
       timer.unref?.();
     };
 
@@ -107,15 +138,24 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
           dir,
           surface: settings.surface,
         }),
-      refresh: (ctx) =>
-        (inFlight ??= rt
+      refresh: (ctx) => {
+        if (ctx.hasUI) lastUI = ctx;
+        return (inFlight ??= rt
           .client(ctx.cwd)
-          .overview({ only: settings.factories, timeoutMs: OVERVIEW_TIMEOUT_MS })
+          .overview({ only: settings.factories, timeoutMs: options.overviewTimeoutMs ?? OVERVIEW_TIMEOUT_MS })
           .then(
             (next) => {
               const prev = overview;
               overview = next;
-              renderProgress(ctx);
+              overviewAt = Date.now();
+              pollFailures = 0;
+              pollError = undefined;
+              failedAt = 0;
+              for (const f of next.factories) {
+                // A stopped or errored poll reports no tasks; keep the last authoritative count to show instead of `0 tasks`.
+                if (f.status.running && !f.error && !(f.tasks.errors?.length)) lastCounts.set(f.name, { total: f.tasks.total, at: overviewAt });
+              }
+              renderProgress();
               if (settings.watching) {
                 const deltas = diffOverviews(prev, next);
                 pi.events?.emit("factory:overview", { overview: next, deltas });
@@ -134,13 +174,18 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
               return next;
             },
             (error: unknown) => {
-              if (ctx.hasUI && settings.watching) ctx.ui.setStatus("factory", `factory: ${errorText(error).split("\n")[0]}`);
+              // A failed poll is soft state: keep the last snapshot, mark it stale and let the next poll clear it.
+              pollFailures += 1;
+              pollError = errorText(error).split("\n")[0];
+              if (!failedAt) failedAt = Date.now();
+              renderProgress();
               return undefined;
             },
           )
           .finally(() => {
             inFlight = undefined;
-          })),
+          }));
+      },
       setWatching: (ctx, enabled, factories) => {
         settings.watching = enabled;
         settings.factories = enabled ? (factories?.length ? factories : undefined) : undefined;
@@ -149,7 +194,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
           startPolling(ctx);
         } else {
           stopPolling();
-          overview = undefined;
+          dropSnapshot();
           renderProgress(ctx);
         }
       },
@@ -172,7 +217,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
       settings.factories = saved.factories;
       if (!settings.watching) {
         stopPolling();
-        overview = undefined;
+        dropSnapshot();
       }
       rt.renderLocal(ctx);
     };
@@ -183,8 +228,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
 
     pi.on("session_start", async (_event, ctx) => {
       restore(ctx);
-      if (!ctx.hasUI) return;
-      if (!autocompleteRegistered) {
+      if (ctx.hasUI && !autocompleteRegistered) {
         autocompleteRegistered = true;
         ctx.ui.addAutocompleteProvider?.(createTaskAutocompleteProvider(() => overview));
       }
@@ -193,7 +237,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
 
     pi.on("session_tree", async (_event, ctx) => {
       restore(ctx);
-      if (ctx.hasUI && settings.watching) startPolling(ctx);
+      if (settings.watching) startPolling(ctx);
     });
 
     pi.on("session_shutdown", async () => {
@@ -218,4 +262,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
   };
 }
 
-export default createFactoryExtension();
+export default createFactoryExtension({
+  // A slow `task list` in a working factory can near the 30s default; the operator can widen it without a rebuild.
+  overviewTimeoutMs: Number(process.env.FACTORY_OVERVIEW_TIMEOUT_MS) || undefined,
+});
