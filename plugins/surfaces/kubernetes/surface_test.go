@@ -114,8 +114,13 @@ func (f *fakeKube) called(prefix string) bool {
 
 func newSurface(t *testing.T, kube *fakeKube, env map[string]string) (*kubernetes.Surface, core.Definition) {
 	t.Helper()
+	return newSurfaceFrom(t, factoryYAML, kube, env)
+}
+
+func newSurfaceFrom(t *testing.T, factory string, kube *fakeKube, env map[string]string) (*kubernetes.Surface, core.Definition) {
+	t.Helper()
 	dir := t.TempDir()
-	for name, body := range map[string]string{"factory.yaml": factoryYAML, "workflow.yaml": workflowYAML, "roles/worker.md": "# worker\n", "k8s/kustomization.yaml": "resources: []\n"} {
+	for name, body := range map[string]string{"factory.yaml": factory, "workflow.yaml": workflowYAML, "roles/worker.md": "# worker\n", "k8s/kustomization.yaml": "resources: []\n"} {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -579,5 +584,58 @@ func TestServeUIServesNothingInsideItsOwnPod(t *testing.T) {
 	served, err := s.ServeUI(context.Background(), def, "0.0.0.0:8765", &strings.Builder{})
 	if served || err != nil || len(kube.calls) != 0 {
 		t.Fatalf("served = %v, err = %v, calls = %v", served, err, kube.calls)
+	}
+}
+
+// inPod runs the surface as its orchestrator pod: the downward API env names the pod and
+// FACTORY_STATE (set by the StatefulSet) points at a temp dir standing for the PVC.
+func inPod(t *testing.T) (*kubernetes.Surface, core.Definition, string) {
+	t.Helper()
+	state := t.TempDir()
+	t.Setenv("FACTORY_STATE", state)
+	yaml := strings.Replace(factoryYAML, "/var/lib/factory/demo/tasks.sqlite", filepath.Join(state, "demo", "tasks.sqlite"), 1)
+	kube := &fakeKube{reply: cluster("1")}
+	s, def := newSurfaceFrom(t, yaml, kube, map[string]string{"POD_NAME": "factory-demo-0", "POD_NAMESPACE": "factory"})
+	return s, def, state
+}
+
+func TestInPodUsesTheFactoryStateDir(t *testing.T) {
+	s, def, state := inPod(t)
+	ctx := context.Background()
+	if st, err := s.Status(ctx, def); err != nil || st.Deployed || st.Detail != "not deployed" {
+		t.Fatalf("status before any state = %+v, %v", st, err)
+	}
+	res, err := s.Submit(ctx, def, core.Delivery{Event: core.Event{Key: "k1", Kind: "reconcile"}})
+	if err != nil || res.Queued {
+		t.Fatalf("submit = %+v, %v", res, err)
+	}
+	for _, f := range []string{"owner", "journal.sqlite"} {
+		if _, err := os.Stat(filepath.Join(state, "demo", f)); err != nil {
+			t.Errorf("%s not under FACTORY_STATE/demo: %v", f, err)
+		}
+	}
+	st, err := s.Status(ctx, def)
+	if err != nil || !st.Deployed || !strings.HasPrefix(st.Detail, "owner ") {
+		t.Fatalf("status after submit = %+v, %v", st, err)
+	}
+	if _, err := s.Halt(ctx, def, core.HaltState{Halted: true, Reason: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "demo", "halt.json")); err != nil {
+		t.Errorf("halt marker not in the state dir: %v", err)
+	}
+	if hs, err := s.ReadHalt(ctx, def); err != nil || !hs.Halted {
+		t.Fatalf("read halt = %+v, %v", hs, err)
+	}
+}
+
+func TestInPodRunTaskReachesTheDriver(t *testing.T) {
+	s, def, state := inPod(t)
+	_, err := s.RunTask(context.Background(), def, core.TaskRef{ID: "T-404"}, core.RunOpts{})
+	if err == nil || strings.Contains(err.Error(), "forwards it there") {
+		t.Fatalf("an unknown task must fail in the tracker, not at the in-pod guard: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "demo", "owner")); err != nil {
+		t.Errorf("run did not initialise FACTORY_STATE/demo: %v", err)
 	}
 }

@@ -392,8 +392,14 @@ wait_for 240 task_done "$t5" && ok "$t5 recovered and reached the final stage" |
 wait_for 60 no_agent_pods && ok "no agent pod is left after recovery" || bad "an agent pod is left: $(agent_pods)"
 task_done "$t1" && ok "$t1 is still done after the restart (journal and tracker survived on the PVC)" || bad "$t1 lost its state"
 
-log "stop, status"
-fac stop >"$work/stop.out" 2>&1 && ok "stop" || bad "stop: $(cat "$work/stop.out")"
+log "stop with an agent pod mid-run"
+t6=$(submit "smoke 6" work)
+[[ -n "$t6" ]] && ok "submitted $t6" || die "task submit failed"
+leftover_pods() { kn get pods -l "$SELECTOR,factory.run" -o name 2>/dev/null; }
+wait_for 90 bash -c '[[ -n "$(kubectl --context '"$CTX"' -n '"$NS"' get pods -l '"$SELECTOR"',factory.run -o name 2>/dev/null)" ]]' && ok "an agent pod labelled $SELECTOR is running" || bad "no agent pod carries $SELECTOR"
+# a graceful stop tears the run's pod down; --now kills the orchestrator first, as a crash does
+fac stop --now >"$work/stop.out" 2>&1 && ok "stop --now" || bad "stop --now: $(cat "$work/stop.out")"
+[[ -n "$(leftover_pods)" ]] && ok "the agent pod outlives the killed orchestrator (deliberately left behind)" || bad "no agent pod was left behind, so the undeploy check below proves nothing"
 wait_for 60 bash -c "! kubectl --context $CTX -n $NS get pod $POD >/dev/null 2>&1" && ok "orchestrator pod is gone" || bad "orchestrator pod still exists"
 st=$(fac --json status 2>&1)
 grep -q '"running": false' <<<"$st" && ok "status reports stopped" || bad "status does not report stopped: $st"
@@ -404,7 +410,8 @@ log "undeploy --purge"
 fac undeploy --purge >"$work/undeploy.out" 2>&1 && ok "undeploy --purge" || bad "undeploy: $(cat "$work/undeploy.out")"
 left=$(k get statefulset,pods,pvc,configmap,serviceaccount,role,rolebinding,service,ingress -A -l "$SELECTOR" -o name 2>&1)
 [[ -z "$left" ]] && ok "nothing labelled $SELECTOR remains" || bad "left behind: $left"
-no_agent_pods && ok "no agent pod remains" || bad "agent pods remain"
+[[ -z "$(leftover_pods)" ]] && ok "undeploy --purge removed the agent pod a stopped run left behind" || bad "agent pods remain: $(leftover_pods)"
+[[ -z "$(kn get networkpolicy -l "$SELECTOR" -o name 2>&1)" ]] && ok "no agent NetworkPolicy remains" || bad "agent NetworkPolicies remain"
 st=$(fac --json status 2>&1)
 grep -q '"deployed": false' <<<"$st" && ok "status reports not deployed" || bad "status still reports deployed: $st"
 

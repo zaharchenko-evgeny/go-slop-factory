@@ -125,7 +125,8 @@ func (e *Executor) shell(ctx context.Context, pod, script string) (Result, error
 func (e *Executor) taskPod(taskKey string) string { return taskPodName(e.name, taskKey) }
 
 func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) ([]byte, error) {
-	labels := map[string]string{labelName: labelValue(e.name)}
+	labels := factoryLabels(entry.Spec.FactoryName)
+	labels[labelName] = labelValue(e.name)
 	ann := map[string]string{}
 	if e.cfg.ReusesSpec(entry.Spec) {
 		labels[labelTask] = labelValue(entry.Spec.TaskKey)

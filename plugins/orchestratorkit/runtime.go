@@ -36,8 +36,6 @@ type Options struct {
 	Name     string // surface name, as in factory.yaml
 	Config   Config
 	Registry *core.Registry
-	// StateDir resolves the state directory of the factory called factory.
-	StateDir func(factory string) (*statekit.StateDir, error)
 	// DefaultExecutorType is the executor type used when Config.Executor is empty.
 	DefaultExecutorType string
 	// Logf receives the loop's log lines; it defaults to slog.Info.
@@ -50,7 +48,6 @@ type Runtime struct {
 	name        string
 	cfg         Config
 	reg         *core.Registry
-	stateDirFn  func(factory string) (*statekit.StateDir, error)
 	defaultExec string
 	logf        func(format string, args ...any)
 }
@@ -65,8 +62,8 @@ func New(o Options) (*Runtime, error) {
 	if o.Registry == nil {
 		return nil, errors.New("orchestrator runtime needs a registry")
 	}
-	if o.StateDir == nil || o.DefaultExecutorType == "" {
-		return nil, fmt.Errorf("surface %q: orchestrator runtime needs a state directory resolver and a default executor type", o.Name)
+	if o.DefaultExecutorType == "" {
+		return nil, fmt.Errorf("surface %q: orchestrator runtime needs a default executor type", o.Name)
 	}
 	if _, _, err := parseIntervals(o.Name, o.Config); err != nil {
 		return nil, err
@@ -75,7 +72,7 @@ func New(o Options) (*Runtime, error) {
 	if logf == nil {
 		logf = func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }
 	}
-	return &Runtime{name: o.Name, cfg: o.Config, reg: o.Registry, stateDirFn: o.StateDir, defaultExec: o.DefaultExecutorType, logf: logf}, nil
+	return &Runtime{name: o.Name, cfg: o.Config, reg: o.Registry, defaultExec: o.DefaultExecutorType, logf: logf}, nil
 }
 
 // parseIntervals validates and resolves poll_interval and reconcile_interval.
@@ -141,9 +138,9 @@ func (s *Runtime) ReadHalt(_ context.Context, def core.Definition) (core.HaltSta
 	return sd.ReadHalt()
 }
 
-// StateDir returns the state directory of def's factory, as the surface chose to resolve it.
+// StateDir returns the state directory of def's factory, (statekit.NewStateDir; the FACTORY_STATE variable picks the base).
 func (s *Runtime) StateDir(def core.Definition) (*statekit.StateDir, error) {
-	return s.stateDirFn(def.Factory.Name)
+	return statekit.NewStateDir(def.Factory.Name)
 }
 
 // ownerID identifies who may use the state directory via statekit.OwnerID.

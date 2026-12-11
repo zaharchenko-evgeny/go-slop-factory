@@ -182,6 +182,8 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 		"name":               {pod("  name: mine", "", ""), Config{}, "metadata.name"},
 		"generateName":       {pod("  generateName: mine-", "", ""), Config{}, "metadata.name"},
 		"factory label":      {pod("  labels: {factory.run: x}", "", ""), Config{}, "reserved"},
+		"part-of label":      {pod("  labels: {app.kubernetes.io/part-of: x}", "", ""), Config{}, "reserved"},
+		"managed-by label":   {pod("  labels: {app.kubernetes.io/managed-by: x}", "", ""), Config{}, "reserved"},
 		"factory annotation": {pod("  annotations: {factory.task: x}", "", ""), Config{}, "reserved"},
 		"namespace":          {pod("  namespace: other", "", ""), Config{Namespace: "mine"}, "namespace"},
 		"command":            {pod("  {}", "      command: [sleep]", ""), Config{}, "command and args"},

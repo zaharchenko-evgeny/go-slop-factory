@@ -24,7 +24,7 @@ func decodePolicy(t *testing.T, raw []byte) map[string]any {
 }
 
 func TestNetPolicyNoneDeniesEverything(t *testing.T) {
-	raw, err := netPolicy("p", "fx", labelRun, "r1", core.NetworkPolicy{Mode: "none"})
+	raw, err := netPolicy("p", "fx", "demo", labelRun, "r1", core.NetworkPolicy{Mode: "none"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestNetPolicyNoneDeniesEverything(t *testing.T) {
 }
 
 func TestNetPolicyAllowlistRules(t *testing.T) {
-	raw, err := netPolicy("p", "fx", labelTask, "t1", core.NetworkPolicy{Mode: "allowlist",
+	raw, err := netPolicy("p", "fx", "demo", labelTask, "t1", core.NetworkPolicy{Mode: "allowlist",
 		Allow: []string{"10.0.0.0/8", "192.0.2.7:443", "[2001:db8::/32]:8443", "2001:db8:1::/48", allowKubeDNS}})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestNetPolicyAllowlistRules(t *testing.T) {
 }
 
 func TestAllowlistWithoutDNSEntryHasNoDNS(t *testing.T) {
-	raw, _ := netPolicy("p", "fx", labelRun, "r", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"10.0.0.0/8"}})
+	raw, _ := netPolicy("p", "fx", "demo", labelRun, "r", core.NetworkPolicy{Mode: "allowlist", Allow: []string{"10.0.0.0/8"}})
 	if strings.Contains(string(raw), "kube-dns") || strings.Contains(string(raw), "53") {
 		t.Fatalf("DNS allowed without being asked: %s", raw)
 	}
@@ -237,5 +237,17 @@ func TestEnvironmentPodTemplateRefusesOwnedFields(t *testing.T) {
 	sp.Environment.Config = map[string]any{"pod": map[string]any{"template": "missing.yaml"}}
 	if _, err := e.Prepare(context.Background(), sp); err == nil {
 		t.Fatal("missing template must fail")
+	}
+}
+
+func TestNetPolicyIsLabelledWithTheFactory(t *testing.T) {
+	raw, err := netPolicy("p", "fx", "demo", labelRun, "r1", core.NetworkPolicy{Mode: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodePolicy(t, raw)["metadata"].(map[string]any)["labels"]
+	want := map[string]any{"factory.name": "fx", "app.kubernetes.io/part-of": "demo", "app.kubernetes.io/managed-by": "go-slop-factory"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("labels = %v", got)
 	}
 }

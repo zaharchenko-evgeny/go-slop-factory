@@ -81,7 +81,7 @@ The loop touches `<state>/heartbeat` at the start and end of every pass. The liv
 - A `sqlite` or `markdown` tracker lives on the PVC, where agent pods cannot read it, so `factory ask --wait` fails in agent pods. `plan` warns about it.
 - The definition mount is read-only. Nothing may write into the definition directory.
 - Changing `storage.size` of an existing factory is refused by Kubernetes: StatefulSet volume claim templates are immutable.
-- `undeploy` does not delete agent pods an interrupted run left behind; the `pod` executor labels them `factory.name`.
+- `undeploy` also deletes agent pods and their NetworkPolicies that an interrupted run left behind, because the `pod` executor labels them `app.kubernetes.io/part-of=<factory>`. It cleans the surface's namespace only: when the executor's `namespace` differs, delete the leftovers there yourself with `kubectl -n <namespace> delete pods,networkpolicies -l app.kubernetes.io/part-of=<factory>`.
 - An orchestrator restart does not reattach to a running agent pod; the run is recovered as lost and retried.
 
 ## Example
