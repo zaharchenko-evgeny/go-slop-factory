@@ -102,6 +102,18 @@ func TestTaskSubmitCreatesBatchInDependencyOrder(t *testing.T) {
 	if res.Created[0].ID == res.Created[1].ID {
 		t.Fatalf("distinct ids expected, got %+v", res.Created)
 	}
+	// the child's blocked_by key resolved to the id the base entry created
+	out, errOut, err := execCLI(t, "-C", dir, "--json", "task", "show", res.Created[1].ID)
+	if err != nil {
+		t.Fatalf("show child: %v\n%s", err, errOut)
+	}
+	var view cli.TaskShowView
+	if err := json.Unmarshal([]byte(out), &view); err != nil {
+		t.Fatalf("decode show: %v\n%s", err, out)
+	}
+	if len(view.Blockers) != 1 || view.Blockers[0].ID != res.Created[0].ID {
+		t.Fatalf("child blockers = %+v, want the base id %s", view.Blockers, res.Created[0].ID)
+	}
 }
 
 func TestTaskSubmitRefusesBatchCycleBeforeCreating(t *testing.T) {
