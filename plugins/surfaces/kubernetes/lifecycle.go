@@ -65,7 +65,7 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition) ([]Object,
 	if cur.replicas > 1 {
 		return nil, nil, cur, fmt.Errorf("statefulset %s has %d replicas: the orchestrator is a single writer, scale it to 1 or 0", ResourceName(def.Factory.Name), cur.replicas)
 	}
-	files, err := CollectFiles(def.Dir)
+	files, err := kubekit.CollectFiles(def.Dir)
 	if err != nil {
 		return nil, nil, cur, err
 	}

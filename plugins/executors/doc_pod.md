@@ -29,7 +29,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 
 ## Pod template
 
-The executor owns these fields and refuses a template that sets them: `metadata.name`, any `factory.*` label or annotation, the agent container's `command` and `args`, the `workspace` volume and its `/workspace` mount, and the `factory-state` volume (see below).
+The executor owns these fields and refuses a template that sets them: `metadata.name`, any `factory.*` label or annotation, the agent container's `command` and `args`, the `workspace` volume and its `/workspace` mount, the `factory-state` volume (see below), and the `definition` volume and its `/etc/factory/definition` mount (see Definition).
 Everything else passes through: resources, `nodeSelector`, `tolerations`, volumes, sidecars, `envFrom` secrets, `runtimeClassName`, `serviceAccountName`, `imagePullSecrets`.
 Sidecars may mount the `workspace` volume.
 The executor sets `automountServiceAccountToken: false` and `restartPolicy: Never` unless the template sets them.
@@ -55,6 +55,10 @@ With `network_enforced: true`, a run whose effective network mode (the environme
 - Start then waits 3 seconds, because CNIs program a new policy a moment after the API accepts it. A first policy on an idle kind node lagged once. This is not a proof of enforcement.
 - The policy is deleted with the pod at `Teardown`, `ReleaseTask` and `PruneIdle` (`kubectl delete --ignore-not-found`). A reused pod keeps its policy between runs; a run that re-fetches deletes it first and applies it again after. A policy left by a crashed orchestrator carries the label `factory.name=<executor>`.
 - `Caps().NetworkPolicy` is true only with `network_enforced`.
+
+## Definition
+
+In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's definition ConfigMap read-only at `/etc/factory/definition`, the path the orchestrator uses, so `FACTORY_DIR` names the same files. Outside a cluster it mounts nothing and logs once that `FACTORY_DIR` is unavailable in pods.
 
 ## Environment
 

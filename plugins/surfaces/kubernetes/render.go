@@ -4,18 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
-	"strings"
 	"text/template"
-	"unicode/utf8"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
@@ -25,16 +20,11 @@ const (
 	// StateBase is where the state PVC is mounted in the orchestrator pod. Every factory keeps its
 	// state in <StateBase>/<factory>.
 	StateBase = "/var/lib/factory"
-	// DefinitionDir is where the definition ConfigMap is mounted, read-only.
-	DefinitionDir = "/etc/factory/definition"
 	// ContainerName is the orchestrator container of the pod.
 	ContainerName = "factory"
 	// UIContainerName is the read-only progress UI container of the pod, and UIPort its HTTP port.
 	UIContainerName = "ui"
 	UIPort          = 8765
-
-	// MaxDefinitionBytes is the ConfigMap size limit.
-	MaxDefinitionBytes = 1 << 20
 
 	labelName        = "app.kubernetes.io/name"
 	orchestratorName = "factory-orchestrator"
@@ -90,9 +80,6 @@ func ResourceName(factory string) string { return "factory-" + factory }
 // PodName is the only pod of the orchestrator StatefulSet.
 func PodName(factory string) string { return ResourceName(factory) + "-0" }
 
-// definitionName is the ConfigMap that holds the definition.
-func definitionName(factory string) string { return ResourceName(factory) + "-definition" }
-
 // Labels are on every object the surface creates, and select what Remove deletes.
 func Labels(factory string) map[string]string {
 	return map[string]string{kubekit.LabelPartOf: factory, kubekit.LabelManagedBy: kubekit.ManagedBy}
@@ -118,7 +105,7 @@ func Selector(factory string) string {
 // template annotation, which rolls the pod.
 func DefinitionHash(files map[string][]byte) string {
 	h := sha256.New()
-	for _, p := range sortedKeys(files) {
+	for _, p := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(h, "%d:%s\n%d:", len(p), p, len(files[p]))
 		h.Write(files[p])
 		h.Write([]byte{'\n'})
@@ -126,19 +113,10 @@ func DefinitionHash(files map[string][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 // validFactoryName reports whether the factory name makes valid resource names and label values.
 func validFactoryName(name string) error {
-	if !dnsLabel.MatchString(name) || len(ResourceName(name)+"-definition") > 63 {
-		return fmt.Errorf("factory name %q must be a lowercase DNS label of at most %d characters to name Kubernetes objects", name, 63-len("factory--definition"))
+	if !dnsLabel.MatchString(name) || len(kubekit.DefinitionName(name)) > kubekit.MaxNameLen {
+		return fmt.Errorf("factory name %q must be a lowercase DNS label of at most %d characters to name Kubernetes objects", name, kubekit.MaxNameLen-len("factory--definition"))
 	}
 	return nil
 }
@@ -154,7 +132,7 @@ func Render(in Input) ([]Object, error) {
 	if in.Namespace == "" || in.Image == "" || in.StorageSize == "" || in.Surface == "" {
 		return nil, errors.New("render needs namespace, image, storage size and surface")
 	}
-	data, binary, items, err := configMapData(in.Files)
+	data, binary, items, err := kubekit.ConfigMapItems(in.Files)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +146,7 @@ func Render(in Input) ([]Object, error) {
 		{"serviceaccount", "ServiceAccount", name},
 		{"role", "Role", name},
 		{"rolebinding", "RoleBinding", name},
-		{"configmap", "ConfigMap", definitionName(in.Factory)},
+		{"configmap", "ConfigMap", kubekit.DefinitionName(in.Factory)},
 		{"statefulset", "StatefulSet", name},
 	}
 	if in.WebhookService {
@@ -199,7 +177,7 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 	maxAge := max(3*poll, 120)
 	view := map[string]any{
 		"Name":           name,
-		"DefinitionName": definitionName(in.Factory),
+		"DefinitionName": kubekit.DefinitionName(in.Factory),
 		"Namespace":      in.Namespace,
 		"Labels":         Labels(in.Factory),
 		"SelectorLabels": selectorLabels(in.Factory),
@@ -210,12 +188,12 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 		"StorageSize":    in.StorageSize,
 		"StorageClass":   in.StorageClass,
 		"StateBase":      StateBase,
-		"DefinitionDir":  DefinitionDir,
+		"DefinitionDir":  kubekit.DefinitionDir,
 		"Data":           data,
 		"BinaryData":     binary,
 		"Items":          items,
 		"PodAnnotations": map[string]string{annDefinition: DefinitionHash(in.Files)},
-		"Command":        []string{"factory", "-C", DefinitionDir, "--surface", in.Surface, "start", "--foreground"},
+		"Command":        []string{"factory", "-C", kubekit.DefinitionDir, "--surface", in.Surface, "start", "--foreground"},
 		"Env": []map[string]any{
 			{"name": "FACTORY_STATE", "value": StateBase},
 			{"name": "FACTORY_IMAGE", "value": in.Image},
@@ -224,7 +202,7 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 		},
 		"UIPort": UIPort,
 		// The UI is best effort: a failure restarts it in place and never takes the pod's readiness with it.
-		"UICommand": []string{"sh", "-c", fmt.Sprintf(`while :; do factory -C %s --surface %s ui --addr 0.0.0.0:%d; sleep 5; done`, DefinitionDir, in.Surface, UIPort)},
+		"UICommand": []string{"sh", "-c", fmt.Sprintf(`while :; do factory -C %s --surface %s ui --addr 0.0.0.0:%d; sleep 5; done`, kubekit.DefinitionDir, in.Surface, UIPort)},
 		"LivenessCommand": []string{"sh", "-c", fmt.Sprintf(
 			`f=%s/%s; [ -f "$f" ] && [ $(( $(date +%%s) - $(stat -c %%Y "$f") )) -lt %d ]`, stateRoot, orchestratorkit.HeartbeatFile, maxAge)},
 		"WebhookPort": in.WebhookPort,
@@ -257,75 +235,4 @@ func Join(objs []Object) []byte {
 		}
 	}
 	return b.Bytes()
-}
-
-// configMapData maps definition files to ConfigMap keys, which allow no slash, and returns the
-// volume items that map each key back to its relative path.
-func configMapData(files map[string][]byte) (data, binary map[string]string, items []map[string]string, err error) {
-	total := 0
-	data, binary = map[string]string{}, map[string]string{}
-	keys := map[string]string{}
-	for _, p := range sortedKeys(files) {
-		total += len(files[p])
-		key := strings.ReplaceAll(p, "/", "--")
-		if other, dup := keys[key]; dup {
-			return nil, nil, nil, fmt.Errorf("definition files %q and %q map to the same ConfigMap key %q", other, p, key)
-		}
-		keys[key] = p
-		if utf8.Valid(files[p]) {
-			data[key] = string(files[p])
-		} else {
-			binary[key] = base64.StdEncoding.EncodeToString(files[p])
-		}
-		items = append(items, map[string]string{"key": key, "path": p})
-	}
-	if total > MaxDefinitionBytes {
-		return nil, nil, nil, fmt.Errorf("definition is %d bytes, above the %d byte ConfigMap limit: keep only the factory definition in the directory", total, MaxDefinitionBytes)
-	}
-	if len(files) == 0 {
-		return nil, nil, nil, errors.New("definition has no files")
-	}
-	return data, binary, items, nil
-}
-
-// skipDirs are never part of the definition.
-var skipDirs = map[string]bool{".git": true, "node_modules": true}
-
-// CollectFiles reads the definition directory: every regular file, by slash-separated relative path.
-func CollectFiles(dir string) (map[string][]byte, error) {
-	files := map[string][]byte{}
-	total := 0
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != dir && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		if info, err := d.Info(); err == nil {
-			if total += int(info.Size()); total > MaxDefinitionBytes {
-				return fmt.Errorf("definition directory %s is above the %d byte ConfigMap limit", dir, MaxDefinitionBytes)
-			}
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		files[filepath.ToSlash(rel)] = b
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read definition %s: %w", dir, err)
-	}
-	return files, nil
 }

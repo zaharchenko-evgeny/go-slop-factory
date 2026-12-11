@@ -12,7 +12,7 @@ All objects carry `app.kubernetes.io/part-of=<factory>` and `app.kubernetes.io/m
 | Object | Name | Purpose |
 | --- | --- | --- |
 | ServiceAccount, Role, RoleBinding | `factory-<factory>` | Pods, `pods/exec`, `pods/log` and NetworkPolicies in the namespace: what the `pod` executor needs. |
-| ConfigMap | `factory-<factory>-definition` | The definition directory, mounted read-only at `/etc/factory/definition`. |
+| ConfigMap | `factory-<factory>-definition` | The definition directory, mounted read-only at `/etc/factory/definition` in the orchestrator pod and in every agent pod. |
 | StatefulSet | `factory-<factory>` | One pod, `replicas` 0 or 1 only. A volume claim `state` holds `/var/lib/factory`. |
 | Service, Ingress | `factory-<factory>` | Only when `webhooks` is set. |
 | your `manifests` | | Applied as they are, plus the two labels. |
