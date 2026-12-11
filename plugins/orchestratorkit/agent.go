@@ -20,7 +20,7 @@ func (s *Runtime) Isolation(def core.Definition) (string, error) {
 	return ex.Caps().Isolation, nil
 }
 
-// RunsHarness reports whether the local surface can run agent: every registered harness.
+// RunsHarness reports whether the hosting surface can run agent: every registered harness.
 func (s *Runtime) RunsHarness(agent runtimekit.Agent) bool { return agent != nil }
 
 // checkAgent returns the role of the node's agent after checking that a harness runs it here.

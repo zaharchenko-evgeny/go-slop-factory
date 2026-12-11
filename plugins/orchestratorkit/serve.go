@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"sync"
@@ -41,6 +42,7 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 		return err
 	}
 	defer lock.Release()
+	touchHeartbeat(sd.File(HeartbeatFile))
 
 	d, err := s.newDriver(ctx, def, cw, sd)
 	if err != nil {
@@ -69,6 +71,7 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 	}
 	l.startSources(ctx)
 	l.pass(ctx, true)
+	touchHeartbeat(sd.File(HeartbeatFile))
 	t := time.NewTicker(interval)
 	defer t.Stop()
 loop:
@@ -77,12 +80,25 @@ loop:
 		case <-ctx.Done():
 			break loop
 		case <-t.C:
+			touchHeartbeat(sd.File(HeartbeatFile))
 			l.pass(ctx, false)
+			touchHeartbeat(sd.File(HeartbeatFile))
 		}
 	}
 	s.logf("stopping %s...", def.Factory.Name)
 	l.wg.Wait()
 	return nil
+}
+
+// HeartbeatFile is the file in the state directory that Serve touches at the start and end of every
+// pass, so a hosting surface can tell a wedged loop from a live one by its age.
+const HeartbeatFile = "heartbeat"
+
+func touchHeartbeat(path string) {
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); errors.Is(err, fs.ErrNotExist) {
+		_ = os.WriteFile(path, nil, 0o644)
+	}
 }
 
 // StopLoop asks the factory that holds the state lock to exit: SIGTERM, or SIGKILL when now is set.

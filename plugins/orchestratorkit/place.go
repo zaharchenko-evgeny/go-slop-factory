@@ -8,7 +8,7 @@ import (
 
 var _ core.PlacementSurface = (*Runtime)(nil)
 
-// Place reports how the local surface serves each trigger site in cw: natively when local's
+// Place reports how a hosting surface serves each trigger site in cw: natively when its
 // runtime, probes, waiting-stage wakes, configured EventSources/trackers, or workflow-derived
 // effects produce the kind, and unsupported otherwise.
 func (s *Runtime) Place(cw *core.CompiledWorkflow) []core.Placement {

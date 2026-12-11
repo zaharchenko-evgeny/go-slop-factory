@@ -35,7 +35,7 @@ func (s *Runtime) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, j
 // defaultJournal is the journal plugin used when the surface config does not name one.
 const defaultJournal = "sqlite"
 
-// DefaultJournal returns the default durable journal plugin name for local surfaces.
+// DefaultJournal returns the default durable journal plugin name for hosting surfaces.
 func (s *Runtime) DefaultJournal() string { return defaultJournal }
 
 // OpenJournal opens the journal plugin the surface is configured with. The delivery guarantee
@@ -51,12 +51,12 @@ func (s *Runtime) OpenJournal(sd *statekit.StateDir) (Journal, error) {
 	}
 	if !j.Durable() {
 		_ = j.Close()
-		return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
+		return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so this surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
 	}
 	lj, ok := j.(Journal)
 	if !ok {
 		_ = j.Close()
-		return nil, fmt.Errorf("surface %q: journal %q keeps no runs or run completions, which the local surface needs; use journal %q", s.name, kind, defaultJournal)
+		return nil, fmt.Errorf("surface %q: journal %q keeps no runs or run completions, which this surface needs; use journal %q", s.name, kind, defaultJournal)
 	}
 	return lj, nil
 }
