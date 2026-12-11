@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -144,21 +143,6 @@ func (d *driver) releaseTaskWorkspace(ctx context.Context, envName, taskID strin
 		}
 		_ = os.RemoveAll(d.taskMetaRoot(taskKey))
 	}
-}
-
-func waitUnlocked(ctx context.Context, sd *statekit.StateDir, d time.Duration) bool {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if _, ok := sd.ReadLockPID(); !ok {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	return false
 }
 
 func (d *driver) workspaceHead(ctx context.Context, ws runtimekit.Workspace) string {

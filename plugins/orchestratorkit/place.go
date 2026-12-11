@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"strings"
@@ -6,12 +6,12 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-var _ core.PlacementSurface = (*Surface)(nil)
+var _ core.PlacementSurface = (*Runtime)(nil)
 
 // Place reports how the local surface serves each trigger site in cw: natively when local's
 // runtime, probes, waiting-stage wakes, configured EventSources/trackers, or workflow-derived
 // effects produce the kind, and unsupported otherwise.
-func (s *Surface) Place(cw *core.CompiledWorkflow) []core.Placement {
+func (s *Runtime) Place(cw *core.CompiledWorkflow) []core.Placement {
 	out := core.TriggerSites(cw)
 	derived := derivedKinds(cw)
 	produced := map[string]map[string]bool{}

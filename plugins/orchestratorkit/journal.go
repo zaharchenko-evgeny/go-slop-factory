@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
-func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.DeliveryJournal) (core.RunStatsProvider, io.Closer, error) {
+func (s *Runtime) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, journal core.DeliveryJournal) (core.RunStatsProvider, io.Closer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -20,7 +20,7 @@ func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, j
 		stats, _ := journal.(core.RunStatsProvider)
 		return stats, nil, nil
 	}
-	sd, err := s.stateDir(cw.Definition)
+	sd, err := s.StateDir(cw.Definition)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -36,11 +36,11 @@ func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, j
 const defaultJournal = "sqlite"
 
 // DefaultJournal returns the default durable journal plugin name for local surfaces.
-func (s *Surface) DefaultJournal() string { return defaultJournal }
+func (s *Runtime) DefaultJournal() string { return defaultJournal }
 
-// openJournal opens the journal plugin the surface is configured with. The delivery guarantee
+// OpenJournal opens the journal plugin the surface is configured with. The delivery guarantee
 // needs a durable journal, so any other journal is refused.
-func (s *Surface) openJournal(sd *statekit.StateDir) (journal, error) {
+func (s *Runtime) OpenJournal(sd *statekit.StateDir) (Journal, error) {
 	kind := s.cfg.Journal
 	if kind == "" {
 		kind = defaultJournal
@@ -53,7 +53,7 @@ func (s *Surface) openJournal(sd *statekit.StateDir) (journal, error) {
 		_ = j.Close()
 		return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so the local surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
 	}
-	lj, ok := j.(journal)
+	lj, ok := j.(Journal)
 	if !ok {
 		_ = j.Close()
 		return nil, fmt.Errorf("surface %q: journal %q keeps no runs or run completions, which the local surface needs; use journal %q", s.name, kind, defaultJournal)

@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"context"
@@ -14,8 +14,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
-
-var _ runtimekit.TaskWorkSurface = (*Surface)(nil)
 
 type taskWorkContext struct {
 	d        *driver
@@ -41,12 +39,12 @@ func (tw *taskWorkContext) close(ctx context.Context) {
 	}
 }
 
-func (s *Surface) openTaskWork(ctx context.Context, def core.Definition, ref core.TaskRef, envOverride, branchOverride string) (_ *taskWorkContext, err error) {
-	cw, err := s.validate(def)
+func (s *Runtime) openTaskWork(ctx context.Context, def core.Definition, ref core.TaskRef, envOverride, branchOverride string) (_ *taskWorkContext, err error) {
+	cw, err := s.Validate(def)
 	if err != nil {
 		return nil, err
 	}
-	sd, err := s.stateDir(def)
+	sd, err := s.StateDir(def)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +168,7 @@ func (tw *taskWorkContext) pushIfRequested(ctx context.Context, ws runtimekit.Wo
 
 // ExecTask runs an arbitrary command inside the task's executor workspace (reusing the task's
 // container/sandbox when checkout: container and reuse: true are configured).
-func (s *Surface) ExecTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.ExecOpts) (runtimekit.ExecResult, error) {
+func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.ExecOpts) (runtimekit.ExecResult, error) {
 	if len(opts.Command) == 0 || strings.TrimSpace(opts.Command[0]) == "" {
 		return runtimekit.ExecResult{}, errors.New("exec requires a command")
 	}

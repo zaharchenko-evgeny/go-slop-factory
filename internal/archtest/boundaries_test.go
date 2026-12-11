@@ -19,7 +19,7 @@ const module = "github.com/zaharchenko-evgeny/go-slop-factory"
 var kits = []string{
 	"plugins/trackerkit", "plugins/vcs", "plugins/notifications", "plugins/logs", "plugins/redact",
 	"plugins/executors/common", "plugins/evalkit", "plugins/observerkit",
-	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit", "plugins/triggerkit",
+	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit", "plugins/triggerkit", "plugins/orchestratorkit",
 }
 
 // kittests are test-only conformance packages; non-test code must never import them.
@@ -207,8 +207,8 @@ func TestNoInitFunctions(t *testing.T) {
 	}
 }
 
-// mutableStateException is the one package-level sync value AGENTS.md allows: the daemon loop registry.
-const mutableStateException = "plugins/surfaces/local/daemon.go: active"
+// mutableStateException is the one package-level sync value AGENTS.md allows: the serve loop registry.
+const mutableStateException = "plugins/orchestratorkit/serve.go: active"
 
 // TestNoPackageMutableState enforces Go rule 4: no package-level sync.Mutex, sync.RWMutex or sync.Map.
 func TestNoPackageMutableState(t *testing.T) {

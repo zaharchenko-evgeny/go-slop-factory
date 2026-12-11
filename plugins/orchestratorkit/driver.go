@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"cmp"
@@ -30,9 +30,9 @@ var errTaskLeased = errors.New("task is leased locally")
 // errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
 var errStarted = errors.New("run.start key already ran")
 
-// journal is what the local surface needs from its journal plugin: the delivery inbox and ledger,
+// Journal is what the runtime needs from its journal plugin: the delivery inbox and ledger,
 // the run store, and durable run completions.
-type journal interface {
+type Journal interface {
 	core.DeliveryJournal
 	runtimekit.RunStore
 	runtimekit.RunCompletionStore
@@ -40,13 +40,13 @@ type journal interface {
 
 // driver holds everything one RunTask call or one daemon needs to move tasks along.
 type driver struct {
-	s        *Surface
+	s        *Runtime
 	def      core.Definition
 	cw       *core.CompiledWorkflow
 	eng      *core.Engine
 	obs      core.Observer
 	sd       *statekit.StateDir
-	j        journal
+	j        Journal
 	dl       *core.Deliveries
 	rsCloser io.Closer
 	ex       runtimekit.Executor
@@ -58,7 +58,7 @@ type driver struct {
 	toolsMu sync.Mutex // serializes cold host tool installation
 }
 
-func (s *Surface) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (_ *driver, err error) {
+func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (_ *driver, err error) {
 	d := &driver{s: s, def: def, cw: cw, sd: sd}
 	defer func() {
 		if err != nil {
@@ -69,7 +69,7 @@ func (s *Surface) newDriver(ctx context.Context, def core.Definition, cw *core.C
 	if err != nil {
 		return nil, err
 	}
-	d.j, err = s.openJournal(sd)
+	d.j, err = s.OpenJournal(sd)
 	if err != nil {
 		return nil, err
 	}

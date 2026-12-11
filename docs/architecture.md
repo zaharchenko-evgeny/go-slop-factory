@@ -23,6 +23,7 @@ flowchart TB
     TK[trackerkit] & VK["vcs (branch, output, publish)"] & RK["runtimekit (agents, roles, skills, MCPs, tools, executors, run store)"]
     TGK["triggerkit (schedule, webhooks, native mappers)"] & NK[notifications] & OK[observerkit] & EK[evalkit]
     SK[statekit] & WK[workspacekit] & AK[askkit] & CK[executors/common]
+    OCK["orchestratorkit (runtime that surfaces host: driver, loop, deliveries, recovery)"]
   end
   subgraph Core["core (kernel)"]
     K["Definition + Compile · Domain registry · Decide · Engine · Deliveries"]

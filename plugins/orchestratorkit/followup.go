@@ -1,4 +1,4 @@
-package local
+package orchestratorkit
 
 import (
 	"bufio"
@@ -200,7 +200,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 
 // FollowupTask runs one follow-up agent turn inside the task's executor, reusing the task
 // container/sandbox and resuming the prior agent session when available.
-func (s *Surface) FollowupTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.FollowupOpts) (runtimekit.FollowupResult, error) {
+func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.FollowupOpts) (runtimekit.FollowupResult, error) {
 	if strings.TrimSpace(opts.Prompt) == "" {
 		return runtimekit.FollowupResult{}, errors.New("followup requires a non-empty prompt")
 	}

@@ -18,7 +18,7 @@ gofmt -l .
 | Layer | Packages | May import |
 |---|---|---|
 | Core | `core` | The standard library, `cel-go`, `yaml.v3`. Nothing else from this module. |
-| Kits | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit`, `plugins/triggerkit`, `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
+| Kits | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit`, `plugins/triggerkit`, `plugins/orchestratorkit`, `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
 | Conformance suites (`kittest`) | `plugins/trackerkit/kittest`, `plugins/vcs/kittest`, `plugins/executors/kittest`, `plugins/journals/kittest` | Test-only; non-test code must never import them. |
 | Concrete plugins | Every other package under `plugins/` | Core and kits. Never another concrete plugin. |
 | Bundle | `plugins` (`register.go`) | Everything under `plugins/` (except `kittest`). It is the only package that names every built-in plugin. |
@@ -48,7 +48,7 @@ gofmt -l .
 
 ## Delivery guarantee
 
-`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface. The agent runtime and the run store are not core: they live in `plugins/runtimekit`. The `air` surface keeps no journal, applies an event at once, and has no guarantee, because Air runs the automations itself.
+`core.Deliveries` owns the guarantee. A surface must not build its own. The guarantee holds on the `local` surface. Its orchestrator runtime (driver, loop, recovery, `Submit`, `RunTask`) lives in `plugins/orchestratorkit`, which a hosting surface embeds; `local` only hosts it. The agent runtime and the run store are not core: they live in `plugins/runtimekit`. The `air` surface keeps no journal, applies an event at once, and has no guarantee, because Air runs the automations itself.
 
 1. On the `local` surface, every durable event goes through `Deliveries.Accept`, `Process`, and `Settle`. Durable events are tracker poll events, event-source events, `run.finished`, and `run.lost`.
 2. An accepted delivery stays pending until `Settle` completes it or retires it. `Recover` returns it again after a crash.
@@ -61,7 +61,7 @@ gofmt -l .
 9. A command that applies effects hands its event to `Surface.Submit`. The commands `factory outcome --apply`, `factory trigger` in local mode, `factory tick`, and `factory task handback --outcome` do this. Do not build an engine in a command to apply effects.
 10. The `local` surface refuses a journal whose `Durable` method reports false, such as `none`, and a journal that is not also a `runtimekit.RunStore` and `runtimekit.RunCompletionStore`. A new journal that stores data must pass `plugins/journals/kittest` (`Run`, plus `RunStoreSuite` and `RunCompletionSuite` when it keeps runs).
 11. Agent run completions (`runtimekit.RunCompletion`) are persisted in SQLite through the optional `runtimekit.RunCompletionStore` (`ClaimRunCompletion`, `UpdateRunCompletion`, `ClearRunCompletion`, `ListPendingCompletions`) alongside `run.finished` deliveries — do not create separate checkpoint files on disk.
-12. On `local`, each wave of `run.finished` deliveries settles as soon as all runs launched by its tick finish or are superseded (`waveTracker`), and graceful shutdown preserves parent-context cancellation so recoverable active runs (`RunRecovery`) stay resumable.
+12. On `local`, each wave of `run.finished` deliveries settles as soon as all runs launched by its tick finish or are superseded (`waveTracker` in `plugins/orchestratorkit`), and graceful shutdown preserves parent-context cancellation so recoverable active runs (`RunRecovery`) stay resumable.
 
 ## Concurrency
 
@@ -78,7 +78,7 @@ gofmt -l .
 1. Pass `context.Context` as the first parameter of every function that does I/O.
 2. Wrap errors with `%w` and name the operation that failed.
 3. Do not write an `init` function. A plugin registers in its `Register` method.
-4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/surfaces/local` (`plugins/surfaces/local/daemon.go`) maps a state directory to the cancel function of the daemon loop in this process.
+4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/orchestratorkit` (`plugins/orchestratorkit/serve.go`) maps a state directory to the cancel function of the serve loop in this process.
 5. Keep `Decide` and `Compile` free of I/O.
 6. Test behavior through the interface that callers use. Every adapter must pass its kit conformance suite: `plugins/trackerkit/kittest` (`markdown`, `sqlite`, `github`, `youtrack`, `exec`), `plugins/vcs/kittest` (`localgit`, `github`, `exec`), `plugins/executors/kittest` (`worktree`, `docker`, `sandbox`), and `plugins/journals/kittest` (`sqlite`).
 7. When you change an API, move every caller and delete the old API in the same change. Do not leave a compatibility layer.
