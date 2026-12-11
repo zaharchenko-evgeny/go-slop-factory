@@ -140,6 +140,39 @@ func TestTaskSubmitBlockedBy(t *testing.T) {
 	if err != nil || !strings.Contains(out, "T-2") {
 		t.Fatalf("submit --blocked-by: %v\n%s%s", err, out, errOut)
 	}
+	shown, errOut, err := execCLI(t, "-C", dir, "--json", "task", "show", "T-2")
+	if err != nil {
+		t.Fatalf("show: %v\n%s", err, errOut)
+	}
+	var view cli.TaskShowView
+	if err := json.Unmarshal([]byte(shown), &view); err != nil {
+		t.Fatalf("decode show: %v\n%s", err, shown)
+	}
+	if len(view.Blockers) != 1 || view.Blockers[0].ID != "T-1" {
+		t.Fatalf("blockers = %+v, want the --blocked-by ref T-1", view.Blockers)
+	}
+}
+
+func TestTaskSubmitRefusesUnknownBlockedByBeforeCreating(t *testing.T) {
+	dir := writeDepsFactory(t)
+	batch := writeBatch(t, dir, `[
+  {"title": "Typo", "blocked_by": ["T-404"]},
+  {"title": "After"}
+]`)
+	_, errOut, err := execCLI(t, "-C", dir, "task", "submit", "--batch", batch)
+	if err == nil || !strings.Contains(err.Error(), "blocked_by") {
+		t.Fatalf("want an unknown blocked_by error, got %v\n%s", err, errOut)
+	}
+	if code := exitCode(err); code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	// The refused batch created nothing, so the next submit gets the first id.
+	if out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "First real task"); err != nil || !strings.Contains(out, "T-1") {
+		t.Fatalf("unknown blocked_by must create nothing: %v\n%s%s", err, out, errOut)
+	}
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Typo flag", "--blocked-by", "T-404"); err == nil || !strings.Contains(err.Error(), "blocked_by") {
+		t.Fatalf("want an unknown --blocked-by error, got %v\n%s", err, errOut)
+	}
 }
 
 func TestTaskShowJSONListsDependencyEdges(t *testing.T) {

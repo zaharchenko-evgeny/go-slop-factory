@@ -6,6 +6,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+// TaskInfo is the typed view of issue-tracker fields stored inside core.TaskFacts.Data.
 type TaskInfo struct {
 	Body                     string
 	State                    string
@@ -153,6 +154,3 @@ func History(tf core.TaskFacts) []StageTransition {
 		return out
 	}
 }
-
-// Plugin registers the issue-tracker domain kit: tracker EffectSpecs and EventSpecs, hasLabel/hasPrefix CEL
-// macros, labels CEL var, label.added probe kind, comment.by_person wait-wake event, state_rules reconcile hook.

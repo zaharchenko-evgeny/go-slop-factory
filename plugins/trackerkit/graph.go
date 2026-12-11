@@ -40,7 +40,12 @@ func CheckGraph(ctx context.Context, tr core.Tracker, refs []core.TaskRef, waiti
 	for _, ref := range refs {
 		f, err := tr.ReadTask(ctx, ref)
 		if err != nil {
-			continue // a task that cannot be read is a tracker error, not a graph problem
+			// The read itself fails when a blocker ref does not resolve (github), but the facts
+			// parsed before that still name the edges, so the dangling check below can report them.
+			if info := ReadTaskData(f); len(info.Blockers) > 0 {
+				nodes[ref.ID] = graphNode{info: info, stage: f.Stage, closed: f.Closed}
+			}
+			continue
 		}
 		nodes[ref.ID] = graphNode{info: ReadTaskData(f), stage: f.Stage, closed: f.Closed}
 	}

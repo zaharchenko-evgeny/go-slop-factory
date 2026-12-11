@@ -595,5 +595,3 @@ func (t *Tracker) createIssue(ctx context.Context, title, body string, fields ma
 	}
 	return out.ID, nil
 }
-
-// command runs a YouTrack command (e.g. "subtask of X") on an issue.

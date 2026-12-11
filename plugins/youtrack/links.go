@@ -30,6 +30,7 @@ func applyLinks(info *trackerkit.TaskInfo, links []ytLink) {
 	}
 }
 
+// command runs a YouTrack command (e.g. "subtask of X") on an issue.
 func (t *Tracker) command(ctx context.Context, issueID, query string) error {
 	_, err := t.c.Do(ctx, http.MethodPost, "/api/commands", map[string]any{
 		"query": query, "issues": []map[string]string{{"idReadable": issueID}},

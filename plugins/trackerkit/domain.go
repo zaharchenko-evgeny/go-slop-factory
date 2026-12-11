@@ -93,7 +93,8 @@ type ChildIssueSpec struct {
 	Fields map[string]string `json:"fields,omitempty" yaml:"fields,omitempty"`
 }
 
-// TaskInfo is the typed view of issue-tracker fields stored inside core.TaskFacts.Data.
+// Plugin registers the issue-tracker domain kit: tracker EffectSpecs and EventSpecs, hasLabel/hasPrefix CEL
+// macros, labels CEL var, label.added probe kind, comment.by_person wait-wake event, state_rules reconcile hook.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}

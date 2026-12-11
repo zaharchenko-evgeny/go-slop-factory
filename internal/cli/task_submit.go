@@ -294,11 +294,36 @@ func orderEntries(entries []batchEntry) ([]int, error) {
 	return order, nil
 }
 
+// checkBlockedByRefs refuses a blocked_by ref that names neither a batch key nor an existing task,
+// so a typo cannot create a task that no tracker read then resolves.
+func checkBlockedByRefs(ctx context.Context, tr core.Tracker, entries []batchEntry) error {
+	keys := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.Key != "" {
+			keys[e.Key] = true
+		}
+	}
+	for _, e := range entries {
+		for _, ref := range e.NewTaskSpec.BlockedBy {
+			if keys[ref] {
+				continue
+			}
+			if _, err := tr.ReadTask(ctx, core.TaskRef{Tracker: tr.Name(), ID: ref}); err != nil {
+				return &ExitError{Code: 2, Err: fmt.Errorf("blocked_by %q on tracker %s: %w", ref, tr.Name(), err)}
+			}
+		}
+	}
+	return nil
+}
+
 // createTasks creates each task in dependency order, resolving a blocked_by key to the id it created.
 func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator, envSpec core.EnvironmentSpec, fallbackStage string, entries []batchEntry) (SubmitResult, error) {
 	order, err := orderEntries(entries)
 	if err != nil {
 		return SubmitResult{}, &ExitError{Code: 2, Err: err}
+	}
+	if err := checkBlockedByRefs(ctx, tr, entries); err != nil {
+		return SubmitResult{}, err
 	}
 	ids := map[string]string{}
 	out := SubmitResult{Created: make([]CreatedTaskView, 0, len(entries))}
