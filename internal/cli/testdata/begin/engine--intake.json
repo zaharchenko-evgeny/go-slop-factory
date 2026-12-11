@@ -1,5 +1,5 @@
 {
-  "branch": "ez/42-fix-login-redirect",
+  "branch": "ez/factory/42-fix-login-redirect",
   "eligible": true,
   "env": {
     "name": "engine"
@@ -35,18 +35,52 @@
       "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
     },
     {
-      "name": "large",
+      "name": "investigate",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.upsert",
+          "args": {
+            "body": "$run.summary",
+            "slot": "intake"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "investigating"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome investigate --summary \u003csummary\u003e"
+    },
+    {
+      "name": "ready-high",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
       "effects": [
         {
           "kind": "label.set",
           "args": {
-            "value": "complexity:large"
+            "value": "risk:high"
           }
         },
         {
-          "kind": "label.set",
+          "kind": "comment.upsert",
           "args": {
-            "value": "risk:high"
+            "body": "$run.summary",
+            "slot": "intake"
           }
         },
         {
@@ -56,17 +90,18 @@
           }
         }
       ],
-      "example_cmd": "factory outcome large"
+      "example_cmd": "factory outcome ready-high --summary \u003csummary\u003e"
     },
     {
-      "name": "medium",
-      "effects": [
+      "name": "ready-low",
+      "inputs": [
         {
-          "kind": "label.set",
-          "args": {
-            "value": "complexity:medium"
-          }
-        },
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
+      "effects": [
         {
           "kind": "label.set",
           "args": {
@@ -74,27 +109,10 @@
           }
         },
         {
-          "kind": "stage.set",
+          "kind": "comment.upsert",
           "args": {
-            "value": "ready"
-          }
-        }
-      ],
-      "example_cmd": "factory outcome medium"
-    },
-    {
-      "name": "medium-high",
-      "effects": [
-        {
-          "kind": "label.set",
-          "args": {
-            "value": "complexity:medium"
-          }
-        },
-        {
-          "kind": "label.set",
-          "args": {
-            "value": "risk:high"
+            "body": "$run.summary",
+            "slot": "intake"
           }
         },
         {
@@ -104,7 +122,7 @@
           }
         }
       ],
-      "example_cmd": "factory outcome medium-high"
+      "example_cmd": "factory outcome ready-low --summary \u003csummary\u003e"
     },
     {
       "name": "reject",
@@ -131,30 +149,6 @@
         }
       ],
       "example_cmd": "factory outcome reject --reason \u003creason\u003e"
-    },
-    {
-      "name": "small",
-      "effects": [
-        {
-          "kind": "label.set",
-          "args": {
-            "value": "complexity:small"
-          }
-        },
-        {
-          "kind": "label.set",
-          "args": {
-            "value": "risk:low"
-          }
-        },
-        {
-          "kind": "stage.set",
-          "args": {
-            "value": "ready"
-          }
-        }
-      ],
-      "example_cmd": "factory outcome small"
     }
   ],
   "output": "read-only",
@@ -182,8 +176,7 @@
     "url": ""
   },
   "settings": {
-    "bot_login": "jetbrains-air[bot]",
-    "branch_pattern": "ez/{ticket}-{slug}",
+    "branch_pattern": "ez/factory/{ticket}-{slug}",
     "commit_prefix": "#{ticket} "
   },
   "task": {

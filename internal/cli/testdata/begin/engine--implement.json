@@ -1,0 +1,157 @@
+{
+  "ask": {
+    "channels": [
+      "desktop",
+      "tracker"
+    ],
+    "enabled": true,
+    "example_cmd": "factory --surface local ask desktop,tracker \"\u003cquestion\u003e\" --wait 30m",
+    "fallback_outcome": "ask",
+    "poll_interval": "5m",
+    "send_cmd": "factory --surface local ask desktop,tracker \"\u003cquestion\u003e\"",
+    "wait_timeout": "30m"
+  },
+  "branch": "ez/factory/42-fix-login-redirect",
+  "eligible": true,
+  "env": {
+    "name": "engine"
+  },
+  "environment": "engine",
+  "launch_stage": "ready",
+  "node": "implement",
+  "outcomes": [
+    {
+      "name": "ask",
+      "inputs": [
+        {
+          "var": "$run.questions",
+          "field": "questions",
+          "flag": "--questions"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.questions",
+            "slot": "questions"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "needs-answers"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
+    },
+    {
+      "name": "blocked",
+      "inputs": [
+        {
+          "var": "$run.reason",
+          "field": "reason",
+          "flag": "--reason"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.reason",
+            "slot": "blocked"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "blocked"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome blocked --reason \u003creason\u003e"
+    },
+    {
+      "name": "done",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.upsert",
+          "args": {
+            "body": "$run.summary",
+            "slot": "dev-summary"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "local-review"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome done --summary \u003csummary\u003e"
+    }
+  ],
+  "output": "as-instructed",
+  "pr": {
+    "number": 7,
+    "repo": "go-slop-factory",
+    "branch": "factory/42-fix-login",
+    "head": "abc123",
+    "base": "main",
+    "author": "",
+    "ci": "green",
+    "reviews": null,
+    "approved_at_head": false,
+    "changes_requested_at_head": false,
+    "bot_reviewed_at_head": false,
+    "bot_changes_requested_at_head": false,
+    "human_approved_at_head": false,
+    "human_changes_requested_at_head": false,
+    "unresolved_threads": 0,
+    "product_changed": false,
+    "conflicting": false,
+    "behind": false,
+    "merged": false,
+    "external_review_wait_expired": false,
+    "url": ""
+  },
+  "settings": {
+    "ask": {
+      "enabled": true,
+      "fallback_outcome": "ask"
+    },
+    "branch_pattern": "ez/factory/{ticket}-{slug}",
+    "commit_prefix": "#{ticket} ",
+    "mode": "implement"
+  },
+  "task": {
+    "id": "42",
+    "tracker": "issues",
+    "title": "Fix login redirect",
+    "stage": "ready",
+    "stage_since": "0001-01-01T00:00:00Z",
+    "url": "https://github.com/example/repo/issues/42",
+    "data": {
+      "assignee": "",
+      "blockers_closed": false,
+      "body": "Users land on /login after the redirect.",
+      "children_closed": false,
+      "comments": null,
+      "history": null,
+      "labels": [
+        "bug",
+        "ready"
+      ],
+      "last_human_comment_after_bot": false,
+      "state": ""
+    }
+  }
+}

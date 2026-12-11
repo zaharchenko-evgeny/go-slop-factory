@@ -1,17 +1,17 @@
 {
   "ask": {
     "channels": [
-      "slack",
+      "desktop",
       "tracker"
     ],
     "enabled": true,
-    "example_cmd": "factory --surface local ask slack,tracker \"\u003cquestion\u003e\" --wait 30m",
+    "example_cmd": "factory --surface local ask desktop,tracker \"\u003cquestion\u003e\" --wait 30m",
     "fallback_outcome": "ask",
     "poll_interval": "5m",
-    "send_cmd": "factory --surface local ask slack,tracker \"\u003cquestion\u003e\"",
+    "send_cmd": "factory --surface local ask desktop,tracker \"\u003cquestion\u003e\"",
     "wait_timeout": "30m"
   },
-  "branch": "ez/42-fix-login-redirect",
+  "branch": "ez/factory/42-fix-login-redirect",
   "eligible": true,
   "env": {
     "name": "engine"
@@ -22,7 +22,21 @@
   "outcomes": [
     {
       "name": "ask",
+      "inputs": [
+        {
+          "var": "$run.questions",
+          "field": "questions",
+          "flag": "--questions"
+        }
+      ],
       "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.questions",
+            "slot": "questions"
+          }
+        },
         {
           "kind": "stage.set",
           "args": {
@@ -30,11 +44,25 @@
           }
         }
       ],
-      "example_cmd": "factory outcome ask"
+      "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
     },
     {
       "name": "blocked",
+      "inputs": [
+        {
+          "var": "$run.reason",
+          "field": "reason",
+          "flag": "--reason"
+        }
+      ],
       "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.reason",
+            "slot": "blocked"
+          }
+        },
         {
           "kind": "stage.set",
           "args": {
@@ -42,22 +70,36 @@
           }
         }
       ],
-      "example_cmd": "factory outcome blocked"
+      "example_cmd": "factory outcome blocked --reason \u003creason\u003e"
     },
     {
       "name": "done",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
       "effects": [
+        {
+          "kind": "comment.upsert",
+          "args": {
+            "body": "$run.summary",
+            "slot": "fix-summary"
+          }
+        },
         {
           "kind": "stage.set",
           "args": {
-            "value": "in-review"
+            "value": "local-review"
           }
         }
       ],
-      "example_cmd": "factory outcome done"
+      "example_cmd": "factory outcome done --summary \u003csummary\u003e"
     }
   ],
-  "output": "push-to-source",
+  "output": "as-instructed",
   "pr": {
     "number": 7,
     "repo": "go-slop-factory",
@@ -84,12 +126,9 @@
   "settings": {
     "ask": {
       "enabled": true,
-      "fallback_outcome": "ask",
-      "poll_interval": "5m",
-      "wait_timeout": "30m"
+      "fallback_outcome": "ask"
     },
-    "bot_login": "jetbrains-air[bot]",
-    "branch_pattern": "ez/{ticket}-{slug}",
+    "branch_pattern": "ez/factory/{ticket}-{slug}",
     "commit_prefix": "#{ticket} ",
     "mode": "fix"
   },

@@ -54,14 +54,21 @@ func TestCompiles(t *testing.T) {
 	if def.Factory.Name != "go-slop-factory" {
 		t.Errorf("name = %q", def.Factory.Name)
 	}
-	for _, s := range []string{"done", "not-actionable", "draft", "blocked", "needs-answers", "ready",
-		"triage", "in-dev", "in-review", "changes-requested", "approved"} {
+	if len(def.Factory.Environments) != 1 {
+		t.Errorf("want 1 single-repo environment, got %d", len(def.Factory.Environments))
+	}
+	for _, s := range []string{
+		"done", "not-actionable", "draft", "ready", "needs-answers", "blocked",
+		"pr-checks", "needs-review", "triage", "investigating", "in-dev",
+		"local-review", "local-fix", "pr-publish", "automerge",
+	} {
 		if _, ok := cw.Stages[s]; !ok {
 			t.Errorf("stage %q missing", s)
 		}
 	}
-	for _, n := range []string{"intake", "implement-small", "implement-medium", "implement-large", "review-low",
-		"review-high", "fix", "update", "automerge", "notify", "retro", "knowledge-review"} {
+	for _, n := range []string{
+		"intake", "investigate", "implement", "review", "fix", "update", "publish", "automerge",
+	} {
 		if _, ok := def.Workflow.Nodes[n]; !ok {
 			t.Errorf("node %q missing", n)
 		}
@@ -70,7 +77,7 @@ func TestCompiles(t *testing.T) {
 
 func TestValidateAgainstRegistry(t *testing.T) {
 	_, cw := load(t)
-	for _, surface := range []string{"local", "air"} {
+	for _, surface := range []string{"local", "local-sbx", "air"} {
 		t.Run(surface, func(t *testing.T) {
 			reg := newRegistry(t)
 			for _, err := range core.ValidateAgainstRegistry(cw, reg, surface) {
@@ -126,62 +133,67 @@ func asString(v any) string {
 	return s
 }
 
+func startedNode(effs []core.Effect) string {
+	for _, e := range effs {
+		if e.Kind == core.EffectRunStart {
+			return asString(e.Args["node"])
+		}
+	}
+	return ""
+}
+
 func TestDecideTriageStartsIntake(t *testing.T) {
-	effs := decide(t, core.EventStageChanged, "intake", core.Facts{Task: taskFacts("triage")}, nil)
-	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "intake" {
-		t.Fatalf("want run.start intake, got %+v", effs)
+	effs := decide(t, core.EventStageChanged, "engine", core.Facts{Task: taskFacts("triage")}, nil)
+	if got := startedNode(effs); got != "intake" {
+		t.Fatalf("want run.start intake, got %q (%+v)", got, effs)
 	}
 }
 
-func TestDecideInDevPicksDeveloperBySize(t *testing.T) {
-	for label, node := range map[string]string{"complexity:small": "implement-small", "complexity:large": "implement-large", "complexity:medium": "implement-medium"} {
-		facts := core.Facts{Task: taskFacts("in-dev", label)}
-		effs := decide(t, core.EventStageChanged, "engine", facts, nil)
-		var got string
-		for _, e := range effs {
-			if e.Kind == core.EffectRunStart {
-				got = asString(e.Args["node"])
-			}
-		}
-		if got != node {
-			t.Errorf("%s: started %q, want %q (%+v)", label, got, node, effs)
-		}
+func TestDecideDevReviewPublishPipeline(t *testing.T) {
+	cases := []struct {
+		stage string
+		node  string
+	}{
+		{"investigating", "investigate"},
+		{"in-dev", "implement"},
+		{"local-review", "review"},
+		{"pr-publish", "publish"},
+		{"automerge", "automerge"},
 	}
-}
-
-func TestDecideInReviewPicksReviewerByRisk(t *testing.T) {
-	for label, node := range map[string]string{"risk:low": "review-low", "risk:high": "review-high"} {
-		facts := withPR(taskFacts("in-review", label), vcs.PRFacts{Head: "abc", CI: "green"})
-		effs := decide(t, core.EventStageChanged, "engine", facts, nil)
-		var got string
-		for _, e := range effs {
-			if e.Kind == core.EffectRunStart {
-				got = asString(e.Args["node"])
-			}
-		}
-		if got != node {
-			t.Errorf("%s: started %q, want %q", label, got, node)
+	for _, tc := range cases {
+		effs := decide(t, core.EventStageChanged, "engine", core.Facts{Task: taskFacts(tc.stage)}, nil)
+		if got := startedNode(effs); got != tc.node {
+			t.Errorf("stage %s: started %q, want %q", tc.stage, got, tc.node)
 		}
 	}
 }
 
-func TestDecideReviewApproveNeedsGreenCI(t *testing.T) {
-	facts := withPR(taskFacts("in-review", "risk:low"), vcs.PRFacts{Head: "abc", CI: "green"})
-	data := map[string]any{"node": "review-low", "outcome": "approve"}
-	effs := decide(t, core.EventRunFinished, "engine", facts, data)
-	if !kinds(effs)["stage.set=approved"] {
-		t.Fatalf("green CI: want stage approved, got %+v", effs)
+func TestDecidePRChecksRoutesToAutomergeOrFix(t *testing.T) {
+	green := withPR(taskFacts("pr-checks", "risk:low"), vcs.PRFacts{Head: "abc", CI: "green"})
+	effs := decide(t, vcs.EventCIUpdated, "engine", green, nil)
+	if !kinds(effs)["stage.set=automerge"] {
+		t.Fatalf("green CI: want stage.set=automerge, got %+v", effs)
 	}
-	vcs.SetPRFacts(&facts, &vcs.PRFacts{Head: "abc", CI: "red"})
-	effs = decide(t, core.EventRunFinished, "engine", facts, data)
-	if !kinds(effs)["stage.set=changes-requested"] || kinds(effs)["stage.set=approved"] {
-		t.Fatalf("red CI: want changes-requested, got %+v", effs)
+
+	red := withPR(taskFacts("pr-checks", "risk:low"), vcs.PRFacts{Head: "abc", CI: "red"})
+	effs = decide(t, vcs.EventCIUpdated, "engine", red, nil)
+	if !kinds(effs)["stage.set=local-fix"] || kinds(effs)["stage.set=automerge"] {
+		t.Fatalf("red CI: want stage.set=local-fix, got %+v", effs)
+	}
+
+	threads := withPR(taskFacts("pr-checks", "risk:low"), vcs.PRFacts{Head: "abc", CI: "green", UnresolvedThreads: 1})
+	effs = decide(t, vcs.EventPRReviewed, "engine", threads, nil)
+	if !kinds(effs)["stage.set=local-fix"] || kinds(effs)["stage.set=automerge"] {
+		t.Fatalf("unresolved threads: want stage.set=local-fix, got %+v", effs)
 	}
 }
 
-func TestDecideApprovedMergeReady(t *testing.T) {
-	facts := withPR(taskFacts("approved", "risk:low", "factory:merge"), vcs.PRFacts{Head: "abc", CI: "green", ApprovedAtHead: true})
-	effs := decide(t, vcs.EventCIUpdated, "engine", facts, nil)
+func TestDecideAutomergeGuardrails(t *testing.T) {
+	data := map[string]any{"node": "automerge", "outcome": "merge", "summary": "low risk, merging"}
+
+	// Low risk + green CI + clean PR -> merges at head and moves to done.
+	low := withPR(taskFacts("automerge", "risk:low"), vcs.PRFacts{Head: "abc", CI: "green"})
+	effs := decide(t, core.EventRunFinished, "engine", low, data)
 	var merged bool
 	for _, e := range effs {
 		if e.Kind == vcs.EffectMerge {
@@ -191,27 +203,71 @@ func TestDecideApprovedMergeReady(t *testing.T) {
 			}
 		}
 	}
-	if !merged {
-		t.Fatalf("want merge effect, got %+v", effs)
+	if !merged || !kinds(effs)["stage.set=done"] {
+		t.Fatalf("risk:low green CI: want merge + done, got %+v", effs)
 	}
-	vcs.SetPRFacts(&facts, &vcs.PRFacts{Head: "abc", CI: "green"})
-	for _, e := range decide(t, vcs.EventCIUpdated, "engine", facts, nil) {
+
+	// High risk -> engine guardrail redirects merge to needs-review.
+	high := withPR(taskFacts("automerge", "risk:high"), vcs.PRFacts{Head: "abc", CI: "green"})
+	effs = decide(t, core.EventRunFinished, "engine", high, data)
+	for _, e := range effs {
 		if e.Kind == vcs.EffectMerge {
-			t.Fatalf("merged without approval at head")
+			t.Fatalf("merged risk:high PR")
 		}
 	}
-}
-
-func TestDecideApprovedCIFailed(t *testing.T) {
-	facts := withPR(taskFacts("approved", "risk:low", "factory:merge"), vcs.PRFacts{Head: "abc", CI: "red", ApprovedAtHead: true})
-	effs := decide(t, vcs.EventCIUpdated, "engine", facts, nil)
-	if !kinds(effs)["stage.set=changes-requested"] {
-		t.Fatalf("want changes-requested, got %+v", effs)
+	if !kinds(effs)["stage.set=needs-review"] {
+		t.Fatalf("risk:high: want stage.set=needs-review, got %+v", effs)
 	}
+
+	// Red CI -> engine guardrail redirects merge to needs-review.
+	red := withPR(taskFacts("automerge", "risk:low"), vcs.PRFacts{Head: "abc", CI: "red"})
+	effs = decide(t, core.EventRunFinished, "engine", red, data)
 	for _, e := range effs {
 		if e.Kind == vcs.EffectMerge {
 			t.Fatalf("merged on red CI")
 		}
+	}
+	if !kinds(effs)["stage.set=needs-review"] {
+		t.Fatalf("red CI: want stage.set=needs-review, got %+v", effs)
+	}
+}
+
+func TestDecideNeedsReviewFlow(t *testing.T) {
+	// Entering needs-review notifies the owner once.
+	entered := withPR(taskFacts("needs-review", "risk:high"), vcs.PRFacts{Head: "abc", CI: "green"})
+	effs := decide(t, core.EventStageChanged, "engine", entered, nil)
+	var notified bool
+	for _, e := range effs {
+		if e.Kind == "notify" {
+			notified = true
+		}
+	}
+	if !notified || !kinds(effs)["label.set=factory:notified"] {
+		t.Fatalf("needs-review: want desktop notify + factory:notified, got %+v", effs)
+	}
+
+	// Owner approval at head + green CI merges the PR.
+	approved := withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
+		Head: "abc", CI: "green", HumanApprovedAtHead: true,
+	})
+	effs = decide(t, vcs.EventPRReviewed, "engine", approved, nil)
+	var merged bool
+	for _, e := range effs {
+		if e.Kind == vcs.EffectMerge && e.Expect["head"] == "abc" {
+			merged = true
+		}
+	}
+	if !merged || !kinds(effs)["stage.set=done"] {
+		t.Fatalf("human approved: want merge + done, got %+v", effs)
+	}
+
+	// Owner requesting changes routes back to local-fix and clears factory:notified.
+	changes := withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
+		Head: "abc", CI: "green", HumanChangesRequestedAtHead: true,
+	})
+	effs = decide(t, vcs.EventPRReviewed, "engine", changes, nil)
+	if !kinds(effs)["stage.set=local-fix"] || !kinds(effs)["label.unset=factory:notified"] {
+		t.Fatalf("human changes requested: want local-fix + unset notified, got %+v", effs)
 	}
 }
 

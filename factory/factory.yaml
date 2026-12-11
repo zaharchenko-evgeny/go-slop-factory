@@ -1,8 +1,8 @@
-# go-slop-factory develops, reviews, merges and improves itself (core.FactoryConfig).
-# workflow.yaml says how these parts connect. Modeled on slop-eval-factory.
+# go-slop-factory develops, reviews, and merges changes to itself (core.FactoryConfig).
+# workflow.yaml says how these parts connect.
 name: go-slop-factory
-owner: zaharchenko-evgeny            # the GitHub login that person-waits are assigned to
-surface: local                       # default surface; `--surface air` deploys to Air
+owner: zaharchenko-evgeny
+surface: local
 logs: [jsonl, air]
 
 # Observability plugins: otel is enabled (exports when OTEL_EXPORTER_OTLP_ENDPOINT is set)
@@ -27,8 +27,8 @@ trackers:
     adapter: github-issues
     repo: zaharchenko-evgeny/go-slop-factory
     token_env: GH_TOKEN
-    label_prefix: "factory:"         # a stage is the label <label_prefix><stage>
-    scoped_prefixes: ["risk:", "complexity:", "tier:"]   # one value each
+    label_prefix: "factory:"
+    scoped_prefixes: ["risk:", "complexity:"]
 
 vcs:
   gh:
@@ -36,122 +36,122 @@ vcs:
     token_env: GH_TOKEN
 
 notifications:
-  default_channel: slack
+  default_channel: desktop
   channels:
-    slack: {}
+    desktop:
+      type: exec
+      command: python3
+      args: [scripts/notify-macos.py]
 
 effects:
   ask:
-    channels: [slack, tracker]
+    channels: [desktop, tracker]
     wait_timeout: 30m
     poll_interval: 5m
     fallback_outcome: ask
 
-# Model aliases: the only place a model ID appears.
 models:
-  luna: "codex/gpt-6-luna"
-  haiku: "claude/claude-haiku-5-5"
-  sonnet: "claude/claude-sonnet-5-5[1m]"
-  opus: "claude/claude-opus-5-5[1m]"
+  deepseek: "self-hosted/deepseek-v4.1-flash (Built-in)"
+  opus: "anthropic/claude-opus-5-5"
 
-# Inherited by every node. Merge order: defaults -> environment -> role -> agent -> workflow settings -> node.
 defaults:
-  model: luna
-  harness: claude                    # agents on codex models override this
+  model: deepseek
+  harness: pi
   skills: [simplified-technical-english]
   env:
-    GH_TOKEN: { required: true, secret: true, description: "gh as the factory bot, set by the surface" }
+    GH_TOKEN:
+      required: true
+      secret: true
+      description: GitHub token used for PRs, reviews, CI status, thread resolution, and merges
   settings:
-    branch_pattern: "ez/{ticket}-{slug}"
+    branch_pattern: "ez/factory/{ticket}-{slug}"
     commit_prefix: "#{ticket} "
-    bot_login: "jetbrains-air[bot]"
 
-# Skills are local and self-contained; sha256 pins each directory (internal/runtime HashPath).
-# pr, merge-risk and resolve-merge-conflicts are copies of JetBrains/offline-eval-factory skills/ (2026-12-08),
-# adapted: script paths use $FACTORY_SKILLS_DIR, no tracker publishing, no Air automations.
 skills:
-  simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
-  go-tdd: { path: skills/go-tdd, sha256: a0d7b2485b9694f0d33c01b4ae19bdc2468364c6b633cd42c5fc7e6f953b42b2 }
+  accio: { path: skills/accio, sha256: 2e6934ea12949c07c4b96514122fb8b1a0e043b1dcfafaf2a87f8e663e1133b4 }
   code-review: { path: skills/code-review, sha256: f7560d4d981aa8019a4b84a9f13815f19cba08e619acce99ef79462267eb8a17 }
-  retro: { path: skills/retro, sha256: 78eb09c5069af7f6f74fa58347ea38dffda62060bbc85c473657bd16208bd9bf }
-  to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }
-  pr: { path: skills/pr, sha256: d7579b2cc9ebcfac9815a95326a20f27461b0e5bfd89253099b15c14d39aa5a4 }
+  diagnosing-bugs: { path: skills/diagnosing-bugs, sha256: 87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513 }
+  duplication: { path: skills/duplication, sha256: 01c6d7f4126709e9b34413c7dd952b7bf651099f52cc54f7dfc71f556653aa46 }
+  go-tdd: { path: skills/go-tdd, sha256: a0d7b2485b9694f0d33c01b4ae19bdc2468364c6b633cd42c5fc7e6f953b42b2 }
   merge-risk: { path: skills/merge-risk, sha256: 8c8f21ed68cb6cd634782dd80369b14ecd6480f544f2c3842cf59af384435119 }
+  pr: { path: skills/pr, sha256: d7579b2cc9ebcfac9815a95326a20f27461b0e5bfd89253099b15c14d39aa5a4 }
+  principle-test-behavior-not-implementation: { path: skills/principle-test-behavior-not-implementation, sha256: 51fef59c544f3ae961919dce0acc8790256e05fbf04fec8f4aa7a8e21d5fd81a }
+  quality-gates: { path: skills/quality-gates, sha256: 2ac540a39aed6b85354acda7f8321a411a9638a227bda87611e3028e36a7761f }
   resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: fe09252e63af7ccfa37498cd194af3097e1ce40467343dee44d245a98f7e6c80 }
+  review-plan: { path: skills/review-plan, sha256: 2de68ccbeeff60bbba929095e27f17930e2e2c251c4e5ccc8f1b87ba285d7440 }
+  simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
+  to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }
+  walkthrough: { path: skills/walkthrough, sha256: a24025e07f0b0c647bd34d30443856dde74f45e9bfcd941a81fe3cc6b79246c8 }
 
 tools:
-  go-checks: { script: tools/go-checks.sh }   # go vet + go test -race
+  go-checks: { script: tools/go-checks.sh }
 
 roles:
   router:
-    description: Scopes a ticket, sets risk and complexity, or asks, or rejects it
+    description: Scopes a task, sets risk, routes to investigation or dev, asks clarifying questions, or rejects
     prompt: roles/router/role.md
     skills: [to-tickets]
   developer:
-    description: Implements a ticket, fixes review findings, resolves merge conflicts
+    description: Investigates unclear tasks, implements and fixes, resolves conflicts, and opens/updates PRs with gh CLI using the pr skill
     prompt: roles/developer/role.md
-    skills: [go-tdd, pr, merge-risk, resolve-merge-conflicts]
+    skills: [go-tdd, merge-risk, pr, resolve-merge-conflicts, diagnosing-bugs, principle-test-behavior-not-implementation, quality-gates, duplication, review-plan, accio]
     tools: [go-checks]
     settings:
       ask:
         enabled: true
-        wait_timeout: 30m
-        poll_interval: 5m
         fallback_outcome: ask
   reviewer:
-    description: Reviews a PR at its head and pins the verdict to that head
+    description: Reviews task branch commits against the task and any PR review findings
     prompt: roles/reviewer/role.md
-    skills: [code-review, merge-risk, pr]
+    skills: [code-review, merge-risk, pr, walkthrough, quality-gates, duplication, review-plan, accio]
     tools: [go-checks]
   approver:
-    description: Decides whether an approved PR merges automatically or goes to a person
+    description: Decides whether a reviewed PR with green checks merges automatically or asks the owner to review
     prompt: roles/approver/role.md
-    skills: [merge-risk]
-  notify:
-    description: Tells the owner about a state that needs them, in Slack
-    prompt: roles/notify/role.md
-    env:
-      SLACK_WEBHOOK_URL: { required: true, secret: true, description: "Slack webhook for owner notices" }
-  retro:
-    description: Collects lessons from closed tickets and proposes them to the knowledge base
-    prompt: roles/retro/role.md
-    skills: [retro]
+    skills: [merge-risk, walkthrough, review-plan]
 
 agents:
-  human: { harness: human }
-  router: { role: router, model: sonnet }
-  dev-cheap: { role: developer, model: luna, harness: codex }
-  dev: { role: developer, model: sonnet, reasoning: high }
-  dev-strong: { role: developer, model: opus, reasoning: high }
-  reviewer-cheap: { role: reviewer, model: haiku }
-  reviewer: { role: reviewer, model: opus }
-  approver: { role: approver, model: haiku }
-  notify: { role: notify, model: luna, harness: codex }
-  retro: { role: retro, model: sonnet }
+  router:
+    role: router
+    model: deepseek
+    reasoning: medium
+  dev:
+    role: developer
+    model: deepseek
+    reasoning: medium
+  reviewer:
+    role: reviewer
+    model: opus
+    reasoning: high
+  approver:
+    role: approver
+    model: opus
+    reasoning: medium
 
 environments:
-  engine:                            # the engine's own tickets and PRs
+  engine:
     tracker: issues
     vcs: gh
     repos:
       - { name: go-slop-factory, url: https://github.com/zaharchenko-evgeny/go-slop-factory, branch: main, write: true }
-    ci: { mode: workflow, workflow: CI }
+    ci: { mode: workflow, workflow: ci }
     tools: [go-checks]
-  intake:                            # triage and notices: reads everything, writes nothing
-    tracker: issues
-    vcs: gh
-    repos:
-      - { name: go-slop-factory, url: https://github.com/zaharchenko-evgeny/go-slop-factory, branch: main }
 
 surfaces:
   local:
     type: local
     executor: worktree
-    max_parallel: 3
+    max_parallel: 2
+    poll_interval: 1m
+    reconcile_interval: 5m
+    journal: sqlite
   local-sbx:
     type: local
     executor: sbx
-    max_parallel: 3
+    max_parallel: 2
+    poll_interval: 1m
+    reconcile_interval: 5m
+    journal: sqlite
   air:
     type: air
 
@@ -160,9 +160,24 @@ executors:
     type: worktree
   sbx:
     type: docker-sandbox
-    cpus: 2
+    checkout: container
+    reuse: true
+    reuse_ttl: 2h
+    env_templates: true
+    env_template_ttl: 168h
+    cpus: 3
     memory: 4g
     timeout: 3600
+    secrets:
+      GH_TOKEN: GH_TOKEN
     network:
       mode: allowlist
-      allow: [github.com, api.github.com, proxy.golang.org, sum.golang.org]
+      allow:
+        - github.com
+        - api.github.com
+        - objects.githubusercontent.com
+        - release-assets.githubusercontent.com
+        - api.anthropic.com
+        - api.openai.com
+        - proxy.golang.org
+        - sum.golang.org

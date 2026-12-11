@@ -1,48 +1,60 @@
-# go-slop-factory workflow (core.WorkflowConfig). Stages, limits, deterministic rules, then agent nodes.
-# A node compiles into a start rule (its `on` + `when`) and one outcome rule per outcome.
-# Rules decide in pure Go + CEL; agents only report an outcome.
+# go-slop-factory workflow (core.WorkflowConfig).
+# Single-repo pipeline: intake -> (investigate) -> implement -> local Opus review -> publish PR ->
+# CI checks -> automerge (auto-merge low risk, or ask owner to review).
 stages:
   final: [done, not-actionable]
   waiting:
     draft:
-      wait: 'hasLabel("factory:ready")'          # the owner marks a draft ready
-    blocked:
-      wait: 'task.last_human_comment_after_bot'  # a person replied
+      wait: 'hasLabel("factory:ready")'
+    ready:
+      wait: 'task.blockers_closed'
     needs-answers:
       wait: 'task.last_human_comment_after_bot'
-    ready:
-      wait: 'task.blockers_closed'               # every blocker is closed
+    blocked:
+      wait: 'task.last_human_comment_after_bot'
+    pr-checks:
+      wait: 'pr != null && (pr.ci == "red" || pr.bot_changes_requested_at_head || pr.human_changes_requested_at_head || pr.unresolved_threads > 0 || pr.conflicting || pr.behind || pr.ci == "green")'
+    needs-review:
+      wait: 'pr != null && (pr.merged || pr.ci == "red" || pr.human_changes_requested_at_head || pr.unresolved_threads > 0 || pr.conflicting || pr.behind || ((pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green"))'
   working:
     triage:
       node: intake
       timeout: 30m
       evidence: 'run.outcome != ""'
-    in-dev:
-      node: implement-medium
-      timeout: 90m
-      evidence: 'pr != null && pr.head != ""'
-      next_on_evidence: in-review
-    in-review:
-      node: review-high
+    investigating:
+      node: investigate
       timeout: 45m
-      evidence: 'pr != null && pr.approved_at_head'
-      next_on_evidence: approved
-    changes-requested:
+      evidence: 'run.outcome != ""'
+    in-dev:
+      node: implement
+      timeout: 90m
+      evidence: '("head_changed" in extras && extras.head_changed) || (pr != null && pr.head != "")'
+      next_on_evidence: local-review
+    local-review:
+      node: review
+      timeout: 45m
+      evidence: 'run.outcome != ""'
+    local-fix:
       node: fix
       timeout: 60m
-      evidence: 'pr != null && pr.head != "" && !pr.changes_requested_at_head'
-      next_on_evidence: in-review
-    approved:
-      node: automerge
+      evidence: '"head_changed" in extras && extras.head_changed'
+      next_on_evidence: local-review
+    pr-publish:
+      node: publish
       timeout: 30m
+      evidence: 'pr != null && pr.head != "" && pr.unresolved_threads == 0'
+      next_on_evidence: pr-checks
+    automerge:
+      node: automerge
+      timeout: 20m
       evidence: 'pr != null && pr.merged'
       next_on_evidence: done
 
 settings:
-  environments: [engine]             # every node inherits this unless it names its own
+  environments: [engine]
   limits:
-    agent_runs_per_ticket: 8
-    fix_rounds: 3
+    agent_runs_per_ticket: 20
+    fix_rounds: 5
     fix_nodes: [fix]
     on_exceeded:
       - comment.upsert: { slot: limit, body: "$extras.limit.reason" }
@@ -51,42 +63,94 @@ settings:
     prompt_lines: { role: 160, lessons: 150, agents_md: 150 }
 
 rules:
-  - id: start-ready                  # a ready ticket whose blockers are closed goes to development
+  - id: draft-ready
+    on: [label.added]
+    when: 'task.stage == "draft" && hasLabel("factory:ready")'
+    do:
+      - stage.set: triage
+
+  - id: wake-answered
+    on: [comment.by_person]
+    when: '(task.stage == "needs-answers" || task.stage == "blocked") && task.last_human_comment_after_bot'
+    do:
+      - label.unset: "factory:notified"
+      - stage.set: triage
+
+  - id: start-ready
     on: [stage.changed, schedule.tick]
     when: 'task.stage == "ready" && task.blockers_closed'
     do:
       - stage.set: in-dev
 
-  - id: merge-ready
-    on: [ci.updated, pr.reviewed, label.added, schedule.tick]
-    when: 'task.stage == "approved" && hasLabel("factory:merge") && pr != null && pr.approved_at_head && pr.ci == "green" && !pr.conflicting && !pr.behind'
+  - id: run-failed-to-blocked
+    on: [run.finished]
+    when: 'event.outcome == "failed" && task.stage != "blocked" && task.stage != "done" && task.stage != "not-actionable"'
     do:
-      - label.unset: "factory:merge"
-      - merge: { expect: { head: "$pr.head" } }
+      - comment.put: { slot: error, body: "$run.note" }
+      - stage.set: blocked
 
-  - id: merge-behind
+  - id: notify-human
+    on: [stage.changed, label.added]
+    when: '(task.stage == "blocked" || task.stage == "needs-review" || (task.stage == "needs-answers" && !ask.notified)) && !hasLabel("factory:notified")'
+    do:
+      - label.set: "factory:notified"
+      - notify:
+          channel: desktop
+          recipient: "$task.assignee"
+          title: "$task.id"
+          text: "$task.title"
+
+  # Red CI or review findings while waiting on PR checks -> local fix -> local review -> publish.
+  - id: pr-checks-fix
+    on: [ci.updated, pr.reviewed, schedule.tick]
+    when: 'task.stage == "pr-checks" && pr != null && !pr.conflicting && (pr.ci == "red" || pr.bot_changes_requested_at_head || pr.human_changes_requested_at_head || pr.unresolved_threads > 0)'
+    do:
+      - stage.set: local-fix
+
+  # All checks green + no blocking review findings -> automerge decision node.
+  - id: start-automerge
+    on: [ci.updated, pr.reviewed, pr.pushed, schedule.tick]
+    when: 'task.stage == "pr-checks" && pr != null && pr.ci == "green" && !pr.bot_changes_requested_at_head && !pr.human_changes_requested_at_head && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
+    do:
+      - stage.set: automerge
+
+  # Owner review requested changes or CI turned red -> local fix -> local review -> publish.
+  - id: needs-review-fix
+    on: [ci.updated, pr.reviewed, schedule.tick]
+    when: 'task.stage == "needs-review" && pr != null && !pr.conflicting && (pr.ci == "red" || pr.human_changes_requested_at_head || pr.unresolved_threads > 0)'
+    do:
+      - label.unset: "factory:notified"
+      - stage.set: local-fix
+
+  # Keep PR branch up to date with base when behind or conflicting.
+  - id: update-behind
     on: [ci.updated, pr.pushed, schedule.tick]
-    when: 'task.stage == "approved" && pr != null && pr.behind && !pr.conflicting'
+    when: '(task.stage == "pr-checks" || task.stage == "needs-review") && pr != null && pr.behind && !pr.conflicting'
     do:
       - branch.update: {}
 
-  - id: merge-conflict
+  - id: resolve-conflict
     on: [pr.pushed, ci.updated, schedule.tick]
-    when: 'task.stage == "approved" && pr != null && pr.conflicting'
+    when: '(task.stage == "pr-checks" || task.stage == "needs-review") && pr != null && pr.conflicting'
     do:
-      - stage.set: changes-requested
+      - label.unset: "factory:notified"
+      - stage.set: local-fix
 
-  - id: ci-failed                    # red CI after review or approval goes back to the developer
-    on: [ci.updated]
-    when: '(task.stage == "in-review" || task.stage == "approved") && pr != null && pr.ci == "red"'
+  # Owner approved the PR (or applied factory:merge) and checks are green -> merge directly.
+  - id: merge-approved
+    on: [ci.updated, pr.reviewed, pr.pushed, label.added, schedule.tick]
+    when: 'task.stage == "needs-review" && pr != null && (pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
     do:
       - label.unset: "factory:merge"
-      - stage.set: changes-requested
+      - label.unset: "factory:notified"
+      - merge: { expect: { head: "$pr.head" } }
+      - stage.set: done
 
   - id: finish-merged
     on: [pr.merged]
     when: 'pr != null && pr.merged && task.stage != "done"'
     do:
+      - label.unset: "factory:notified"
       - stage.set: done
 
   - id: mirror-stage
@@ -96,156 +160,176 @@ rules:
       - pr.mirror_stage: "$task.stage"
 
 nodes:
-  intake:                            # triage: scope, size, risk; or ask; or reject
+  intake:
     agent: router
-    environment: intake
-    on: [stage.changed, label.added]   # a reply leaves needs-answers (wait) and returns here by stage.changed
+    on: [stage.changed, label.added]
     when: 'task.stage == "triage"'
     output: read-only
     outcomes:
-      small:
-        do: [{ label.set: "complexity:small" }, { label.set: "risk:low" }, { stage.set: ready }]
-      medium:
-        do: [{ label.set: "complexity:medium" }, { label.set: "risk:low" }, { stage.set: ready }]
-      medium-high:
-        do: [{ label.set: "complexity:medium" }, { label.set: "risk:high" }, { stage.set: ready }]
-      large:
-        do: [{ label.set: "complexity:large" }, { label.set: "risk:high" }, { stage.set: ready }]
+      ready-low:
+        do:
+          - label.set: "risk:low"
+          - comment.upsert: { slot: intake, body: "$run.summary" }
+          - stage.set: ready
+      ready-high:
+        do:
+          - label.set: "risk:high"
+          - comment.upsert: { slot: intake, body: "$run.summary" }
+          - stage.set: ready
+      investigate:
+        do:
+          - comment.upsert: { slot: intake, body: "$run.summary" }
+          - stage.set: investigating
       ask:
-        do: [{ comment.put: { slot: questions, body: "$run.questions" } }, { stage.set: needs-answers }]
+        do:
+          - comment.put: { slot: questions, body: "$run.questions" }
+          - stage.set: needs-answers
       reject:
-        do: [{ comment.put: { slot: reason, body: "$run.reason" } }, { stage.set: not-actionable }]
+        do:
+          - comment.put: { slot: reason, body: "$run.reason" }
+          - stage.set: not-actionable
 
-  implement-small:
-    agent: dev-cheap
-    on: [stage.changed]
-    when: 'task.stage == "in-dev" && hasLabel("complexity:small")'
-    output: create-pr
-    outcomes:
-      done: { do: [{ stage.set: in-review }] }
-      ask: { do: [{ stage.set: needs-answers }] }
-      blocked: { do: [{ stage.set: blocked }] }
-      retry: { do: [{ label.set: "complexity:medium" }] }   # a stronger developer takes it
-
-  implement-medium:
+  investigate:
     agent: dev
-    on: [stage.changed, label.added]
-    when: 'task.stage == "in-dev" && !hasLabel("complexity:small") && !hasLabel("complexity:large")'
-    output: create-pr
-    outcomes:
-      done: { do: [{ stage.set: in-review }] }
-      ask: { do: [{ stage.set: needs-answers }] }
-      blocked: { do: [{ stage.set: blocked }] }
-      retry: { do: [{ label.set: "complexity:large" }] }
-
-  implement-large:
-    agent: dev-strong
-    on: [stage.changed, label.added]
-    when: 'task.stage == "in-dev" && hasLabel("complexity:large")'
-    output: create-pr
-    outcomes:
-      done: { do: [{ stage.set: in-review }] }
-      ask: { do: [{ stage.set: needs-answers }] }
-      blocked: { do: [{ stage.set: blocked }] }
-
-  review-low:
-    agent: reviewer-cheap
     on: [stage.changed]
-    when: 'task.stage == "in-review" && !hasLabel("risk:high")'
+    when: 'task.stage == "investigating"'
     output: read-only
+    settings: { mode: investigate }
     outcomes:
-      approve:
-        if: 'pr != null && pr.ci in ["green", "pending", "none"]'   # never approve on red CI
-        else: changes
+      ready-low:
         do:
-          - review.put: { verdict: approve, focus: behaviour, body: "$run.summary", expect: { head: "$pr.head" } }
-          - stage.set: approved
-      changes:
+          - label.set: "risk:low"
+          - comment.put: { slot: investigation, body: "$run.summary" }
+          - stage.set: ready
+      ready-high:
         do:
-          - review.put: { verdict: request_changes, focus: behaviour, body: "$run.summary", expect: { head: "$pr.head" } }
-          - stage.set: changes-requested
+          - label.set: "risk:high"
+          - comment.put: { slot: investigation, body: "$run.summary" }
+          - stage.set: ready
+      done:
+        do:
+          - comment.put: { slot: investigation, body: "$run.summary" }
+          - stage.set: done
+      ask:
+        do:
+          - comment.put: { slot: questions, body: "$run.questions" }
+          - stage.set: needs-answers
+      reject:
+        do:
+          - comment.put: { slot: reason, body: "$run.reason" }
+          - stage.set: not-actionable
 
-  review-high:
+  # Implements and pushes the task branch (no PR yet until local Opus review approves).
+  implement:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    output: as-instructed
+    settings: { mode: implement }
+    outcomes:
+      done:
+        do:
+          - comment.upsert: { slot: dev-summary, body: "$run.summary" }
+          - stage.set: local-review
+      ask:
+        do:
+          - comment.put: { slot: questions, body: "$run.questions" }
+          - stage.set: needs-answers
+      blocked:
+        do:
+          - comment.put: { slot: blocked, body: "$run.reason" }
+          - stage.set: blocked
+
+  # Local Opus review: checks the task branch after implement and after every fix round.
+  review:
     agent: reviewer
     on: [stage.changed]
-    when: 'task.stage == "in-review" && hasLabel("risk:high")'
+    when: 'task.stage == "local-review"'
     output: read-only
     outcomes:
       approve:
-        if: 'pr != null && pr.ci in ["green", "pending", "none"]'
-        else: changes
         do:
-          - review.put: { verdict: approve, focus: full, body: "$run.summary", expect: { head: "$pr.head" } }
-          - stage.set: approved
+          - comment.upsert: { slot: local-review, body: "$run.summary" }
+          - stage.set: pr-publish
       changes:
         do:
-          - review.put: { verdict: request_changes, focus: full, body: "$run.summary", expect: { head: "$pr.head" } }
-          - stage.set: changes-requested
+          - comment.put: { slot: local-review-findings, body: "$run.summary" }
+          - stage.set: local-fix
 
-  fix:                               # review findings and red CI; bounded by limits.fix_rounds
+  # Addresses local Opus review findings, failing CI checks, or PR review comments.
+  fix:
     agent: dev
     on: [stage.changed, label.added]
-    when: 'task.stage == "changes-requested" && !(pr != null && pr.conflicting)'
-    output: push-to-source
+    when: 'task.stage == "local-fix" && !(pr != null && pr.conflicting)'
+    output: as-instructed
     settings: { mode: fix }
     outcomes:
-      done: { do: [{ stage.set: in-review }] }
-      ask: { do: [{ stage.set: needs-answers }] }
-      blocked: { do: [{ stage.set: blocked }] }
+      done:
+        do:
+          - comment.upsert: { slot: fix-summary, body: "$run.summary" }
+          - stage.set: local-review
+      ask:
+        do:
+          - comment.put: { slot: questions, body: "$run.questions" }
+          - stage.set: needs-answers
+      blocked:
+        do:
+          - comment.put: { slot: blocked, body: "$run.reason" }
+          - stage.set: blocked
 
-  update:                            # a merge conflict
-    agent: dev-cheap
+  # Conflict resolution: merges base on the task branch, then returns to local-review -> pr-publish.
+  update:
+    agent: dev
     on: [stage.changed, pr.pushed]
-    when: 'task.stage == "changes-requested" && pr != null && pr.conflicting'
-    output: push-to-source
+    when: 'task.stage == "local-fix" && pr != null && pr.conflicting'
+    output: as-instructed
     settings:
       mode: update
       ask: { enabled: false }
     outcomes:
-      resolved: { do: [{ stage.set: in-review }] }
-      unresolvable: { do: [{ stage.set: blocked }] }
+      resolved:
+        do:
+          - comment.upsert: { slot: fix-summary, body: "$run.summary" }
+          - stage.set: local-review
+      unresolvable:
+        do:
+          - comment.put: { slot: blocked, body: "$run.reason" }
+          - stage.set: blocked
 
-  automerge:                         # an approved PR merges by itself only when low risk
+  # Opens or updates the PR via `gh` using the `pr` skill, and replies to + resolves addressed threads.
+  publish:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "pr-publish"'
+    output: as-instructed
+    settings:
+      mode: publish
+      ask: { enabled: false }
+    outcomes:
+      opened:
+        do:
+          - comment.upsert: { slot: pr-summary, body: "$run.summary" }
+          - stage.set: pr-checks
+      updated:
+        do:
+          - comment.upsert: { slot: pr-summary, body: "$run.summary" }
+          - stage.set: pr-checks
+
+  # Decides after local review and green CI whether to auto-merge or ask the owner to review.
+  automerge:
     agent: approver
     on: [stage.changed]
-    when: 'task.stage == "approved" && !hasLabel("factory:merge") && !hasLabel("factory:needs-human")'
+    when: 'task.stage == "automerge"'
     output: read-only
     outcomes:
       merge:
-        if: 'hasLabel("risk:low")'
-        else: needs-human
-        do: [{ label.set: "factory:merge" }]
-      needs-human:
-        do: [{ label.set: "factory:needs-human" }, { comment.put: { slot: approver, body: "$run.reason" } }]
-
-  notify:                            # a state that needs the owner: one Slack message, or skip
-    agent: notify
-    environment: intake
-    on: [stage.changed]
-    when: 'task.stage == "blocked" || (task.stage == "needs-answers" && !ask.notified)'
-    output: read-only
-    outcomes:
-      sent:
-        do: [{ notify: { channel: slack, recipient: "$task.assignee", title: "Factory needs you", text: "$run.message" } }]
-      skip: {}
-
-  retro:                             # nightly: lessons from closed tickets into lessons/ via one PR
-    agent: retro
-    schedule: "0 2 * * *"
-    when: 'true'
-    output: as-instructed
-    outcomes:
-      proposed: { do: [{ label.set: "factory:knowledge-review" }] }
-      nothing: {}
-
-  knowledge-review:                  # reviews the retro PR; a person accepts it
-    agent: reviewer
-    on: [label.added]
-    when: 'hasLabel("factory:knowledge-review")'
-    output: read-only
-    settings: { focus: [knowledge] }
-    outcomes:
-      approve:
-        do: [{ review.put: { verdict: approve, focus: knowledge, body: "$run.summary", expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
-      changes:
-        do: [{ review.put: { verdict: request_changes, focus: knowledge, body: "$run.summary", expect: { head: "$pr.head" } } }, { label.unset: "factory:knowledge-review" }]
+        if: 'hasLabel("risk:low") && pr != null && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind && !pr.human_changes_requested_at_head && !pr.bot_changes_requested_at_head'
+        else: needs-review
+        do:
+          - comment.upsert: { slot: automerge, body: "$run.summary" }
+          - merge: { expect: { head: "$pr.head" } }
+          - stage.set: done
+      needs-review:
+        do:
+          - comment.upsert: { slot: automerge, body: "$run.summary" }
+          - stage.set: needs-review

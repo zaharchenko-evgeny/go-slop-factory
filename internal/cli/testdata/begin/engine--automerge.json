@@ -1,5 +1,5 @@
 {
-  "branch": "ez/42-fix-login-redirect",
+  "branch": "ez/factory/42-fix-login-redirect",
   "eligible": true,
   "env": {
     "name": "engine"
@@ -10,43 +10,63 @@
   "outcomes": [
     {
       "name": "merge",
-      "if": "hasLabel(\"risk:low\")",
-      "else": "needs-human",
-      "effects": [
-        {
-          "kind": "label.set",
-          "args": {
-            "value": "factory:merge"
-          }
-        }
-      ],
-      "example_cmd": "factory outcome merge"
-    },
-    {
-      "name": "needs-human",
+      "if": "hasLabel(\"risk:low\") \u0026\u0026 pr != null \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind \u0026\u0026 !pr.human_changes_requested_at_head \u0026\u0026 !pr.bot_changes_requested_at_head",
+      "else": "needs-review",
       "inputs": [
         {
-          "var": "$run.reason",
-          "field": "reason",
-          "flag": "--reason"
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
         }
       ],
       "effects": [
         {
-          "kind": "label.set",
+          "kind": "comment.upsert",
           "args": {
-            "value": "factory:needs-human"
+            "body": "$run.summary",
+            "slot": "automerge"
           }
         },
         {
-          "kind": "comment.put",
+          "kind": "merge",
+          "expect": {
+            "head": "$pr.head"
+          }
+        },
+        {
+          "kind": "stage.set",
           "args": {
-            "body": "$run.reason",
-            "slot": "approver"
+            "value": "done"
           }
         }
       ],
-      "example_cmd": "factory outcome needs-human --reason \u003creason\u003e"
+      "example_cmd": "factory outcome merge --summary \u003csummary\u003e"
+    },
+    {
+      "name": "needs-review",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "comment.upsert",
+          "args": {
+            "body": "$run.summary",
+            "slot": "automerge"
+          }
+        },
+        {
+          "kind": "stage.set",
+          "args": {
+            "value": "needs-review"
+          }
+        }
+      ],
+      "example_cmd": "factory outcome needs-review --summary \u003csummary\u003e"
     }
   ],
   "output": "read-only",
@@ -74,8 +94,7 @@
     "url": ""
   },
   "settings": {
-    "bot_login": "jetbrains-air[bot]",
-    "branch_pattern": "ez/{ticket}-{slug}",
+    "branch_pattern": "ez/factory/{ticket}-{slug}",
     "commit_prefix": "#{ticket} "
   },
   "task": {

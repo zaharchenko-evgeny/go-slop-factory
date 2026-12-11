@@ -1,5 +1,5 @@
 {
-  "branch": "ez/42-fix-login-redirect",
+  "branch": "ez/factory/42-fix-login-redirect",
   "eligible": true,
   "env": {
     "name": "engine"
@@ -10,19 +10,47 @@
   "outcomes": [
     {
       "name": "resolved",
+      "inputs": [
+        {
+          "var": "$run.summary",
+          "field": "summary",
+          "flag": "--summary"
+        }
+      ],
       "effects": [
+        {
+          "kind": "comment.upsert",
+          "args": {
+            "body": "$run.summary",
+            "slot": "fix-summary"
+          }
+        },
         {
           "kind": "stage.set",
           "args": {
-            "value": "in-review"
+            "value": "local-review"
           }
         }
       ],
-      "example_cmd": "factory outcome resolved"
+      "example_cmd": "factory outcome resolved --summary \u003csummary\u003e"
     },
     {
       "name": "unresolvable",
+      "inputs": [
+        {
+          "var": "$run.reason",
+          "field": "reason",
+          "flag": "--reason"
+        }
+      ],
       "effects": [
+        {
+          "kind": "comment.put",
+          "args": {
+            "body": "$run.reason",
+            "slot": "blocked"
+          }
+        },
         {
           "kind": "stage.set",
           "args": {
@@ -30,10 +58,10 @@
           }
         }
       ],
-      "example_cmd": "factory outcome unresolvable"
+      "example_cmd": "factory outcome unresolvable --reason \u003creason\u003e"
     }
   ],
-  "output": "push-to-source",
+  "output": "as-instructed",
   "pr": {
     "number": 7,
     "repo": "go-slop-factory",
@@ -61,8 +89,7 @@
     "ask": {
       "enabled": false
     },
-    "bot_login": "jetbrains-air[bot]",
-    "branch_pattern": "ez/{ticket}-{slug}",
+    "branch_pattern": "ez/factory/{ticket}-{slug}",
     "commit_prefix": "#{ticket} ",
     "mode": "update"
   },
