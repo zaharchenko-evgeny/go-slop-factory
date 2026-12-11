@@ -24,6 +24,7 @@ const Type = "pod"
 
 // Executor implements runtimekit.Executor with Kubernetes pods driven through kubectl.
 type Executor struct {
+	*common.Containers
 	name       string
 	cfg        Config
 	tmpl       *Template
@@ -36,7 +37,6 @@ type Executor struct {
 	policyWait time.Duration // wait after applying a NetworkPolicy: CNIs enforce it asynchronously
 
 	mu      sync.Mutex
-	running map[core.RunID]bool
 	runs    map[core.RunID]*runState
 	envTmpl map[string]*Template // environments.<env>.pod.template by path
 }
@@ -56,10 +56,12 @@ func NewWithRunner(name string, cfg Config, template []byte, run Runner) (*Execu
 	if err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
-	return &Executor{
+	e := &Executor{
 		name: name, cfg: cfg, tmpl: tmpl, run: run, getenv: os.Getenv, now: time.Now, retryDelay: 2 * time.Second, policyWait: policySettle,
-		running: map[core.RunID]bool{}, runs: map[core.RunID]*runState{},
-	}, nil
+		runs: map[core.RunID]*runState{},
+	}
+	e.Containers = e.newContainers()
+	return e, nil
 }
 
 func (e *Executor) Name() string { return e.name }
@@ -121,14 +123,6 @@ func (e *Executor) shell(ctx context.Context, pod, script string) (Result, error
 }
 
 func (e *Executor) taskPod(taskKey string) string { return taskPodName(e.name, taskKey) }
-
-// targetPod is the pod a run executes in: the task's shared pod when reused, else its own.
-func (e *Executor) targetPod(id core.RunID) string {
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		return e.taskPod(entry.Spec.TaskKey)
-	}
-	return podName(e.name, string(id))
-}
 
 func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) ([]byte, error) {
 	labels := map[string]string{labelName: labelValue(e.name)}
@@ -218,16 +212,13 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 
 // Teardown deletes a single-run pod. A reused task pod stays until ReleaseTask or PruneIdle.
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
-	reused := false
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		reused = true
-	}
-	target := e.targetPod(id)
+	reused := e.Reused(id)
+	target := e.Target(id)
 	e.mu.Lock()
 	r := e.runs[id]
 	delete(e.runs, id)
-	delete(e.running, id)
 	e.mu.Unlock()
+	e.End(id)
 	if r != nil {
 		r.cancel()
 	}

@@ -2,11 +2,11 @@ package pod
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -14,54 +14,13 @@ import (
 // annIdleSince marks a reused task pod nobody is running in; PruneIdle ages it out.
 const annIdleSince = "factory.idle-since"
 
-func (e *Executor) ContainerCheckout() bool { return true }
-func (e *Executor) ReusesTask() bool        { return e.cfg.Reuse }
-
-func (e *Executor) execShell(ctx context.Context, ws runtimekit.Workspace, script string) (Result, error) {
-	return e.shell(ctx, e.targetPod(ws.RunID), script)
-}
-
-func (e *Executor) HeadSHA(ctx context.Context, ws runtimekit.Workspace) (string, error) {
-	script := common.ContainerHeadSHAScript(ws)
-	if script == "" {
-		return "", nil
+// containerExec runs a script in the run's pod; withEnv sources the run's env file first.
+func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, script string, withEnv bool) (string, error) {
+	if withEnv {
+		script = sourceEnv(ws) + script
 	}
-	res, err := e.execShell(ctx, ws, script)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.Stdout), nil
-}
-
-func (e *Executor) HasUnpushedCommits(ctx context.Context, ws runtimekit.Workspace) (bool, error) {
-	res, err := e.execShell(ctx, ws, common.ContainerHasUnpushedScript(ws))
-	if err != nil {
-		return false, fmt.Errorf("check unpushed commits in pod: %w", err)
-	}
-	return strings.TrimSpace(res.Stdout) != "0", nil
-}
-
-func (e *Executor) VerifyHygiene(ctx context.Context, ws runtimekit.Workspace) error {
-	detach := false
-	if entry, ok := e.book.Get(ws.RunID); ok {
-		detach = entry.Spec.Detach
-	}
-	if _, err := e.execShell(ctx, ws, common.ContainerHygieneScript(ws, detach)); err != nil {
-		return fmt.Errorf("hygiene in pod: %w", err)
-	}
-	return nil
-}
-
-func (e *Executor) PushBranch(ctx context.Context, ws runtimekit.Workspace, branch string) (string, error) {
-	if branch == "" {
-		return "", errors.New("push branch: empty branch")
-	}
-	res, err := e.execShell(ctx, ws, sourceEnv(ws)+common.ContainerPushScript(ws, branch))
-	if err != nil {
-		return "", fmt.Errorf("push %s from pod: %w", branch, err)
-	}
-	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-	return strings.TrimSpace(lines[len(lines)-1]), nil
+	res, err := e.shell(ctx, e.Target(ws.RunID), script)
+	return res.Stdout, err
 }
 
 // markIdle stamps a reused pod so PruneIdle can age it out. A pod keeps no state a stop could
@@ -74,64 +33,42 @@ func (e *Executor) markIdle(ctx context.Context, pod string) error {
 	return nil
 }
 
-func (e *Executor) StopTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	return e.markIdle(ctx, e.taskPod(taskKey))
-}
-
-func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	return e.deletePod(ctx, e.taskPod(taskKey))
-}
-
-func (e *Executor) activePods() map[string]bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	active := make(map[string]bool, len(e.runs))
-	for _, r := range e.runs {
-		active[r.pod] = true
-	}
-	return active
-}
-
-// PruneIdle deletes reused task pods idle longer than reuse_ttl, except keepTaskKeys and pods
-// a run in this process uses. shortcut: a pod claimed between the list and the delete is lost;
-// the next run re-clones, so no state is at risk beyond unpushed commits on a non-leased task.
-func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
-	ttl := e.cfg.ReuseTTLDuration()
-	if ttl <= 0 {
-		return 0, nil
-	}
+// idlePods lists this executor's task pods that carry an idle stamp.
+// shortcut: a pod claimed between the list and the delete is lost; the next run re-clones, so no
+// state is at risk beyond unpushed commits on a non-leased task.
+func (e *Executor) idlePods(ctx context.Context, skip func(string) bool) ([]common.IdleTarget, error) {
 	res, err := e.kubectl(ctx, "get", "pods", "-l", labelName+"="+labelValue(e.name)+","+labelTask, "-o",
-		`jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.factory\.task}{"\t"}{.metadata.annotations.factory\.idle-since}{"\n"}{end}`)
+		`jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.factory\.idle-since}{"\n"}{end}`)
 	if err != nil {
-		return 0, fmt.Errorf("prune idle pods: list: %w", err)
+		return nil, fmt.Errorf("prune idle pods: list: %w", err)
 	}
-	keep := map[string]bool{}
-	for _, k := range keepTaskKeys {
-		keep[k] = true
-	}
-	active := e.activePods()
-	pruned := 0
-	var errs []error
+	var idle []common.IdleTarget
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) < 3 || f[2] == "" || active[f[0]] || keep[f[1]] {
+		if len(f) < 2 || f[1] == "" || skip(f[0]) {
 			continue
 		}
-		since, perr := time.Parse(time.RFC3339, f[2])
-		if perr != nil || e.now().Sub(since) < ttl {
-			continue
+		if since, err := time.Parse(time.RFC3339, f[1]); err == nil {
+			idle = append(idle, common.IdleTarget{Name: f[0], Since: since})
 		}
-		if derr := e.deletePod(ctx, f[0]); derr != nil {
-			errs = append(errs, derr)
-			continue
-		}
-		pruned++
 	}
-	return pruned, errors.Join(errs...)
+	return idle, nil
+}
+
+func (e *Executor) deleteIdlePod(ctx context.Context, name string) (bool, error) {
+	if err := e.deletePod(ctx, name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// newContainers wires the shared container-mode logic to kubectl.
+func (e *Executor) newContainers() *common.Containers {
+	return &common.Containers{
+		Noun: "pod", Config: e.cfg.Config, Book: &e.book, Checkout: true,
+		Now:     func() time.Time { return e.now() },
+		OwnName: func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
+		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,
+		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod,
+	}
 }

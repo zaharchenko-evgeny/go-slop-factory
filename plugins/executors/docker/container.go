@@ -29,18 +29,8 @@ type execRun struct {
 	mu       sync.Mutex
 }
 
-func (e *Executor) ContainerCheckout() bool { return e.cfg.ContainerCheckout() }
-func (e *Executor) ReusesTask() bool        { return e.cfg.Reuse }
-
 func (e *Executor) taskContainerName(taskKey string) string {
 	return "factory-" + common.Sanitize(e.name) + "-task-" + common.Sanitize(taskKey)
-}
-
-func (e *Executor) targetContainerName(id core.RunID) string {
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		return e.taskContainerName(entry.Spec.TaskKey)
-	}
-	return e.containerName(id)
 }
 
 func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws runtimekit.Workspace) []string {
@@ -108,7 +98,7 @@ func (e *Executor) envFilePath(ws runtimekit.Workspace) string {
 }
 
 func (e *Executor) dockerExecShell(ctx context.Context, ws runtimekit.Workspace, envFile, script string) (Result, error) {
-	name := e.targetContainerName(ws.RunID)
+	name := e.Target(ws.RunID)
 	args := []string{"exec"}
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
@@ -126,7 +116,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 	if err != nil {
 		return runtimekit.RunHandle{}, err
 	}
-	name := e.targetContainerName(ws.RunID)
+	name := e.Target(ws.RunID)
 	created, err := e.ensureContainer(ctx, name, image, entry, ws)
 	if err != nil {
 		return runtimekit.RunHandle{}, err
@@ -217,9 +207,7 @@ func (e *Executor) collectContainerMode(ctx context.Context, ws runtimekit.Works
 		out.State = core.RunStateSucceeded
 	}
 	r.mu.Unlock()
-	e.mu.Lock()
-	delete(e.running, ws.RunID)
-	e.mu.Unlock()
+	e.End(ws.RunID)
 	if entry, ok := e.book.Get(ws.RunID); ok {
 		if f, lerr := common.OpenLog(entry.Spec.StateDir, ws.RunID); lerr == nil {
 			_, _ = f.WriteString(out.Stdout + out.Stderr)
@@ -231,65 +219,25 @@ func (e *Executor) collectContainerMode(ctx context.Context, ws runtimekit.Works
 	return out, err
 }
 
-func (e *Executor) HeadSHA(ctx context.Context, ws runtimekit.Workspace) (string, error) {
-	script := common.ContainerHeadSHAScript(ws)
-	if script == "" {
-		return "", nil
+// containerExec runs a script in the run's container; withEnv passes the run's env-file.
+func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, script string, withEnv bool) (string, error) {
+	envFile := ""
+	if withEnv {
+		envFile = e.envFilePath(ws)
 	}
-	res, err := e.dockerExecShell(ctx, ws, "", script)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.Stdout), nil
+	res, err := e.dockerExecShell(ctx, ws, envFile, script)
+	return res.Stdout, err
 }
 
-func (e *Executor) HasUnpushedCommits(ctx context.Context, ws runtimekit.Workspace) (bool, error) {
-	res, err := e.dockerExecShell(ctx, ws, "", common.ContainerHasUnpushedScript(ws))
-	if err != nil {
-		return false, fmt.Errorf("check unpushed commits in container: %w", err)
-	}
-	return strings.TrimSpace(res.Stdout) != "0", nil
-}
-
-func (e *Executor) VerifyHygiene(ctx context.Context, ws runtimekit.Workspace) error {
-	detach := false
-	if entry, ok := e.book.Get(ws.RunID); ok {
-		detach = entry.Spec.Detach
-	}
-	if _, err := e.dockerExecShell(ctx, ws, "", common.ContainerHygieneScript(ws, detach)); err != nil {
-		return fmt.Errorf("hygiene in container: %w", err)
+func (e *Executor) stopContainer(ctx context.Context, name string) error {
+	if _, err := e.run(ctx, "stop", "-t", "10", name); err != nil && !isNoSuch(err) {
+		return err
 	}
 	return nil
 }
 
-func (e *Executor) PushBranch(ctx context.Context, ws runtimekit.Workspace, branch string) (string, error) {
-	if branch == "" {
-		return "", fmt.Errorf("push branch: empty branch")
-	}
-	res, err := e.dockerExecShell(ctx, ws, e.envFilePath(ws), common.ContainerPushScript(ws, branch))
-	if err != nil {
-		return "", fmt.Errorf("push %s from container: %w", branch, err)
-	}
-	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-	return strings.TrimSpace(lines[len(lines)-1]), nil
-}
-
-// StopTask stops a reused per-task container without removing its disk state.
-func (e *Executor) StopTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	if _, err := e.run(ctx, "stop", "-t", "10", e.taskContainerName(taskKey)); err != nil && !isNoSuch(err) {
-		return fmt.Errorf("stop task container %s: %w", taskKey, err)
-	}
-	return nil
-}
-
-func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	if _, err := e.run(ctx, "rm", "-f", e.taskContainerName(taskKey)); err != nil && !isNoSuch(err) {
+func (e *Executor) removeContainer(ctx context.Context, name string) error {
+	if _, err := e.run(ctx, "rm", "-f", name); err != nil && !isNoSuch(err) {
 		return err
 	}
 	return nil
@@ -303,94 +251,59 @@ func isRunningContainerErr(err error) bool {
 	return strings.Contains(m, "is running") || strings.Contains(m, "running container")
 }
 
-func (e *Executor) nowTime() time.Time {
-	if e.now != nil {
-		return e.now()
-	}
-	return time.Now()
-}
-
-func (e *Executor) activeContainerNames(exclude core.RunID) map[string]bool {
-	e.mu.Lock()
-	ids := make([]core.RunID, 0, len(e.execRuns)+len(e.running))
-	for id, r := range e.execRuns {
-		if id == exclude {
-			continue
-		}
-		select {
-		case <-r.done:
-		default:
-			ids = append(ids, id)
-		}
-	}
-	for id := range e.running {
-		if id != exclude {
-			ids = append(ids, id)
-		}
-	}
-	e.mu.Unlock()
-	active := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		active[e.targetContainerName(id)] = true
-	}
-	return active
-}
-
-// PruneIdle removes exited per-task containers of this executor that have been stopped longer than
-// reuse_ttl, excluding any taskKey in keepTaskKeys or active in this process.
-func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
-	ttl := e.cfg.ReuseTTLDuration()
-	if ttl <= 0 {
-		return 0, nil
-	}
+// idleContainers lists this executor's exited task containers with the time they exited.
+func (e *Executor) idleContainers(ctx context.Context, skip func(string) bool) ([]common.IdleTarget, error) {
 	res, err := e.run(ctx, "ps", "-a", "--filter", "label=factory.name="+e.name, "--filter", "status=exited", "--format", "{{.Names}}")
 	if err != nil {
-		return 0, fmt.Errorf("prune idle containers: list: %w", err)
-	}
-	keep := make(map[string]bool, len(keepTaskKeys))
-	for _, k := range keepTaskKeys {
-		if k != "" {
-			keep[strings.ToLower(e.taskContainerName(k))] = true
-		}
+		return nil, fmt.Errorf("prune idle containers: list: %w", err)
 	}
 	taskPrefix := "factory-" + common.Sanitize(e.name) + "-task-"
-	active := e.activeContainerNames("")
 	var candidates []string
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		name := strings.TrimSpace(line)
-		if name != "" && strings.HasPrefix(name, taskPrefix) && !active[name] && !keep[strings.ToLower(name)] {
+		if name != "" && strings.HasPrefix(name, taskPrefix) && !skip(name) {
 			candidates = append(candidates, name)
 		}
 	}
 	if len(candidates) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	inspectArgs := append([]string{"inspect", "--format", "{{.Name}} {{.State.FinishedAt}}"}, candidates...)
 	ins, err := e.run(ctx, inspectArgs...)
 	if err != nil && (!isNoSuch(err) || strings.TrimSpace(ins.Stdout) == "") {
-		return 0, fmt.Errorf("prune idle containers: inspect: %w", err)
+		return nil, fmt.Errorf("prune idle containers: inspect: %w", err)
 	}
-	now := e.nowTime()
-	pruned := 0
-	var errs []error
+	var idle []common.IdleTarget
 	for _, line := range strings.Split(ins.Stdout, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			continue
 		}
-		name := strings.TrimPrefix(fields[0], "/")
-		finishedAt, err := time.Parse(time.RFC3339Nano, fields[1])
-		if err != nil || finishedAt.IsZero() || now.Sub(finishedAt) < ttl || e.activeContainerNames("")[name] {
-			continue
+		if finishedAt, err := time.Parse(time.RFC3339Nano, fields[1]); err == nil {
+			idle = append(idle, common.IdleTarget{Name: strings.TrimPrefix(fields[0], "/"), Since: finishedAt})
 		}
-		// Omit -f so Docker atomically refuses to delete a container restarted concurrently.
-		if _, err := e.run(ctx, "rm", name); err != nil {
-			if !isNoSuch(err) && !isRunningContainerErr(err) {
-				errs = append(errs, fmt.Errorf("prune idle container %s: %w", name, err))
-			}
-			continue
-		}
-		pruned++
 	}
-	return pruned, errors.Join(errs...)
+	return idle, nil
+}
+
+// removeIdleContainer omits -f so Docker atomically refuses to delete a container restarted concurrently.
+func (e *Executor) removeIdleContainer(ctx context.Context, name string) (bool, error) {
+	if _, err := e.run(ctx, "rm", name); err != nil {
+		if isNoSuch(err) || isRunningContainerErr(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("prune idle container %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// newContainers wires the shared container-mode logic to docker.
+func (e *Executor) newContainers() *common.Containers {
+	return &common.Containers{
+		Noun: "container", Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
+		Now:     func() time.Time { return e.now() },
+		OwnName: e.containerName, TaskName: e.taskContainerName,
+		Shell: e.containerExec, StopTarget: e.stopContainer, DeleteTarget: e.removeContainer,
+		ListIdle: e.idleContainers, DeleteIfIdle: e.removeIdleContainer,
+	}
 }

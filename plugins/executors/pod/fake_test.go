@@ -197,7 +197,7 @@ func (k *fakeKube) get(args []string) (Result, error) {
 		var lines []string
 		for name, p := range k.pods {
 			if _, ok := p.annotations["factory.task"]; ok {
-				lines = append(lines, name+"\t"+p.annotations["factory.task"]+"\t"+p.annotations["factory.idle-since"])
+				lines = append(lines, name+"\t"+p.annotations["factory.idle-since"])
 			}
 		}
 		return Result{Stdout: strings.Join(lines, "\n")}, nil

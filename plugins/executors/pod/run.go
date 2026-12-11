@@ -40,18 +40,12 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	if ws.OutDir == "" {
 		return runtimekit.RunHandle{}, fmt.Errorf("run %s has no out dir", ws.RunID)
 	}
-	e.mu.Lock()
-	if e.running[ws.RunID] {
-		e.mu.Unlock()
-		return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+	if err := e.Begin(ws.RunID); err != nil {
+		return runtimekit.RunHandle{}, err
 	}
-	e.running[ws.RunID] = true
-	e.mu.Unlock()
 	h, err := e.start(ctx, entry, ws, cmd)
 	if err != nil {
-		e.mu.Lock()
-		delete(e.running, ws.RunID)
-		e.mu.Unlock()
+		e.End(ws.RunID)
 		return runtimekit.RunHandle{}, err
 	}
 	return h, nil
@@ -62,7 +56,7 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 	if err != nil {
 		return runtimekit.RunHandle{}, err
 	}
-	pod := e.targetPod(ws.RunID)
+	pod := e.Target(ws.RunID)
 	created, err := e.ensurePod(ctx, pod, entry, ws.RunID)
 	if err != nil {
 		return runtimekit.RunHandle{}, fmt.Errorf("create pod %s: %w", pod, err)
@@ -285,7 +279,7 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 		}
 		return out, fmt.Errorf("copy out dir from pod: %w", err)
 	}
-	e.finish(ws.RunID)
+	e.End(ws.RunID)
 	out.ExitCode = code
 	switch {
 	case stopped:
@@ -310,15 +304,9 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 
 // lost reports a run whose pod vanished; whatever outcome reached the host is still read.
 func (e *Executor) lost(out runtimekit.RunOutput, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
-	e.finish(ws.RunID)
+	e.End(ws.RunID)
 	out.State = core.RunStateLost
 	var err error
 	out.Outcome, err = common.ReadOutcome(ws.OutDir)
 	return out, err
-}
-
-func (e *Executor) finish(id core.RunID) {
-	e.mu.Lock()
-	delete(e.running, id)
-	e.mu.Unlock()
 }
