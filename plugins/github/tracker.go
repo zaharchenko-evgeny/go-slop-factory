@@ -497,11 +497,26 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 		fieldLabels = append(fieldLabels, k+":"+v)
 	}
 	sort.Strings(fieldLabels)
-	n, err := t.createIssue(ctx, spec.Title, spec.Body, append(labels, fieldLabels...))
+	n, err := t.createIssue(ctx, spec.Title, blockedByBody(spec.Body, spec.BlockedBy), append(labels, fieldLabels...))
 	if err != nil {
 		return core.TaskRef{}, err
 	}
 	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
+}
+
+// blockedByBody appends one "Blocked by #N" line per blocker, the form blockedByRe reads back.
+func blockedByBody(body string, blockedBy []string) string {
+	for _, ref := range blockedBy {
+		if ref = strings.TrimPrefix(strings.TrimSpace(ref), "#"); ref == "" {
+			continue
+		}
+		body = strings.TrimRight(body, "\n")
+		if body != "" {
+			body += "\n\n"
+		}
+		body += "Blocked by #" + ref
+	}
+	return body
 }
 
 // appendBody adds line to the parent issue body unless present.

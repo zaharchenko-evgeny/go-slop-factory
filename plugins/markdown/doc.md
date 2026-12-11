@@ -22,6 +22,7 @@ Keys sit under `trackers.<name>`.
 ## Behavior
 
 - Frontmatter keys: `id`, `title`, `stage`, `state`, `labels`, `fields`, `assignee`, `blockers`, `children`, `closed`, `stage_since`, `updated_at`, `history`, `comments`, `lessons`.
+- `factory task submit --blocked-by R1,R2` writes those refs into `blockers`; the task's `blockers_closed` fact stays false until every one of them closes.
 - A file without frontmatter fails to load.
 - A task id must be a plain file name without a leading dot.
 - Stage `done` closes the task.

@@ -25,6 +25,7 @@ Keys sit under `trackers.<name>`.
 ## Behavior
 
 - Stage `done` always closes the issue as completed.
+- `factory task submit --blocked-by N` appends a `Blocked by #N` line to the body; `ReadTask` reads those lines back as `blockers_closed`. The native issue-dependency and sub-issue APIs are not used, so those body lines are the whole edge.
 - `field.set` writes a `<field>:<value>` label and drops other labels with that prefix.
 - `environments.<env>.scope` filters issues by `<key>:<value>` labels.
 - Comments from Bot users or with a factory marker count as bot comments.

@@ -284,6 +284,25 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		}
 	})
 
+	t.Run("create task with blocked_by keeps the edge open until the blocker closes", func(t *testing.T) {
+		h := newOne(t)
+		c, ok := h.Tracker.(core.TaskCreator)
+		if !ok {
+			t.Fatal("tracker does not implement core.TaskCreator")
+		}
+		ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "Dependent", BlockedBy: []string{opts.TaskID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ti(read(t, h, ref.ID)).BlockersClosed {
+			t.Fatalf("blocker %s is open, so blockers_closed must be false", opts.TaskID)
+		}
+		apply(t, h, eff(core.EffectStageSet, opts.TaskID, map[string]any{"value": "done"}))
+		if !ti(read(t, h, ref.ID)).BlockersClosed {
+			t.Fatal("blockers_closed must become true once the blocker closes")
+		}
+	})
+
 	t.Run("unsupported effect and missing target error", func(t *testing.T) {
 		h := newOne(t)
 		if err := h.Tracker.Apply(ctx, eff("bogus", opts.TaskID, nil)); err == nil {

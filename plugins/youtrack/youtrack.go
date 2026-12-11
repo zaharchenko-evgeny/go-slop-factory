@@ -561,6 +561,16 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 	if err != nil {
 		return core.TaskRef{}, err
 	}
+	for _, blocker := range spec.BlockedBy {
+		blocker = strings.TrimPrefix(strings.TrimSpace(blocker), "#")
+		if blocker == "" {
+			continue
+		}
+		// "is required for" on the blocker is the Depend INWARD link ReadTask counts as a blocker.
+		if err := t.command(ctx, blocker, "is required for "+id); err != nil {
+			return core.TaskRef{}, fmt.Errorf("tracker %s: link blocker %s: %w", t.name, blocker, err)
+		}
+	}
 	return core.TaskRef{Tracker: t.name, ID: id}, nil
 }
 

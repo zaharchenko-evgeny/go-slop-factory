@@ -1,0 +1,131 @@
+package cli_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+)
+
+// writeDepsFactory builds a local factory with the default sqlite tracker and a waiting stage.
+func writeDepsFactory(t *testing.T) string {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factoryYAML := `name: deps-demo
+surface: local
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev, harness: shell }
+environments:
+  main: {}
+surfaces:
+  local:
+    type: local
+`
+	workflowYAML := `stages:
+  final: [done]
+  waiting:
+    ready:
+      wait: 'task.blockers_closed'
+  working:
+    in-dev:
+      node: implement
+      timeout: 30m
+nodes:
+  implement:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    outcomes:
+      done:
+        do: [{ stage.set: done }]
+`
+	for name, body := range map[string]string{
+		"factory.yaml":  factoryYAML,
+		"workflow.yaml": workflowYAML,
+		"roles/dev.md":  "Do the task.\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func writeBatch(t *testing.T, dir string, entries string) string {
+	t.Helper()
+	path := filepath.Join(dir, "batch.json")
+	if err := os.WriteFile(path, []byte(entries), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func submitBatch(t *testing.T, dir, batch string) (cli.SubmitResult, error) {
+	t.Helper()
+	out, errOut, err := execCLI(t, "-C", dir, "--json", "task", "submit", "--batch", batch)
+	if err != nil {
+		return cli.SubmitResult{}, err
+	}
+	var res cli.SubmitResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("decode submit: %v\n%s%s", err, out, errOut)
+	}
+	return res, nil
+}
+
+func TestTaskSubmitCreatesBatchInDependencyOrder(t *testing.T) {
+	dir := writeDepsFactory(t)
+	batch := writeBatch(t, dir, `[
+  {"title": "Child", "key": "child", "blocked_by": ["base"]},
+  {"title": "Base", "key": "base"}
+]`)
+	res, err := submitBatch(t, dir, batch)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if len(res.Created) != 2 {
+		t.Fatalf("created %+v", res.Created)
+	}
+	if res.Created[0].Title != "Base" || res.Created[1].Title != "Child" {
+		t.Fatalf("a blocked entry must be created after its blocker, got %+v", res.Created)
+	}
+	if res.Created[0].ID == res.Created[1].ID {
+		t.Fatalf("distinct ids expected, got %+v", res.Created)
+	}
+}
+
+func TestTaskSubmitRefusesBatchCycleBeforeCreating(t *testing.T) {
+	dir := writeDepsFactory(t)
+	batch := writeBatch(t, dir, `[
+  {"title": "A", "key": "a", "blocked_by": ["b"]},
+  {"title": "B", "key": "b", "blocked_by": ["a"]}
+]`)
+	_, errOut, err := execCLI(t, "-C", dir, "task", "submit", "--batch", batch)
+	if err == nil || !strings.Contains(err.Error(), "dependency cycle in --batch") {
+		t.Fatalf("want a cycle error, got %v\n%s", err, errOut)
+	}
+	// Nothing was created: the next submit gets the first id.
+	if out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "First real task"); err != nil || !strings.Contains(out, "T-1") {
+		t.Fatalf("cycle must create nothing: %v\n%s%s", err, out, errOut)
+	}
+}
+
+func TestTaskSubmitBlockedBy(t *testing.T) {
+	dir := writeDepsFactory(t)
+	if out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Blocker"); err != nil || !strings.Contains(out, "T-1") {
+		t.Fatalf("submit blocker: %v\n%s%s", err, out, errOut)
+	}
+	out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Dependent", "--blocked-by", "T-1")
+	if err != nil || !strings.Contains(out, "T-2") {
+		t.Fatalf("submit --blocked-by: %v\n%s%s", err, out, errOut)
+	}
+}
