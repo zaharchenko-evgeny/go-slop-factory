@@ -48,18 +48,18 @@ func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, jsonOu
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
 	doctorCredentials(&report, def)
-	a.doctorGraph(ctx, &report, cw, surfaceOverride)
+	a.doctorGraph(ctx, &report, cw)
 	return a.emitDoctor(report, jsonOut)
 }
 
 // doctorGraph reads every environment's tracker and reports a cycle, a blocker that does not exist,
 // and a waiting task whose blockers are all closed. A factory that cannot open skips the check.
-func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.CompiledWorkflow, surfaceOverride string) {
-	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
+func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.CompiledWorkflow) {
+	eng, err := core.NewEngine(cw, a.Reg, core.EngineOptions{})
 	if err != nil {
 		return
 	}
-	defer f.Close(ctx)
+	defer eng.Close()
 	waiting := map[string]bool{}
 	for stage := range cw.Definition.Workflow.Stages.Waiting {
 		waiting[stage] = true
@@ -71,7 +71,7 @@ func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.Co
 	sort.Strings(envNames)
 	for _, envName := range envNames {
 		env := cw.Definition.Factory.Environments[envName]
-		tr, ok := f.Engine.Tracker(env.Tracker)
+		tr, ok := eng.Tracker(env.Tracker)
 		if !ok {
 			continue
 		}

@@ -260,7 +260,15 @@ func orderEntries(entries []batchEntry) ([]int, error) {
 	visit = func(i int, path []string) error {
 		switch state[i] {
 		case grey:
-			return fmt.Errorf("dependency cycle in --batch: %s -> %s", strings.Join(path, " -> "), name(i))
+			start := 0
+			for k, n := range path {
+				if n == name(i) {
+					start = k
+					break
+				}
+			}
+			loop := append(append([]string(nil), path[start:]...), name(i))
+			return fmt.Errorf("dependency cycle in --batch: %s", strings.Join(loop, " -> "))
 		case black:
 			return nil
 		}
