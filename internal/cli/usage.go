@@ -22,7 +22,7 @@ Lifecycle commands:
   halt [--reason R] [--by U]      Activate kill switch to freeze outbound mutations
   resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
-  overview                        Show status and tasks across all registered factories
+  overview [--only N[,N]]        Show status and tasks across registered factories (-F N / --only narrow it)
   registry <list|add|remove>      Manage the local factory registry
   task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
                                   Submit, attach, change stage, inspect, open locally, reply to, reset limits,

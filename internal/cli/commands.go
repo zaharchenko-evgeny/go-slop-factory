@@ -37,6 +37,7 @@ func (p Placement) String() string {
 // invocation is one parsed command line: the resolved global flags and the subcommand arguments.
 type invocation struct {
 	dir, surface string
+	factory      string // -F; only `overview` reads it, as a filter
 	args         []string
 	json         bool
 }
@@ -119,7 +120,7 @@ func laptopCommands() map[string]command {
 			return a.cmdStatus(ctx, c.dir, c.surface, c.json)
 		}),
 		"overview": laptopCmd(func(a *App, ctx context.Context, c invocation) error {
-			return a.cmdOverview(ctx, c.dir, c.surface, c.json)
+			return a.cmdOverview(ctx, c.dir, c.surface, c.factory, c.args, c.json)
 		}),
 		"eval": laptopCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdEval(ctx, c.dir, c.args, c.json)

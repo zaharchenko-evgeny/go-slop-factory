@@ -40,7 +40,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	if !ok {
 		return &ExitError{Code: 2, Err: fmt.Errorf("unknown command %q (run 'factory help')", name)}
 	}
-	inv := invocation{dir: resolvedDir, surface: *surfaceOverride, args: rest[1:], json: *jsonOut}
+	inv := invocation{dir: resolvedDir, surface: *surfaceOverride, factory: *factoryName, args: rest[1:], json: *jsonOut}
 	if cmd.place(a, inv.args) == PlaceState {
 		exit, forwarded, err := a.forward(ctx, inv, name)
 		if err != nil {

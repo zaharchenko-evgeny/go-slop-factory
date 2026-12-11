@@ -224,6 +224,9 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       payload: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "trigger: JSON payload" })),
       url: Type.Optional(Type.String({ description: "trigger: receiver base URL; omit to process locally" })),
       now: Type.Optional(Type.Boolean({ description: "stop/restart: do not wait for active runs" })),
+      factories: Type.Optional(
+        Type.Array(Type.String(), { description: "watch: restrict monitoring to these registered factories; omit to poll every registered factory" }),
+      ),
       purge: Type.Optional(
         Type.Boolean({ description: "undeploy: delete the entire state directory (journal, logs, and leased local checkouts)" }),
       ),
@@ -256,10 +259,11 @@ export function registerFactoryTools(rt: FactoryRuntime): void {
       }
       if (params.action === "watch" || params.action === "unwatch") {
         const enabled = params.action === "watch";
-        rt.setWatching(ctx, enabled);
+        const names = enabled && params.factories?.length ? params.factories : undefined;
+        rt.setWatching(ctx, enabled, names);
         return result(
-          enabled ? "background factory monitoring started for this session" : "background factory monitoring stopped for this session",
-          { action: params.action, done: true, watching: enabled },
+          enabled ? `background factory monitoring started${names ? ` for ${names.join(", ")}` : " for this session"}` : "background factory monitoring stopped for this session",
+          { action: params.action, done: true, watching: enabled, ...(names ? { factories: names } : {}) },
         );
       }
       if (params.action === "undeploy") {
