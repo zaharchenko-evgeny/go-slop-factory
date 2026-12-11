@@ -145,7 +145,7 @@ func TestLaptopAndAgentCommandsAreNeverForwarded(t *testing.T) {
 	dir := validateDef(t, "http://127.0.0.1:1", closerNode)
 	for _, args := range [][]string{
 		{"describe"}, {"status"}, {"validate"}, {"plugins"}, {"help"},
-		{"task", "open", "T-1"},
+		{"task", "open", "T-1"}, {"task", "handback", "T-1"},
 		{"trigger", "hook", "--url", "http://127.0.0.1:1"},
 		{"outcome", "done"},
 		{"begin", "--node", "closer"},

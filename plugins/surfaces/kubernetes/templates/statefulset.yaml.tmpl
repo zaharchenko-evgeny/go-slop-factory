@@ -56,6 +56,23 @@ spec:
             - name: definition
               mountPath: {{json .DefinitionDir}}
               readOnly: true
+        - name: ui
+          image: {{json .Image}}
+          command: {{json .UICommand}}
+          env: {{json .Env}}
+{{- if .EnvFrom}}
+          envFrom: {{json .EnvFrom}}
+{{- end}}
+          ports:
+            - name: ui
+              containerPort: {{.UIPort}}
+          volumeMounts:
+            - name: state
+              mountPath: {{json .StateBase}}
+              readOnly: true
+            - name: definition
+              mountPath: {{json .DefinitionDir}}
+              readOnly: true
       volumes:
         - name: definition
           configMap:

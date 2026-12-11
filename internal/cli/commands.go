@@ -126,7 +126,7 @@ func laptopCommands() map[string]command {
 		}),
 		// The HTTP server reads the state dir on this machine; only the static export is a state command.
 		"ui": {
-			run: func(a *App, ctx context.Context, c invocation) error { return a.cmdUI(ctx, c.dir, c.args) },
+			run: func(a *App, ctx context.Context, c invocation) error { return a.cmdUI(ctx, c.dir, c.surface, c.args) },
 			place: func(_ *App, args []string) Placement {
 				if peekFlag(args, "export") != "" {
 					return PlaceState
@@ -146,9 +146,10 @@ func stateCommands() map[string]command {
 			run: func(a *App, ctx context.Context, c invocation) error {
 				return a.cmdTask(ctx, c.dir, c.surface, c.args, c.json)
 			},
-			// `task open` leases here and clones on the laptop; a missing subcommand is a usage error.
+			// `task open` and `handback` lease a checkout on this machine, so a surface with remote state
+			// refuses them; a missing subcommand is a usage error.
 			place: func(_ *App, args []string) Placement {
-				if len(args) == 0 || args[0] == "open" {
+				if len(args) == 0 || args[0] == "open" || args[0] == "handback" {
 					return PlaceLaptop
 				}
 				return PlaceState

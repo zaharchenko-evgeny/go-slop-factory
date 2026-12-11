@@ -245,6 +245,15 @@ func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride stri
 }
 
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
+	if def, err := plugins.LoadDefinition(dir); err == nil {
+		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
+			if remote, ok := surf.(core.RemoteSurface); ok {
+				if st, tasks, handled, err := remoteSnapshot(ctx, def, surf, remote); handled {
+					return st, tasks, err
+				}
+			}
+		}
+	}
 	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return core.SurfaceStatus{}, ui.TasksInfo{}, err

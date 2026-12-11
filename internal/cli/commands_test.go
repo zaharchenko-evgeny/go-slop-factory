@@ -37,7 +37,7 @@ func TestCommandPlacements(t *testing.T) {
 		{"overview", nil, PlaceLaptop}, {"eval", nil, PlaceLaptop},
 		{"ui", nil, PlaceLaptop}, {"ui", []string{"--export", "d"}, PlaceState},
 		{"task", []string{"open", "T-1"}, PlaceLaptop}, {"task", nil, PlaceLaptop},
-		{"task", []string{"show", "T-1"}, PlaceState}, {"task", []string{"handback", "T-1"}, PlaceState},
+		{"task", []string{"show", "T-1"}, PlaceState}, {"task", []string{"handback", "T-1"}, PlaceLaptop},
 		{"run", nil, PlaceState}, {"tick", nil, PlaceState}, {"reconcile", nil, PlaceState},
 		{"halt", nil, PlaceState}, {"resume", nil, PlaceState}, {"replay", nil, PlaceState},
 		{"analyze", nil, PlaceState}, {"logs", nil, PlaceState},

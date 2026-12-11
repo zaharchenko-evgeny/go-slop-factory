@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
@@ -49,6 +50,31 @@ func (a *App) forward(ctx context.Context, c invocation, name string) (exit int,
 		TTY:    isInteractiveTTY(a.Stdin, a.Stdout),
 	}
 	return remote.Forward(ctx, def, req)
+}
+
+// remoteSnapshot reads one factory's status and tasks from a surface whose state lives elsewhere: the
+// surface's own status, and `task list` run next to the journal. A stopped factory has no tasks to
+// read. It reports handled false inside the surface's own pod, where the caller reads the state directly.
+func remoteSnapshot(ctx context.Context, def core.Definition, surf core.Surface, remote core.RemoteSurface) (st core.SurfaceStatus, tasks ui.TasksInfo, handled bool, err error) {
+	if st, err = surf.Status(ctx, def); err != nil || !st.Running {
+		return st, tasks, true, err
+	}
+	var out, errOut bytes.Buffer
+	exit, forwarded, err := remote.Forward(ctx, def, core.ForwardRequest{
+		Args: []string{"--json", "task", "list"}, Stdout: &out, Stderr: &errOut,
+	})
+	switch {
+	case err != nil:
+		return st, tasks, true, err
+	case !forwarded:
+		return st, tasks, false, nil
+	case exit != 0:
+		return st, tasks, true, fmt.Errorf("task list exited %d: %s", exit, strings.TrimSpace(errOut.String()))
+	}
+	if err := json.Unmarshal(out.Bytes(), &tasks); err != nil {
+		return st, ui.TasksInfo{}, true, fmt.Errorf("parse task list: %w", err)
+	}
+	return st, tasks, true, nil
 }
 
 // flagKind is how a forwarded flag's laptop file argument becomes literal input.

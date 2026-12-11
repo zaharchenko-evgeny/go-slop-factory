@@ -124,6 +124,14 @@ type ForwardRequest struct {
 	TTY            bool
 }
 
+// RemoteUISurface is optionally implemented by a RemoteSurface that runs the progress UI next to its
+// state. ServeUI makes that UI reachable at addr (host:port) on this machine and blocks until ctx ends,
+// writing the tool's own progress lines to out. It reports served false inside the surface's own pod,
+// where the CLI serves the UI itself.
+type RemoteUISurface interface {
+	ServeUI(ctx context.Context, def Definition, addr string, out io.Writer) (served bool, err error)
+}
+
 // EffectHandler applies one or more effect kinds (e.g. log.put, notify, custom plugins).
 // Implementations must be safe for concurrent use by several goroutines.
 type EffectHandler interface {

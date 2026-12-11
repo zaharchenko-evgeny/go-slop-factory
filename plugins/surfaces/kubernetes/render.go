@@ -28,6 +28,9 @@ const (
 	DefinitionDir = "/etc/factory/definition"
 	// ContainerName is the orchestrator container of the pod.
 	ContainerName = "factory"
+	// UIContainerName is the read-only progress UI container of the pod, and UIPort its HTTP port.
+	UIContainerName = "ui"
+	UIPort          = 8765
 
 	// MaxDefinitionBytes is the ConfigMap size limit.
 	MaxDefinitionBytes = 1 << 20
@@ -221,6 +224,9 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 			{"name": "POD_NAME", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "metadata.name"}}},
 			{"name": "POD_NAMESPACE", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "metadata.namespace"}}},
 		},
+		"UIPort": UIPort,
+		// The UI is best effort: a failure restarts it in place and never takes the pod's readiness with it.
+		"UICommand": []string{"sh", "-c", fmt.Sprintf(`while :; do factory -C %s --surface %s ui --addr 0.0.0.0:%d; sleep 5; done`, DefinitionDir, in.Surface, UIPort)},
 		"LivenessCommand": []string{"sh", "-c", fmt.Sprintf(
 			`f=%s/%s; [ -f "$f" ] && [ $(( $(date +%%s) - $(stat -c %%Y "$f") )) -lt %d ]`, stateRoot, orchestratorkit.HeartbeatFile, maxAge)},
 		"WebhookPort": in.WebhookPort,

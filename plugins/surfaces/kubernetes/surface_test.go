@@ -556,3 +556,28 @@ func TestNewRejectsBadBlocks(t *testing.T) {
 		t.Fatal("a registry is required")
 	}
 }
+
+func TestServeUIPortForwardsToTheUIContainer(t *testing.T) {
+	kube := &fakeKube{reply: podReady("true", 0, "")}
+	s, def := newSurface(t, kube, nil)
+	var out strings.Builder
+	served, err := s.ServeUI(context.Background(), def, "127.0.0.1:9000", &out)
+	if err != nil || !served {
+		t.Fatalf("serve = %v, %v", served, err)
+	}
+	if last := kube.calls[len(kube.calls)-1]; last != "port-forward --address 127.0.0.1 pod/factory-demo-0 9000:8765" {
+		t.Fatalf("port-forward line = %q", last)
+	}
+	if !strings.Contains(out.String(), "http://127.0.0.1:9000") {
+		t.Fatalf("out = %q", out.String())
+	}
+}
+
+func TestServeUIServesNothingInsideItsOwnPod(t *testing.T) {
+	kube := &fakeKube{reply: podReady("true", 0, "")}
+	s, def := newSurface(t, kube, map[string]string{"POD_NAME": "factory-demo-0", "POD_NAMESPACE": "factory"})
+	served, err := s.ServeUI(context.Background(), def, "0.0.0.0:8765", &strings.Builder{})
+	if served || err != nil || len(kube.calls) != 0 {
+		t.Fatalf("served = %v, err = %v, calls = %v", served, err, kube.calls)
+	}
+}

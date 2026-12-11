@@ -269,3 +269,26 @@ func TestRenderStorageClassAndPollFloor(t *testing.T) {
 		t.Error("the liveness floor is two minutes")
 	}
 }
+
+func TestRenderUIContainerIsReadOnly(t *testing.T) {
+	objs, err := Render(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers := at(byKind(t, objs)["StatefulSet"], "spec", "template", "spec", "containers").([]any)
+	if len(containers) != 2 || containers[1].(obj)["name"] != UIContainerName {
+		t.Fatalf("containers = %v", containers)
+	}
+	ui := containers[1].(obj)
+	if at(ui["ports"].([]any)[0], "containerPort") != UIPort {
+		t.Errorf("ports = %v", ui["ports"])
+	}
+	for _, vm := range ui["volumeMounts"].([]any) {
+		if vm.(obj)["readOnly"] != true {
+			t.Errorf("ui mount %v must be read-only", vm)
+		}
+	}
+	if len(ui["volumeMounts"].([]any)) != 2 || ui["envFrom"] == nil {
+		t.Errorf("ui mounts and env = %v", ui)
+	}
+}

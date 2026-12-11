@@ -14,7 +14,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
-func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
+func (a *App) cmdUI(ctx context.Context, dir, surfaceOverride string, args []string) error {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	addr := fs.String("addr", "127.0.0.1:8765", "HTTP listen address")
@@ -26,6 +26,15 @@ func (a *App) cmdUI(ctx context.Context, dir string, args []string) error {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
+	}
+	if *exportDir == "" {
+		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
+			if remote, ok := surf.(core.RemoteUISurface); ok {
+				if served, err := remote.ServeUI(ctx, def, *addr, a.Stdout); served || err != nil {
+					return err
+				}
+			}
+		}
 	}
 	cw, err := core.Compile(def, a.Reg)
 	if err != nil {

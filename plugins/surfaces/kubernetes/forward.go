@@ -3,12 +3,18 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-var _ core.RemoteSurface = (*Surface)(nil)
+var (
+	_ core.RemoteSurface   = (*Surface)(nil)
+	_ core.RemoteUISurface = (*Surface)(nil)
+)
 
 // execArgs is the kubectl line that runs one factory command in the orchestrator container, against
 // the deployed definition and under this surface's own name.
@@ -58,4 +64,27 @@ func (s *Surface) requireReady(ctx context.Context, def core.Definition) error {
 			s.name, s.cfg.Namespace, pod, s.name)
 	}
 	return nil
+}
+
+// ServeUI forwards addr on this machine to the read-only UI container of the orchestrator pod.
+func (s *Surface) ServeUI(ctx context.Context, def core.Definition, addr string, out io.Writer) (bool, error) {
+	if s.inOwnPod(def) {
+		return false, nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true, fmt.Errorf("ui address %q: %w", addr, err)
+	}
+	if err := s.requireReady(ctx, def); err != nil {
+		return true, err
+	}
+	fmt.Fprintf(out, "serving progress UI at http://%s (forwarded from %s)\n", addr, PodName(def.Factory.Name))
+	_, err = s.kube(ctx, Call{
+		Args:   append(s.scope(), "port-forward", "--address", host, "pod/"+PodName(def.Factory.Name), port+":"+strconv.Itoa(UIPort)),
+		Stdout: out, Stderr: out,
+	})
+	if ctx.Err() != nil {
+		return true, nil // stopped by the operator
+	}
+	return true, err
 }
