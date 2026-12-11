@@ -216,7 +216,8 @@ func (c *Containers) PruneIdle(ctx context.Context, keepTaskKeys []string) (int,
 
 // EvictIdle deletes idle task targets oldest first and returns their names. It spares the targets
 // of active runs and any target whose executor cannot confirm the workspace holds no unpushed
-// work. DeleteIfIdle re-checks each target, so one claimed since the listing is left alone.
+// work. The active set is read again right before each delete, so a target claimed since the
+// listing is left alone.
 func (c *Containers) EvictIdle(ctx context.Context) ([]string, error) {
 	if c.CleanIdle == nil {
 		return nil, nil
@@ -239,6 +240,10 @@ func (c *Containers) EvictIdle(ctx context.Context) ([]string, error) {
 			continue
 		}
 		if !clean {
+			continue
+		}
+		// the inspection runs an exec: a run may have claimed the target since it started
+		if skip(t.Name) {
 			continue
 		}
 		removed, err := c.DeleteIfIdle(ctx, t.Name)

@@ -45,6 +45,7 @@ Queue time is not agent time:
 - `settings.limits.run_timeout_minutes` starts when the executor has started the run, so the wait for capacity, an image build and the checkout do not consume it. `queue_timeout` bounds the wait itself.
 - The working stage's `timeout` cannot fire during the wait: the drive holds the run and the task lock, and it only probes the stage when no run of the drive is active. A run that already used more than the stage timeout therefore still reports its outcome first, and only a later probe can call `run.lost`.
 - A queued run holds its `max_parallel` slot: the semaphore is taken before `Start`, and the wait happens inside it. Take `queue_timeout < stage timeout` (or raise the stage timeout) if you want the stage to outlast the queue.
+- A `run.cancel` that arrives while the pod waits for capacity takes effect when `Start` returns, so the run keeps its slot until then. Shorten `queue_timeout` for work you often cancel.
 
 ## Kueue and other queues
 

@@ -72,6 +72,7 @@ func RunContainer(t *testing.T, newHarness func(t *testing.T, reuseTTL string) C
 	t.Run("PruneIdle removes idle task targets past reuse_ttl except kept and active ones", cs.pruneIdle)
 	t.Run("PruneIdle does nothing without reuse_ttl", cs.pruneWithoutTTL)
 	t.Run("EvictIdle removes idle task targets oldest first, sparing active ones and unpushed work", cs.evictIdle)
+	t.Run("EvictIdle keeps a target it cannot inspect", cs.evictIdleFailsClosed)
 }
 
 type containerSuite struct {
@@ -415,5 +416,23 @@ func (cs containerSuite) evictIdle(t *testing.T) {
 	evict(h.TaskTarget("t3"))
 	if h.Exists("t3") {
 		t.Fatal("EvictIdle kept a clean idle target")
+	}
+}
+
+// evictIdleFailsClosed checks that an inspector failure is not an empty workspace: the target
+// stays, and the error is reported so the caller does not read it as capacity made.
+func (cs containerSuite) evictIdleFailsClosed(t *testing.T) {
+	ctx, h := cs.ctx, cs.new(t, "")
+	if !h.Evictable {
+		t.Skip("executor cannot inspect an idle target")
+	}
+	cs.runOnce(t, h, "r1", "t1")
+	if err := h.Executor.StopTask(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetShell(func(string, string) (string, error) { return "", errors.New("exit status 128") })
+	got, err := h.Executor.EvictIdle(ctx)
+	if err == nil || len(got) != 0 || !h.Exists("t1") {
+		t.Fatalf("EvictIdle on an uninspectable target = %v, %v, exists=%v; want nothing evicted and an error", got, err, h.Exists("t1"))
 	}
 }

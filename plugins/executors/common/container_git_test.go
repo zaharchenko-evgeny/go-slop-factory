@@ -30,6 +30,21 @@ func TestConfigReusesSpec(t *testing.T) {
 	}
 }
 
+// The idle scan must fail closed: a git error leaves the script nonzero, so the target keeps the
+// work it could not prove pushed, and a dot-named repository counts like any other.
+func TestIdleUnpushedScriptFailsClosed(t *testing.T) {
+	for _, unwanted := range []string{"|| printf 0", "2>/dev/null"} {
+		if strings.Contains(IdleUnpushedScript, unwanted) {
+			t.Errorf("IdleUnpushedScript swallows an inspection failure with %q", unwanted)
+		}
+	}
+	for _, want := range []string{"set -eu", "/workspace/*/", "/workspace/.[!.]*/"} {
+		if !strings.Contains(IdleUnpushedScript, want) {
+			t.Errorf("IdleUnpushedScript missing %q", want)
+		}
+	}
+}
+
 func TestContainerWorkspaceSparseValidation(t *testing.T) {
 	validSpec := runtimekit.WorkspaceSpec{
 		FactoryName: "fx",

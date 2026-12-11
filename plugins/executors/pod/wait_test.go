@@ -2,6 +2,7 @@ package pod
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -222,6 +223,34 @@ func TestEvictIdleKeepsPodsWithUnpushedCommits(t *testing.T) {
 	}
 }
 
+func TestEvictIdleKeepsPodsItCannotInspect(t *testing.T) {
+	ctx := context.Background()
+	k := newFakeKube(t)
+	e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true}}, k)
+	k.shellOut = func(_, script string) (string, error) {
+		if strings.Contains(script, "rev-list") {
+			return "", errors.New("exit status 128: detected dubious ownership")
+		}
+		return "0", nil
+	}
+	ws, err := startFor(t, e, ctx, "r1", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Teardown(ctx, ws.RunID); err != nil {
+		t.Fatal(err)
+	}
+	evicted, err := e.EvictIdle(ctx)
+	if err == nil || len(evicted) != 0 {
+		t.Fatalf("EvictIdle = %v, %v; want nothing evicted and the inspection error", evicted, err)
+	}
+	if k.pod(e.taskPod("t1")) == nil {
+		t.Fatal("EvictIdle deleted a pod whose workspace it could not inspect")
+	}
+}
 func TestQueueWaitDoesNotConsumeTheAgentTimeout(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)

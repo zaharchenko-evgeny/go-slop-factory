@@ -16,12 +16,13 @@ import (
 const ContainerWorkspaceRoot = "/workspace"
 
 // IdleUnpushedScript counts the unpushed commits of every repository under the workspace root of
-// a target nobody is running in, whose workspace spec is no longer recorded. It prints one number.
+// a target nobody is running in, whose workspace spec is no longer recorded. It prints one number
+// and fails when a repository cannot be inspected, because an unread workspace is not an empty one.
 const IdleUnpushedScript = `set -eu
 _total=0
-for _dir in ` + ContainerWorkspaceRoot + `/*/; do
+for _dir in ` + ContainerWorkspaceRoot + `/*/ ` + ContainerWorkspaceRoot + `/.[!.]*/; do
 	[ -d "$_dir/.git" ] || continue
-	_n="$(git -C "$_dir" rev-list --count HEAD --not --remotes 2>/dev/null || printf 0)"
+	_n="$(git -C "$_dir" rev-list --count HEAD --not --remotes)"
 	_total=$((_total + _n))
 done
 printf '%s\n' "$_total"
