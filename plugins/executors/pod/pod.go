@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type Executor struct {
 	book       common.Book
 	getenv     func(string) string
 	now        func() time.Time
+	logf       func(format string, args ...any)
 	retryDelay time.Duration
 	baseDir    string
 	policyWait time.Duration // wait after applying a NetworkPolicy: CNIs enforce it asynchronously
@@ -59,6 +61,7 @@ func NewWithRunner(name string, cfg Config, template []byte, run kubekit.Runner)
 	}
 	e := &Executor{
 		name: name, cfg: cfg, tmpl: tmpl, run: run, getenv: os.Getenv, now: time.Now, retryDelay: 2 * time.Second, policyWait: policySettle,
+		logf: func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
 		runs: map[core.RunID]*runState{},
 	}
 	e.Containers = e.newContainers()
@@ -171,14 +174,6 @@ func (e *Executor) ensurePod(ctx context.Context, name string, entry common.Entr
 		_, err = e.run(ctx, kubekit.Call{Args: e.kc("create", "-f", "-"), Stdin: bytes.NewReader(manifest)})
 	}
 	return err == nil, err
-}
-
-func (e *Executor) waitReady(ctx context.Context, name string) error {
-	_, err := e.kubectl(ctx, "wait", "--for=condition=Ready", "pod/"+name, fmt.Sprintf("--timeout=%ds", e.cfg.ReadyTimeoutSec))
-	if err != nil {
-		return fmt.Errorf("pod %s did not become ready: %w", name, err)
-	}
-	return nil
 }
 
 // deletePod removes a pod and waits until it is gone; a missing pod is fine.

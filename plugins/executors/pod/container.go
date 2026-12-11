@@ -70,6 +70,16 @@ func (e *Executor) newContainers() *common.Containers {
 		Now:     func() time.Time { return e.now() },
 		OwnName: func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
 		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,
-		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod,
+		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod, CleanIdle: e.idleClean,
 	}
+}
+
+// idleClean reports whether an idle task pod can be deleted without losing work. An idle pod keeps
+// running, so its workspace is still readable: no repository may hold an unpushed commit.
+func (e *Executor) idleClean(ctx context.Context, pod string) (bool, error) {
+	res, err := e.shell(ctx, pod, common.IdleUnpushedScript)
+	if err != nil {
+		return false, fmt.Errorf("inspect idle pod %s: %w", pod, err)
+	}
+	return strings.TrimSpace(res.Stdout) == "0", nil
 }

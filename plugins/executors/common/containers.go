@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,9 @@ type Containers struct {
 	ListIdle func(ctx context.Context, skip func(name string) bool) ([]IdleTarget, error)
 	// DeleteIfIdle removes a target only if it is still idle and reports whether it did.
 	DeleteIfIdle func(ctx context.Context, name string) (bool, error)
+	// CleanIdle reports whether an idle target can be deleted without losing work. Nil means the
+	// executor cannot inspect an idle target, and EvictIdle then does nothing.
+	CleanIdle func(ctx context.Context, name string) (bool, error)
 
 	mu     sync.Mutex
 	active map[core.RunID]struct{}
@@ -208,4 +212,43 @@ func (c *Containers) PruneIdle(ctx context.Context, keepTaskKeys []string) (int,
 		}
 	}
 	return pruned, errors.Join(errs...)
+}
+
+// EvictIdle deletes idle task targets oldest first and returns their names. It spares the targets
+// of active runs and any target whose executor cannot confirm the workspace holds no unpushed
+// work. DeleteIfIdle re-checks each target, so one claimed since the listing is left alone.
+func (c *Containers) EvictIdle(ctx context.Context) ([]string, error) {
+	if c.CleanIdle == nil {
+		return nil, nil
+	}
+	skip := func(name string) bool { return c.Active("")[name] }
+	idle, err := c.ListIdle(ctx, skip)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(idle, func(a, b IdleTarget) int { return a.Since.Compare(b.Since) })
+	var evicted []string
+	var errs []error
+	for _, t := range idle {
+		if t.Since.IsZero() || skip(t.Name) {
+			continue
+		}
+		clean, err := c.CleanIdle(ctx, t.Name)
+		if err != nil {
+			errs = append(errs, err) // unknown is not clean: an uninspected target keeps its work
+			continue
+		}
+		if !clean {
+			continue
+		}
+		removed, err := c.DeleteIfIdle(ctx, t.Name)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if removed {
+			evicted = append(evicted, t.Name)
+		}
+	}
+	return evicted, errors.Join(errs...)
 }

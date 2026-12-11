@@ -15,6 +15,18 @@ import (
 
 const ContainerWorkspaceRoot = "/workspace"
 
+// IdleUnpushedScript counts the unpushed commits of every repository under the workspace root of
+// a target nobody is running in, whose workspace spec is no longer recorded. It prints one number.
+const IdleUnpushedScript = `set -eu
+_total=0
+for _dir in ` + ContainerWorkspaceRoot + `/*/; do
+	[ -d "$_dir/.git" ] || continue
+	_n="$(git -C "$_dir" rev-list --count HEAD --not --remotes 2>/dev/null || printf 0)"
+	_total=$((_total + _n))
+done
+printf '%s\n' "$_total"
+`
+
 func validateSparsePaths(repoName string, sparse []string) error {
 	for _, p := range sparse {
 		if p == "" {
