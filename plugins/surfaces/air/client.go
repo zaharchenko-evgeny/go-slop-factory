@@ -169,28 +169,53 @@ func (c *client) do(ctx context.Context, svc service, method, path string, in, o
 }
 
 // list decodes a bare array (env-configs) or the first array found under one of keys (automations, bots).
+// Envelope lists are read page by page: Air defaults to 40 items and reports nextCursor/hasMore.
 func (c *client) list(ctx context.Context, svc service, path string, keys ...string) ([]object, error) {
-	var raw json.RawMessage
-	if err := c.do(ctx, svc, http.MethodGet, path, nil, &raw); err != nil {
-		return nil, err
-	}
 	var items []object
-	if json.Unmarshal(raw, &items) == nil {
-		return items, nil
-	}
-	var env map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("air GET %s: unexpected list body", path)
-	}
-	for _, k := range keys {
-		if v, ok := env[k]; ok {
-			if err := json.Unmarshal(v, &items); err != nil {
-				return nil, fmt.Errorf("air GET %s: %q is not a list", path, k)
+	cursor := ""
+	for {
+		p := path + "?limit=100"
+		if strings.Contains(path, "?") {
+			p = path + "&limit=100"
+		}
+		if cursor != "" {
+			p += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var raw json.RawMessage
+		if err := c.do(ctx, svc, http.MethodGet, p, nil, &raw); err != nil {
+			return nil, err
+		}
+		var page []object
+		if json.Unmarshal(raw, &page) == nil {
+			return append(items, page...), nil
+		}
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("air GET %s: unexpected list body", path)
+		}
+		found := false
+		for _, k := range keys {
+			if v, ok := env[k]; ok {
+				if err := json.Unmarshal(v, &page); err != nil {
+					return nil, fmt.Errorf("air GET %s: %q is not a list", path, k)
+				}
+				found = true
+				break
 			}
+		}
+		if !found {
 			return items, nil
 		}
+		items = append(items, page...)
+		var hasMore bool
+		_ = json.Unmarshal(env["hasMore"], &hasMore)
+		var next string
+		_ = json.Unmarshal(env["nextCursor"], &next)
+		if !hasMore || next == "" || next == cursor {
+			return items, nil
+		}
+		cursor = next
 	}
-	return nil, nil
 }
 
 func seg(id string) string { return "/" + url.PathEscape(id) }
