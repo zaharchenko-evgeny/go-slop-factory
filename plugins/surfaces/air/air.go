@@ -222,7 +222,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		w := want.envs[n]
 		if h, ok := cur.envs[n]; ok {
 			envIDs[n] = str(h, "id")
-			if !subset(comparable(w), h) {
+			if !subset(envComparable(w, h), h) {
 				if err := c.updateEnvConfig(ctx, envIDs[n], w); err != nil {
 					return err
 				}

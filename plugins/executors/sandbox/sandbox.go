@@ -71,6 +71,7 @@ type execRun struct {
 
 // Executor implements runtimekit.Executor with Docker Sandboxes.
 type Executor struct {
+	*common.Containers
 	name   string
 	cfg    Config
 	sbx    Runner
@@ -87,7 +88,10 @@ type Executor struct {
 	builtEnvs map[string]builtEnvTemplate
 }
 
-var _ runtimekit.Executor = (*Executor)(nil)
+var (
+	_ runtimekit.Executor          = (*Executor)(nil)
+	_ runtimekit.ContainerExecutor = (*Executor)(nil)
+)
 
 // Config is the docker-sandbox executor's executors.<name> block.
 type Config struct {
@@ -134,7 +138,7 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 
 // NewWithRunner builds a sandbox executor with a custom sbx runner.
 func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
-	return &Executor{
+	e := &Executor{
 		name:      name,
 		cfg:       cfg,
 		sbx:       sbx,
@@ -144,7 +148,9 @@ func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 		runs:      map[core.RunID]*execRun{},
 		envLocks:  map[string]*sync.Mutex{},
 		builtEnvs: map[string]builtEnvTemplate{},
-	}, nil
+	}
+	e.Containers = e.newContainers()
+	return e, nil
 }
 
 func (e *Executor) Name() string { return e.name }
@@ -208,7 +214,7 @@ func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, en
 	for _, kv := range envFlags {
 		args = append(args, "-e", kv)
 	}
-	args = append(args, e.targetSandboxName(ws.RunID))
+	args = append(args, e.Target(ws.RunID))
 	if envFile != "" {
 		if cmd.PromptFile != "" {
 			out := append(args, "sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
@@ -225,18 +231,12 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	if !ok {
 		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
+	if err := e.Begin(ws.RunID); err != nil {
+		return runtimekit.RunHandle{}, err
+	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &execRun{cancel: cancel, done: make(chan struct{})}
 	e.mu.Lock()
-	if prev := e.runs[ws.RunID]; prev != nil {
-		select {
-		case <-prev.done:
-		default:
-			e.mu.Unlock()
-			cancel()
-			return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
-		}
-	}
 	e.runs[ws.RunID] = r
 	e.mu.Unlock()
 	releaseRun := func() {
@@ -246,6 +246,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 			delete(e.runs, ws.RunID)
 		}
 		e.mu.Unlock()
+		e.End(ws.RunID)
 	}
 
 	envFile, envFlags, err := e.writeEnvFile(ws, cmd)
@@ -253,7 +254,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	name := e.targetSandboxName(ws.RunID)
+	name := e.Target(ws.RunID)
 	created, err := e.ensureSandbox(ctx, name, entry, ws, envFile)
 	if err != nil {
 		releaseRun()
@@ -283,7 +284,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		r.res, r.err = res, err
 		r.timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
 		r.mu.Unlock()
-		if r.timedOut && (!e.isReusedRun(ws.RunID) || !e.activeSandboxNames(ws.RunID)[name]) {
+		if r.timedOut && (!e.Reused(ws.RunID) || !e.Active(ws.RunID)[name]) {
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, _ = e.sbx(stopCtx, "stop", name)
 			stopCancel()
@@ -325,6 +326,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	case <-ctx.Done():
 		return out, ctx.Err()
 	}
+	e.End(ws.RunID)
 	out.State = r.state()
 	r.mu.Lock()
 	out.Stdout, out.Stderr, out.ExitCode = r.res.Stdout, r.res.Stderr, r.res.ExitCode
@@ -354,10 +356,7 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 		r.mu.Unlock()
 		r.cancel()
 	}
-	if _, err := e.sbx(ctx, "stop", e.targetSandboxName(id)); err != nil && !isNoSuch(err) {
-		return err
-	}
-	return nil
+	return e.stopSandbox(ctx, e.Target(id))
 }
 
 func isNoSuch(err error) bool {
@@ -366,11 +365,6 @@ func isNoSuch(err error) bool {
 	}
 	m := strings.ToLower(err.Error())
 	return strings.Contains(m, "no such") || strings.Contains(m, "not found")
-}
-
-func (e *Executor) isReusedRun(id core.RunID) bool {
-	entry, ok := e.book.Get(id)
-	return ok && e.cfg.ReusesSpec(entry.Spec)
 }
 
 // Teardown removes single-run sandboxes and host worktrees (keeping reused per-task sandboxes
@@ -388,42 +382,20 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 			rerr = ctx.Err()
 		}
 	}
-	reusedTask := e.isReusedRun(id)
-	targetName := e.targetSandboxName(id)
+	reusedTask := e.Reused(id)
+	targetName := e.Target(id)
 	e.mu.Lock()
 	delete(e.runs, id)
 	e.mu.Unlock()
+	e.End(id)
 	if !reusedTask {
-		if _, err := e.sbx(ctx, "rm", "-f", targetName); err != nil && !isNoSuch(err) {
-			rerr = errors.Join(rerr, err)
-		}
+		rerr = errors.Join(rerr, e.removeSandbox(ctx, targetName))
 	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)
 		return rerr
 	}
 	return errors.Join(rerr, e.book.Teardown(ctx, id))
-}
-
-func (e *Executor) activeSandboxNames(exclude core.RunID) map[string]bool {
-	e.mu.Lock()
-	ids := make([]core.RunID, 0, len(e.runs))
-	for id, r := range e.runs {
-		if id == exclude {
-			continue
-		}
-		select {
-		case <-r.done:
-		default:
-			ids = append(ids, id)
-		}
-	}
-	e.mu.Unlock()
-	active := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		active[e.targetSandboxName(id)] = true
-	}
-	return active
 }
 
 // List returns the run ids of this executor's sandboxes.

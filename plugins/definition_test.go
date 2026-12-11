@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/pod"
 )
 
 func writeDefinition(t *testing.T, factoryYAML string) string {
@@ -97,5 +98,21 @@ environments:
 	}
 	if _, ok := def.Factory.Trackers["local"]; ok || len(def.Factory.Trackers) != 1 || def.Factory.Environments["a"].Tracker != "" {
 		t.Fatalf("trackers = %+v, env a = %+v", def.Factory.Trackers, def.Factory.Environments["a"])
+	}
+}
+
+func TestLoadDefinitionKeepsPodEnvironmentKey(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	def, err := plugins.LoadDefinition(writeDefinition(t, `
+name: f
+environments:
+  a: { pod: { template: pods/a.yaml } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pod.EnvironmentTemplate(def.Factory.Environments["a"])
+	if err != nil || got != "pods/a.yaml" {
+		t.Fatalf("template = %q, %v", got, err)
 	}
 }

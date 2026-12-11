@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{json .Name}}
+  namespace: {{json .Namespace}}
+  labels: {{json .Labels}}
+spec:
+  selector: {{json .SelectorLabels}}
+  ports:
+    - name: webhook
+      port: {{.WebhookPort}}
+      targetPort: webhook

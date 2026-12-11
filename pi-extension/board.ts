@@ -19,8 +19,13 @@ function needsReplyCount(f: OverviewFactory): number {
   return flattenTasks(f).filter((t) => t.needs_reply).length;
 }
 
-function factorySummary(f: OverviewFactory): string {
-  const parts = [`${factoryIcon(f)} ${f.name} [${f.surface}] ${f.error ? `error: ${f.error}` : statusLabel(f)}`, `${f.tasks.total} tasks`];
+function factorySummary(f: OverviewFactory, lastKnown?: LastKnownCounts): string {
+  const known = lastKnown?.get(f.name);
+  const tasks =
+    !f.status.running && f.tasks.total === 0 && known
+      ? `${known.total} tasks (last seen ${known.ageText} ago)`
+      : `${f.tasks.total} tasks`;
+  const parts = [`${factoryIcon(f)} ${f.name} [${f.surface}] ${f.error ? `error: ${f.error}` : statusLabel(f)}`, tasks];
   const waiting = needsReplyCount(f);
   if (waiting) parts.push(`${waiting} needs reply`);
   if (f.tasks.overdue) parts.push(`${f.tasks.overdue} overdue`);
@@ -31,8 +36,28 @@ function factorySummary(f: OverviewFactory): string {
   return parts.join(" · ");
 }
 
+/** A failed poll and how old the data on screen is, so the board never shows a snapshot as if it were fresh. */
+export interface StaleInfo {
+  ageText: string;
+  error?: string;
+}
+/** Last good task count per factory, shown while a stopped factory reports none. */
+export type LastKnownCounts = ReadonlyMap<string, { total: number; ageText: string }>;
+export interface WidgetOptions {
+  stale?: StaleInfo;
+  lastKnown?: LastKnownCounts;
+}
+/** Compact age for a status bar: `<1m`, `2m`, `1h 30m`, `2d 2h`. */
+export function formatAge(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
 /** Footer text for all registered factories, or undefined when there is nothing to show. */
-export function formatStatusBar(overview: Overview | undefined, active?: ActiveLocalTask): string | undefined {
+export function formatStatusBar(overview: Overview | undefined, active?: ActiveLocalTask, stale?: StaleInfo): string | undefined {
   const parts: string[] = [];
   if (overview && overview.factories.length > 0) {
     const fs = overview.factories;
@@ -48,21 +73,23 @@ export function formatStatusBar(overview: Overview | undefined, active?: ActiveL
     const cost = formatCostUSD(extractOverviewCost(overview));
     if (cost) parts.push(cost);
   }
+  if (stale) parts.push(overview ? `stale ${stale.ageText}` : `factory: poll failed ${stale.ageText} ago, retrying`);
   if (active) parts.push(`local ${active.tracker}/${active.taskId}`);
   return parts.length ? parts.join(" · ") : undefined;
 }
 
 /** Widget lines: one summary per factory plus its non-empty stage counts. */
-export function formatWidgetLines(overview: Overview | undefined, maxFactories = 5): string[] {
+export function formatWidgetLines(overview: Overview | undefined, maxFactories = 5, options: WidgetOptions = {}): string[] {
   if (!overview) return [];
   const lines: string[] = [];
   for (const f of overview.factories.slice(0, maxFactories)) {
-    lines.push(factorySummary(f));
+    lines.push(factorySummary(f, options.lastKnown));
     const stages = (f.tasks.stages ?? []).filter((s) => (s.tasks?.length ?? 0) > 0).map((s) => `${s.stage} ${s.tasks?.length}`);
     if (stages.length) lines.push(`  ${stages.join(" · ")}`);
   }
   const hidden = overview.factories.length - maxFactories;
   if (hidden > 0) lines.push(`  … ${hidden} more (/factory board)`);
+  if (options.stale) lines.push(`! stale ${options.stale.ageText}, retrying${options.stale.error ? `: ${options.stale.error}` : ""}`);
   return lines;
 }
 

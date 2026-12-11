@@ -27,6 +27,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/slack"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	surfaceair "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/air"
+	surfacekubernetes "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/kubernetes"
 	surfacelocal "github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
@@ -45,7 +46,7 @@ func All() []core.Plugin {
 		agents.Plugin(), notifications.Plugin(), ask.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),
 		triggercron.Plugin(), triggerwebhook.Plugin(),
-		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(),
+		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(), surfacekubernetes.Plugin(),
 	}
 }
 
