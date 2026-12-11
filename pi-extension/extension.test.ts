@@ -457,15 +457,131 @@ test("overview poll defaults to 60s and pollMs overrides it", async () => {
   await fast.emit("session_shutdown", { reason: "quit" }, second.ctx);
 });
 
-test("extension does not poll without a UI even when watch is requested", async () => {
+test("a headless watch paints nothing and stops polling until a UI context exists", async () => {
   const fake = fakePi(() => overview);
   createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
-  const { ctx } = fakeCtx([]);
+  const { ctx, status, widgets } = fakeCtx([]);
   const headless = { ...ctx, hasUI: false };
   await fake.emit("session_start", { reason: "startup" }, headless);
   await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, headless);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(fake.execCalls.length, 1, "one refresh caches the overview, the headless timer polls nothing");
+  assert.equal(status.get("factory"), undefined);
+  assert.equal(widgets.get("factory"), undefined);
+});
+
+test("a watch started headless paints on the next UI context", async () => {
+  const fake = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const headlessSession = fakeCtx([]);
+  const headless = { ...headlessSession.ctx, hasUI: false };
+  await fake.emit("session_start", { reason: "startup" }, headless);
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, headless);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(headlessSession.status.get("factory"), undefined, "no UI, nothing painted");
+
+  const ui = fakeCtx(fake.entries);
+  await fake.emit("session_start", { reason: "resume" }, ui.ctx);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(ui.status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
+  assert.deepEqual((ui.widgets.get("factory") as string[])[0], "● slop [local] running · 1 tasks · 1 overdue");
+  await fake.emit("session_shutdown", { reason: "quit" }, ui.ctx);
+});
+
+test("a watch from a headless turn paints through the session's UI context", async () => {
+  const fake = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const ui = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ui.ctx);
+  const headless = { ...ui.ctx, hasUI: false };
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, headless);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(ui.status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
+  assert.ok(Array.isArray(ui.widgets.get("factory")));
+  await fake.emit("session_shutdown", { reason: "quit" }, ui.ctx);
+});
+
+test("a failed poll keeps the last overview with a stale marker until a clean poll", async () => {
+  let failing = false;
+  const fake = fakePi(() => {
+    if (failing) throw new Error("lookup api.github.com: no such host");
+    return overview;
+  });
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx, status, widgets } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, ctx);
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fake.execCalls.length, 0);
+  assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
+
+  failing = true;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue · stale <1m");
+  assert.ok(
+    (widgets.get("factory") as string[]).some((line) => line.includes("lookup api.github.com: no such host") && line.includes("stale")),
+    "the widget names the failure beside the stale snapshot",
+  );
+
+  failing = false;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue", "a clean poll clears the stale marker");
+  assert.ok(!(widgets.get("factory") as string[]).some((line) => line.includes("stale")));
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+});
+
+test("a stopped daemon shows its last known task count and snapshot age", async () => {
+  const running = overview.factories[0];
+  const stopped = {
+    ...running,
+    status: { surface: "local", deployed: true, running: false, active_runs: 0 },
+    tasks: { stages: [], total: 0, overdue: 0, errors: null },
+  };
+  const polls: unknown[] = [overview, { ...overview, factories: [stopped, overview.factories[1]] }, { ...overview, factories: [stopped, overview.factories[1]] }];
+  let poll = 0;
+  const fake = fakePi((args) => (args[0] === "overview" ? polls[Math.min(poll++, polls.length - 1)] : overview));
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx, widgets } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.match(String((widgets.get("factory") as string[])[0]), /^○ slop \[local\] deployed · 1 tasks \(last seen <1m ago\)$/);
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+});
+
+test("watch after unwatch paints status and widget again in the same session", async () => {
+  const fake = fakePi(() => overview);
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx, status, widgets } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+  const lifecycle = fake.tools.get("factory_lifecycle");
+  await lifecycle.execute("w1", { action: "watch" }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  await lifecycle.execute("w2", { action: "unwatch" }, undefined, undefined, ctx);
+  assert.equal(status.get("factory"), undefined);
+  assert.equal(widgets.get("factory"), undefined);
+
+  await lifecycle.execute("w3", { action: "watch" }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(status.get("factory"), "factory 1/2 running · 1 tasks · 1 overdue");
+  assert.deepEqual((widgets.get("factory") as string[])[0], "● slop [local] running · 1 tasks · 1 overdue");
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+});
+
+test("one tasks.errors entry wakes the agent once and not again after a clean poll", async () => {
+  const base = overview.factories[0];
+  const errored = { ...overview, factories: [{ ...base, tasks: { ...base.tasks, errors: ["lookup api.github.com: no such host"] } }, overview.factories[1]] };
+  const polls: unknown[] = [overview, errored, errored, overview, overview];
+  let poll = 0;
+  const fake = fakePi((args) => (args[0] === "overview" ? polls[Math.min(poll++, polls.length - 1)] : overview));
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch" }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 60));
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+  const wakes = fake.sentMessages.filter((m) => String(m.message.content).includes("ERROR"));
+  assert.equal(wakes.length, 1, "one wake for the error, none while it repeats or after the clean poll");
+  assert.equal(fake.sentMessages.length, 1);
 });
 
 test("open/handback tools persist the local task and drive before_agent_start injection", async () => {
