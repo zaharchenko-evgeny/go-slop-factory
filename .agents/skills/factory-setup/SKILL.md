@@ -61,7 +61,7 @@ Then apply the interview answers:
 - Add a `run.finished` rule for `event.outcome == "failed"` (posting `$run.note` and moving to `blocked`) so a failed run never leaves a task silently parked in a working stage with its `start_key` consumed.
 - Guard side-effect-only rules (such as `notify`) that do not change `task.stage` with a label check (`!hasLabel("factory:notified")` + `label.set: "factory:notified"`), and unset that label when the task wakes; synthetic probes repeat without a ledger and will otherwise hit the 20-iteration drive cap.
 - Use absolute paths (or set `dir:`) for `exec` plugin commands so `factory -C <dir>` works from any working directory.
-- Reference secrets through env var names (for example `token_env: GH_TOKEN`). Keep secret values out of files. Mark a secret the surface injects itself with `provided_by: surface` so a deploy never uploads the operator's local value over it (Air injects its own `GH_TOKEN`).
+- Reference secrets through env var names (for example `token_env: GH_TOKEN`). Keep secret values out of files. Mark a secret the surface injects itself with `provided_by: surface` so a deploy never uploads the operator's local value over it (Air injects its own `GH_TOKEN`). A surface that supplies no value of its own (for example `local`) still needs the export, and `factory doctor --surface local` warns for it.
 - Run `factory skills install --agent <harness>` if the user's own harness should get the engine skills.
 
 ## 3. Plan and apply

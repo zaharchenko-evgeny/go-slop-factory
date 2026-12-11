@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"sort"
@@ -26,13 +27,20 @@ type DoctorReport struct {
 	Findings []DoctorFinding `json:"findings"`
 }
 
-func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
+func (a *App) cmdDoctor(dir, surfaceOverride string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	surface := fs.String("surface", surfaceOverride, "surface to check (default: the configured surface)")
+	fs.BoolVar(&jsonOut, "json", jsonOut, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
 	report := DoctorReport{OK: true, Findings: []DoctorFinding{}}
 	def, cw, errs := a.checkDefinition(dir)
 	report.Factory = def.Factory.Name
+	name, _ := resolveSurfaceConfig(def, *surface)
+	report.Surface = name
 	if len(errs) == 0 {
-		name, _ := resolveSurfaceConfig(def, surfaceOverride)
-		report.Surface = name
 		errs = a.checkSurface(cw, name).Errors
 	}
 	for _, e := range errs {
@@ -45,7 +53,7 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	a.doctorNotifications(&report, def)
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
-	doctorCredentials(&report, def)
+	a.doctorCredentials(&report, def, name)
 	return a.emitDoctor(report, jsonOut)
 }
 
@@ -128,8 +136,10 @@ func doctorPrompts(report *DoctorReport, def core.Definition) {
 	}
 }
 
-// doctorCredentials warns about required env vars that are unset, so an offline doctor stays actionable.
-func doctorCredentials(report *DoctorReport, def core.Definition) {
+// doctorCredentials warns about required env vars that agents will not have, so an offline doctor
+// stays actionable. A value the selected surface supplies without a local export is not a finding.
+func (a *App) doctorCredentials(report *DoctorReport, def core.Definition, surfName string) {
+	supplies := surfaceSuppliesEnv(a.Reg, def, surfName)
 	rk := runtimekit.Config(def)
 	envVars := map[string]runtimekit.EnvVarSpec{}
 	for k, v := range rk.Defaults.Env {
@@ -145,10 +155,24 @@ func doctorCredentials(report *DoctorReport, def core.Definition) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	ghToken := "" // probed once, only when a GitHub token spec needs it
 	for _, k := range keys {
 		spec := envVars[k]
-		if !spec.Required || spec.ProvidedBy != "" || credentialAvailable(k) {
+		if !spec.Required || os.Getenv(k) != "" {
 			continue
+		}
+		if supplies {
+			if spec.ProvidedBy != "" {
+				continue
+			}
+			if isGitHubToken(k) {
+				if ghToken == "" {
+					ghToken = runtimekit.GHAuthToken()
+				}
+				if ghToken != "" {
+					continue
+				}
+			}
 		}
 		report.Findings = append(report.Findings, DoctorFinding{
 			Level:   "warn",
@@ -159,18 +183,19 @@ func doctorCredentials(report *DoctorReport, def core.Definition) {
 	}
 }
 
-// credentialAvailable reports whether a required variable already has a value, in the environment or
-// from the operator's local gh login, so doctor never tells them to export a token gh already holds.
-func credentialAvailable(key string) bool {
-	if os.Getenv(key) != "" {
-		return true
+// surfaceSuppliesEnv reports whether the selected surface supplies env values without a local
+// export. A surface without the capability, or one that fails to construct, supplies none.
+func surfaceSuppliesEnv(reg *core.Registry, def core.Definition, surfName string) bool {
+	_, sc := resolveSurfaceConfig(def, surfName)
+	surf, err := reg.NewSurface(surfName, sc)
+	if err != nil {
+		return false
 	}
-	switch key {
-	case "GH_TOKEN", "GITHUB_TOKEN":
-		return runtimekit.GHAuthToken() != ""
-	}
-	return false
+	es, ok := surf.(core.EnvSupplyingSurface)
+	return ok && es.SuppliesEnv()
 }
+
+func isGitHubToken(key string) bool { return key == "GH_TOKEN" || key == "GITHUB_TOKEN" }
 
 func (a *App) emitDoctor(r DoctorReport, jsonOut bool) error {
 	if jsonOut {

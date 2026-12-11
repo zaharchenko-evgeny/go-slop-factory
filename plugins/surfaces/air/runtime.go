@@ -133,6 +133,10 @@ func (s *Surface) RunsHarness(agent runtimekit.Agent) bool {
 	return agent != nil && !runtimekit.IsLocalOnlyAgent(agent)
 }
 
+// SuppliesEnv reports that Air supplies env values the deployer does not export: it injects
+// provided_by variables itself, and its deploy reads the local gh login.
+func (s *Surface) SuppliesEnv() bool { return true }
+
 // nodeAgent is the Air view of the agent that runs one workflow node.
 type nodeAgent struct {
 	executor   string // AGENT or HUMAN

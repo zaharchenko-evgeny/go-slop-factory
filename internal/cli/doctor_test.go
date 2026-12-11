@@ -44,6 +44,8 @@ surfaces:
   local:
     type: local
     executor: worktree
+  air:
+    type: air
 executors:
   worktree: { type: worktree }
 defaults:
@@ -85,39 +87,75 @@ func fakeGH(t *testing.T, token string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// doctorFindings runs doctor for the given surface and returns its output.
+func doctorFindings(t *testing.T, dir, surface string) string {
+	t.Helper()
+	out, _, _ := runCLI(t, "-C", dir, "doctor", "--surface", surface)
+	if !strings.Contains(out, "surface="+surface) {
+		t.Fatalf("doctor did not take --surface %s:\n%s", surface, out)
+	}
+	return out
+}
+
 func TestDoctorCredentialsSkipSurfaceProvidedAndGHAuth(t *testing.T) {
 	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "AIR_TOKEN", "NEEDED_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	fakeGH(t, "tok-from-gh")
-	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true }
-    AIR_TOKEN: { required: true, secret: true, provided_by: surface }
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true, provided_by: surface }
     NEEDED_TOKEN: { required: true, secret: true }
 `)
 
-	out, _, err := runCLI(t, "-C", dir, "doctor")
-	if err != nil {
-		t.Fatalf("doctor: %v\n%s", err, out)
-	}
-	for _, quiet := range []string{"GH_TOKEN", "AIR_TOKEN"} {
-		if strings.Contains(out, "required env var "+quiet+" is not set") {
-			t.Errorf("doctor warned about %s although the value is available:\n%s", quiet, out)
-		}
+	// The local surface runs agents under a filtered env, so no gh login replaces the export.
+	out := doctorFindings(t, dir, "local")
+	if !strings.Contains(out, "required env var GH_TOKEN is not set") {
+		t.Errorf("doctor hid a required export the local surface does not supply:\n%s", out)
 	}
 	if !strings.Contains(out, "required env var NEEDED_TOKEN is not set") {
 		t.Errorf("doctor missed a truly missing credential:\n%s", out)
 	}
 
-	// Without gh on PATH and without the variable, GH_TOKEN is genuinely missing.
+	// Air injects a provided_by variable itself, so it needs no local export of it.
+	out = doctorFindings(t, dir, "air")
+	if strings.Contains(out, "required env var GH_TOKEN is not set") {
+		t.Errorf("doctor warned about GH_TOKEN on the surface that supplies it:\n%s", out)
+	}
+	if !strings.Contains(out, "required env var NEEDED_TOKEN is not set") {
+		t.Errorf("doctor missed a truly missing credential on air:\n%s", out)
+	}
+}
+
+func TestDoctorCredentialsGitHubTokenFromGHLogin(t *testing.T) {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true }
+`)
+
+	fakeGH(t, "tok-from-gh")
+	if out := doctorFindings(t, dir, "air"); strings.Contains(out, "required env var GH_TOKEN is not set") {
+		t.Errorf("air deploys through the local gh login, so doctor must not demand an export:\n%s", out)
+	}
+	if out := doctorFindings(t, dir, "local"); !strings.Contains(out, "required env var GH_TOKEN is not set") {
+		t.Errorf("local agents need the export even when gh is logged in:\n%s", out)
+	}
+
 	t.Setenv("PATH", t.TempDir())
-	out, _, err = runCLI(t, "-C", dir, "doctor")
-	if err != nil {
-		t.Fatalf("doctor: %v\n%s", err, out)
+	for _, surface := range []string{"air", "local"} {
+		if out := doctorFindings(t, dir, surface); !strings.Contains(out, "required env var GH_TOKEN is not set") {
+			t.Errorf("doctor missed GH_TOKEN on %s with no env var and no gh login:\n%s", surface, out)
+		}
 	}
-	if !strings.Contains(out, "required env var GH_TOKEN is not set") {
-		t.Errorf("doctor missed GH_TOKEN with no env var and no gh login:\n%s", out)
+}
+
+func TestDoctorRejectsUnknownProvidedBy(t *testing.T) {
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true, provided_by: cloud }
+`)
+	out, _, err := runCLI(t, "-C", dir, "doctor")
+	if err == nil {
+		t.Fatalf("doctor accepted an unknown provided_by:\n%s", out)
 	}
-	if strings.Contains(out, "required env var AIR_TOKEN is not set") {
-		t.Errorf("doctor demanded a surface-provided variable:\n%s", out)
+	if !strings.Contains(out, `unknown provided_by "cloud"`) {
+		t.Errorf("doctor did not name the bad provided_by value:\n%s", out)
 	}
 }

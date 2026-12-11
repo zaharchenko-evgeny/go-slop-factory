@@ -50,7 +50,7 @@ func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, su
 	case "skills":
 		return a.cmdSkills(dir, subArgs)
 	case "doctor":
-		return a.cmdDoctor(dir, surfaceOverride, jsonOut)
+		return a.cmdDoctor(dir, surfaceOverride, subArgs, jsonOut)
 	case "validate":
 		return a.cmdValidate(dir, surfaceOverride, subArgs, jsonOut)
 	case "deploy":

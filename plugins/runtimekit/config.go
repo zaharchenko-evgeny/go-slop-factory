@@ -128,14 +128,18 @@ func (d Declared) AgentRole(agent string) (AgentSpec, RoleSpec) {
 	return ag, d.Roles[ag.Role]
 }
 
+// ProvidedBySurface is the provided_by value of a variable the hosting surface supplies itself.
+const ProvidedBySurface = "surface"
+
 // EnvVarSpec declares a required or optional environment variable/secret.
 type EnvVarSpec struct {
 	Required    bool   `yaml:"required,omitempty" json:"required,omitempty"`
 	Secret      bool   `yaml:"secret,omitempty" json:"secret,omitempty"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	Value       string `yaml:"value,omitempty" json:"value,omitempty"`
-	// ProvidedBy names the party that supplies the value, such as "surface". A surface never
-	// uploads such a variable unless Value is set, and doctor does not ask for it.
+	// ProvidedBy names the party that supplies the value; the only accepted value is "surface". A
+	// surface that supplies it never uploads such a variable unless Value is set, and doctor asks for
+	// the value only on a surface that does not.
 	ProvidedBy string `yaml:"provided_by,omitempty" json:"provided_by,omitempty"`
 }
 
