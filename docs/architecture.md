@@ -23,6 +23,7 @@ flowchart TB
     TK[trackerkit] & VK["vcs (branch, output, publish)"] & RK["runtimekit (agents, roles, skills, MCPs, tools, executors, run store)"]
     TGK["triggerkit (schedule, webhooks, native mappers)"] & NK[notifications] & OK[observerkit] & EK[evalkit]
     SK[statekit] & WK[workspacekit] & AK[askkit] & CK[executors/common]
+    OCK["orchestratorkit (runtime that surfaces host: driver, loop, deliveries, recovery)"]
   end
   subgraph Core["core (kernel)"]
     K["Definition + Compile · Domain registry · Decide · Engine · Deliveries"]
@@ -177,13 +178,25 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 A factory may declare several surfaces (`surfaces:` = deployment targets, `surface:` = default, `--surface` picks).
 `workflow.yaml` and plugin config stay surface-neutral: no per-surface node overrides, no `if surface`.
 Where surfaces differ, `factory validate`, `doctor`, and `deploy` (`core.ValidateAgainstRegistry`) check
-the three requirements that actually vary across `local` and `air` today, one fail-closed check each:
+the three requirements that actually vary across `local`, `air` and `kubernetes` today, one fail-closed check each:
 
-| Requirement | Interface / declaration | `local` | `air` | Fail-closed rule |
-|---|---|---|---|---|
-| Trigger kind | `core.PlacementSurface` (`Place`) | `native` (runtime, probed, waiting-wake, registered `EventProducer`, or workflow-derived) or `unsupported` | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | any `unsupported` placement fails validation |
-| Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
-| Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | any node whose harness `RunsHarness` rejects fails validation |
+| Requirement | Interface / declaration | `local` | `air` | `kubernetes` | Fail-closed rule |
+|---|---|---|---|---|---|
+| Trigger kind | `core.PlacementSurface` (`Place`) | `native` (runtime, probed, waiting-wake, registered `EventProducer`, or workflow-derived) or `unsupported` | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | the same as `local` (the kit's `Place`) | any `unsupported` placement fails validation |
+| Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | delegates to its executor, which is a `pod` executor: `container`, or `microvm` with a `runtimeClassName` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
+| Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | runs every registered harness | any node whose harness `RunsHarness` rejects fails validation |
+
+`local` and `kubernetes` host the same runtime, `plugins/orchestratorkit`; they differ only in hosting. `local` runs the
+loop in a detached process on this machine. `kubernetes` runs it in a one-replica StatefulSet whose state directory is a
+PVC, so the one-driver rule holds by structure: the loop starts only inside its own pod (`POD_NAME` is
+`factory-<factory>-0`), and `start` from any other machine scales the StatefulSet. The manifests are embedded
+templates rendered by a pure function, and every call to the cluster is a `kubectl` subprocess (`plugins/surfaces/kubernetes`).
+
+A surface whose state lives elsewhere implements `core.RemoteSurface`. The CLI's command table (`internal/cli/commands.go`)
+sorts each command into laptop, state or agent placement; a state command is handed to `Forward`, which runs the same CLI
+next to the journal (`kubectl exec` into the orchestrator pod) and returns its exit code. Inside that pod `Forward` reports
+`forwarded: false` and the command runs in process. `describe` reports this as `capabilities.remote`. `core.RemoteUISurface`
+serves the progress UI the same way, with a port-forward to a read-only `ui` container of the pod.
 
 Fail-closed contract for `runtimekit.RuntimeSurface`: when a workflow has agent-running (non-human)
 nodes and the selected surface does not implement `runtimekit.RuntimeSurface`, validation fails closed

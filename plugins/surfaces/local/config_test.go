@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -36,7 +37,7 @@ project_id: not-read
 	}
 	got := s.cfg
 	got.SurfaceConfig = core.SurfaceConfig{}
-	want := Config{Executor: "sbx", Harness: "codex", MaxParallel: 3, PollInterval: "1m", ReconcileInterval: "5m",
+	want := orchestratorkit.Config{Executor: "sbx", Harness: "codex", MaxParallel: 3, PollInterval: "1m", ReconcileInterval: "5m",
 		WorktreeRoot: "/tmp/worktrees", Extra: map[string]any{"listen_addr": "127.0.0.1:0"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("cfg = %+v, want %+v", got, want)

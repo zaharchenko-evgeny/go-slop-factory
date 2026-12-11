@@ -54,6 +54,8 @@ Setup & observability commands:
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies
+  logs (--run <run_id> | --daemon) [--follow]
+                                  Print one agent run's output.log or the daemon log from the state dir
   analyze [--window 7d] [--telemetry path] [--prometheus url]
                                   Aggregate run and telemetry stats and suggest improvements
   eval <export|run|compare> [args]

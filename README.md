@@ -60,7 +60,7 @@ flowchart TB
     end
 
     subgraph Exec["Surfaces & Execution"]
-        Surf["Surfaces<br/>local · air"]
+        Surf["Surfaces<br/>local · air · kubernetes"]
         Ex["Executors<br/>worktree · docker · docker-sandbox"]
         Ag["Agents<br/>claude · codex · pi · junie · shell · command · human"]
     end
@@ -146,7 +146,8 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
 | `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`). |
-| `plugins/surfaces/local`, `plugins/surfaces/air` | Surfaces `local` (daemon, one-shot runs, SQLite journal & completion recovery) and `air` (JetBrains Air env-configs and automations). |
+| `plugins/orchestratorkit` | The orchestrator runtime a hosting surface embeds: driver, loop, deliveries, recovery, `Submit`, `RunTask`. |
+| `plugins/surfaces/local`, `plugins/surfaces/kubernetes`, `plugins/surfaces/air` | Surfaces `local` (hosts the orchestratorkit runtime as a daemon; one-shot runs), `kubernetes` (hosts the same runtime in a one-replica StatefulSet with its state on a PVC and agent runs as pods; image from the `Dockerfile`, smoke test `scripts/k8s-smoke.sh`) and `air` (JetBrains Air env-configs and automations). |
 | `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
 | `internal/cli`, `internal/ui`, `internal/state`, `internal/analyze`, `internal/embedded`, `internal/archtest` | CLI commands, read-only progress UI, host registry, static/replay analysis, embedded templates/skills, and AST import boundary tests. |
 

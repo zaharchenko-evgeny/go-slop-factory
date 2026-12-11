@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{json .Name}}
+  namespace: {{json .Namespace}}
+  labels: {{json .Labels}}
+spec:
+  replicas: {{.Replicas}}
+  serviceName: {{json .Name}}
+  selector:
+    matchLabels: {{json .SelectorLabels}}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+        labels: {{json .Labels}}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+{{- if .StorageClass}}
+        storageClassName: {{json .StorageClass}}
+{{- end}}
+        resources:
+          requests:
+            storage: {{json .StorageSize}}
+  template:
+    metadata:
+      labels: {{json .PodLabels}}
+      annotations: {{json .PodAnnotations}}
+    spec:
+      serviceAccountName: {{json .Name}}
+      terminationGracePeriodSeconds: {{.GraceSeconds}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: factory
+          image: {{json .Image}}
+          command: {{json .Command}}
+          env: {{json .Env}}
+{{- if .EnvFrom}}
+          envFrom: {{json .EnvFrom}}
+{{- end}}
+{{- if .Ports}}
+          ports: {{json .Ports}}
+{{- end}}
+          livenessProbe:
+            exec:
+              command: {{json .LivenessCommand}}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: {{json .StateBase}}
+            - name: definition
+              mountPath: {{json .DefinitionDir}}
+              readOnly: true
+        - name: ui
+          image: {{json .Image}}
+          command: {{json .UICommand}}
+          env: {{json .Env}}
+{{- if .EnvFrom}}
+          envFrom: {{json .EnvFrom}}
+{{- end}}
+          ports:
+            - name: ui
+              containerPort: {{.UIPort}}
+          volumeMounts:
+            - name: state
+              mountPath: {{json .StateBase}}
+              readOnly: true
+            - name: definition
+              mountPath: {{json .DefinitionDir}}
+              readOnly: true
+      volumes:
+        - name: definition
+          configMap:
+            name: {{json .DefinitionName}}
+            items: {{json .Items}}
