@@ -70,7 +70,7 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	}
 	rt, err := orchestratorkit.New(orchestratorkit.Options{
 		Name: name, Config: c, Registry: reg,
-		StateDir: statekit.NewStateDir, DefaultExecutorType: "worktree",
+		DefaultExecutorType: "worktree",
 	})
 	if err != nil {
 		return nil, err

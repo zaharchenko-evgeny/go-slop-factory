@@ -10,14 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // Type is the surface type name in factory.yaml.
@@ -77,7 +75,7 @@ func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube 
 	}
 	run, err := orchestratorkit.New(orchestratorkit.Options{
 		Name: name, Config: rt, Registry: reg,
-		StateDir: stateDir, DefaultExecutorType: "pod",
+		DefaultExecutorType: "pod",
 	})
 	if err != nil {
 		return nil, err
@@ -86,14 +84,6 @@ func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube 
 }
 
 func (s *Surface) Name() string { return s.name }
-
-// stateDir is the factory's state directory inside the orchestrator pod.
-func stateDir(factory string) (*statekit.StateDir, error) {
-	if err := validFactoryName(factory); err != nil {
-		return nil, err
-	}
-	return statekit.NewStateDirAt(filepath.Join(StateBase, factory), factory), nil
-}
 
 // inOwnPod reports whether this process is the orchestrator pod of def's factory. The downward API
 // sets POD_NAME and POD_NAMESPACE there; nothing else does.
