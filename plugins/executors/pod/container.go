@@ -1,0 +1,75 @@
+package pod
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+)
+
+// annIdleSince marks a reused task pod nobody is running in; PruneIdle ages it out.
+const annIdleSince = "factory.idle-since"
+
+// containerExec runs a script in the run's pod; withEnv sources the run's env file first.
+func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, script string, withEnv bool) (string, error) {
+	if withEnv {
+		script = sourceEnv(ws) + script
+	}
+	res, err := e.shell(ctx, e.Target(ws.RunID), script)
+	return res.Stdout, err
+}
+
+// markIdle stamps a reused pod so PruneIdle can age it out. A pod keeps no state a stop could
+// save, so StopTask only marks it; the pod keeps its checkout until ReleaseTask or PruneIdle.
+func (e *Executor) markIdle(ctx context.Context, pod string) error {
+	_, err := e.kubectl(ctx, "annotate", "pod", pod, "--overwrite", annIdleSince+"="+e.now().UTC().Format(time.RFC3339))
+	if err != nil && !kubekit.IsNotFound(err) {
+		return fmt.Errorf("mark pod %s idle: %w", pod, err)
+	}
+	return nil
+}
+
+// idlePods lists this executor's task pods that carry an idle stamp.
+// shortcut: a pod claimed between the list and the delete is lost; the next run re-clones, so no
+// state is at risk beyond unpushed commits on a non-leased task.
+func (e *Executor) idlePods(ctx context.Context, skip func(string) bool) ([]common.IdleTarget, error) {
+	res, err := e.kubectl(ctx, "get", "pods", "-l", labelName+"="+labelValue(e.name)+","+labelTask, "-o",
+		`jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.factory\.idle-since}{"\n"}{end}`)
+	if err != nil {
+		return nil, fmt.Errorf("prune idle pods: list: %w", err)
+	}
+	var idle []common.IdleTarget
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 2 || f[1] == "" || skip(f[0]) {
+			continue
+		}
+		if since, err := time.Parse(time.RFC3339, f[1]); err == nil {
+			idle = append(idle, common.IdleTarget{Name: f[0], Since: since})
+		}
+	}
+	return idle, nil
+}
+
+func (e *Executor) deleteIdlePod(ctx context.Context, name string) (bool, error) {
+	if err := e.deletePod(ctx, name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// newContainers wires the shared container-mode logic to kubectl.
+func (e *Executor) newContainers() *common.Containers {
+	return &common.Containers{
+		Noun: "pod", Config: e.cfg.Config, Book: &e.book, Checkout: true,
+		Now:     func() time.Time { return e.now() },
+		OwnName: func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
+		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,
+		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod,
+	}
+}

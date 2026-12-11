@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -130,7 +131,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	envName := fs.String("env", "", "environment name")
 	trackerName := fs.String("tracker", "", "tracker name")
 	labelsFlag := fs.String("labels", "", "comma-separated labels")
-	batchFile := fs.String("batch", "", "path to JSON array of tasks to submit")
+	batchFile := fs.String("batch", "", "path to JSON array of tasks to submit (- reads stdin)")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -151,7 +152,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if !ok {
 		return fmt.Errorf("tracker %q does not support creating standalone tasks", trName)
 	}
-	specs, err := submitSpecs(fs, *batchFile, *title, *body, *stage, *labelsFlag)
+	specs, err := submitSpecs(fs, a.Stdin, *batchFile, *title, *body, *stage, *labelsFlag)
 	if err != nil {
 		return err
 	}
@@ -180,10 +181,16 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	return nil
 }
 
-// submitSpecs reads the tasks to create: the entries of --batch, or the one task the flags describe.
-func submitSpecs(fs *flag.FlagSet, batchFile, title, body, stage, labelsFlag string) ([]core.NewTaskSpec, error) {
+// submitSpecs reads the tasks to create: the entries of --batch (a file, or stdin for "-"), or the one task the flags describe.
+func submitSpecs(fs *flag.FlagSet, stdin io.Reader, batchFile, title, body, stage, labelsFlag string) ([]core.NewTaskSpec, error) {
 	if batchFile != "" {
-		raw, err := os.ReadFile(batchFile)
+		var raw []byte
+		var err error
+		if batchFile == "-" {
+			raw, err = io.ReadAll(stdin)
+		} else {
+			raw, err = os.ReadFile(batchFile)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read --batch: %w", err)
 		}

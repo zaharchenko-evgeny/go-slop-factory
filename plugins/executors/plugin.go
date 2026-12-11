@@ -1,5 +1,5 @@
 // Package executors registers the built-in executors: worktree (host), docker (container)
-// and docker-sandbox (microVM).
+// docker-sandbox (microVM) and pod (Kubernetes).
 package executors
 
 import (
@@ -8,6 +8,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/docker"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/pod"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/sandbox"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -20,13 +21,15 @@ var (
 	docDocker string
 	//go:embed doc_docker_sandbox.md
 	docSandbox string
+	//go:embed doc_pod.md
+	docPod string
 )
 
 const configPath = "factory.yaml: executors.<name>"
 
 type plugin struct{}
 
-// Plugin registers the "worktree", "docker" and "docker-sandbox" executors.
+// Plugin registers the "worktree", "docker", "docker-sandbox" and "pod" executors.
 func Plugin() core.Plugin { return plugin{} }
 
 func (plugin) Name() string { return "executors" }
@@ -59,6 +62,15 @@ func (plugin) Register(r *core.Registry) error {
 		Summary: "Docker Sandbox microVM via the sbx CLI, with network allowlists",
 		Caps:    runtimekit.CapsMap((&sandbox.Executor{}).Caps()),
 		Doc:     docSandbox,
+	})
+	runtimekit.RegisterExecutor(r, pod.Type, func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
+		return pod.New(name, cfg)
+	})
+	core.RegisterProviderDoc(r, core.ProviderDoc{
+		Kind: core.DocKindExecutor, Name: pod.Type, ConfigPath: configPath,
+		Summary: "Kubernetes pod per run (or per task), shaped by a plain pod template; checkout inside the pod",
+		Caps:    runtimekit.CapsMap((&pod.Executor{}).Caps()),
+		Doc:     docPod,
 	})
 	return nil
 }

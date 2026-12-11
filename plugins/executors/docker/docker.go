@@ -45,6 +45,7 @@ func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
 
 // Executor implements runtimekit.Executor with Docker containers.
 type Executor struct {
+	*common.Containers
 	name   string
 	cfg    Config
 	run    Runner
@@ -54,13 +55,15 @@ type Executor struct {
 	uid    string // "uid:gid" the container runs as
 
 	mu       sync.Mutex
-	running  map[core.RunID]bool
 	stopped  map[core.RunID]bool
 	execRuns map[core.RunID]*execRun
 	built    bool
 }
 
-var _ runtimekit.Executor = (*Executor)(nil)
+var (
+	_ runtimekit.Executor          = (*Executor)(nil)
+	_ runtimekit.ContainerExecutor = (*Executor)(nil)
+)
 
 // Config is the docker executor's executors.<name> block.
 type Config struct {
@@ -91,12 +94,13 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 	if cfg.Image == "" && cfg.Dockerfile == "" {
 		return nil, fmt.Errorf("executor %q: docker needs image or dockerfile", name)
 	}
-	return &Executor{
+	e := &Executor{
 		name: name, cfg: cfg, run: run, getenv: os.Getenv, now: time.Now,
 		uid:     strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
-		running: map[core.RunID]bool{},
 		stopped: map[core.RunID]bool{},
-	}, nil
+	}
+	e.Containers = e.newContainers()
+	return e, nil
 }
 
 func (e *Executor) Name() string { return e.name }
@@ -224,18 +228,10 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	if !ok {
 		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
 	}
-	e.mu.Lock()
-	if e.running[ws.RunID] {
-		e.mu.Unlock()
-		return runtimekit.RunHandle{}, fmt.Errorf("run %s is already running", ws.RunID)
+	if err := e.Begin(ws.RunID); err != nil {
+		return runtimekit.RunHandle{}, err
 	}
-	e.running[ws.RunID] = true
-	e.mu.Unlock()
-	releaseRunning := func() {
-		e.mu.Lock()
-		delete(e.running, ws.RunID)
-		e.mu.Unlock()
-	}
+	releaseRunning := func() { e.End(ws.RunID) }
 
 	if e.cfg.ContainerCheckout() {
 		h, err := e.startContainerMode(ctx, entry, ws, cmd)
@@ -303,9 +299,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 			return out, serr
 		}
 	case isNoSuch(err):
-		e.mu.Lock()
-		delete(e.running, ws.RunID)
-		e.mu.Unlock()
+		e.End(ws.RunID)
 		out.State = core.RunStateLost
 		out.Outcome, err = common.ReadOutcome(ws.OutDir)
 		return out, err
@@ -330,8 +324,8 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	if timedOut {
 		out.Stderr += fmt.Sprintf("\nrun timed out after %ds", e.cfg.TimeoutSec)
 	}
+	e.End(ws.RunID)
 	e.mu.Lock()
-	delete(e.running, ws.RunID)
 	stopped := e.stopped[ws.RunID]
 	e.mu.Unlock()
 	switch {
@@ -364,10 +358,7 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 		r.cancel()
 		return nil
 	}
-	if _, err := e.run(ctx, "stop", "-t", "10", e.targetContainerName(id)); err != nil && !isNoSuch(err) {
-		return err
-	}
-	return nil
+	return e.stopContainer(ctx, e.Target(id))
 }
 
 // Teardown removes single-run containers and host worktrees (keeping reused per-task containers
@@ -388,20 +379,15 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 			rerr = ctx.Err()
 		}
 	}
-	reusedTask := false
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		reusedTask = true
-	}
-	targetName := e.targetContainerName(id)
+	reusedTask := e.Reused(id)
+	targetName := e.Target(id)
+	e.End(id)
 	e.mu.Lock()
-	delete(e.running, id)
 	delete(e.stopped, id)
 	delete(e.execRuns, id)
 	e.mu.Unlock()
 	if !reusedTask {
-		if _, err := e.run(ctx, "rm", "-f", targetName); err != nil && !isNoSuch(err) {
-			rerr = errors.Join(rerr, err)
-		}
+		rerr = errors.Join(rerr, e.removeContainer(ctx, targetName))
 	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)

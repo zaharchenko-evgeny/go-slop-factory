@@ -405,6 +405,37 @@ test("extension stays idle on session_start and polls only when watch is request
   await fake.emit("session_shutdown", { reason: "quit" }, ctx);
 });
 
+test("watch with factories polls only that subset and persists it", async () => {
+  const healthy = { generated_at: overview.generated_at, factories: overview.factories.filter((f) => f.name === "slop") };
+  const calls: string[][] = [];
+  const fake = fakePi((args) => {
+    calls.push(args);
+    return args.includes("--only") ? healthy : overview;
+  });
+  createFactoryExtension({ resolveBinary: async () => "/bin/factory", pollMs: 5 })(fake.pi as any);
+  const { ctx, status, widgets } = fakeCtx([]);
+  await fake.emit("session_start", { reason: "startup" }, ctx);
+
+  await fake.tools.get("factory_lifecycle").execute("w1", { action: "watch", factories: ["slop"] }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(fake.execCalls.length >= 2, "initial refresh plus polling");
+  for (const call of fake.execCalls) {
+    assert.deepEqual(call.slice(call.indexOf("overview")), ["overview", "--only", "slop"], "every poll narrows to the chosen factory");
+  }
+  assert.equal(status.get("factory"), "factory 1/1 running · 1 tasks · 1 overdue", "status omits the unwatched factory");
+  assert.ok(!(widgets.get("factory") as string[]).some((line) => line.includes("docs")), "widget omits the unwatched factory");
+  assert.deepEqual(fake.entries.at(-1)?.data.factories, ["slop"]);
+
+  await fake.tools.get("factory_lifecycle").execute("w2", { action: "unwatch" }, undefined, undefined, ctx);
+  const before = fake.execCalls.length;
+  await fake.tools.get("factory_lifecycle").execute("w3", { action: "watch" }, undefined, undefined, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fake.execCalls.length > before, "plain watch resumes polling");
+  const resumed = fake.execCalls.at(-1)!;
+  assert.deepEqual(resumed.slice(resumed.indexOf("overview")), ["overview"], "plain watch returns to the full registry");
+  await fake.emit("session_shutdown", { reason: "quit" }, ctx);
+});
+
 test("overview poll defaults to 60s and pollMs overrides it", async () => {
   assert.equal(OVERVIEW_POLL_MS, 60_000);
   const slow = fakePi(() => overview);

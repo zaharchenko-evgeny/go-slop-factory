@@ -10,6 +10,8 @@ export const SETTINGS_ENTRY = "factory:settings";
 export interface FactorySettings {
   surface?: string;
   watching?: boolean;
+  /** Registered factories the watcher polls; undefined means every registered factory. */
+  factories?: string[];
 }
 
 /** What commands, tools and the board share for one session. */
@@ -20,8 +22,8 @@ export interface FactoryRuntime {
   client(dir: string): FactoryClient;
   /** Fetches the multi-factory overview and updates the status bar and widget (when watching is enabled). */
   refresh(ctx: ExtensionContext): Promise<Overview | undefined>;
-  /** Enables or disables background overview polling, widgets, and wake messages for this session. */
-  setWatching(ctx: ExtensionContext, enabled: boolean): void;
+  /** Enables or disables background overview polling, widgets, and wake messages for this session; `factories` narrows the poll to those registered factories (empty or omitted polls all). */
+  setWatching(ctx: ExtensionContext, enabled: boolean, factories?: string[]): void;
   /** Updates the local task widget, the status bar and the working message. */
   renderLocal(ctx: ExtensionContext): void;
 }
@@ -44,7 +46,7 @@ export function localWorkDeps(rt: FactoryRuntime, ctx: ExtensionContext): LocalW
 
 export const FACTORY_SUBCOMMANDS: Record<string, string> = {
   board: "Multi-factory progress board (default)",
-  watch: "Start or stop background monitoring in this session: [on|off]",
+  watch: "Start or stop background monitoring in this session: [on|off] [<factory>...]",
   unwatch: "Stop background monitoring and hide the factory widget in this session",
   setup: "Create a new factory definition (factory init)",
   config: "Doctor, surface (local/air) and overview registry",
@@ -277,8 +279,9 @@ async function runSubcommand(rt: FactoryRuntime, sub: string, args: ParsedArgs, 
         ctx.ui.notify("factory monitoring stopped for this session", "info");
         return;
       }
-      rt.setWatching(ctx, true);
-      ctx.ui.notify("factory monitoring started for this session", "info");
+      const factories = args.positional.filter((name) => name.toLowerCase() !== "on");
+      rt.setWatching(ctx, true, factories);
+      ctx.ui.notify(factories.length ? `factory monitoring started for ${factories.join(", ")}` : "factory monitoring started for this session", "info");
       return;
     }
     case "unwatch":

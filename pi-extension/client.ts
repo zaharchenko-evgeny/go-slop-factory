@@ -164,8 +164,9 @@ export class FactoryClient {
     return this.runJson(["status"], run);
   }
 
-  overview(run?: RunOptions): Promise<Overview> {
-    return this.runJson(["overview"], run);
+  overview(run: RunOptions & { only?: string[] } = {}): Promise<Overview> {
+    const only = (run.only ?? []).flatMap((name) => ["--only", name]);
+    return this.runJson(["overview", ...only], run);
   }
 
   registryList(): Promise<unknown> {
