@@ -11,7 +11,6 @@ var oversizedFiles = map[string]int{
 	"plugins/localgit/localgit.go":          518,
 	"plugins/observers/otel/otel.go":        675,
 	"plugins/surfaces/air/air.go":           580,
-	"plugins/surfaces/air/compile.go":       490,
 	"plugins/surfaces/local/local.go":       479,
 	"plugins/trackerkit/domain.go":          473,
 	"plugins/trackerkit/kittest/kittest.go": 472,

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -66,7 +67,8 @@ var (
 		"agentAndModel", "outputDescription", "triggers", "triggerVcs", "environmentConfigId", "mcpConnectors", "outboundWebhooks")
 	envKeys = set("name", "orgProjectId", "repositoryUrl", "additionalRepositories", "instanceTypeKey", "networkAccess",
 		"allowedDomains", "variables", "predefinedDomainLists", "exposedPorts", "agentImage", "airWorkspaceImageUrl",
-		"shallowClone", "teamcityBuildConfigurationId", "startupScriptTimeoutSeconds", "repositoryStartupScripts", "externalSecrets")
+		"shallowClone", "teamcityBuildConfigurationId", "startupScriptTimeoutSeconds", "repositoryStartupScripts", "externalSecrets",
+		"serviceHost", "organization", "repositoryName")
 	outputs = set("read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed")
 )
 
@@ -113,6 +115,14 @@ func checkAutomation(b obj) error {
 	if ex := b["executor"]; ex != "AGENT" && ex != "HUMAN" {
 		return fmt.Errorf("executor %v", ex)
 	}
+	add, _ := b["additionalRepositories"].([]any)
+	for _, a := range add {
+		o, _ := a.(obj)
+		repo, _ := o["repository"].(obj)
+		if o["branch"] == nil || repo["fullName"] == nil || repo["cloneUrl"] == nil {
+			return fmt.Errorf("additionalRepositories entries need repository {fullName, cloneUrl} and branch: %v", a)
+		}
+	}
 	trigs, _ := b["triggers"].([]any)
 	vcs, _ := b["triggerVcs"].([]any)
 	if len(trigs) == 0 || len(trigs) != len(vcs) {
@@ -140,6 +150,25 @@ func checkAutomation(b obj) error {
 		}
 	}
 	return nil
+}
+
+// envReadShape is what Air returns for an env-config: no repositoryUrl, the repo split into
+// serviceHost, organization and repositoryName.
+func envReadShape(body obj) obj {
+	e := core.CloneMap(body)
+	raw, _ := e["repositoryUrl"].(string)
+	if raw == "" {
+		return e
+	}
+	delete(e, "repositoryUrl")
+	u, err := url.Parse(raw)
+	if err != nil {
+		return e
+	}
+	path := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+	org, name, _ := strings.Cut(path, "/")
+	e["serviceHost"], e["organization"], e["repositoryName"] = u.Host, org, name
+	return e
 }
 
 func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -216,8 +245,9 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		body["id"] = f.id("env")
 		body["createdAt"] = "2026-12-08T00:00:00Z"
-		f.envs[body["id"].(string)] = body
-		reply(201, body)
+		stored := envReadShape(body)
+		f.envs[stored["id"].(string)] = stored
+		reply(201, stored)
 	case route == "PATCH "+envBase+" env-configs" && len(parts) == 2:
 		e, ok := f.envs[parts[1]]
 		if !ok {
@@ -228,10 +258,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			bad(err)
 			return
 		}
+		merged := core.CloneMap(e)
 		for k, v := range body {
-			e[k] = v
+			merged[k] = v
 		}
-		reply(200, e)
+		stored := envReadShape(merged)
+		f.envs[parts[1]] = stored
+		reply(200, stored)
 	case route == "DELETE "+envBase+" env-configs" && len(parts) == 2:
 		delete(f.envs, parts[1])
 		w.WriteHeader(http.StatusNoContent)
@@ -433,7 +466,8 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	for _, k := range []string{"AIR_API_URL", "AIR_EVENT_KIND", "AIR_SESSION", "AIR_GATEWAY_INVOKE", "AIR_BACKEND_TOKEN", "AIR_AUTOMATIONS_TOKEN", "AIR_GATEWAY_TOKEN"} {
+	for _, k := range []string{"AIR_API_URL", "AIR_EVENT_KIND", "AIR_SESSION", "AIR_GATEWAY_INVOKE", "AIR_BACKEND_TOKEN", "AIR_AUTOMATIONS_TOKEN", "AIR_GATEWAY_TOKEN",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("AIR_API_TOKEN", "tok")
@@ -614,7 +648,8 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		t.Fatal("env-config fx/main not created")
 	}
 	wantEnv := obj{
-		"name": "fx/main", "orgProjectId": "p1", "repositoryUrl": "https://github.com/acme/app.git",
+		"name": "fx/main", "orgProjectId": "p1",
+		"serviceHost": "github.com", "organization": "acme", "repositoryName": "app",
 		"additionalRepositories": []any{obj{"url": "https://github.com/acme/docs.git", "ref": "v2"}},
 		"instanceTypeKey":        "large", "networkAccess": "RESTRICTED",
 		"allowedDomains": []any{"github.com", "proxy.golang.org"},
@@ -630,6 +665,9 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 			t.Errorf("env-config %s = %#v, want %#v", k, envCfg[k], v)
 		}
 	}
+	if _, ok := envCfg["repositoryUrl"]; ok {
+		t.Errorf("env-config stores repositoryUrl %v; Air returns serviceHost/organization/repositoryName", envCfg["repositoryUrl"])
+	}
 
 	dev := e.fake.auto("fx/dev@main")
 	if dev == nil {
@@ -641,7 +679,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	wantDev := obj{
 		"projectId": "p1", "branch": "main", "executor": "AGENT", "outputDescription": "A branch with the change",
 		"repository":             obj{"fullName": "acme/app", "cloneUrl": "https://github.com/acme/app.git", "browseUrl": "https://github.com/acme/app", "provider": "github", "host": "github.com"},
-		"additionalRepositories": []any{obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}},
+		"additionalRepositories": []any{obj{"repository": obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}, "branch": "v2"}},
 		"agentAndModel":          obj{"id": "model-fast-1", "name": "dev", "isDefault": false, "agentId": "claude", "reasoningEffort": "high"},
 		"mcpConnectors":          []any{"github", "slack"},
 		"outboundWebhooks":       []any{obj{"url": "https://hooks/a"}, obj{"url": "https://hooks/b"}, obj{"url": "https://hooks/c"}},
@@ -713,6 +751,50 @@ func TestPlanAfterApplyIsNoopAndApplyIdempotent(t *testing.T) {
 	e.apply()
 	if e.fake.mutations() != before {
 		t.Fatalf("a noop apply mutated Air: %d -> %d", before, e.fake.mutations())
+	}
+}
+
+func TestAutomationAdditionalRepositoriesWrapBranch(t *testing.T) {
+	e := newEnv(t)
+	env := e.def.Factory.Environments["main"]
+	env.Repos = append(env.Repos, core.RepoSpec{Name: "tools", URL: "https://github.com/acme/tools"})
+	e.def.Factory.Environments["main"] = env
+	e.apply()
+
+	docs := obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}
+	tools := obj{"fullName": "acme/tools", "cloneUrl": "https://github.com/acme/tools.git", "browseUrl": "https://github.com/acme/tools", "provider": "github", "host": "github.com"}
+	want := []any{obj{"repository": docs, "branch": "v2"}, obj{"repository": tools, "branch": "main"}}
+	if got := e.fake.auto("fx/dev@main")["additionalRepositories"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("additionalRepositories = %#v, want %#v", got, want)
+	}
+}
+
+func TestEnvConfigRepositoryChangeStillDrifts(t *testing.T) {
+	e := newEnv(t)
+	e.apply()
+
+	env := e.def.Factory.Environments["main"]
+	for i := range env.Repos {
+		if env.Repos[i].Write {
+			env.Repos[i].URL = "https://github.com/acme/app2.git"
+		}
+	}
+	e.def.Factory.Environments["main"] = env
+	plan, err := e.surf.Plan(context.Background(), e.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(plan, "environment")["fx/main"]; got != "update" {
+		t.Fatalf("environment action = %q, want update after the repo moved", got)
+	}
+
+	before := e.fake.mutations()
+	e.apply()
+	if e.fake.mutations() == before {
+		t.Fatal("apply did not update a moved env-config")
+	}
+	if got := e.fake.env("fx/main")["repositoryName"]; got != "app2" {
+		t.Fatalf("repositoryName = %v, want app2", got)
 	}
 }
 
