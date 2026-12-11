@@ -12,6 +12,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -178,7 +179,7 @@ func (e *Executor) follow(ctx context.Context, r *runState, sink io.Writer, offs
 			return nil
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case isNotFound(err):
+		case kubekit.IsNotFound(err):
 			return err
 		}
 		if *offset > before {
@@ -241,7 +242,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	case ferr == nil:
 	case ctx.Err() != nil:
 		return out, ctx.Err() // the agent keeps running in its pod
-	case isNotFound(ferr):
+	case kubekit.IsNotFound(ferr):
 		return e.lost(out, ws)
 	case !stopped && !timedOut:
 		return out, ferr
@@ -249,13 +250,13 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer ccancel()
 	if timedOut {
-		if _, err := e.shell(cctx, r.pod, stopScript(r.ws)); err != nil && !isNotFound(err) {
+		if _, err := e.shell(cctx, r.pod, stopScript(r.ws)); err != nil && !kubekit.IsNotFound(err) {
 			return out, fmt.Errorf("stop timed out run: %w", err)
 		}
 	}
 	if ferr != nil {
 		// the follow was cut short: pick up whatever the agent wrote before it died
-		if err := e.follow(cctx, r, sink, &offset); err != nil && !isNotFound(err) {
+		if err := e.follow(cctx, r, sink, &offset); err != nil && !kubekit.IsNotFound(err) {
 			return out, err
 		}
 	}
@@ -267,14 +268,14 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOutput, stopped, timedOut bool) (runtimekit.RunOutput, error) {
 	ws := r.ws
 	code, err := e.readExit(ctx, r)
-	if isNotFound(err) {
+	if kubekit.IsNotFound(err) {
 		return e.lost(out, ws)
 	}
 	if err != nil {
 		return out, err
 	}
 	if err := e.copyOut(ctx, r.pod, ws.OutDir); err != nil {
-		if isNotFound(err) {
+		if kubekit.IsNotFound(err) {
 			return e.lost(out, ws)
 		}
 		return out, fmt.Errorf("copy out dir from pod: %w", err)

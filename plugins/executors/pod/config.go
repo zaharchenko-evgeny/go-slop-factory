@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -78,7 +79,7 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 	if c.FactoryImage == "" {
 		c.FactoryImage = os.Getenv("FACTORY_IMAGE") // set in the orchestrator pod: agent pods get the matching binary
 	}
-	e, err := NewWithRunner(name, c, raw, DefaultRunner)
+	e, err := NewWithRunner(name, c, raw, kubekit.DefaultRunner)
 	if e != nil {
 		e.baseDir = cfg.BaseDir
 	}

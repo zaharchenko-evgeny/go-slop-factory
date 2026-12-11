@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -27,7 +28,7 @@ func runDir(ws runtimekit.Workspace) string {
 	if ws.ConfigDir != "" {
 		return ws.ConfigDir
 	}
-	return path.Join("/tmp", "factory-"+dnsName(string(ws.RunID)))
+	return path.Join("/tmp", "factory-"+kubekit.DNSName(string(ws.RunID)))
 }
 
 func envPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "secrets.sh") }

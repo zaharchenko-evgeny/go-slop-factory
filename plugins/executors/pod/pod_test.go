@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -231,9 +232,9 @@ func TestStartFailureDeletesCreatedPod(t *testing.T) {
 	e := newExec(t, Config{}, k)
 	repo := core.RepoSpec{Name: "app", URL: "u", Write: true}
 	ws, _ := e.Prepare(ctx, specFor(t, "r", repo))
-	e.run = func(ctx context.Context, c Call) (Result, error) {
+	e.run = func(ctx context.Context, c kubekit.Call) (kubekit.Result, error) {
 		if strings.Contains(strings.Join(c.Args, " "), "git clone") {
-			return Result{}, errors.New("clone failed")
+			return kubekit.Result{}, errors.New("clone failed")
 		}
 		return k.run(ctx, c)
 	}

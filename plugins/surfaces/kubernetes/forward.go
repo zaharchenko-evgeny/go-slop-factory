@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 var (
@@ -41,7 +42,7 @@ func (s *Surface) Forward(ctx context.Context, def core.Definition, req core.For
 	if err := s.requireReady(ctx, def); err != nil {
 		return 0, true, err
 	}
-	res, err := s.kube(ctx, Call{
+	res, err := s.kube(ctx, kubekit.Call{
 		Args:  s.execArgs(def, true, req.TTY, req.Args),
 		Stdin: req.Stdin, Stdout: req.Stdout, Stderr: req.Stderr,
 	})
@@ -56,7 +57,7 @@ func (s *Surface) requireReady(ctx context.Context, def core.Definition) error {
 	pod := PodName(def.Factory.Name)
 	res, err := s.kubectl(ctx, nil, "get", "pod", pod, "-o",
 		fmt.Sprintf(`jsonpath={.status.containerStatuses[?(@.name=="%s")].ready}`, ContainerName))
-	if err != nil && !isNotFound(err) {
+	if err != nil && !kubekit.IsNotFound(err) {
 		return err
 	}
 	if err != nil || strings.TrimSpace(res.Stdout) != "true" {
@@ -79,7 +80,7 @@ func (s *Surface) ServeUI(ctx context.Context, def core.Definition, addr string,
 		return true, err
 	}
 	fmt.Fprintf(out, "serving progress UI at http://%s (forwarded from %s)\n", addr, PodName(def.Factory.Name))
-	_, err = s.kube(ctx, Call{
+	_, err = s.kube(ctx, kubekit.Call{
 		Args:   append(s.scope(), "port-forward", "--address", host, "pod/"+PodName(def.Factory.Name), port+":"+strconv.Itoa(UIPort)),
 		Stdout: out, Stderr: out,
 	})

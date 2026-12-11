@@ -17,6 +17,7 @@ import (
 	"text/template"
 	"unicode/utf8"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 )
 
@@ -35,11 +36,8 @@ const (
 	// MaxDefinitionBytes is the ConfigMap size limit.
 	MaxDefinitionBytes = 1 << 20
 
-	labelPartOf      = "app.kubernetes.io/part-of"
-	labelManagedBy   = "app.kubernetes.io/managed-by"
 	labelName        = "app.kubernetes.io/name"
 	orchestratorName = "factory-orchestrator"
-	managedBy        = "go-slop-factory"
 	annDefinition    = "go-slop-factory/definition-hash"
 )
 
@@ -97,11 +95,11 @@ func definitionName(factory string) string { return ResourceName(factory) + "-de
 
 // Labels are on every object the surface creates, and select what Remove deletes.
 func Labels(factory string) map[string]string {
-	return map[string]string{labelPartOf: factory, labelManagedBy: managedBy}
+	return map[string]string{kubekit.LabelPartOf: factory, kubekit.LabelManagedBy: kubekit.ManagedBy}
 }
 
 func selectorLabels(factory string) map[string]string {
-	return map[string]string{labelPartOf: factory, labelName: orchestratorName}
+	return map[string]string{kubekit.LabelPartOf: factory, labelName: orchestratorName}
 }
 
 // podLabels are the labels of the orchestrator pod: the common ones plus those the StatefulSet selects on.
@@ -113,7 +111,7 @@ func podLabels(factory string) map[string]string {
 
 // Selector is the label query that finds everything this surface made for factory.
 func Selector(factory string) string {
-	return labelPartOf + "=" + factory + "," + labelManagedBy + "=" + managedBy
+	return kubekit.LabelPartOf + "=" + factory + "," + kubekit.LabelManagedBy + "=" + kubekit.ManagedBy
 }
 
 // DefinitionHash is a stable digest of the definition files. A changed definition changes the pod

@@ -18,7 +18,7 @@ gofmt -l .
 | Layer | Packages | May import |
 |---|---|---|
 | Core | `core` | The standard library, `cel-go`, `yaml.v3`. Nothing else from this module. |
-| Kits | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit`, `plugins/triggerkit`, `plugins/orchestratorkit`, `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
+| Kits | `plugins/statekit`, `plugins/workspacekit`, `plugins/runtimekit`, `plugins/askkit`, `plugins/triggerkit`, `plugins/orchestratorkit`, `plugins/trackerkit`, `plugins/vcs`, `plugins/notifications`, `plugins/logs`, `plugins/redact`, `plugins/executors/common`, `plugins/kubekit`, `plugins/evalkit`, `plugins/observerkit` | Core, other kits, `internal` helpers. |
 | Conformance suites (`kittest`) | `plugins/trackerkit/kittest`, `plugins/vcs/kittest`, `plugins/executors/kittest`, `plugins/journals/kittest` | Test-only; non-test code must never import them. |
 | Concrete plugins | Every other package under `plugins/` | Core and kits. Never another concrete plugin. |
 | Bundle | `plugins` (`register.go`) | Everything under `plugins/` (except `kittest`). It is the only package that names every built-in plugin. |

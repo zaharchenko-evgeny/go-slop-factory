@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 // fakeKube is an in-memory cluster behind the Runner interface. It understands the handful of
@@ -21,7 +23,7 @@ type fakeKube struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	calls       []Call
+	calls       []kubekit.Call
 	pods        map[string]*fakePod
 	policies    map[string]map[string]any // applied NetworkPolicies by name
 	isLong      func(pod string) bool
@@ -98,7 +100,7 @@ func notFound(name string) error {
 	return fmt.Errorf("kubectl: Error from server (NotFound): pods %q not found", name)
 }
 
-func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
+func (k *fakeKube) run(ctx context.Context, c kubekit.Call) (kubekit.Result, error) {
 	k.mu.Lock()
 	k.calls = append(k.calls, c)
 	k.mu.Unlock()
@@ -107,7 +109,7 @@ func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
 		args = args[2:]
 	}
 	if len(args) == 0 {
-		return Result{}, errors.New("no args")
+		return kubekit.Result{}, errors.New("no args")
 	}
 	switch args[0] {
 	case "create":
@@ -115,12 +117,12 @@ func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
 	case "get":
 		return k.get(args)
 	case "wait":
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case "apply":
 		body, _ := io.ReadAll(c.Stdin)
 		var m map[string]any
 		if err := json.Unmarshal(body, &m); err != nil {
-			return Result{}, err
+			return kubekit.Result{}, err
 		}
 		k.mu.Lock()
 		if k.policies == nil {
@@ -128,19 +130,19 @@ func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
 		}
 		k.policies[m["metadata"].(map[string]any)["name"].(string)] = m
 		k.mu.Unlock()
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case "delete":
 		if args[1] == "networkpolicy" {
 			k.mu.Lock()
 			delete(k.policies, args[2])
 			k.mu.Unlock()
-			return Result{}, nil
+			return kubekit.Result{}, nil
 		}
 		k.deletePodNow(args[2])
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case "annotate":
 		if p := k.pod(args[2]); p == nil {
-			return Result{}, notFound(args[2])
+			return kubekit.Result{}, notFound(args[2])
 		} else {
 			k.mu.Lock()
 			for _, a := range args[3:] {
@@ -152,18 +154,18 @@ func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
 			}
 			k.mu.Unlock()
 		}
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case "exec":
 		return k.exec(ctx, args, c)
 	}
-	return Result{}, fmt.Errorf("fake kubectl: unexpected %v", args)
+	return kubekit.Result{}, fmt.Errorf("fake kubectl: unexpected %v", args)
 }
 
-func (k *fakeKube) create(c Call) (Result, error) {
+func (k *fakeKube) create(c kubekit.Call) (kubekit.Result, error) {
 	body, _ := io.ReadAll(c.Stdin)
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
-		return Result{}, err
+		return kubekit.Result{}, err
 	}
 	meta := m["metadata"].(map[string]any)
 	name := meta["name"].(string)
@@ -177,18 +179,18 @@ func (k *fakeKube) create(c Call) (Result, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.pods[name] != nil {
-		return Result{}, fmt.Errorf("Error from server (AlreadyExists): pods %q already exists", name)
+		return kubekit.Result{}, fmt.Errorf("Error from server (AlreadyExists): pods %q already exists", name)
 	}
 	k.pods[name] = p
-	return Result{Stdout: "pod/" + name + " created"}, nil
+	return kubekit.Result{Stdout: "pod/" + name + " created"}, nil
 }
 
-func (k *fakeKube) get(args []string) (Result, error) {
+func (k *fakeKube) get(args []string) (kubekit.Result, error) {
 	if args[1] == "pod" {
 		if k.pod(args[2]) == nil {
-			return Result{}, notFound(args[2])
+			return kubekit.Result{}, notFound(args[2])
 		}
-		return Result{Stdout: "Running"}, nil
+		return kubekit.Result{Stdout: "Running"}, nil
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -200,18 +202,18 @@ func (k *fakeKube) get(args []string) (Result, error) {
 				lines = append(lines, name+"\t"+p.annotations["factory.idle-since"])
 			}
 		}
-		return Result{Stdout: strings.Join(lines, "\n")}, nil
+		return kubekit.Result{Stdout: strings.Join(lines, "\n")}, nil
 	}
 	var ids []string
 	if k.listIDs != nil {
 		ids = k.listIDs()
 	}
-	return Result{Stdout: strings.Join(ids, "\n")}, nil
+	return kubekit.Result{Stdout: strings.Join(ids, "\n")}, nil
 }
 
 var offRe = regexp.MustCompile(`off=(\d+)`)
 
-func (k *fakeKube) exec(ctx context.Context, args []string, c Call) (Result, error) {
+func (k *fakeKube) exec(ctx context.Context, args []string, c kubekit.Call) (kubekit.Result, error) {
 	dash := -1
 	for i, a := range args {
 		if a == "--" {
@@ -221,24 +223,24 @@ func (k *fakeKube) exec(ctx context.Context, args []string, c Call) (Result, err
 	name, argv := args[dash-1], args[dash+1:]
 	p := k.pod(name)
 	if p == nil {
-		return Result{}, notFound(name)
+		return kubekit.Result{}, notFound(name)
 	}
 	switch {
 	case argv[0] == "tar" && argv[1] == "-xf":
-		return Result{}, k.upload(p, c.Stdin)
+		return kubekit.Result{}, k.upload(p, c.Stdin)
 	case argv[0] == "tar" && argv[1] == "-cf":
-		return Result{}, k.download(c.Stdout)
+		return kubekit.Result{}, k.download(c.Stdout)
 	case argv[0] == "cat":
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		if p.exit == "" {
-			return Result{}, errors.New("cat: can't open: No such file or directory")
+			return kubekit.Result{}, errors.New("cat: can't open: No such file or directory")
 		}
-		return Result{Stdout: p.exit}, nil
+		return kubekit.Result{Stdout: p.exit}, nil
 	case argv[0] == "sh" && argv[1] == "-c":
 		return k.script(ctx, name, p, argv[2], c)
 	}
-	return Result{}, fmt.Errorf("fake kubectl: unexpected exec %v", argv)
+	return kubekit.Result{}, fmt.Errorf("fake kubectl: unexpected exec %v", argv)
 }
 
 func (k *fakeKube) upload(p *fakePod, r io.Reader) error {
@@ -274,7 +276,7 @@ func (k *fakeKube) download(w io.Writer) error {
 	return tw.Close()
 }
 
-func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script string, c Call) (Result, error) {
+func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script string, c kubekit.Call) (kubekit.Result, error) {
 	switch {
 	case strings.HasPrefix(script, "#op:launch"):
 		k.mu.Lock()
@@ -285,18 +287,18 @@ func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script s
 			k.finish(p, "0")
 			k.mu.Unlock()
 		}
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case strings.HasPrefix(script, "#op:stop"):
 		k.mu.Lock()
 		k.finish(p, "143")
 		k.mu.Unlock()
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	case strings.HasPrefix(script, "#op:follow"):
 		off, _ := strconv.Atoi(offRe.FindStringSubmatch(script)[1])
 		select {
 		case <-p.done:
 		case <-ctx.Done():
-			return Result{}, ctx.Err()
+			return kubekit.Result{}, ctx.Err()
 		}
 		k.mu.Lock()
 		data := p.log[off:]
@@ -308,13 +310,13 @@ func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script s
 		k.mu.Unlock()
 		_, _ = io.Copy(c.Stdout, bytes.NewReader([]byte(data)))
 		if fail {
-			return Result{}, errors.New("error: unexpected EOF: stream closed")
+			return kubekit.Result{}, errors.New("error: unexpected EOF: stream closed")
 		}
-		return Result{}, nil
+		return kubekit.Result{}, nil
 	}
 	if k.shellOut != nil {
 		out, err := k.shellOut(name, script)
-		return Result{Stdout: out}, err
+		return kubekit.Result{Stdout: out}, err
 	}
-	return Result{Stdout: "0"}, nil
+	return kubekit.Result{Stdout: "0"}, nil
 }

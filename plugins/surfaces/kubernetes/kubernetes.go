@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -50,7 +51,7 @@ type Surface struct {
 	cfg    Config
 	rt     orchestratorkit.Config
 	reg    *core.Registry
-	kube   Runner
+	kube   kubekit.Runner
 	getenv func(string) string
 }
 
@@ -61,11 +62,11 @@ var (
 
 // New builds a kubernetes surface bound to the registry that supplies trackers, VCS, executors and agents.
 func New(name string, sc core.SurfaceConfig, reg *core.Registry) (*Surface, error) {
-	return NewWithRunner(name, sc, reg, DefaultRunner, os.Getenv)
+	return NewWithRunner(name, sc, reg, kubekit.DefaultRunner, os.Getenv)
 }
 
 // NewWithRunner builds the surface with a custom kubectl runner and environment, for tests.
-func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube Runner, getenv func(string) string) (*Surface, error) {
+func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube kubekit.Runner, getenv func(string) string) (*Surface, error) {
 	if reg == nil {
 		return nil, errors.New("kubernetes surface needs a registry")
 	}

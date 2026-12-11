@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, error) {
@@ -101,8 +102,8 @@ func (s *Surface) fileTrackerWarning(def core.Definition) string {
 }
 
 func (s *Surface) namespaceExists(ctx context.Context) (bool, error) {
-	_, err := s.kube(ctx, Call{Args: s.ctxFlags("get", "namespace", s.cfg.Namespace, "-o", "name")})
-	if isNotFound(err) {
+	_, err := s.kube(ctx, kubekit.Call{Args: s.ctxFlags("get", "namespace", s.cfg.Namespace, "-o", "name")})
+	if kubekit.IsNotFound(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -155,13 +156,13 @@ func (s *Surface) buildManifests(ctx context.Context, def core.Definition, dir s
 	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("manifests %q: not a directory in %s", dir, def.Dir)
 	}
-	built, err := s.kube(ctx, Call{Args: s.ctxFlags("kustomize", abs)})
+	built, err := s.kube(ctx, kubekit.Call{Args: s.ctxFlags("kustomize", abs)})
 	if err != nil {
 		return nil, fmt.Errorf("manifests %q: %w", dir, err)
 	}
 	lbl := s.ctxFlags("label", "--local", "-f", "-", "--overwrite", "-o", "yaml",
-		labelPartOf+"="+def.Factory.Name, labelManagedBy+"="+managedBy)
-	labeled, err := s.kube(ctx, Call{Args: lbl, Stdin: strings.NewReader(built.Stdout)})
+		kubekit.LabelPartOf+"="+def.Factory.Name, kubekit.LabelManagedBy+"="+kubekit.ManagedBy)
+	labeled, err := s.kube(ctx, kubekit.Call{Args: lbl, Stdin: strings.NewReader(built.Stdout)})
 	if err != nil {
 		return nil, fmt.Errorf("manifests %q: label objects: %w", dir, err)
 	}

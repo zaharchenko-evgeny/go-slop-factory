@@ -8,6 +8,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -27,7 +28,7 @@ func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, s
 // save, so StopTask only marks it; the pod keeps its checkout until ReleaseTask or PruneIdle.
 func (e *Executor) markIdle(ctx context.Context, pod string) error {
 	_, err := e.kubectl(ctx, "annotate", "pod", pod, "--overwrite", annIdleSince+"="+e.now().UTC().Format(time.RFC3339))
-	if err != nil && !isNotFound(err) {
+	if err != nil && !kubekit.IsNotFound(err) {
 		return fmt.Errorf("mark pod %s idle: %w", pod, err)
 	}
 	return nil

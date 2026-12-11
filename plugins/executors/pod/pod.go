@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -28,7 +29,7 @@ type Executor struct {
 	name       string
 	cfg        Config
 	tmpl       *Template
-	run        Runner
+	run        kubekit.Runner
 	book       common.Book
 	getenv     func(string) string
 	now        func() time.Time
@@ -48,7 +49,7 @@ var (
 
 // NewWithRunner builds a pod executor with a custom kubectl runner. template is the pod_template
 // document; empty means a bare pod from cfg.Image.
-func NewWithRunner(name string, cfg Config, template []byte, run Runner) (*Executor, error) {
+func NewWithRunner(name string, cfg Config, template []byte, run kubekit.Runner) (*Executor, error) {
 	if err := cfg.normalize(); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
@@ -103,22 +104,22 @@ func (e *Executor) kc(args ...string) []string {
 	return append(pre, args...)
 }
 
-func (e *Executor) kubectl(ctx context.Context, args ...string) (Result, error) {
-	return e.run(ctx, Call{Args: e.kc(args...)})
+func (e *Executor) kubectl(ctx context.Context, args ...string) (kubekit.Result, error) {
+	return e.run(ctx, kubekit.Call{Args: e.kc(args...)})
 }
 
 // execCall builds `kubectl exec [-i] -c <container> <pod> -- argv...`.
-func (e *Executor) execCall(pod string, stdin io.Reader, stdout io.Writer, argv ...string) Call {
+func (e *Executor) execCall(pod string, stdin io.Reader, stdout io.Writer, argv ...string) kubekit.Call {
 	args := []string{"exec"}
 	if stdin != nil {
 		args = append(args, "-i")
 	}
 	args = append(args, "-c", e.cfg.Container, pod, "--")
-	return Call{Args: e.kc(append(args, argv...)...), Stdin: stdin, Stdout: stdout}
+	return kubekit.Call{Args: e.kc(append(args, argv...)...), Stdin: stdin, Stdout: stdout}
 }
 
 // shell runs a script in the pod.
-func (e *Executor) shell(ctx context.Context, pod, script string) (Result, error) {
+func (e *Executor) shell(ctx context.Context, pod, script string) (kubekit.Result, error) {
 	return e.run(ctx, e.execCall(pod, nil, nil, "sh", "-c", script))
 }
 
@@ -154,7 +155,7 @@ func (e *Executor) ensurePod(ctx context.Context, name string, entry common.Entr
 			if derr := e.deletePod(ctx, name); derr != nil {
 				return false, derr
 			}
-		case !isNotFound(err):
+		case !kubekit.IsNotFound(err):
 			return false, err
 		}
 	}
@@ -162,12 +163,12 @@ func (e *Executor) ensurePod(ctx context.Context, name string, entry common.Entr
 	if err != nil {
 		return false, err
 	}
-	_, err = e.run(ctx, Call{Args: e.kc("create", "-f", "-"), Stdin: bytes.NewReader(manifest)})
+	_, err = e.run(ctx, kubekit.Call{Args: e.kc("create", "-f", "-"), Stdin: bytes.NewReader(manifest)})
 	if isAlreadyExists(err) {
 		if derr := e.deletePod(ctx, name); derr != nil {
 			return false, derr
 		}
-		_, err = e.run(ctx, Call{Args: e.kc("create", "-f", "-"), Stdin: bytes.NewReader(manifest)})
+		_, err = e.run(ctx, kubekit.Call{Args: e.kc("create", "-f", "-"), Stdin: bytes.NewReader(manifest)})
 	}
 	return err == nil, err
 }
@@ -183,7 +184,7 @@ func (e *Executor) waitReady(ctx context.Context, name string) error {
 // deletePod removes a pod and waits until it is gone; a missing pod is fine.
 func (e *Executor) deletePod(ctx context.Context, name string) error {
 	_, err := e.kubectl(ctx, "delete", "pod", name, "--ignore-not-found", "--wait=true", "--grace-period=1")
-	if err != nil && !isNotFound(err) {
+	if err != nil && !kubekit.IsNotFound(err) {
 		return fmt.Errorf("delete pod %s: %w", name, err)
 	}
 	return e.deletePolicy(ctx, name)
@@ -205,7 +206,7 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 	r.stopped = true
 	e.mu.Unlock()
 	defer r.cancel()
-	if _, err := e.shell(ctx, r.pod, stopScript(r.ws)); err != nil && !isNotFound(err) {
+	if _, err := e.shell(ctx, r.pod, stopScript(r.ws)); err != nil && !kubekit.IsNotFound(err) {
 		return fmt.Errorf("stop run %s: %w", id, err)
 	}
 	return nil

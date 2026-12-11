@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -155,7 +156,7 @@ func (e *Executor) applyPolicy(ctx context.Context, pod string, entry common.Ent
 	if err != nil {
 		return err
 	}
-	if _, err := e.run(ctx, Call{Args: e.kc("apply", "-f", "-"), Stdin: bytes.NewReader(doc)}); err != nil {
+	if _, err := e.run(ctx, kubekit.Call{Args: e.kc("apply", "-f", "-"), Stdin: bytes.NewReader(doc)}); err != nil {
 		return fmt.Errorf("apply network policy %s: %w", pod, err)
 	}
 	select {
@@ -172,7 +173,7 @@ func (e *Executor) deletePolicy(ctx context.Context, name string) error {
 		return nil
 	}
 	_, err := e.kubectl(ctx, "delete", "networkpolicy", name, "--ignore-not-found")
-	if err != nil && !isNotFound(err) {
+	if err != nil && !kubekit.IsNotFound(err) {
 		return fmt.Errorf("delete network policy %s: %w", name, err)
 	}
 	return nil

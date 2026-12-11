@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 const (
@@ -26,8 +27,8 @@ func (s *Surface) scope() []string {
 	return append(f, "-n", s.cfg.Namespace)
 }
 
-func (s *Surface) kubectl(ctx context.Context, stdin []byte, args ...string) (Result, error) {
-	c := Call{Args: append(s.scope(), args...)}
+func (s *Surface) kubectl(ctx context.Context, stdin []byte, args ...string) (kubekit.Result, error) {
+	c := kubekit.Call{Args: append(s.scope(), args...)}
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
@@ -42,7 +43,7 @@ type current struct {
 
 func (s *Surface) current(ctx context.Context, def core.Definition) (current, error) {
 	res, err := s.kubectl(ctx, nil, "get", "statefulset", ResourceName(def.Factory.Name), "-o", "jsonpath={.spec.replicas}")
-	if isNotFound(err) {
+	if kubekit.IsNotFound(err) {
 		return current{}, nil
 	}
 	if err != nil {
@@ -120,7 +121,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	if ok, err := s.namespaceExists(ctx); err != nil {
 		return err
 	} else if !ok {
-		if _, err := s.kube(ctx, Call{Args: s.ctxFlags("create", "namespace", s.cfg.Namespace)}); err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
+		if _, err := s.kube(ctx, kubekit.Call{Args: s.ctxFlags("create", "namespace", s.cfg.Namespace)}); err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
 			return fmt.Errorf("create namespace %s: %w", s.cfg.Namespace, err)
 		}
 	}
@@ -207,7 +208,7 @@ func (s *Surface) Stop(ctx context.Context, def core.Definition, now bool) error
 	}
 	wait := fmt.Sprintf("--timeout=%ds", int(s.cfg.grace.Seconds())+60)
 	_, err = s.kubectl(ctx, nil, "wait", "--for=delete", "pod/"+pod, wait)
-	if err != nil && !isNotFound(err) {
+	if err != nil && !kubekit.IsNotFound(err) {
 		return fmt.Errorf("orchestrator pod %s did not stop: %w", pod, err)
 	}
 	return nil
@@ -221,7 +222,7 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 	if err := s.refuseInPod(def, "undeploy"); err != nil {
 		return err
 	}
-	res, err := s.kube(ctx, Call{Args: s.ctxFlags("api-resources", "--verbs=delete", "--namespaced=true", "-o", "name")})
+	res, err := s.kube(ctx, kubekit.Call{Args: s.ctxFlags("api-resources", "--verbs=delete", "--namespaced=true", "-o", "name")})
 	if err != nil {
 		return err
 	}

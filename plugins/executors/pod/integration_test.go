@@ -11,18 +11,19 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // liveExecutor builds an executor against the cluster named by FACTORY_K8S_CONTEXT and skips
 // the test when it is unset. Set FACTORY_K8S_IMAGE to change the agent image (needs sh, tar,
 // wc, tail, head and git).
-func liveExecutor(t *testing.T, wrap func(Runner) Runner) (*Executor, string) {
+func liveExecutor(t *testing.T, wrap func(kubekit.Runner) kubekit.Runner) (*Executor, string) {
 	t.Helper()
 	return liveExecutorWith(t, wrap, Config{})
 }
 
-func liveExecutorWith(t *testing.T, wrap func(Runner) Runner, cfg Config) (*Executor, string) {
+func liveExecutorWith(t *testing.T, wrap func(kubekit.Runner) kubekit.Runner, cfg Config) (*Executor, string) {
 	t.Helper()
 	kctx := os.Getenv("FACTORY_K8S_CONTEXT")
 	if kctx == "" {
@@ -32,7 +33,7 @@ func liveExecutorWith(t *testing.T, wrap func(Runner) Runner, cfg Config) (*Exec
 	if image == "" {
 		image = "alpine/git"
 	}
-	run := Runner(DefaultRunner)
+	run := kubekit.Runner(kubekit.DefaultRunner)
 	if wrap != nil {
 		run = wrap(run)
 	}
@@ -100,8 +101,8 @@ func TestLiveRunCollectsOutcomeAndTearsDown(t *testing.T) {
 
 func TestLiveCollectSurvivesKilledLogStream(t *testing.T) {
 	var killed atomic.Int32
-	e, kctx := liveExecutor(t, func(inner Runner) Runner {
-		return func(ctx context.Context, c Call) (Result, error) {
+	e, kctx := liveExecutor(t, func(inner kubekit.Runner) kubekit.Runner {
+		return func(ctx context.Context, c kubekit.Call) (kubekit.Result, error) {
 			if strings.Contains(strings.Join(c.Args, " "), "#op:follow") && killed.Add(1) <= 2 {
 				cctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond) // kills the kubectl process mid-run
 				defer cancel()

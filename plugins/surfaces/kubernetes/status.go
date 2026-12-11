@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 type statefulSet struct {
@@ -36,7 +37,7 @@ func (s *Surface) Status(ctx context.Context, def core.Definition) (core.Surface
 	st := core.SurfaceStatus{Surface: s.name}
 	name := ResourceName(def.Factory.Name)
 	res, err := s.kubectl(ctx, nil, "get", "statefulset", name, "-o", "json")
-	if isNotFound(err) {
+	if kubekit.IsNotFound(err) {
 		st.Detail = "not deployed"
 		return st, nil
 	}
@@ -95,7 +96,7 @@ func short(h string) string {
 }
 
 func (s *Surface) podStatus(ctx context.Context, def core.Definition) (core.SurfaceStatus, error) {
-	res, err := s.kube(ctx, Call{Args: s.execArgs(def, false, false, []string{"--json", "status"})})
+	res, err := s.kube(ctx, kubekit.Call{Args: s.execArgs(def, false, false, []string{"--json", "status"})})
 	if err != nil {
 		return core.SurfaceStatus{}, err
 	}

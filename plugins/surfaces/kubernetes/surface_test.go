@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
@@ -69,7 +70,7 @@ type fakeKube struct {
 	reply func(line, stdin string) (string, int, error)
 }
 
-func (f *fakeKube) run(_ context.Context, c kubernetes.Call) (kubernetes.Result, error) {
+func (f *fakeKube) run(_ context.Context, c kubekit.Call) (kubekit.Result, error) {
 	args := c.Args
 	if len(args) >= 2 && args[0] == "--context" {
 		args = args[2:]
@@ -88,7 +89,7 @@ func (f *fakeKube) run(_ context.Context, c kubernetes.Call) (kubernetes.Result,
 	f.stdin = append(f.stdin, in)
 	f.mu.Unlock()
 	out, code, err := f.reply(line, in)
-	return kubernetes.Result{Stdout: out, Code: code}, err
+	return kubekit.Result{Stdout: out, Code: code}, err
 }
 
 func readAll(r interface{ Read([]byte) (int, error) }) ([]byte, error) {

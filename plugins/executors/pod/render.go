@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 const (
@@ -21,11 +22,6 @@ const (
 	labelName = "factory.name"
 	labelRun  = "factory.run"
 	labelTask = "factory.task"
-
-	// labelPartOf and labelManagedBy are the labels `undeploy` of the kubernetes surface selects by.
-	labelPartOf    = "app.kubernetes.io/part-of"
-	labelManagedBy = "app.kubernetes.io/managed-by"
-	managedBy      = "go-slop-factory"
 )
 
 // factoryLabels labels an object as part of factory, so that undeploying it removes the object.
@@ -33,7 +29,7 @@ func factoryLabels(factory string) map[string]string {
 	if factory == "" {
 		return map[string]string{}
 	}
-	return map[string]string{labelPartOf: labelValue(factory), labelManagedBy: managedBy}
+	return map[string]string{kubekit.LabelPartOf: labelValue(factory), kubekit.LabelManagedBy: kubekit.ManagedBy}
 }
 
 type obj = map[string]any
@@ -120,7 +116,7 @@ func (t *Template) validate(c Config) error {
 	}
 	for _, field := range []string{"labels", "annotations"} {
 		for k := range asObj(meta[field]) {
-			if strings.HasPrefix(k, labelPrefix) || (field == "labels" && (k == labelPartOf || k == labelManagedBy)) {
+			if strings.HasPrefix(k, labelPrefix) || (field == "labels" && (k == kubekit.LabelPartOf || k == kubekit.LabelManagedBy)) {
 				return fmt.Errorf("pod_template: %s key %q is reserved for the executor", field, k)
 			}
 		}

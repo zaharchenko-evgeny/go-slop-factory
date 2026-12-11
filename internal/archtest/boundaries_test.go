@@ -18,7 +18,7 @@ const module = "github.com/zaharchenko-evgeny/go-slop-factory"
 // kits are the shared plugin packages that adapters, surfaces, and hosts may import.
 var kits = []string{
 	"plugins/trackerkit", "plugins/vcs", "plugins/notifications", "plugins/logs", "plugins/redact",
-	"plugins/executors/common", "plugins/evalkit", "plugins/observerkit",
+	"plugins/executors/common", "plugins/kubekit", "plugins/evalkit", "plugins/observerkit",
 	"plugins/statekit", "plugins/workspacekit", "plugins/runtimekit", "plugins/askkit", "plugins/triggerkit", "plugins/orchestratorkit",
 }
 
