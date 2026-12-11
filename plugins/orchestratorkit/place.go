@@ -54,7 +54,7 @@ func placeKind(cw *core.CompiledWorkflow, kind string, produced, derived map[str
 		return core.VerdictNative, "derived from a workflow effect", ""
 	}
 	return core.VerdictUnsupported,
-		"no configured event source, tracker, probe, or effect produces this kind on local",
+		"no configured event source, tracker, probe, or effect produces this kind on this surface",
 		"configure an event source or tracker that emits this kind, or drop it from on:"
 }
 

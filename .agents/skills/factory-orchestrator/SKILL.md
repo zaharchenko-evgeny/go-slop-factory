@@ -1,12 +1,12 @@
 ---
 name: factory-orchestrator
-description: Non-blocking orchestrator for operating any registered go-slop-factory across local and Air targets through the factory CLI JSON API (select factories by description, inspect workflows and capabilities, manage lifecycle, submit and move tasks across stages, relay questions and replies, and run follow-up work where supported).
+description: Non-blocking orchestrator for operating any registered go-slop-factory across local, Air, and Kubernetes (remote) targets through the factory CLI JSON API (select factories by description, inspect workflows and capabilities, manage lifecycle, submit and move tasks across stages, relay questions and replies, and run follow-up work where supported).
 disable-model-invocation: true
 ---
 
 # Factory orchestrator
 
-Operate one or more `go-slop-factory` definitions through the `factory` CLI JSON API across both `local` and `air` targets. Discover factories, descriptions, environments, stages, transitions, and capabilities from `--json` output instead of hardcoding names or assuming a local daemon.
+Operate one or more `go-slop-factory` definitions through the `factory` CLI JSON API across `local`, `air`, and `kubernetes` (remote) targets. Discover factories, descriptions, environments, stages, transitions, and capabilities from `--json` output instead of hardcoding names or assuming a local daemon.
 
 Never block the main conversation on a foreground poll loop. Return control after submitting, moving stages, replying, or changing factory state.
 
@@ -20,7 +20,7 @@ If Pi's `factory_*` extension tools are loaded, they are optional shortcuts for 
 
 ## 1. Discover and choose a factory
 
-1. List registered factories with `factory --json registry list` (returns `name`, `description`, `dir`, `default_surface`, and `surfaces` refreshed from `factory.yaml`). For live health and task counts across all registered factories, run `factory --json overview`.
+1. List registered factories with `factory --json registry list` (returns `name`, `description`, `dir`, `default_surface`, and `surfaces` refreshed from `factory.yaml`). For live health and task counts across all registered factories, run `factory --json overview`. A stopped remote factory shows its status with no task rows.
 2. Route the user's request across registered factories:
    - If the user names a factory or gives a directory, bind `-F <name>` (or `-C <dir>`, and offer `factory --json registry add <dir>` if unregistered).
    - If the user describes a task without naming a factory (for example, *"submit this bug to the backend factory"*), match the request against each factory's `name` and `description`.
@@ -33,20 +33,22 @@ If Pi's `factory_*` extension tools are loaded, they are optional shortcuts for 
    ```sh
    factory -F <name> [--surface <S>] --json describe
    ```
-   This works offline and returns `description`, `dir`, `surface`, `surface_type`, `surfaces`, `default_entry_stage`, `capabilities` (`halt`, `followup`, `exec`, `executor`, `journal`), `trackers` (`name`, `adapter`, `can_create`, `can_cli_reply`), `environments` (`tracker`, `vcs`, `scope`, `repos`, `write_repo`), `stages` (`kind`, `owner`, `timeout_minutes`, `wait`, `next_states`), and `workflow` (`nodes` with `agent`, `human`, `environments`, `on`, `after`, `when`, `output`, `outcomes`; `rules`; `edges`).
+   This works offline and returns `description`, `dir`, `surface`, `surface_type`, `surfaces`, `default_entry_stage`, `capabilities` (`halt`, `followup`, `exec`, `executor`, `journal`, `remote`; `remote` is true for the kubernetes surface), `trackers` (`name`, `adapter`, `can_create`, `can_cli_reply`), `environments` (`tracker`, `vcs`, `scope`, `repos`, `write_repo`), `stages` (`kind`, `owner`, `timeout_minutes`, `wait`, `next_states`), and `workflow` (`nodes` with `agent`, `human`, `environments`, `on`, `after`, `when`, `output`, `outcomes`; `rules`; `edges`).
    - Run `factory -F <name> --json describe --node <N>` when you need exact outcome guards, effect args, and CLI flags for a node.
    - Read raw `workflow.yaml` or `factory.yaml` in `dir` only when you need prompt text, role instructions, or raw config details not in `describe`.
-2. Check live state with `factory -F <name> [--surface <S>] --json status`.
+2. Check live state with `factory -F <name> [--surface <S>] --json status`. On `capabilities.remote: true`, `status` compares the deployed and local definition hashes (`stale`: run `deploy`).
 3. Manage lifecycle using existing commands (always place `-F`/`--surface`/`--json` before the subcommand; gate actions on `capabilities`):
    - **Validate / doctor:** `factory -F <name> [--surface <S>] --json validate` and `factory -F <name> [--surface <S>] --json doctor`.
    - **Deploy / redeploy:** run `factory -F <name> [--surface <S>] --json deploy --plan`, show the diff, and get explicit user approval before running `factory -F <name> [--surface <S>] --json deploy`.
-     - After redeploy on `capabilities.executor: true` (`local`), restart the running daemon so it loads config changes.
+     - After redeploy on `capabilities.executor: true` and `remote` false (`local`), restart the running daemon so it loads config changes.
      - After redeploy on `capabilities.executor: false` (`air`), existing unpaused automations update in place and newly added automations start paused; run `factory -F <name> [--surface <S>] --json start` to unpause new automations.
+     - On `capabilities.remote: true`, `deploy` rolls the orchestrator pod itself when the definition changed, so no restart is needed; an unchanged definition leaves the pod alone. A new factory deploys with 0 replicas, so run `start` once.
    - **Start:**
-     - `capabilities.executor: true` (`local`): `factory -F <name> [--surface <S>] --json start --background` (never foreground `start`).
+     - `capabilities.executor: true` and `remote` false (`local`): `factory -F <name> [--surface <S>] --json start --background` (never foreground `start`).
      - `capabilities.executor: false` (`air`): `factory -F <name> [--surface <S>] --json start` (unpauses remote automations).
-   - **Stop:** check `active_runs` from `factory -F <name> [--surface <S>] --json status` and warn if `active_runs > 0` before `factory -F <name> [--surface <S>] --json stop`; require explicit user approval for `factory -F <name> [--surface <S>] --json stop --now`.
-   - **Restart:** on `capabilities.executor: true`, run `factory -F <name> [--surface <S>] --json stop`, confirm `factory -F <name> [--surface <S>] --json status` reports `running: false`, then run `factory -F <name> [--surface <S>] --json start --background` (or `factory_lifecycle` `action: "restart"` when the Pi extension is loaded). On remote targets, run `stop` then `start`.
+     - `capabilities.remote: true`: `factory -F <name> --surface <S> --json start` scales the pod to 1 and waits for the rollout. No `--background`; `--foreground` is refused on a laptop. Forwarded commands fail on a stopped remote factory with a message to run this command; run it, then retry.
+   - **Stop:** check `active_runs` from `factory -F <name> [--surface <S>] --json status` and warn if `active_runs > 0` before `factory -F <name> [--surface <S>] --json stop`; require explicit user approval for `factory -F <name> [--surface <S>] --json stop --now`. On `remote`, `stop` scales the pod to 0 and `stop --now` force-deletes it.
+   - **Restart:** on `capabilities.executor: true` and `remote` false, run `factory -F <name> [--surface <S>] --json stop`, confirm `factory -F <name> [--surface <S>] --json status` reports `running: false`, then run `factory -F <name> [--surface <S>] --json start --background` (or `factory_lifecycle` `action: "restart"` when the Pi extension is loaded). On `capabilities.remote: true`, run `stop` then `start`.
    - **Undeploy:** require explicit user approval before `factory -F <name> [--surface <S>] --json undeploy [--purge]`.
    - **Halt / resume** (`capabilities.halt: true` only): if `status` `detail` contains `halted=true`, report the halt reason and stop; never run `resume` without explicit approval.
 
@@ -62,12 +64,12 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
   ```sh
   factory -F <name> [--surface <S>] --json task submit --title "<title>" --body "<body or @file>" [--stage <stage>] [--env <env>] [--tracker <trName>] [--labels a,b]
   ```
-  Pass `--batch <file>` for multiple tasks, and pass `--env` when multiple scoped environments exist.
+  Pass `--batch <file>` for multiple tasks, and pass `--env` when multiple scoped environments exist. On `remote`, `@file` and `--batch` files are read on the laptop before forwarding.
 - **Attach an existing tracker ticket** (applies environment `scope` fields and optionally sets `--stage`):
   ```sh
   factory -F <name> [--surface <S>] --json task attach <ref> [--stage <stage>] [--env <env>] [--tracker <trName>]
   ```
-- **Assign or change a task's stage** (works on `local` and `air`, validates `<stage>` against `workflow.yaml`):
+- **Assign or change a task's stage** (works on `local`, `air`, and `remote`, validates `<stage>` against `workflow.yaml`):
   ```sh
   factory -F <name> [--surface <S>] --json task stage <ref> <stage> [--env <env>] [--tracker <trName>]
   ```
@@ -75,7 +77,7 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
 
 ## 4. Inspect tasks, monitor, and handle attention states
 
-`task list` and `task show` work on both `local` and `air` through the configured tracker (SQLite, Markdown, GitHub, YouTrack) and VCS:
+`task list` and `task show` work on `local`, `air`, and `remote` (forwarded) through the configured tracker (SQLite, Markdown, GitHub, YouTrack) and VCS:
 
 - List active tasks: `factory -F <name> [--surface <S>] --json task list [--env E] [--stage S]` (omits `final` stages).
 - Inspect one task in full: `factory -F <name> [--surface <S>] --json task show <ref>` (returns `task` with `url`, plus top-level `labels`, `body`, `pr`, `history`, `comments`, `runs`, `branch`, `work_dir`).
@@ -85,18 +87,18 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
 
 | Signal | Action |
 | --- | --- |
-| `needs_reply: true` (open `factory ask` or human-reply waiting stage) | Run `factory -F <name> [--surface <S>] --json task show <ref>`. Present: (1) `<ref>`, title, stage, node, and `task.url` / `pr.url` if any; (2) a 2-3 line context summary of the goal and progress so far; (3) the exact unanswered question (strip `<!-- factory:ask ... -->`) and options; (4) how the reply will be delivered. |
+| `needs_reply: true` (open `factory ask` or human-reply waiting stage) | Run `factory -F <name> [--surface <S>] --json task show <ref>`. Present: (1) `<ref>`, title, stage, node, and `task.url` / `pr.url` if any; (2) a 2-3 line context summary of the goal and progress so far; (3) the exact unanswered question (strip `<!-- factory:ask ... -->`) and options; (4) how the reply will be delivered. On `remote`, pod agents cannot use `factory ask --wait`; their question arrives as an outcome comment on a waiting stage, which still shows `needs_reply`. |
 | `waiting` with `needs_reply: false` | Run `factory -F <name> [--surface <S>] --json task show <ref>` and check the stage's `wait` and `next_states` from `--json describe`; report why it paused and offer the concrete unblock command (`task stage`, `task attach`, or `task open` plus `task handback`). |
-| `human: true` node or manual local edit | Use `factory -F <name> [--surface <S>] --json task open <ref>`, do the work, then `factory -F <name> [--surface <S>] --json task handback <ref> [--push] [--outcome <O>] [--note "<summary>"]`. |
-| `overdue`, `errors`, failed/lost run, or factory stopped | Inspect `factory -F <name> [--surface <S>] --json task show <ref>` and `factory -F <name> [--surface <S>] --json status`. When `capabilities.journal: true` (`local`), also run `factory -F <name> logs --run <run_id>` and `factory -F <name> logs --daemon`. On `air`, inspect `task.url` (GitHub/YouTrack) and Air automation run details if available. Quote the exact error, propose recovery (or delegate to `factory-troubleshoot`), and ask before mutating state. |
+| `human: true` node or manual local edit | Use `factory -F <name> [--surface <S>] --json task open <ref>`, do the work, then `factory -F <name> [--surface <S>] --json task handback <ref> [--push] [--outcome <O>] [--note "<summary>"]`. On `remote`, `task open` and `task handback` fail; use `task followup`, `task exec`, `task stage`, `task reply`, or `outcome --apply` instead. |
+| `overdue`, `errors`, failed/lost run, or factory stopped | Inspect `factory -F <name> [--surface <S>] --json task show <ref>` and `factory -F <name> [--surface <S>] --json status`. When `capabilities.journal: true`, also run `factory -F <name> [--surface <S>] logs --run <run_id>` and `factory -F <name> [--surface <S>] logs --daemon`. On `remote`, `kubectl logs` only for the pod's stdout; never read state files by path. On `air`, inspect `task.url` (GitHub/YouTrack) and Air automation run details if available. Quote the exact error, propose recovery (or delegate to `factory-troubleshoot`), and ask before mutating state. |
 
 Delivering a user reply (check `trackers.<name>.can_cli_reply` from `--json describe`):
-- `can_cli_reply: true` (`sqlite`, `markdown`): run `factory -F <name> [--surface <S>] --json task reply <ref> "<answer>"` (wakes waiting stages and active `factory ask --wait`), then yield.
+- `can_cli_reply: true` (`sqlite`, `markdown`): run `factory -F <name> [--surface <S>] --json task reply <ref> "<answer>"` (wakes waiting stages and active `factory ask --wait`), then yield. On `remote`, the same command works unchanged through forwarding.
 - `can_cli_reply: false` (`github-issues`, `youtrack`, `exec` — standard for `air`): `factory task reply` rejects external trackers because bot-token comments do not count as human replies. Give the user `task.url` from `--json task show` to reply directly, or with approval fetch/reply using their own human-authenticated GitHub/YouTrack CLI or MCP tool after confirming that account differs from `bot_login`.
 
 ## 5. Follow-up work, sandbox commands, and other CLI actions
 
-Check `capabilities` from `describe --json` before calling runtime-specific commands:
+Check `capabilities` from `describe --json` before calling runtime-specific commands. On `remote`, these run in the pod through forwarding and return the remote command's exit code:
 
 - **Follow-up agent turn** (`capabilities.followup: true`):
   ```sh
@@ -113,7 +115,7 @@ Check `capabilities` from `describe --json` before calling runtime-specific comm
 
 ## 6. Report finished tasks
 
-When a tracked task reaches a `final` stage (`task list` omits finished tasks, so confirm with `factory -F <name> [--surface <S>] --json task show <ref>`), report `ref`, `title`, final `stage`, `task.url` and `pr.url` (if any), and run count. Mention `factory -F <name> tui` or `factory -F <name> ui` (read-only) for manual inspection, and never start them inside the agent shell.
+When a tracked task reaches a `final` stage (`task list` omits finished tasks, so confirm with `factory -F <name> [--surface <S>] --json task show <ref>`), report `ref`, `title`, final `stage`, `task.url` and `pr.url` (if any), and run count. Mention `factory -F <name> tui` or `factory -F <name> ui` (read-only) for manual inspection, and never start them inside the agent shell. On `remote`, `ui` blocks and prints a local URL: the user runs `factory -F <name> --surface <S> ui [--addr host:port]` in their own terminal (it needs a running pod). `ui --export` writes inside the pod.
 
 ## Rules
 
