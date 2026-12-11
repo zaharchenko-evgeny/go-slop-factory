@@ -284,8 +284,12 @@ func (d *driver) drivePending(ctx context.Context, envName string, ref core.Task
 			}
 			continue
 		}
-		res, err := d.drive(ctx, envName, ref, step, &dl)
-		d.settle(ctx, dl.Event.Key, err)
+		res, deferred, err := d.drive(ctx, envName, ref, step, &dl)
+		if deferred {
+			d.dl.Release(dl.Event.Key)
+		} else {
+			d.settle(ctx, dl.Event.Key, err)
+		}
 		last = cmp.Or(res, last)
 		if err != nil {
 			for _, left := range mine[i+1:] {

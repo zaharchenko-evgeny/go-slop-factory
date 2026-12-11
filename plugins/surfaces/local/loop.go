@@ -144,9 +144,10 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 		}
 	}
 	var (
-		mu      sync.Mutex
-		errs    []error
-		running sync.WaitGroup
+		mu       sync.Mutex
+		errs     []error
+		deferred bool
+		running  sync.WaitGroup
 	)
 	for _, envName := range envs {
 		l.wg.Add(1)
@@ -154,12 +155,13 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 		go func() {
 			defer l.wg.Done()
 			defer running.Done()
-			err := d.driveTaskless(ctx, envName, dl)
+			wait, err := d.driveTaskless(ctx, envName, dl)
 			if err != nil && ctx.Err() == nil {
 				d.s.logf("event %s in %s: %v", ev.Key, envName, err)
 			}
 			mu.Lock()
 			errs = append(errs, err)
+			deferred = deferred || wait
 			mu.Unlock()
 		}()
 	}
@@ -167,6 +169,10 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 	go func() {
 		defer l.wg.Done()
 		running.Wait()
+		if deferred {
+			d.dl.Release(ev.Key)
+			return
+		}
 		d.settle(ctx, ev.Key, errors.Join(errs...))
 	}()
 	if node, _ := ev.Data["node"].(string); ev.Kind == core.EventScheduleTick && node == "" {
@@ -355,7 +361,7 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 				dl = nil
 			}
 			started := time.Now()
-			_, err := l.d.drive(ctx, envName, ref, false, dl)
+			_, deferred, err := l.d.drive(ctx, envName, ref, false, dl)
 			if err == nil {
 				l.mu.Lock()
 				delete(l.backoff, key)
@@ -367,7 +373,11 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 				l.d.s.logf("drive %s: %v", ref, err)
 			}
 			if dl != nil {
-				l.d.settle(ctx, dl.Event.Key, err)
+				if deferred {
+					l.d.dl.Release(dl.Event.Key) // a due run.start this wave did not launch: retry
+				} else {
+					l.d.settle(ctx, dl.Event.Key, err)
+				}
 			}
 			l.mu.Lock()
 			q := l.queued[key]

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,7 +87,13 @@ func newWaveTracker(d *driver) *waveTracker {
 	return &waveTracker{d: d, byRun: map[core.RunID]*pendingWave{}}
 }
 
-func (w *waveTracker) recordTick(ctx context.Context, key string, launched []core.RunID, err error) {
+// recordTick settles the delivery of one tick. startsLeft reports a due run.start that did not
+// launch: that delivery needs another pass, so it is released rather than retired.
+func (w *waveTracker) recordTick(ctx context.Context, key string, launched []core.RunID, startsLeft bool, err error) {
+	if startsLeft {
+		w.waves = append(w.waves, &pendingWave{key: key, err: err, deferred: true})
+		return
+	}
 	if err != nil || len(launched) == 0 {
 		if ctx.Err() == nil {
 			w.d.settle(ctx, key, err)
@@ -163,8 +170,9 @@ func (w *waveTracker) settleAll(ctx context.Context) {
 // first is a claimed delivery the caller settles. Each consumed run.finished delivery is settled once
 // all runs launched by its tick complete; when ctx ended, unsettled deliveries stay pending. A
 // run.finished that fails to process does not stop the other runs: the drive returns its error once
-// no run is left.
-func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Delivery) (last *core.TickResult, err error) {
+// no run is left. deferred reports a due run.start that this drive could not launch: the caller must
+// leave first pending so the next pass retries it.
+func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, step bool, first *core.Delivery) (last *core.TickResult, deferred bool, err error) {
 	wt := newWaveTracker(d)
 	rs := d.newRunSet(ctx, func(done runCompletion) {
 		wt.completeRun(ctx, done.runID, done.err)
@@ -182,11 +190,11 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		noAgentProbes int
 	)
 
-	handleProcess := func(pr *core.ProcessResult) []core.RunID {
-		if pr == nil {
-			return nil
+	handleProcess := func(pr *core.ProcessResult) ([]core.RunID, bool) {
+		if pr == nil || pr.Tick == nil {
+			return nil, false
 		}
-		if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
+		if len(pr.Tick.Effects) > 0 {
 			last = pr.Tick
 		}
 		if pr.StageChanged {
@@ -194,7 +202,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			prevProbeSig = ""
 		}
 		if len(pr.Starts) == 0 || (step && waveLaunched) {
-			return nil
+			return nil, false
 		}
 		starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
 		var launched []core.RunID
@@ -204,12 +212,16 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				launched = append(launched, id)
 			}
 		}
-		return launched
+		if len(launched) < len(starts) {
+			deferred = true
+			return launched, true
+		}
+		return launched, false
 	}
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return last, err
+			return last, deferred, err
 		}
 
 		// 1. Drain completed runs (from Next or preserved across Supersede).
@@ -222,7 +234,8 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				continue
 			case errors.Is(done.err, errTaskLeased):
 				wt.deferAll()
-				return last, nil
+				deferred = true
+				return last, deferred, nil
 			case done.err != nil:
 				failed = cmp.Or(failed, done.err)
 				continue
@@ -236,14 +249,14 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				if pr != nil && pr.StageChanged {
 					pending = append(pending, rs.Supersede(pr.NewStage)...)
 				}
-				wt.recordTick(ctx, done.fin.Event.Key, nil, err)
+				wt.recordTick(ctx, done.fin.Event.Key, nil, false, err)
 				continue
 			}
 			if pr.Tick != nil && pr.Tick.Applied > 0 {
 				prevProbeSig = ""
 			}
-			launched := handleProcess(pr)
-			wt.recordTick(ctx, done.fin.Event.Key, launched, nil)
+			launched, startsLeft := handleProcess(pr)
+			wt.recordTick(ctx, done.fin.Event.Key, launched, startsLeft, nil)
 		}
 
 		// 2. If agents are running, wait for the next completion.
@@ -251,7 +264,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			done, ok := rs.Next(ctx)
 			if !ok {
 				if err := ctx.Err(); err != nil {
-					return last, err
+					return last, deferred, err
 				}
 				continue
 			}
@@ -261,18 +274,18 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 
 		// 3. Quiescent: stop on --step after wave 1, else probe for schedule/poll rules.
 		if failed != nil {
-			return last, failed
+			return last, deferred, failed
 		}
 		if step && waveLaunched {
-			return last, nil
+			return last, deferred, nil
 		}
 		noAgentProbes++
 		if noAgentProbes > maxIterations {
-			return last, fmt.Errorf("task %s still produced effects after %d iterations (last effects: %s)", ref, maxIterations, effectKindsSummary(last))
+			return last, deferred, fmt.Errorf("task %s still produced effects after %d iterations (last effects: %s)", ref, maxIterations, effectKindsSummary(last))
 		}
 		facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 		if err != nil {
-			return last, err
+			return last, deferred, err
 		}
 		terminal := facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal
 		ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
@@ -281,12 +294,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			dl := *first
 			dl.Event.Environment, dl.Event.Task = envName, ref
 			if pr, err = d.processDelivery(ctx, dl, core.ProcessOpts{}, rs); err != nil {
-				return last, err
+				return last, deferred, err
 			}
 		}
 		if probeCount == 0 {
 			if restored, restoreErr := d.restoreRuns(ctx, rs, envName, ref); restoreErr != nil {
-				return last, restoreErr
+				return last, deferred, restoreErr
 			} else if restored {
 				probeCount++
 				handleProcess(pr)
@@ -297,31 +310,104 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		if terminal {
 			d.releaseTaskWorkspace(ctx, envName, ref.ID)
 			released = true
-			return last, nil
+			return last, deferred, nil
 		}
-		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
+		// Keep a tick that collected run.start effects: its starts are still owed even when it
+		// applied no other effect.
+		if nullResult(pr) {
 			if pr, err = d.probeTask(ctx, envName, ref, facts.Task.Stage, probeCount, rs); err != nil {
-				return last, err
+				return last, deferred, err
+			}
+		}
+		if nullResult(pr) {
+			// Self-heal: a due start stays undecided when no event reproduces its filter data.
+			if pr, err = d.probeStageStart(ctx, envName, ref, facts, probeCount, rs, first); err != nil {
+				return last, deferred, err
 			}
 		}
 		probeCount++
-		if pr == nil || pr.Tick == nil || len(pr.Tick.Effects) == 0 {
+		if nullResult(pr) {
 			if last == nil && pr != nil {
 				last = pr.Tick
 			}
-			return last, nil
+			return last, deferred, nil
 		}
-		sig := effectSig(pr.Tick.Effects)
+		// The signature covers the starts too: a replayed tick hands over its starts with an empty
+		// effect list, and those must still launch.
+		sig := effectSig(append(append([]core.Effect(nil), pr.Tick.Effects...), pr.Starts...))
 		if sig == prevProbeSig {
 			last = pr.Tick
-			return last, nil // the same effects again: nothing is progressing
+			return last, deferred, nil // the same effects again: nothing is progressing
 		}
 		prevProbeSig = sig
 		handleProcess(pr)
 		if step && rs.Active() == 0 {
-			return last, nil
+			return last, deferred, nil
 		}
 	}
+}
+
+// nullResult reports whether pr decided nothing: no effects and no starts.
+func nullResult(pr *core.ProcessResult) bool {
+	return pr == nil || (len(pr.Starts) == 0 && (pr.Tick == nil || len(pr.Tick.Effects) == 0))
+}
+
+// probeStageStart re-derives the start of the node that owns the task's working stage, from the
+// node's own triggers and with the node's filter values as event data. A generic probe cannot
+// reproduce an event whose filter data the task's facts no longer carry, so a start lost with its
+// delivery (a retired delivery, or a daemon restart between accept and execute) would stay owed
+// forever. It decides nothing while the node has a pending or running run, or while another
+// delivery of the task waits to be driven: an agent waiting on an answer holds its run, and a
+// queued run.finished must reach the rules before the node starts again. root is the delivery of
+// this drive, which is always pending while it runs.
+func (d *driver) probeStageStart(ctx context.Context, envName string, ref core.TaskRef, facts core.Facts, probeCount int, rs *runSet, root *core.Delivery) (*core.ProcessResult, error) {
+	if rs.Active() > 0 || facts.Task.Closed {
+		return nil, nil
+	}
+	stage, ok := d.cw.Stages[facts.Task.Stage]
+	if !ok || stage.Kind != core.StageWorking || stage.OwnerNode == "" {
+		return nil, nil
+	}
+	node := stage.OwnerNode
+	runs, err := d.j.ListActiveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range runs {
+		if r.Tracker == ref.Tracker && r.TaskID == ref.ID && r.Node == node {
+			return nil, nil
+		}
+	}
+	pending, err := d.j.PendingEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rootKey := ""
+	if root != nil {
+		rootKey = root.Event.Key
+	}
+	for _, dl := range pending {
+		if dl.Event.Key == rootKey {
+			continue
+		}
+		if dl.Event.Task.Tracker == ref.Tracker && dl.Event.Task.ID == ref.ID {
+			return nil, nil
+		}
+	}
+	var pr *core.ProcessResult
+	for _, ev := range core.NodeProbeEvents(d.cw, envName, ref, facts.Task.Stage, node) {
+		if !slices.Contains(d.cw.ProbeKinds, ev.Kind) {
+			continue // a kind no probe serves (a webhook, a run report): its own event starts the node
+		}
+		ev.Key = core.EffectKey("probe", "stage-start", envName, ref.String(), facts.Task.Stage, fmt.Sprint(probeCount), ev.Kind)
+		if pr, err = d.processEvent(ctx, ev, core.ProcessOpts{}, rs); err != nil {
+			return nil, err
+		}
+		if !nullResult(pr) {
+			break
+		}
+	}
+	return pr, nil
 }
 
 // newRunSet builds the runSet of one drive. A run.finished delivery dropped with a stage the task
@@ -342,8 +428,9 @@ func (d *driver) newRunSet(ctx context.Context, onDrop func(runCompletion)) *run
 // driveTaskless runs root without a task (a schedule tick or webhook): decide, launch the run.start
 // effects, and feed each completion back as a taskless run.finished until no run is left. root is
 // a claimed delivery the caller settles. Each run.finished is settled once its wave ends, and one
-// that fails to process does not stop the other runs, as in drive.
-func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) error {
+// that fails to process does not stop the other runs, as in drive. deferred reports a due start
+// that could not launch: the caller must leave root pending.
+func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) (deferred bool, err error) {
 	wt := newWaveTracker(d)
 	rs := d.newRunSet(ctx, func(done runCompletion) {
 		wt.completeRun(ctx, done.runID, done.err)
@@ -353,26 +440,32 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 	root.Event.Environment = envName
 	pr, err := d.processDelivery(ctx, root, core.ProcessOpts{}, rs)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var failed error
 	var waveKey string
 	for {
 		var launched []core.RunID
+		startsLeft := false
 		if pr != nil && pr.Tick != nil {
-			for _, eff := range d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts) {
+			starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
+			for _, eff := range starts {
 				if id, ok := rs.launchRun(envName, core.TaskRef{}, eff, pr.Tick.Facts); ok {
 					launched = append(launched, id)
 				}
 			}
+			startsLeft = len(launched) < len(starts)
+			if startsLeft {
+				deferred = true
+			}
 		}
 		if waveKey != "" {
-			wt.recordTick(ctx, waveKey, launched, nil)
+			wt.recordTick(ctx, waveKey, launched, startsLeft, nil)
 			waveKey = ""
 		}
 		done, ok := rs.Next(ctx)
 		if !ok {
-			return cmp.Or(ctx.Err(), failed)
+			return deferred, cmp.Or(ctx.Err(), failed)
 		}
 		wt.completeRun(ctx, done.runID, done.err)
 		pr = nil
@@ -388,7 +481,7 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		pr, err = d.processDelivery(ctx, *done.fin, core.ProcessOpts{}, rs)
 		if err != nil {
 			failed = cmp.Or(failed, err)
-			wt.recordTick(ctx, done.fin.Event.Key, nil, err)
+			wt.recordTick(ctx, done.fin.Event.Key, nil, false, err)
 			pr = nil
 			continue
 		}
