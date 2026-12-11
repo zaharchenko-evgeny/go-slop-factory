@@ -13,13 +13,17 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
+// effectSig identifies a set of decided effects by what they do, not by e.Key: an effect without a
+// NaturalKey keys off the deciding event, and a probe re-decides the same effects under a fresh
+// probe nonce, so a key-based signature never repeats and a drive would spin to maxIterations on an
+// idle task. fmt prints maps in sorted key order, so the same decision always yields the same text.
 func effectSig(effs []core.Effect) string {
-	keys := make([]string, len(effs))
+	ids := make([]string, len(effs))
 	for i, e := range effs {
-		keys[i] = e.Key
+		ids[i] = fmt.Sprintf("%s|%v|%v|%v", e.Kind, e.Target, e.Args, e.Expect)
 	}
-	sort.Strings(keys)
-	return strings.Join(keys, "\n")
+	sort.Strings(ids)
+	return strings.Join(ids, "\n")
 }
 
 // resolveWaveBranches disambiguates colliding writable run branches within the same parallel wave
