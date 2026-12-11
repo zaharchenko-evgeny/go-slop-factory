@@ -227,7 +227,7 @@ func TestCollectCallerCancelLeavesAgentRunning(t *testing.T) {
 func TestStartFailureDeletesCreatedPod(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	k.shellOut = func(string) string { return "" }
+	k.shellOut = func(string, string) (string, error) { return "", nil }
 	e := newExec(t, Config{}, k)
 	repo := core.RepoSpec{Name: "app", URL: "u", Write: true}
 	ws, _ := e.Prepare(ctx, specFor(t, "r", repo))
@@ -308,14 +308,14 @@ func TestContainerExecutorScripts(t *testing.T) {
 	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	k.shellOut = func(script string) string {
+	k.shellOut = func(_, script string) (string, error) {
 		switch {
 		case strings.Contains(script, "rev-list --count"):
-			return "2"
+			return "2", nil
 		case strings.Contains(script, "push origin"):
-			return "pushed\nabc123"
+			return "pushed\nabc123", nil
 		}
-		return "deadbeef"
+		return "deadbeef", nil
 	}
 	if sha, err := e.HeadSHA(ctx, ws); err != nil || sha != "deadbeef" {
 		t.Fatalf("HeadSHA = %q, %v", sha, err)

@@ -28,7 +28,7 @@ type fakeKube struct {
 	listIDs     func() []string
 	failFollows int               // next N follow calls send half their data, then fail
 	outFiles    map[string]string // what `tar -cf` returns from the out dir
-	shellOut    func(script string) string
+	shellOut    func(pod, script string) (string, error)
 }
 
 type fakePod struct {
@@ -313,7 +313,8 @@ func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script s
 		return Result{}, nil
 	}
 	if k.shellOut != nil {
-		return Result{Stdout: k.shellOut(script)}, nil
+		out, err := k.shellOut(name, script)
+		return Result{Stdout: out}, err
 	}
 	return Result{Stdout: "0"}, nil
 }
