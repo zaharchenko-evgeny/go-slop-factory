@@ -39,7 +39,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Environment
 
-Same as the other harnesses: `FACTORY_OUT`, `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`, plus `defaults.env` and `roles.<name>.env`.
+Same as the other harnesses: `FACTORY_OUT`, `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env` and `roles.<name>.env`.
 
 ## Caveats
 

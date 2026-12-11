@@ -140,6 +140,7 @@ type EnvVarSpec struct {
 type DefaultsConfig struct {
 	Model    string                `yaml:"model,omitempty" json:"model,omitempty"`
 	Harness  string                `yaml:"harness,omitempty" json:"harness,omitempty"`
+	Git      GitIdentity           `yaml:"git,omitempty" json:"git,omitempty"`
 	Env      map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
 	MCPs     []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
 	Skills   []string              `yaml:"skills,omitempty" json:"skills,omitempty"`

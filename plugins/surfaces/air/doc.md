@@ -40,6 +40,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 - `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
 - `AIR_EVENT_KIND` also limits the event probed in `run`.
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
+- When `defaults.git` (`name` / `email`) is set in `factory.yaml`, it is exported as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` Air environment variables (unless overridden by `defaults.env` or `roles.<name>.env`). Host git config is never read for Air.
 
 ## Caveats
 

@@ -286,7 +286,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return out, recovery, err
 	}
-	env, err := agentEnv(rk.Defaults, role)
+	env, err := agentEnv(ctx, d.def.Dir, rk.Defaults, role)
 	if err != nil {
 		return out, recovery, err
 	}
@@ -409,13 +409,11 @@ func tail(s string, n int) string {
 }
 
 // agentEnv resolves the env declared on defaults and the role (a value, else the host variable)
-// on top of a git identity, so commits work under the filtered environment of the executors.
-func agentEnv(defaults runtimekit.DefaultsConfig, role runtimekit.RoleSpec) (map[string]string, error) {
-	env := map[string]string{
-		"GIT_TERMINAL_PROMPT": "0",
-		"GIT_AUTHOR_NAME":     "factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
-		"GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost",
-	}
+// on top of the resolved git identity (defaults.git, then host git env/config, else factory),
+// so commits work under the filtered environment of the executors.
+func agentEnv(ctx context.Context, defDir string, defaults runtimekit.DefaultsConfig, role runtimekit.RoleSpec) (map[string]string, error) {
+	env := runtimekit.GitIdentityEnv(ctx, defDir, defaults.Git)
+	env["GIT_TERMINAL_PROMPT"] = "0"
 	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
 		env["FACTORY_STATE"] = fs
 	}

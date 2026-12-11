@@ -154,7 +154,7 @@ func scanSessionFromOutput(stdout string, parse func([]byte) string) string {
 	return ""
 }
 
-func (tw *taskWorkContext) buildFollowupCmd(runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string) (runtimekit.AgentCmd, error) {
+func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string) (runtimekit.AgentCmd, error) {
 	rk := runtimekit.Config(tw.d.def)
 	var mcps map[string]runtimekit.LocalMCPBinding
 	if ag.roleName != "" {
@@ -167,7 +167,7 @@ func (tw *taskWorkContext) buildFollowupCmd(runID core.RunID, ag resolvedFollowu
 	if err := os.WriteFile(promptFile, []byte(followupPrompt(tw.facts.Task, tw.branch, prompt, resumeID != "")), 0o644); err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
-	env, err := agentEnv(rk.Defaults, ag.role)
+	env, err := agentEnv(ctx, tw.d.def.Dir, rk.Defaults, ag.role)
 	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
@@ -276,7 +276,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 	if _, err := d.j.ClaimRun(ctx, meta.Record()); err != nil {
 		return runtimekit.FollowupResult{}, fmt.Errorf("claim followup run: %w", err)
 	}
-	cmd, err := tw.buildFollowupCmd(runID, ag, ws, opts.Prompt, resumeID)
+	cmd, err := tw.buildFollowupCmd(ctx, runID, ag, ws, opts.Prompt, resumeID)
 	if err != nil {
 		_ = d.j.FinishRun(context.WithoutCancel(ctx), runID, core.RunStateFailed, "failed", err.Error())
 		return runtimekit.FollowupResult{}, err

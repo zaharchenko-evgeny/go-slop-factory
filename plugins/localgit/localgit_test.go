@@ -345,3 +345,25 @@ func TestValidateRepoNameAndFilenamesWithSpaces(t *testing.T) {
 		t.Fatalf("expected ProductChanged for file with spaces, got %+v", pr)
 	}
 }
+
+func TestMergeCommitUsesLocalGitConfig(t *testing.T) {
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	globalCfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(globalCfg, []byte("[user]\n\tname = Local Dev\n\temail = local@example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+
+	e := newEnv(t)
+	head := e.commitOn("feat", "a.go", "package a\n")
+	e.open("feat")
+	e.mustApply(e.eff(vcs.EffectMerge, "feat", nil, map[string]any{"head": head}))
+
+	got := sh(t, filepath.Join(e.base, "proj.git"), "log", "-1", "--format=%an|%ae|%cn|%ce", "main")
+	if want := "Local Dev|local@example.com|Local Dev|local@example.com"; got != want {
+		t.Fatalf("merge commit identity = %q, want %q", got, want)
+	}
+}

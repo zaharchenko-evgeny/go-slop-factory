@@ -23,6 +23,7 @@ It applies every standard effect kind.
 
 - `FACTORY_STATE` sets the state base dir. Else `$XDG_STATE_HOME/factory`. Else `~/.local/state/factory`.
 - Each factory keeps state in `<base>/<factory name>/`: owner marker, lock, journal, run dirs, logs and worktrees.
+- Git commits in agent runs use `defaults.git` (`name` and `email`) when configured, otherwise host `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env vars or `git config` (`user.name`/`user.email`) evaluated in the factory definition directory, falling back to `factory <factory@localhost>` when none is set. `defaults.env` and `roles.<name>.env` override individual variables; `executors.<name>.env` does not override the harness git identity.
 
 ## Caveats
 

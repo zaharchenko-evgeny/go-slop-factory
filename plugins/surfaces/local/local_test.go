@@ -1734,3 +1734,56 @@ func setVCSProvider(f *fixture, name string, pc core.ProviderConfig) {
 	m[name] = pc
 	f.def.Factory.Config["vcs"] = m
 }
+
+func TestCommitUsesLocalGitConfigOrDefaultsGit(t *testing.T) {
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	globalCfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(globalCfg, []byte("[user]\n\tname = Local Dev\n\temail = local@example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+
+	runCommit := func(t *testing.T, tweak func(d *runtimekit.Declared)) string {
+		t.Helper()
+		f := newFixture(t, devScript)
+		delete(f.def.Workflow.Nodes, "review")
+		if tweak != nil {
+			f.setRuntime(tweak)
+		}
+		if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+			t.Fatalf("RunTask: %v", err)
+		}
+		return f.appGit("log", "-1", "--format=%an|%ae|%cn|%ce", "factory/t-1-add-main")
+	}
+
+	t.Run("local git config used by default", func(t *testing.T) {
+		got := runCommit(t, nil)
+		if want := "Local Dev|local@example.com|Local Dev|local@example.com"; got != want {
+			t.Fatalf("commit identity = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("defaults.git overrides local git config", func(t *testing.T) {
+		got := runCommit(t, func(rk *runtimekit.Declared) {
+			rk.Defaults.Git = runtimekit.GitIdentity{Name: "Factory Bot", Email: "bot@example.com"}
+		})
+		if want := "Factory Bot|bot@example.com|Factory Bot|bot@example.com"; got != want {
+			t.Fatalf("commit identity = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("role env overrides defaults.git", func(t *testing.T) {
+		got := runCommit(t, func(rk *runtimekit.Declared) {
+			rk.Defaults.Git = runtimekit.GitIdentity{Name: "Factory Bot", Email: "bot@example.com"}
+			role := rk.Roles["dev"]
+			role.Env = map[string]runtimekit.EnvVarSpec{"GIT_AUTHOR_NAME": {Value: "Role Author"}}
+			rk.Roles["dev"] = role
+		})
+		if want := "Role Author|bot@example.com|Factory Bot|bot@example.com"; got != want {
+			t.Fatalf("commit identity = %q, want %q", got, want)
+		}
+	})
+}

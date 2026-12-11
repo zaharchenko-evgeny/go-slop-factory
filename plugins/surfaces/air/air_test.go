@@ -1368,6 +1368,45 @@ func TestAirRejectsMultipleWritableRepos(t *testing.T) {
 	}
 }
 
+func TestDefaultsGitExportsVariables(t *testing.T) {
+	// Without defaults.git, Air must not leak host git identity into remote env variables.
+	e0 := newEnv(t)
+	e0.apply()
+	for _, raw := range e0.fake.env("fx/main")["variables"].([]any) {
+		k := raw.(obj)["key"].(string)
+		if strings.HasPrefix(k, "GIT_AUTHOR_") || strings.HasPrefix(k, "GIT_COMMITTER_") {
+			t.Fatalf("unexpected host git var %q exported without defaults.git", k)
+		}
+	}
+
+	e := newEnv(t)
+	rk := runtimekit.Config(e.def)
+	rk.Defaults.Git = runtimekit.GitIdentity{Name: "Factory Bot", Email: "bot@example.com"}
+	rk.Defaults.Env = map[string]runtimekit.EnvVarSpec{
+		"GIT_AUTHOR_NAME":    {Value: "Custom Author"},
+		"GIT_COMMITTER_NAME": {}, // unset optional host var falls back to defaults.git
+	}
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
+
+	e.apply()
+	vars := map[string]string{}
+	for _, raw := range e.fake.env("fx/main")["variables"].([]any) {
+		v := raw.(obj)
+		vars[v["key"].(string)] = v["value"].(string)
+	}
+	want := map[string]string{
+		"GIT_AUTHOR_NAME":     "Custom Author",
+		"GIT_AUTHOR_EMAIL":    "bot@example.com",
+		"GIT_COMMITTER_NAME":  "Factory Bot",
+		"GIT_COMMITTER_EMAIL": "bot@example.com",
+	}
+	for k, w := range want {
+		if got := vars[k]; got != w {
+			t.Errorf("%s = %q, want %q", k, got, w)
+		}
+	}
+}
+
 // sectionPlugin claims the notifications section without the real channel validation.
 type sectionPlugin struct{}
 

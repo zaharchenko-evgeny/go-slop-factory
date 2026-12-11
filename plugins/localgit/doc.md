@@ -20,7 +20,7 @@ Keys sit under `vcs.<name>`.
 - The bare repo is `<base_dir>/<repos[].name>.git`. If that is missing, `repos[].url` is used when it is an existing directory.
 - PR records live in `<base_dir>/<repos[].name>.prs.json`, created on first write.
 - Supported effects: `pr.open`, `review.put`, `pr.request_reviewers`, `pr.mirror_stage`, `branch.update`, `merge`.
-- Head, behind, conflicts, changed files and merges use real git.
+- Head, behind, conflicts, changed files and merges use real git. Merge and branch-update commits use host `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env vars or `git config` (`user.name`/`user.email`), falling back to `factory <factory@localhost>` (they do not read `defaults.git`, matching how GitHub merges use the token identity).
 - Push runs `git push origin <branch>` in the worktree.
 - The PR base is the `base` effect arg, else the bare repo HEAD, else `main`. The branch must exist in the bare repo.
 - CI is always `none`.

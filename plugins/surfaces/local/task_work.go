@@ -188,7 +188,7 @@ func (s *Surface) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.d.stopTaskWorkspace(context.WithoutCancel(ctx), tw.envName, tw.ref.ID)
 	defer tw.d.cleanupRun(context.WithoutCancel(ctx), runID)
 
-	env, err := agentEnv(runtimekit.Config(tw.d.def).Defaults, runtimekit.RoleSpec{})
+	env, err := agentEnv(ctx, tw.d.def.Dir, runtimekit.Config(tw.d.def).Defaults, runtimekit.RoleSpec{})
 	if err != nil {
 		return runtimekit.ExecResult{}, err
 	}
