@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 const (
@@ -38,6 +39,7 @@ type loop struct {
 	lastPrune     time.Time
 	pruning       bool
 	backoff       map[string]taskBackoff // per task: exponential backoff after repeated synthetic reconcile errors
+	graphBusy     map[string]bool        // per environment: a background graph check is running
 }
 
 // startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
@@ -295,6 +297,7 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 		l.lastReconcile[envName] = now
 		l.mu.Unlock()
 		l.pruneBackoff(envName, refs)
+		l.warnGraph(ctx, envName, env.Tracker, tr, l.checkable(envName, refs))
 		for _, ref := range refs {
 			if l.backedOff(envName, ref) {
 				continue
@@ -302,6 +305,55 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 			l.spawn(ctx, envName, ref, nil)
 		}
 	}
+}
+
+// checkable drops refs whose drive is backed off, so the graph check never hammers a failing tracker.
+func (l *loop) checkable(envName string, refs []core.TaskRef) []core.TaskRef {
+	out := make([]core.TaskRef, 0, len(refs))
+	for _, ref := range refs {
+		if !l.backedOff(envName, ref) {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// warnGraph logs a cycle, a dangling blocker ref, or a stalled waiting task once per reconcile. It
+// runs in the background so a slow tracker read never delays the pass, with one check per
+// environment at a time.
+// shortcut: one extra read per active task per reconcile; fold it into the drive if tracker reads
+// become the bottleneck.
+func (l *loop) warnGraph(ctx context.Context, envName, trackerName string, tr core.Tracker, refs []core.TaskRef) {
+	l.mu.Lock()
+	busy := l.graphBusy[envName]
+	if !busy {
+		l.graphBusy[envName] = true
+	}
+	l.mu.Unlock()
+	if busy {
+		return
+	}
+	waiting := map[string]bool{}
+	for stage := range l.d.def.Workflow.Stages.Waiting {
+		waiting[stage] = true
+	}
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		defer func() {
+			l.mu.Lock()
+			delete(l.graphBusy, envName)
+			l.mu.Unlock()
+		}()
+		problems, err := trackerkit.CheckGraph(ctx, tr, refs, waiting)
+		if err != nil {
+			l.d.s.logf("graph %s/%s: %v", envName, trackerName, err)
+			return
+		}
+		for _, p := range problems {
+			l.d.s.logf("graph %s/%s: %s task %s: %s", envName, trackerName, p.Kind, p.Task, p.Detail)
+		}
+	}()
 }
 
 // spawn drives one task in the background unless it is leased, locked by another process or

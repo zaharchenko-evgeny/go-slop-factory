@@ -51,7 +51,8 @@ Agent & automation commands:
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
-  doctor                          Run validate, then check skills, prompts, notifications, env
+  doctor                          Run validate, then check skills, prompts, notifications, env, and the
+                                  task dependency graph (cycles, dangling blockers, stalled waits)
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies

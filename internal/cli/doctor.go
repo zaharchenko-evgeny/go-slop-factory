@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -8,6 +9,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // DoctorFinding is one actionable diagnostic produced by `factory doctor`.
@@ -26,7 +28,7 @@ type DoctorReport struct {
 	Findings []DoctorFinding `json:"findings"`
 }
 
-func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
+func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
 	report := DoctorReport{OK: true, Findings: []DoctorFinding{}}
 	def, cw, errs := a.checkDefinition(dir)
 	report.Factory = def.Factory.Name
@@ -46,7 +48,68 @@ func (a *App) cmdDoctor(dir, surfaceOverride string, jsonOut bool) error {
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
 	doctorCredentials(&report, def)
+	a.doctorGraph(ctx, &report, cw, surfaceOverride)
 	return a.emitDoctor(report, jsonOut)
+}
+
+// doctorGraph reads every environment's tracker and reports a cycle, a blocker that does not exist,
+// and a waiting task whose blockers are all closed. A factory that cannot open skips the check.
+func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.CompiledWorkflow, surfaceOverride string) {
+	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
+	if err != nil {
+		return
+	}
+	defer f.Close(ctx)
+	waiting := map[string]bool{}
+	for stage := range cw.Definition.Workflow.Stages.Waiting {
+		waiting[stage] = true
+	}
+	envNames := make([]string, 0, len(cw.Definition.Factory.Environments))
+	for name := range cw.Definition.Factory.Environments {
+		envNames = append(envNames, name)
+	}
+	sort.Strings(envNames)
+	for _, envName := range envNames {
+		env := cw.Definition.Factory.Environments[envName]
+		tr, ok := f.Engine.Tracker(env.Tracker)
+		if !ok {
+			continue
+		}
+		refs, err := tr.ListActive(ctx, env.Scope)
+		if err != nil {
+			report.Findings = append(report.Findings, DoctorFinding{
+				Level: "warn", Check: "graph",
+				Message: fmt.Sprintf("tracker %s: cannot list tasks: %v", env.Tracker, err),
+				Fix:     "check the tracker credentials and network, or run doctor where the tracker is reachable",
+			})
+			continue
+		}
+		problems, err := trackerkit.CheckGraph(ctx, tr, refs, waiting)
+		if err != nil {
+			report.Findings = append(report.Findings, DoctorFinding{
+				Level: "warn", Check: "graph",
+				Message: fmt.Sprintf("tracker %s: cannot read the task graph: %v", env.Tracker, err),
+				Fix:     "check the tracker credentials and network, then rerun doctor",
+			})
+			continue
+		}
+		for _, p := range problems {
+			finding := DoctorFinding{
+				Level:   "error",
+				Check:   "graph",
+				Message: fmt.Sprintf("tracker %s task %s: %s", p.Tracker, p.Task, p.Detail),
+				Fix:     "create the missing blocker or drop its ref, or break the cycle by removing one edge",
+			}
+			if p.Kind == trackerkit.GraphStalled {
+				finding.Level = "warn"
+				finding.Fix = "move the task on, or check why its gate did not fire"
+			}
+			if finding.Level == "error" {
+				report.OK = false
+			}
+			report.Findings = append(report.Findings, finding)
+		}
+	}
 }
 
 // doctorNotifications checks that every notification channel resolves to a registered adapter.

@@ -165,3 +165,94 @@ func TestTaskShowJSONListsDependencyEdges(t *testing.T) {
 		t.Fatalf("human output must list the edge: %v\n%s%s", err, out, errOut)
 	}
 }
+
+// writeMarkdownDepsFactory builds a local factory on the markdown tracker, so a test can write
+// graph shapes (cycles, dangling refs) that --batch refuses to create.
+func writeMarkdownDepsFactory(t *testing.T, tasks map[string]string) string {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	files := map[string]string{
+		"roles/dev.md": "Do the task.\n",
+		"factory.yaml": `name: deps-graph
+surface: local
+trackers:
+  md: { adapter: markdown, path: tasks }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  dev: { role: dev, harness: shell }
+environments:
+  main: { tracker: md }
+surfaces:
+  local:
+    type: local
+`,
+		"workflow.yaml": `stages:
+  final: [done]
+  waiting:
+    ready:
+      wait: 'task.blockers_closed'
+  working:
+    in-dev:
+      node: implement
+      timeout: 30m
+nodes:
+  implement:
+    agent: dev
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    outcomes:
+      done:
+        do: [{ stage.set: done }]
+`,
+	}
+	for name, body := range tasks {
+		files[filepath.Join("tasks", name)] = body
+	}
+	for name, body := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestDoctorReportsDependencyGraphProblems(t *testing.T) {
+	dir := writeMarkdownDepsFactory(t, map[string]string{
+		"T-1.md": "---\nid: T-1\ntitle: A\nstage: ready\nblockers: [T-2]\n---\nA\n",
+		"T-2.md": "---\nid: T-2\ntitle: B\nstage: ready\nblockers: [T-1]\n---\nB\n",
+		"T-4.md": "---\nid: T-4\ntitle: D\nstage: ready\nblockers: [T-5]\n---\nD\n",
+		"T-5.md": "---\nid: T-5\ntitle: E\nstage: done\nclosed: true\n---\nE\n",
+		"T-6.md": "---\nid: T-6\ntitle: F\nstage: ready\nblockers: [T-404]\n---\nF\n",
+	})
+	out, errOut, err := execCLI(t, "-C", dir, "--json", "doctor")
+	var report cli.DoctorReport
+	if jsonErr := json.Unmarshal([]byte(out), &report); jsonErr != nil {
+		t.Fatalf("decode doctor: %v\n%s%s", jsonErr, out, errOut)
+	}
+	if err == nil || report.OK {
+		t.Fatalf("doctor must fail on a broken graph: %v\n%s", err, out)
+	}
+	type want struct{ check, message string }
+	for _, w := range []want{
+		{"cycle", "dependency cycle"},
+		{"dangling", "T-404"},
+		{"stalled", "T-4"},
+	} {
+		found := false
+		for _, f := range report.Findings {
+			if strings.Contains(f.Message, w.message) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("want a finding about %q, got %+v", w.message, report.Findings)
+		}
+	}
+}
