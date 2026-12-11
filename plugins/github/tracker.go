@@ -167,20 +167,31 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 		info.Comments = append(info.Comments, t.coreComment(c))
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
-	if info.BlockersClosed, err = t.allClosed(ctx, blockedByRe, is.Body, 1); err != nil {
+	info.Blockers = matchIDs(blockedByRe, is.Body, 1)
+	// Children are checklist lines: "- [x] #N" is closed by hand, otherwise ask GitHub.
+	info.Children = matchIDs(childRe, is.Body, 2)
+	if info.BlockersClosed, err = t.allClosed(ctx, info.Blockers); err != nil {
 		trackerkit.SetTaskData(&f, info)
 		return f, err
 	}
-	// Children are checklist lines: "- [x] #N" is closed by hand, otherwise ask GitHub.
-	info.ChildrenClosed, err = t.allClosed(ctx, childRe, is.Body, 2)
+	info.ChildrenClosed, err = t.allClosed(ctx, info.Children)
 	trackerkit.SetTaskData(&f, info)
 	return f, err
 }
 
-// allClosed checks every issue number captured by re (group idx) in body is closed.
-func (t *Tracker) allClosed(ctx context.Context, re *regexp.Regexp, body string, idx int) (bool, error) {
+// matchIDs returns the capture group idx of every match of re in body.
+func matchIDs(re *regexp.Regexp, body string, idx int) []string {
+	var out []string
 	for _, m := range re.FindAllStringSubmatch(body, -1) {
-		o, err := t.issue(ctx, m[idx])
+		out = append(out, m[idx])
+	}
+	return out
+}
+
+// allClosed checks every issue number in ids is closed.
+func (t *Tracker) allClosed(ctx context.Context, ids []string) (bool, error) {
+	for _, id := range ids {
+		o, err := t.issue(ctx, id)
 		if err != nil {
 			return false, err
 		}
@@ -502,105 +513,6 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 		return core.TaskRef{}, err
 	}
 	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
-}
-
-// blockedByBody appends one "Blocked by #N" line per blocker, the form blockedByRe reads back.
-func blockedByBody(body string, blockedBy []string) string {
-	for _, ref := range blockedBy {
-		if ref = strings.TrimPrefix(strings.TrimSpace(ref), "#"); ref == "" {
-			continue
-		}
-		body = strings.TrimRight(body, "\n")
-		if body != "" {
-			body += "\n\n"
-		}
-		body += "Blocked by #" + ref
-	}
-	return body
-}
-
-// appendBody adds line to the parent issue body unless present.
-func (t *Tracker) appendBody(ctx context.Context, id, line string) error {
-	is, err := t.issue(ctx, id)
-	if err != nil {
-		return err
-	}
-	if strings.Contains(is.Body, line) {
-		return nil
-	}
-	body := strings.TrimRight(is.Body, "\n")
-	if body != "" {
-		body += "\n\n"
-	}
-	return t.patch(ctx, id, map[string]any{"body": body + line})
-}
-
-func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Effect) error {
-	specs := trackerkit.ChildSpecs(eff.Args)
-	if len(specs) == 0 {
-		return errors.New("issue.create requires a title or children")
-	}
-	pi, err := t.issue(ctx, parent)
-	if err != nil {
-		return err
-	}
-	existingTitles := map[string]bool{}
-	for _, m := range childRe.FindAllStringSubmatch(pi.Body, -1) {
-		if ch, err := t.issue(ctx, m[2]); err == nil && ch.Title != "" {
-			existingTitles[ch.Title] = true
-		}
-	}
-	for _, s := range specs {
-		if s.Title != "" && existingTitles[s.Title] {
-			continue
-		}
-		labels := append([]string(nil), s.Labels...)
-		for k, v := range s.Fields {
-			labels = append(labels, k+":"+v)
-		}
-		for k, v := range t.fieldsFromLabels(pi.labelNames()) { // inherit scope
-			if _, ok := s.Fields[k]; !ok {
-				labels = append(labels, k+":"+v)
-			}
-		}
-		body := strings.TrimRight(s.Body, "\n") + "\n\nParent: #" + parent
-		n, err := t.createIssue(ctx, s.Title, strings.TrimLeft(body, "\n"), labels)
-		if err != nil {
-			return err
-		}
-		if s.Title != "" {
-			existingTitles[s.Title] = true
-		}
-		if err := t.appendBody(ctx, parent, fmt.Sprintf("- [ ] #%d", n)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (t *Tracker) parkBlocker(ctx context.Context, parent string, eff core.Effect) error {
-	title := trackerkit.Str(eff.Args["title"])
-	if title == "" {
-		title = "Blocker for #" + parent
-	}
-	body := trackerkit.Str(eff.Args["body"])
-	if body == "" {
-		body = trackerkit.Str(eff.Args["reason"])
-	}
-	pi, err := t.issue(ctx, parent)
-	if err != nil {
-		return err
-	}
-	if !blockedByRe.MatchString(pi.Body) || !t.hasBlockerTitled(ctx, pi.Body, title) {
-		n, err := t.createIssue(ctx, title, strings.TrimSpace(body+"\n\nBlocks #"+parent), nil)
-		if err != nil {
-			return err
-		}
-		if err := t.appendBody(ctx, parent, fmt.Sprintf("Blocked by #%d", n)); err != nil {
-			return err
-		}
-	}
-	return t.replaceLabel(ctx, parent, trackerkit.BlockedLabel)
 }
 
 func (t *Tracker) hasBlockerTitled(ctx context.Context, body, title string) bool {

@@ -284,25 +284,7 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		}
 	})
 
-	t.Run("create task with blocked_by keeps the edge open until the blocker closes", func(t *testing.T) {
-		h := newOne(t)
-		c, ok := h.Tracker.(core.TaskCreator)
-		if !ok {
-			t.Fatal("tracker does not implement core.TaskCreator")
-		}
-		ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "Dependent", BlockedBy: []string{opts.TaskID}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ti(read(t, h, ref.ID)).BlockersClosed {
-			t.Fatalf("blocker %s is open, so blockers_closed must be false", opts.TaskID)
-		}
-		apply(t, h, eff(core.EffectStageSet, opts.TaskID, map[string]any{"value": "done"}))
-		if !ti(read(t, h, ref.ID)).BlockersClosed {
-			t.Fatal("blockers_closed must become true once the blocker closes")
-		}
-	})
-
+	createCases(t, newOne, opts)
 	t.Run("unsupported effect and missing target error", func(t *testing.T) {
 		h := newOne(t)
 		if err := h.Tracker.Apply(ctx, eff("bogus", opts.TaskID, nil)); err == nil {
@@ -437,55 +419,4 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		}
 	})
 
-	t.Run("create task picks unused id and stores stage, labels, fields", func(t *testing.T) {
-		h := newOne(t)
-		c, ok := h.Tracker.(core.TaskCreator)
-		if !ok {
-			t.Fatal("tracker does not implement core.TaskCreator")
-		}
-		if _, err := c.CreateTask(ctx, core.NewTaskSpec{Body: "no title"}); err == nil {
-			t.Fatal("expected error for empty title")
-		}
-		fields := map[string]string{"Subsystem": "Harbor"}
-		ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "New", Body: "body", Stage: "in-progress", Labels: []string{"bug"}, Fields: fields})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fields["Subsystem"] = "mutated"
-		if ref.Tracker != opts.TrackerName || (!opts.GeneratedIDs && ref.ID != opts.SecondTaskID) || ref.ID == "" || ref.ID == opts.TaskID {
-			t.Fatalf("ref = %+v", ref)
-		}
-		f := read(t, h, ref.ID)
-		if f.Title != "New" || trackerkit.Body(f) != "body" || f.Stage != "in-progress" || f.Closed || f.Fields["Subsystem"] != "Harbor" {
-			t.Fatalf("facts: %+v", f)
-		}
-		if !opts.NoStateMirror && trackerkit.State(f) != "In Progress" {
-			t.Fatalf("state = %q", trackerkit.State(f))
-		}
-		if !opts.NoHistory && (f.StageSince.IsZero() || len(trackerkit.History(f)) != 1 || f.StageAttempts != 1) {
-			t.Fatalf("history facts: %+v", f)
-		}
-		if !opts.IgnoreExtraLabels && !reflect.DeepEqual(trackerkit.Labels(f), []string{"bug"}) {
-			t.Fatalf("labels = %v", trackerkit.Labels(f))
-		} else if opts.IgnoreExtraLabels && !slices.Contains(trackerkit.Labels(f), "bug") {
-			t.Fatalf("labels = %v, missing bug", trackerkit.Labels(f))
-		}
-		refs, err := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(refs) != 2 || refs[1].ID != ref.ID {
-			t.Fatalf("active = %v", refs)
-		}
-		ref2, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "No stage"})
-		if err != nil || ref2.ID == "" || (!opts.GeneratedIDs && ref2.ID != "T-3") || ref2.ID == ref.ID {
-			t.Fatalf("ref = %+v err %v", ref2, err)
-		}
-		if f = read(t, h, ref2.ID); f.Stage != "" || f.Fields == nil {
-			t.Fatalf("facts: %+v", f)
-		}
-		if !opts.NoHistory && len(trackerkit.History(f)) != 0 {
-			t.Fatalf("history: %+v", trackerkit.History(f))
-		}
-	})
 }

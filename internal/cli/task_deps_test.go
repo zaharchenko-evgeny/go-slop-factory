@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 )
 
 // writeDepsFactory builds a local factory with the default sqlite tracker and a waiting stage.
@@ -127,5 +128,40 @@ func TestTaskSubmitBlockedBy(t *testing.T) {
 	out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Dependent", "--blocked-by", "T-1")
 	if err != nil || !strings.Contains(out, "T-2") {
 		t.Fatalf("submit --blocked-by: %v\n%s%s", err, out, errOut)
+	}
+}
+
+func TestTaskShowJSONListsDependencyEdges(t *testing.T) {
+	dir := writeDepsFactory(t)
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Blocker"); err != nil {
+		t.Fatalf("submit blocker: %v\n%s", err, errOut)
+	}
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "submit", "Dependent", "--blocked-by", "T-1"); err != nil {
+		t.Fatalf("submit dependent: %v\n%s", err, errOut)
+	}
+	edges := func(args ...string) []ui.TaskEdge {
+		t.Helper()
+		out, errOut, err := execCLI(t, args...)
+		if err != nil {
+			t.Fatalf("show: %v\n%s", err, errOut)
+		}
+		var view cli.TaskShowView
+		if err := json.Unmarshal([]byte(out), &view); err != nil {
+			t.Fatalf("decode show: %v\n%s", err, out)
+		}
+		return view.Blockers
+	}
+	if got := edges("-C", dir, "--json", "task", "show", "T-2"); len(got) != 1 || got[0].ID != "T-1" || got[0].Closed || got[0].Missing {
+		t.Fatalf("blockers while T-1 is open = %+v", got)
+	}
+	if _, errOut, err := execCLI(t, "-C", dir, "task", "stage", "T-1", "done"); err != nil {
+		t.Fatalf("close blocker: %v\n%s", err, errOut)
+	}
+	if got := edges("-C", dir, "--json", "task", "show", "T-2"); len(got) != 1 || !got[0].Closed {
+		t.Fatalf("blockers after T-1 closed = %+v", got)
+	}
+	out, errOut, err := execCLI(t, "-C", dir, "task", "show", "T-2")
+	if err != nil || !strings.Contains(out, "blockers: T-1 (closed)") {
+		t.Fatalf("human output must list the edge: %v\n%s%s", err, out, errOut)
 	}
 }

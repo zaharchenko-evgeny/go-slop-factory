@@ -210,18 +210,7 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 		info.Comments = append(info.Comments, t.coreComment(c))
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
-	for _, l := range is.Links {
-		open := false
-		for _, o := range l.Issues {
-			open = open || o.Resolved == nil
-		}
-		switch {
-		case l.LinkType.Name == "Subtask" && l.Direction == "OUTWARD":
-			info.ChildrenClosed = info.ChildrenClosed && !open
-		case l.LinkType.Name == "Depend" && l.Direction == "INWARD":
-			info.BlockersClosed = info.BlockersClosed && !open
-		}
-	}
+	applyLinks(&info, is.Links)
 	trackerkit.SetTaskData(&f, info)
 	return f, nil
 }
@@ -608,80 +597,3 @@ func (t *Tracker) createIssue(ctx context.Context, title, body string, fields ma
 }
 
 // command runs a YouTrack command (e.g. "subtask of X") on an issue.
-func (t *Tracker) command(ctx context.Context, issueID, query string) error {
-	_, err := t.c.Do(ctx, http.MethodPost, "/api/commands", map[string]any{
-		"query": query, "issues": []map[string]string{{"idReadable": issueID}},
-	}, nil)
-	return err
-}
-
-func linkedTitles(is ytIssue, linkType, direction string) map[string]bool {
-	out := map[string]bool{}
-	for _, l := range is.Links {
-		if l.LinkType.Name == linkType && l.Direction == direction {
-			for _, o := range l.Issues {
-				out[o.Summary] = true
-			}
-		}
-	}
-	return out
-}
-
-func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Effect) error {
-	specs := trackerkit.ChildSpecs(eff.Args)
-	if len(specs) == 0 {
-		return errors.New("issue.create requires a title or children")
-	}
-	pi, err := t.issue(ctx, parent)
-	if err != nil {
-		return err
-	}
-	existing := linkedTitles(pi, "Subtask", "OUTWARD")
-	for _, s := range specs {
-		if existing[s.Title] {
-			continue
-		}
-		fields := core.CloneMap(s.Fields)
-		if fields == nil {
-			fields = map[string]string{}
-		}
-		for _, name := range t.inherit {
-			if v := pi.field(name); v != "" && fields[name] == "" {
-				fields[name] = v
-			}
-		}
-		cid, err := t.createIssue(ctx, s.Title, s.Body, fields, s.Labels)
-		if err != nil {
-			return err
-		}
-		if err := t.command(ctx, cid, "subtask of "+parent); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (t *Tracker) parkBlocker(ctx context.Context, parent string, eff core.Effect) error {
-	title := trackerkit.Str(eff.Args["title"])
-	if title == "" {
-		title = "Blocker for " + parent
-	}
-	body := trackerkit.Str(eff.Args["body"])
-	if body == "" {
-		body = trackerkit.Str(eff.Args["reason"])
-	}
-	pi, err := t.issue(ctx, parent)
-	if err != nil {
-		return err
-	}
-	if !linkedTitles(pi, "Depend", "INWARD")[title] {
-		bid, err := t.createIssue(ctx, title, body, nil, nil)
-		if err != nil {
-			return err
-		}
-		if err := t.command(ctx, bid, "is required for "+parent); err != nil {
-			return err
-		}
-	}
-	return t.replaceTag(ctx, pi, trackerkit.BlockedLabel, nil)
-}
