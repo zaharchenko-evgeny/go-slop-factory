@@ -28,6 +28,27 @@ export interface FactoryExtensionOptions {
   resolveBinary?: () => Promise<string>;
   pollMs?: number;
 }
+/** Minimal exec surface so the seeding helper stays testable without a Pi runtime. */
+export type SeedExec = (
+  command: string,
+  args: string[],
+  options?: { timeout?: number },
+) => Promise<{ code: number; stdout?: string }>;
+/**
+ * Copies the authenticated `gh` CLI token into `env.GH_TOKEN` once. The factory CLI reads that variable
+ * from its own environment, and a host session launched without it polls GitHub anonymously until the
+ * shared rate limit rejects it.
+ */
+export async function seedGithubToken(exec: SeedExec, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (env.GH_TOKEN) return;
+  try {
+    const result = await exec("gh", ["auth", "token"], { timeout: 5_000 });
+    const token = result.code === 0 ? (result.stdout ?? "").trim() : "";
+    if (token) env.GH_TOKEN = token;
+  } catch {
+    // Leave it unset; the factory reports the missing token itself.
+  }
+}
 
 function defaultBinaryResolver(): () => Promise<string> {
   let resolved: Promise<string> | undefined;
@@ -42,6 +63,8 @@ function defaultBinaryResolver(): () => Promise<string> {
 export function createFactoryExtension(options: FactoryExtensionOptions = {}): (pi: ExtensionAPI) => void {
   return (pi: ExtensionAPI) => {
     const bin = options.resolveBinary ?? defaultBinaryResolver();
+    let ghToken: Promise<void> | undefined;
+    const seedGhToken = () => (ghToken ??= seedGithubToken((cmd, args, opts) => pi.exec(cmd, args, opts)));
     const store: LocalTaskStore = {};
     const settings: FactorySettings = {};
     let overview: Overview | undefined;
@@ -74,7 +97,16 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
       pi,
       store,
       settings,
-      client: (dir) => new FactoryClient({ bin, exec: (cmd, args, opts) => pi.exec(cmd, args, opts), dir, surface: settings.surface }),
+      client: (dir) =>
+        new FactoryClient({
+          bin,
+          exec: async (cmd, args, opts) => {
+            await seedGhToken();
+            return pi.exec(cmd, args, opts);
+          },
+          dir,
+          surface: settings.surface,
+        }),
       refresh: (ctx) =>
         (inFlight ??= rt
           .client(ctx.cwd)

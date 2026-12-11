@@ -20,9 +20,34 @@ const { FactoryClient } = await import("./client.ts");
 const { createBoardState, formatStatusBar, formatWidgetLines, renderBoardLines } = await import("./board.ts");
 const { formatDoctor, parseCommandArgs, parseTaskLines } = await import("./commands.ts");
 const { LOCAL_TASK_ENTRY, restoreActiveLocalTask } = await import("./local-work.ts");
-const { createFactoryExtension, OVERVIEW_POLL_MS } = await import("./index.ts");
+const { createFactoryExtension, OVERVIEW_POLL_MS, seedGithubToken } = await import("./index.ts");
 
 type ExecCall = { command: string; args: string[] };
+
+test("seedGithubToken copies the gh token once and keeps an existing one", async () => {
+  const calls: string[][] = [];
+  const env: NodeJS.ProcessEnv = {};
+  await seedGithubToken(async (_command, args) => {
+    calls.push(args);
+    return { code: 0, stdout: " tok-123 \n" };
+  }, env);
+  assert.deepEqual(calls, [["auth", "token"]]);
+  assert.equal(env.GH_TOKEN, "tok-123");
+  await seedGithubToken(async () => {
+    throw new Error("must not run when the token is already set");
+  }, env);
+  assert.equal(env.GH_TOKEN, "tok-123");
+});
+
+test("seedGithubToken leaves the token unset when gh fails", async () => {
+  const env: NodeJS.ProcessEnv = {};
+  await seedGithubToken(async () => ({ code: 1 }), env);
+  assert.equal(env.GH_TOKEN, undefined);
+  await seedGithubToken(async () => {
+    throw new Error("gh is missing");
+  }, env);
+  assert.equal(env.GH_TOKEN, undefined);
+});
 
 /** CLI args after the global flags. */
 function afterJson(args: string[] | undefined): string[] {
