@@ -41,13 +41,16 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	}
 	view := TaskShowView{TaskDetail: detail}
 	envSpec := f.Def.Factory.Environments[envResolved]
-	if writeRepo, ok := envSpec.WriteRepo(); ok {
+	if wrs := envSpec.WriteRepos(); len(wrs) > 0 {
 		view.Branch = vcs.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, detail.Task)
 		if f.StateDir != nil {
 			if lease, ok, err := f.StateDir.GetLease(ref.Tracker, ref.ID); err == nil && ok && lease.WorkDir != "" {
 				view.WorkDir = lease.WorkDir
 			} else if f.Workspaces != nil {
-				candidate := filepath.Join(f.Workspaces.RunRoot(f.Def.Factory.Name, f.Workspaces.LocalRunID(ref.ID)), writeRepo.Name)
+				candidate := f.Workspaces.RunRoot(f.Def.Factory.Name, f.Workspaces.LocalRunID(ref.ID))
+				if len(wrs) == 1 {
+					candidate = filepath.Join(candidate, wrs[0].Name)
+				}
 				if st, err := os.Stat(candidate); err == nil && st.IsDir() {
 					view.WorkDir = candidate
 				}

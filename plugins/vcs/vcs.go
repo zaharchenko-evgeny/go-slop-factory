@@ -412,12 +412,10 @@ func (rt *Runtime) Resolve(envName string) (string, VCS, bool) {
 }
 
 // Read implements core.FactProvider for namespace "pr".
+// shortcut: returns the first matching PR across writable repos; add a prs map if a single task needs simultaneous multi-repo PR facts in CEL.
 func (rt *Runtime) Read(ctx context.Context, envName string, env core.EnvironmentSpec, _ core.TaskRef, current core.Facts) (any, error) {
-	if current.Task.ID == "" {
-		return nil, nil
-	}
-	wr, ok := env.WriteRepo()
-	if !ok {
+	wrs := env.WriteRepos()
+	if current.Task.ID == "" || len(wrs) == 0 {
 		return nil, nil
 	}
 	_, v, ok := rt.Resolve(envName)
@@ -425,20 +423,22 @@ func (rt *Runtime) Read(ctx context.Context, envName string, env core.Environmen
 		return nil, nil
 	}
 	branch := CanonicalBranch(rt.cw.Definition, envName, current.Task)
-	pr, err := v.ReadPR(ctx, wr, branch)
-	if err != nil {
-		return nil, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
+	for _, wr := range wrs {
+		pr, err := v.ReadPR(ctx, wr, branch)
+		if err != nil {
+			return nil, fmt.Errorf("read PR for %s (%s): %w", wr.Name, branch, err)
+		}
+		if pr != nil {
+			mode, err := CIMode(env)
+			if err != nil {
+				return nil, fmt.Errorf("environment %q: invalid ci: %w", envName, err)
+			}
+			out := *pr
+			out.CIMode = mode
+			return &out, nil
+		}
 	}
-	if pr == nil {
-		return nil, nil
-	}
-	mode, err := CIMode(env)
-	if err != nil {
-		return nil, fmt.Errorf("environment %q: invalid ci: %w", envName, err)
-	}
-	out := *pr
-	out.CIMode = mode
-	return &out, nil
+	return nil, nil
 }
 
 // Apply implements core.TargetEffectHandler for eff.Target.Kind == "pr".

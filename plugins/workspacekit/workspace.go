@@ -191,10 +191,7 @@ func (m *Manager) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (w
 			writes++
 		}
 	}
-	if writes > 1 {
-		return ws, errors.New("at most one writable repo is allowed")
-	}
-	if writes == 1 && spec.Branch == "" {
+	if writes > 0 && spec.Branch == "" {
 		return ws, errors.New("a writable repo requires spec.Branch")
 	}
 
@@ -288,6 +285,9 @@ func (m *Manager) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (w
 
 // fill derives paths and the work dir from spec; it fails if a repo dir is missing.
 func (m *Manager) fill(ws *runtimekit.Workspace, spec runtimekit.WorkspaceSpec) error {
+	ws.WriteRepo = ""
+	ws.WriteRepos = nil
+	ws.WorkDir = ""
 	for _, r := range spec.Environment.Repos {
 		dir := filepath.Join(ws.RootDir, r.Name)
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
@@ -295,17 +295,23 @@ func (m *Manager) fill(ws *runtimekit.Workspace, spec runtimekit.WorkspaceSpec) 
 		}
 		ws.RepoDirs[r.Name] = dir
 		if r.Write {
-			ws.WriteRepo = r.Name
-			ws.WorkDir = dir
+			ws.WriteRepos = append(ws.WriteRepos, r.Name)
 		} else {
 			ws.ReadOnlySet[r.Name] = true
 		}
 	}
-	if ws.WorkDir == "" {
+	switch len(ws.WriteRepos) {
+	case 0:
 		ws.WorkDir = ws.RootDir
 		if len(spec.Environment.Repos) > 0 {
 			ws.WorkDir = ws.RepoDirs[spec.Environment.Repos[0].Name]
 		}
+	case 1:
+		ws.WriteRepo = ws.WriteRepos[0]
+		ws.WorkDir = ws.RepoDirs[ws.WriteRepo]
+	default:
+		ws.WriteRepo = ws.WriteRepos[0]
+		ws.WorkDir = ws.RootDir
 	}
 	return nil
 }

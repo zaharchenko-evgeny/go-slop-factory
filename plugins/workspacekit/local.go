@@ -25,11 +25,13 @@ func (m *Manager) PrepareLocal(ctx context.Context, factoryName string, env core
 	if err != nil {
 		return ws, err
 	}
-	if branch != "" && ws.WriteRepo != "" {
-		dir := ws.RepoDirs[ws.WriteRepo]
-		if dir != "" {
-			if _, serr := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); serr != nil {
-				_, _ = git(ctx, dir, "checkout", "-B", branch, "HEAD")
+	if branch != "" {
+		for _, name := range ws.WritableRepos() {
+			dir := ws.RepoDirs[name]
+			if dir != "" {
+				if _, serr := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); serr != nil {
+					_, _ = git(ctx, dir, "checkout", "-B", branch, "HEAD")
+				}
 			}
 		}
 	}
@@ -47,30 +49,40 @@ func (m *Manager) ReleaseLocal(ctx context.Context, ws runtimekit.Workspace) err
 	if _, err := os.Stat(ws.RootDir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	writeDir := ""
-	if ws.WriteRepo != "" {
-		writeDir = ws.RepoDirs[ws.WriteRepo]
+	var writeDirs []string
+	for _, name := range ws.WritableRepos() {
+		if dir := ws.RepoDirs[name]; dir != "" {
+			writeDirs = append(writeDirs, dir)
+		}
 	}
-	if writeDir == "" {
-		writeDir = ws.WorkDir
+	if len(writeDirs) == 0 && ws.WorkDir != "" {
+		writeDirs = []string{ws.WorkDir}
 	}
-	if writeDir != "" {
-		status, err := git(ctx, writeDir, "status", "--porcelain")
-		unpushed, uerr := git(ctx, writeDir, "rev-list", "HEAD", "--not", "--remotes=origin")
+	keep := false
+	for _, dir := range writeDirs {
+		status, err := git(ctx, dir, "status", "--porcelain")
+		unpushed, uerr := git(ctx, dir, "rev-list", "HEAD", "--not", "--remotes=origin")
 		if err != nil || status != "" || uerr != nil || unpushed != "" {
-			if _, derr := git(ctx, writeDir, "checkout", "--detach", "HEAD"); derr != nil {
+			keep = true
+			break
+		}
+	}
+	if keep {
+		for _, dir := range writeDirs {
+			if _, derr := git(ctx, dir, "checkout", "--detach", "HEAD"); derr != nil {
 				return derr
 			}
-			return nil
 		}
+		return nil
 	}
 	return m.Teardown(ctx, ws)
 }
 
-// PushLocal checks hygiene, pushes HEAD of the writable repo to origin's branch (when the repo has
-// an origin) and returns the HEAD sha.
+// PushLocal checks hygiene, pushes HEAD of every writable repo (when multiple repos are writable,
+// only repos with unpushed commits are pushed) to origin's branch and returns the pushed HEAD sha.
 func (m *Manager) PushLocal(ctx context.Context, ws runtimekit.Workspace, branch string) (string, error) {
-	if ws.WriteRepo == "" {
+	wrs := ws.WritableRepos()
+	if len(wrs) == 0 {
 		return "", errors.New("workspace has no writable repo")
 	}
 	if branch == "" {
@@ -79,16 +91,36 @@ func (m *Manager) PushLocal(ctx context.Context, ws runtimekit.Workspace, branch
 	if err := m.VerifyHygiene(ctx, ws); err != nil {
 		return "", err
 	}
-	dir := ws.RepoDirs[ws.WriteRepo]
-	head, err := git(ctx, dir, "rev-parse", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	if _, err := git(ctx, dir, "remote", "get-url", "origin"); err == nil {
-		if _, err := git(ctx, dir, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
+	multi := len(wrs) > 1
+	var lastHead, firstHead string
+	for _, name := range wrs {
+		dir := ws.RepoDirs[name]
+		head, err := git(ctx, dir, "rev-parse", "HEAD")
+		if err != nil {
 			return "", err
 		}
-		_, _ = git(ctx, dir, "update-ref", "refs/remotes/origin/"+branch, head)
+		if firstHead == "" {
+			firstHead = head
+		}
+		if _, err := git(ctx, dir, "remote", "get-url", "origin"); err == nil {
+			if multi {
+				unpushed, uerr := git(ctx, dir, "rev-list", "HEAD", "--not", "--remotes=origin")
+				if uerr != nil {
+					return "", uerr
+				}
+				if unpushed == "" {
+					continue
+				}
+			}
+			if _, err := git(ctx, dir, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
+				return "", err
+			}
+			_, _ = git(ctx, dir, "update-ref", "refs/remotes/origin/"+branch, head)
+			lastHead = head
+		}
 	}
-	return head, nil
+	if lastHead != "" {
+		return lastHead, nil
+	}
+	return firstHead, nil
 }

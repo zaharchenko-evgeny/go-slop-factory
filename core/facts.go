@@ -19,8 +19,13 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	}
 	if hasEnv {
 		facts.Env.Name = envName
-		if wr, ok := envSpec.WriteRepo(); ok {
-			facts.Env.WriteRepo = wr.Name
+		if wrs := envSpec.WriteRepos(); len(wrs) > 0 {
+			facts.Env.WriteRepo = wrs[0].Name
+			names := make([]string, len(wrs))
+			for i, wr := range wrs {
+				names[i] = wr.Name
+			}
+			facts.Env.WriteRepos = names
 		}
 		if ref.Tracker == "" {
 			ref.Tracker = envSpec.Tracker

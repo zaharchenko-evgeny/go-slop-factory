@@ -49,20 +49,13 @@ func Compile(def Definition, reg *Registry) (*CompiledWorkflow, error) {
 	return c.cw, nil
 }
 
-// checkEnvironmentRepos enforces named repos and at most one write repo per environment.
+// checkEnvironmentRepos enforces that every configured repository has a name and URL.
 func checkEnvironmentRepos(def Definition) error {
 	for envName, envSpec := range def.Factory.Environments {
-		writes := 0
 		for _, repo := range envSpec.Repos {
 			if repo.Name == "" || repo.URL == "" {
 				return fmt.Errorf("environment %q: repo requires name and url", envName)
 			}
-			if repo.Write {
-				writes++
-			}
-		}
-		if writes > 1 {
-			return fmt.Errorf("environment %q declares %d writable repos (max 1)", envName, writes)
 		}
 	}
 	return nil

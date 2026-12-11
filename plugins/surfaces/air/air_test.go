@@ -1339,6 +1339,35 @@ func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
 	}
 }
 
+func TestAirRejectsMultipleWritableRepos(t *testing.T) {
+	e := newEnv(t)
+	env := e.def.Factory.Environments["main"]
+	env.Repos = []core.RepoSpec{
+		{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
+		{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main", Write: true},
+	}
+	e.def.Factory.Environments["main"] = env
+
+	cw, err := core.Compile(e.def, e.reg)
+	if err != nil {
+		t.Fatalf("Compile should allow multiple writable repos: %v", err)
+	}
+	errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "at most 1 writable repo") {
+		t.Fatalf("ValidateAgainstRegistry(air) = %v, want max-1 writable repo error", errs)
+	}
+	if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "at most 1 writable repo") {
+		t.Fatalf("Plan err = %v, want max-1 writable repo error", err)
+	}
+
+	// Non-air surface validation must not trigger the air-only writable repo restriction.
+	for _, verr := range core.ValidateAgainstRegistry(cw, e.reg, "local") {
+		if strings.Contains(verr.Error(), "at most 1 writable repo") {
+			t.Fatalf("local surface should not hit air writable repo limit: %v", verr)
+		}
+	}
+}
+
 // sectionPlugin claims the notifications section without the real channel validation.
 type sectionPlugin struct{}
 

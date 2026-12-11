@@ -63,10 +63,15 @@ func runToMap(r *RunFacts) map[string]any {
 }
 
 func envToMap(e EnvFacts) map[string]any {
-	m := make(map[string]any, len(e.Data)+2)
+	writeRepos := e.WriteRepos
+	if writeRepos == nil {
+		writeRepos = []string{}
+	}
+	m := make(map[string]any, len(e.Data)+3)
 	maps.Copy(m, e.Data)
 	m["name"] = e.Name
 	m["write_repo"] = e.WriteRepo
+	m["write_repos"] = writeRepos
 	return m
 }
 

@@ -70,14 +70,26 @@ type WorkspaceSpec struct {
 type Workspace struct {
 	RunID       core.RunID
 	RootDir     string            // <worktree-root>/<factory>/<run-id>
-	WorkDir     string            // agent cwd (<RootDir>/<write-repo>)
-	WriteRepo   string            // name of the single writable repo (empty for read-only envs)
+	WorkDir     string            // agent cwd (<RootDir>/<write-repo>, or <RootDir> when multiple repos are writable)
+	WriteRepo   string            // name of the first writable repo (empty for read-only envs)
+	WriteRepos  []string          // names of all writable repos, in declaration order
 	RepoDirs    map[string]string // repo name -> path
 	ReadOnlySet map[string]bool
 	OutDir      string
 	SkillsDir   string
 	ConfigDir   string
 	Meta        map[string]string // executor-specific metadata (e.g., container ID)
+}
+
+// WritableRepos returns the names of all writable repositories in the workspace.
+func (w Workspace) WritableRepos() []string {
+	if len(w.WriteRepos) > 0 {
+		return w.WriteRepos
+	}
+	if w.WriteRepo != "" {
+		return []string{w.WriteRepo}
+	}
+	return nil
 }
 
 // AgentCmd is the resolved command, environment, and prompt input for running an Agent.

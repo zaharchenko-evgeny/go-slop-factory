@@ -10,21 +10,50 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-type runPublication struct {
-	VCS       string        `json:"vcs"`
-	Repo      core.RepoSpec `json:"repo"`
-	WorkDir   string        `json:"work_dir"`
-	ConfigDir string        `json:"config_dir,omitempty"`
-	Branch    string        `json:"branch"`
-	OpenPR    bool          `json:"open_pr,omitempty"`
-	Title     string        `json:"title,omitempty"`
-	Body      string        `json:"body,omitempty"`
+type repoPublication struct {
+	Repo    core.RepoSpec `json:"repo"`
+	WorkDir string        `json:"work_dir"`
 }
 
-func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
+type runPublication struct {
+	VCS       string            `json:"vcs"`
+	Targets   []repoPublication `json:"targets"`
+	ConfigDir string            `json:"config_dir,omitempty"`
+	Branch    string            `json:"branch"`
+	OpenPR    bool              `json:"open_pr,omitempty"`
+	Title     string            `json:"title,omitempty"`
+	Body      string            `json:"body,omitempty"`
+}
+
+func (d *driver) runPublication(ctx context.Context, envName string, repos []core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
 	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
+	}
+	var targets []repoPublication
+	if len(repos) == 1 {
+		dir := ws.RepoDirs[repos[0].Name]
+		if dir == "" {
+			dir = ws.WorkDir
+		}
+		targets = []repoPublication{{Repo: repos[0], WorkDir: dir}}
+	} else {
+		for _, r := range repos {
+			dir := ws.RepoDirs[r.Name]
+			if dir == "" {
+				continue
+			}
+			ahead, err := d.repoHasUnpushed(ctx, ws, r.Name, dir)
+			if err != nil {
+				return nil, err
+			}
+			if ahead {
+				targets = append(targets, repoPublication{Repo: r, WorkDir: dir})
+			}
+		}
+		if len(targets) == 0 {
+			return nil, nil
+		}
 	}
 	body := firstNonEmpty(rep.DataString("summary"), rep.Note)
 	if strings.HasPrefix(facts.Task.URL, "http://") || strings.HasPrefix(facts.Task.URL, "https://") {
@@ -32,9 +61,28 @@ func (d *driver) runPublication(envName string, repo core.RepoSpec, ws runtimeki
 	}
 	title := firstNonEmpty(rep.DataString("title"), facts.Task.Title)
 	return &runPublication{
-		VCS: name, Repo: repo, WorkDir: ws.WorkDir, ConfigDir: ws.ConfigDir, Branch: branch, OpenPR: openPR,
+		VCS: name, Targets: targets, ConfigDir: ws.ConfigDir, Branch: branch, OpenPR: openPR,
 		Title: title, Body: strings.TrimSpace(body),
 	}, nil
+}
+
+func (d *driver) repoHasUnpushed(ctx context.Context, ws runtimekit.Workspace, repoName, dir string) (bool, error) {
+	if cex, ok := d.containerExecutor(); ok {
+		single := runtimekit.Workspace{
+			RunID:      ws.RunID,
+			WorkDir:    dir,
+			WriteRepo:  repoName,
+			WriteRepos: []string{repoName},
+			RepoDirs:   map[string]string{repoName: dir},
+			ConfigDir:  ws.ConfigDir,
+		}
+		return cex.HasUnpushedCommits(ctx, single)
+	}
+	ahead, err := gitOut(ctx, dir, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	if err != nil {
+		return false, err
+	}
+	return ahead != "0", nil
 }
 
 func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPublication) error {
@@ -62,30 +110,42 @@ func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPub
 		return fmt.Errorf("vcs %q unavailable for publication", p.VCS)
 	}
 	adapter := rt.Adapters()[p.VCS]
-	if cex, ok := d.containerExecutor(); ok {
-		ws := runtimekit.Workspace{RunID: run.RunID, WorkDir: p.WorkDir, ConfigDir: p.ConfigDir}
-		if _, err := cex.PushBranch(ctx, ws, p.Branch); err != nil {
-			return fmt.Errorf("push %s: %w", p.Branch, err)
+	for _, target := range p.Targets {
+		if cex, ok := d.containerExecutor(); ok {
+			ws := runtimekit.Workspace{
+				RunID:      run.RunID,
+				WorkDir:    target.WorkDir,
+				WriteRepo:  target.Repo.Name,
+				WriteRepos: []string{target.Repo.Name},
+				RepoDirs:   map[string]string{target.Repo.Name: target.WorkDir},
+				ConfigDir:  p.ConfigDir,
+			}
+			if _, err := cex.PushBranch(ctx, ws, p.Branch); err != nil {
+				return fmt.Errorf("push %s (%s): %w", p.Branch, target.Repo.Name, err)
+			}
+		} else if _, err := adapter.PushBranch(ctx, target.WorkDir, p.Branch); err != nil {
+			return fmt.Errorf("push %s (%s): %w", p.Branch, target.Repo.Name, err)
 		}
-	} else if _, err := adapter.PushBranch(ctx, p.WorkDir, p.Branch); err != nil {
-		return fmt.Errorf("push %s: %w", p.Branch, err)
+		if !p.OpenPR {
+			continue
+		}
+		pr, err := adapter.ReadPR(ctx, target.Repo, p.Branch)
+		if err != nil {
+			return fmt.Errorf("read PR for %s (%s): %w", p.Branch, target.Repo.Name, err)
+		}
+		if pr != nil && !pr.Merged {
+			continue
+		}
+		args := map[string]any{"title": p.Title, "body": p.Body}
+		if target.Repo.Branch != "" {
+			args["base"] = target.Repo.Branch
+		}
+		if err := adapter.Apply(ctx, core.Effect{
+			Key: core.EffectKey(vcs.EffectPROpen, target.Repo.Name, p.Branch), Kind: vcs.EffectPROpen,
+			Target: vcs.PRTargetForRepo(run.Environment, target.Repo, p.Branch), Args: args,
+		}); err != nil {
+			return err
+		}
 	}
-	if !p.OpenPR {
-		return nil
-	}
-	pr, err := adapter.ReadPR(ctx, p.Repo, p.Branch)
-	if err != nil {
-		return fmt.Errorf("read PR for %s: %w", p.Branch, err)
-	}
-	if pr != nil && !pr.Merged {
-		return nil
-	}
-	args := map[string]any{"title": p.Title, "body": p.Body}
-	if p.Repo.Branch != "" {
-		args["base"] = p.Repo.Branch
-	}
-	return adapter.Apply(ctx, core.Effect{
-		Key: core.EffectKey(vcs.EffectPROpen, p.Repo.Name, p.Branch), Kind: vcs.EffectPROpen,
-		Target: vcs.PRTargetForRepo(run.Environment, p.Repo, p.Branch), Args: args,
-	})
+	return nil
 }

@@ -669,6 +669,35 @@ func TestAgentWithoutOutcomeAdvancesOnEvidence(t *testing.T) {
 	}
 }
 
+func TestMultiWritableReposEvidenceAndSelectivePublish(t *testing.T) {
+	// With two writable repos, WorkDir is the workspace root; committing only in the second repo
+	// satisfies head_changed and publishes only that modified repo's branch.
+	f := newFixture(t, `echo "hello" > lib/feature.txt && git -C lib add feature.txt && git -C lib commit -m "add feature"`)
+	delete(f.def.Workflow.Nodes, "review")
+	libBare := bareRepo(t, f.root, "lib")
+	env := f.def.Factory.Environments["main"]
+	env.Repos = append(env.Repos, core.RepoSpec{Name: "lib", URL: libBare, Branch: "main", Write: true})
+	f.def.Factory.Environments["main"] = env
+	ws := f.def.Workflow.Stages.Working["in-dev"]
+	ws.Evidence = `"head_changed" in extras && extras.head_changed`
+	ws.NextOnEvidence = "in-review"
+	f.def.Workflow.Stages.Working["in-dev"] = ws
+
+	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if got := f.task().Stage; got != "in-review" {
+		t.Fatalf("stage = %q, want in-review", got)
+	}
+	branch := vcs.CanonicalBranch(f.def, "main", f.task())
+	if got := git(t, libBare, "branch", "--list", branch); !strings.Contains(got, branch) {
+		t.Fatalf("expected pushed branch %q in lib repo, got %q", branch, got)
+	}
+	if got := git(t, env.Repos[0].URL, "branch", "--list", branch); got != "" {
+		t.Fatalf("untouched app repo should not have branch %q, got %q", branch, got)
+	}
+}
+
 func TestPlanApplyRemoveStatus(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()

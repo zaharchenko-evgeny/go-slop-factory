@@ -757,3 +757,55 @@ func TestOrderedEnvironmentsScopedBeforeUnscoped(t *testing.T) {
 		t.Fatalf("OrderedEnvironments = %v, want %v", got, want)
 	}
 }
+
+func TestMultipleWritableReposCompileAndFacts(t *testing.T) {
+	def := sampleDefinition(t)
+	env := def.Factory.Environments["jbeval"]
+	env.Repos = []core.RepoSpec{
+		{Name: "jbeval", URL: "https://example.com/jbeval.git", Write: true},
+		{Name: "harbor", URL: "https://example.com/harbor.git", Write: true},
+		{Name: "docs", URL: "https://example.com/docs.git"},
+	}
+	def.Factory.Environments["jbeval"] = env
+	def.Workflow.Rules = append(def.Workflow.Rules, core.RawRule{
+		ID:   "multi-write-check",
+		On:   []string{core.EventStageChanged},
+		When: `"harbor" in env.write_repos && env.write_repo == "jbeval"`,
+		Do:   []map[string]any{{core.EffectStageSet: "done"}},
+	})
+
+	reg := testRegistry()
+	ft := &stubTracker{name: "lme", task: core.TaskFacts{ID: "1", Tracker: "lme", Stage: "in-dev"}}
+	reg.RegisterTracker("fake-tracker", func(string, core.ProviderConfig) (core.Tracker, error) { return ft, nil })
+
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatalf("Compile with multiple writable repos: %v", err)
+	}
+	if wrs := env.WriteRepos(); len(wrs) != 2 || wrs[0].Name != "jbeval" || wrs[1].Name != "harbor" {
+		t.Fatalf("WriteRepos = %+v", wrs)
+	}
+	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	facts, err := eng.ReadFacts(context.Background(), "jbeval", core.TaskRef{Tracker: "lme", ID: "1"}, nil)
+	if err != nil {
+		t.Fatalf("ReadFacts: %v", err)
+	}
+	if facts.Env.WriteRepo != "jbeval" || !reflect.DeepEqual(facts.Env.WriteRepos, []string{"jbeval", "harbor"}) {
+		t.Fatalf("EnvFacts = %+v", facts.Env)
+	}
+	effs, _ := core.Decide(cw, facts, core.Event{Kind: core.EventStageChanged, Environment: "jbeval", At: time.Now().UTC()})
+	matched := false
+	for _, eff := range effs {
+		if eff.Kind == core.EffectStageSet && eff.Args["value"] == "done" {
+			matched = true
+		}
+	}
+	if !matched {
+		t.Fatalf("expected multi-write-check rule to fire, got %+v", effs)
+	}
+}

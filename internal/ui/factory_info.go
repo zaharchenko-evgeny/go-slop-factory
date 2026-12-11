@@ -33,8 +33,12 @@ func BuildFactoryInfo(cw *core.CompiledWorkflow) FactoryInfo {
 		for _, r := range e.Repos {
 			env.Repos = append(env.Repos, r.Name)
 		}
-		if wr, ok := e.WriteRepo(); ok {
-			env.WriteRepo = wr.Name
+		if wrs := e.WriteRepos(); len(wrs) > 0 {
+			env.WriteRepo = wrs[0].Name
+			env.WriteRepos = make([]string, len(wrs))
+			for i, wr := range wrs {
+				env.WriteRepos[i] = wr.Name
+			}
 		}
 		info.Environments = append(info.Environments, env)
 	}

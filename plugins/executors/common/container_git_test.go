@@ -109,3 +109,60 @@ func TestContainerPrepareAndEnvBakeScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerMultiWritableRepos(t *testing.T) {
+	spec := runtimekit.WorkspaceSpec{
+		FactoryName: "fx",
+		RunID:       "r-multi",
+		Branch:      "ez/T-2",
+		ConfigDir:   "/tmp/cfg",
+		Environment: core.EnvironmentSpec{
+			Repos: []core.RepoSpec{
+				{Name: "a", URL: "https://example.com/a.git", Branch: "main", Write: true},
+				{Name: "b", URL: "https://example.com/b.git", Branch: "main", Write: true},
+				{Name: "ro", URL: "https://example.com/ro.git", Branch: "main"},
+			},
+		},
+	}
+	ws, err := ContainerWorkspace(spec)
+	if err != nil {
+		t.Fatalf("ContainerWorkspace: %v", err)
+	}
+	if ws.WorkDir != ContainerWorkspaceRoot {
+		t.Fatalf("WorkDir = %q, want %q", ws.WorkDir, ContainerWorkspaceRoot)
+	}
+	if got := ws.WritableRepos(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("WritableRepos = %v, want [a b]", got)
+	}
+
+	prep := ContainerPrepareScript(spec, ws)
+	for _, want := range []string{".pre_write_head_a", ".pre_write_head_b", ".pre_ro_ro"} {
+		if !strings.Contains(prep, want) {
+			t.Errorf("ContainerPrepareScript missing %q", want)
+		}
+	}
+	hygiene := ContainerHygieneScript(ws, true)
+	for _, want := range []string{".pre_write_head_a", ".pre_write_head_b", ".pre_ro_ro"} {
+		if !strings.Contains(hygiene, want) {
+			t.Errorf("ContainerHygieneScript missing %q", want)
+		}
+	}
+	headScript := ContainerHeadSHAScript(ws)
+	for _, want := range []string{"'/workspace/a'", "'/workspace/b'"} {
+		if !strings.Contains(headScript, want) {
+			t.Errorf("ContainerHeadSHAScript missing %q", want)
+		}
+	}
+	unpushed := ContainerHasUnpushedScript(ws)
+	for _, want := range []string{"_total=0", "'/workspace/a'", "'/workspace/b'"} {
+		if !strings.Contains(unpushed, want) {
+			t.Errorf("ContainerHasUnpushedScript missing %q", want)
+		}
+	}
+	push := ContainerPushScript(ws, "ez/T-2")
+	for _, want := range []string{`rev-list --count HEAD --not --remotes`, "'/workspace/a'", "'/workspace/b'"} {
+		if !strings.Contains(push, want) {
+			t.Errorf("ContainerPushScript missing %q", want)
+		}
+	}
+}

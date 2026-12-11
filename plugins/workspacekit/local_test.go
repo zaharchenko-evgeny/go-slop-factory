@@ -146,3 +146,84 @@ func TestReleaseLocalPreservesUnpushedCommitsAndReattachesBranch(t *testing.T) {
 		t.Fatalf("expected clean pushed checkout to be torn down, stat err=%v", err)
 	}
 }
+
+func TestMultiWritableReposPreparePushRelease(t *testing.T) {
+	ctx := context.Background()
+	m, spec, remotes := fixture(t)
+	env := spec.Environment
+	// Make the first two repos writable (app, docs) and leave the third read-only.
+	env.Repos[1].Write = true
+	repoA, repoB := env.Repos[0].Name, env.Repos[1].Name
+	repoRO := env.Repos[2].Name
+	branch := "ez/T-multi"
+
+	ws, err := m.PrepareLocal(ctx, "f", env, "T-multi", branch)
+	if err != nil {
+		t.Fatalf("PrepareLocal: %v", err)
+	}
+	if ws.WorkDir != ws.RootDir {
+		t.Fatalf("WorkDir = %q, want RootDir %q", ws.WorkDir, ws.RootDir)
+	}
+	if got := ws.WritableRepos(); len(got) != 2 || got[0] != repoA || got[1] != repoB {
+		t.Fatalf("WritableRepos = %v, want [%s %s]", got, repoA, repoB)
+	}
+	if !ws.ReadOnlySet[repoRO] || ws.ReadOnlySet[repoA] || ws.ReadOnlySet[repoB] {
+		t.Fatalf("ReadOnlySet = %v", ws.ReadOnlySet)
+	}
+
+	// Commit only in repoB; repoA stays untouched.
+	dirB := ws.RepoDirs[repoB]
+	if err := os.WriteFile(filepath.Join(dirB, "change.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dirB, "add", "change.txt")
+	run(t, dirB, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "change in second repo")
+	wantB := run(t, dirB, "rev-parse", "HEAD")
+
+	// ReleaseLocal with unpushed commit in repoB detaches BOTH writable repos so daemon can use branch.
+	if err := m.ReleaseLocal(ctx, ws); err != nil {
+		t.Fatalf("ReleaseLocal: %v", err)
+	}
+	if _, err := os.Stat(ws.RootDir); err != nil {
+		t.Fatalf("expected checkout preserved for unpushed commit: %v", err)
+	}
+	daemonWS, err := m.Prepare(ctx, runtimekit.WorkspaceSpec{
+		FactoryName: "f",
+		RunID:       "run-daemon-multi",
+		Environment: env,
+		Branch:      branch,
+	})
+	if err != nil {
+		t.Fatalf("daemon Prepare failed after ReleaseLocal: %v", err)
+	}
+	_ = m.Teardown(ctx, daemonWS)
+
+	// Reopen re-attaches both writable repos to branch and PushLocal pushes ONLY repoB (not untouched repoA).
+	ws2, err := m.PrepareLocal(ctx, "f", env, "T-multi", branch)
+	if err != nil {
+		t.Fatalf("reopen PrepareLocal: %v", err)
+	}
+	for _, name := range []string{repoA, repoB} {
+		if sym := run(t, ws2.RepoDirs[name], "symbolic-ref", "--short", "HEAD"); sym != branch {
+			t.Fatalf("repo %s HEAD = %q, want %q", name, sym, branch)
+		}
+	}
+	sha, err := m.PushLocal(ctx, ws2, branch)
+	if err != nil || sha != wantB {
+		t.Fatalf("PushLocal = (%q, %v), want %q", sha, err, wantB)
+	}
+	if got := run(t, remotes[repoB], "rev-parse", "refs/heads/"+branch); got != wantB {
+		t.Fatalf("origin %s %s = %q, want %q", repoB, branch, got, wantB)
+	}
+	if branches := run(t, remotes[repoA], "branch", "--list", branch); branches != "" {
+		t.Fatalf("untouched origin %s should not have branch %s, got %q", repoA, branch, branches)
+	}
+
+	// Once pushed and clean, ReleaseLocal tears down cleanly.
+	if err := m.ReleaseLocal(ctx, ws2); err != nil {
+		t.Fatalf("ReleaseLocal after push: %v", err)
+	}
+	if _, err := os.Stat(ws2.RootDir); !os.IsNotExist(err) {
+		t.Fatalf("expected clean pushed checkout to be torn down, stat err=%v", err)
+	}
+}

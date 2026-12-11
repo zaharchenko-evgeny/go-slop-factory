@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -64,11 +66,28 @@ func (d *driver) shouldPublish(ctx context.Context, node core.NodeSpec, hasWrite
 	if cex, ok := d.containerExecutor(); ok {
 		return cex.HasUnpushedCommits(ctx, ws)
 	}
-	ahead, err := gitOut(ctx, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	if err != nil {
-		return false, err
+	wrs := ws.WritableRepos()
+	if len(wrs) == 0 {
+		ahead, err := gitOut(ctx, ws.WorkDir, "rev-list", "--count", "HEAD", "--not", "--remotes")
+		if err != nil {
+			return false, err
+		}
+		return ahead != "0", nil
 	}
-	return ahead != "0", nil
+	for _, name := range wrs {
+		dir := ws.RepoDirs[name]
+		if dir == "" {
+			dir = ws.WorkDir
+		}
+		ahead, err := gitOut(ctx, dir, "rev-list", "--count", "HEAD", "--not", "--remotes")
+		if err != nil {
+			return false, err
+		}
+		if ahead != "0" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (d *driver) verifyWorkspaceHygiene(ctx context.Context, ws runtimekit.Workspace) error {
@@ -143,9 +162,6 @@ func waitUnlocked(ctx context.Context, sd *statekit.StateDir, d time.Duration) b
 }
 
 func (d *driver) workspaceHead(ctx context.Context, ws runtimekit.Workspace) string {
-	if ws.WorkDir == "" {
-		return ""
-	}
 	if cex, ok := d.containerExecutor(); ok {
 		sha, err := cex.HeadSHA(ctx, ws)
 		if err != nil {
@@ -153,16 +169,41 @@ func (d *driver) workspaceHead(ctx context.Context, ws runtimekit.Workspace) str
 		}
 		return sha
 	}
-	sha, err := gitOut(ctx, ws.WorkDir, "rev-parse", "--verify", "--quiet", "HEAD")
-	if err != nil {
-		return ""
+	wrs := ws.WritableRepos()
+	if len(wrs) <= 1 {
+		dir := ws.WorkDir
+		if len(wrs) == 1 && ws.RepoDirs[wrs[0]] != "" {
+			dir = ws.RepoDirs[wrs[0]]
+		}
+		if dir == "" {
+			return ""
+		}
+		sha, err := gitOut(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(sha)
 	}
-	return strings.TrimSpace(sha)
+	names := slices.Clone(wrs)
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, n := range names {
+		dir := ws.RepoDirs[n]
+		if dir == "" {
+			continue
+		}
+		sha, err := gitOut(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
+		if err != nil {
+			sha = ""
+		}
+		lines = append(lines, n+"="+strings.TrimSpace(sha))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (d *driver) preRunHead(ctx context.Context, ws runtimekit.Workspace) string {
 	if _, ok := d.containerExecutor(); ok {
-		return "" // container checkout writes .pre_write_head inside ws.ConfigDir during Start
+		return "" // container checkout writes .pre_write_head_<repo> inside ws.ConfigDir during Start
 	}
 	return d.workspaceHead(ctx, ws)
 }
@@ -171,12 +212,29 @@ func (d *driver) readPreWriteHead(ws runtimekit.Workspace, hostPreHead string) s
 	if hostPreHead != "" {
 		return hostPreHead
 	}
-	if ws.ConfigDir != "" {
-		if b, err := os.ReadFile(filepath.Join(ws.ConfigDir, ".pre_write_head")); err == nil {
-			return strings.TrimSpace(string(b))
-		}
+	if ws.ConfigDir == "" {
+		return ""
 	}
-	return ""
+	wrs := ws.WritableRepos()
+	if len(wrs) <= 1 {
+		if len(wrs) == 1 {
+			if b, err := os.ReadFile(filepath.Join(ws.ConfigDir, ".pre_write_head_"+wrs[0])); err == nil {
+				return strings.TrimSpace(string(b))
+			}
+		}
+		return ""
+	}
+	names := slices.Clone(wrs)
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join(ws.ConfigDir, ".pre_write_head_"+n))
+		if err != nil {
+			return ""
+		}
+		lines = append(lines, n+"="+strings.TrimSpace(string(b)))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) error {

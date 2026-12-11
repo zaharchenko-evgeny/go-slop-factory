@@ -296,3 +296,53 @@ func (c *closableFakeVCS) Close() error {
 	c.onClose()
 	return nil
 }
+
+type perRepoFakeVCS struct {
+	fakeVCS
+	byRepo map[string]*vcs.PRFacts
+}
+
+func (p *perRepoFakeVCS) ReadPR(_ context.Context, repo core.RepoSpec, _ string) (*vcs.PRFacts, error) {
+	return p.byRepo[repo.Name], nil
+}
+
+func TestVCSRuntimeReadFindsPRInSecondWritableRepo(t *testing.T) {
+	fv := &perRepoFakeVCS{
+		fakeVCS: fakeVCS{name: "gh"},
+		byRepo: map[string]*vcs.PRFacts{
+			"b": {Number: 42, Repo: "b", Branch: "factory/t-2-fix", Head: "def456", CI: "green"},
+		},
+	}
+	reg := core.NewRegistry()
+	if err := reg.Register(vcs.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	cw, err := core.Compile(core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "f",
+			Environments: map[string]core.EnvironmentSpec{
+				"multi": {
+					VCS: "gh",
+					Repos: []core.RepoSpec{
+						{Name: "a", URL: "https://example/a.git", Write: true},
+						{Name: "b", URL: "https://example/b.git", Write: true},
+					},
+				},
+			},
+		},
+	}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := vcs.NewRuntime(cw, map[string]vcs.VCS{"gh": fv})
+	got, err := rt.Read(context.Background(), "multi", cw.Definition.Factory.Environments["multi"], core.TaskRef{ID: "T-2"}, core.Facts{
+		Task: core.TaskFacts{ID: "T-2", Title: "fix"},
+	})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	pr, ok := got.(*vcs.PRFacts)
+	if !ok || pr == nil || pr.Number != 42 || pr.Repo != "b" {
+		t.Fatalf("got %#v, want PR #42 on repo b", got)
+	}
+}

@@ -2,10 +2,35 @@ package air
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 )
+
+func validateAir(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
+	errs := validateChannelBindings(cw, reg, surfaceName)
+	if cw == nil || !isAirSurface(cw, surfaceName) {
+		return errs
+	}
+	for _, envName := range slices.Sorted(maps.Keys(cw.Definition.Factory.Environments)) {
+		if n := len(cw.Definition.Factory.Environments[envName].WriteRepos()); n > 1 {
+			errs = append(errs, fmt.Errorf("environment %q: air surface supports at most 1 writable repo (got %d)", envName, n))
+		}
+	}
+	return errs
+}
+
+func isAirSurface(cw *core.CompiledWorkflow, surfaceName string) bool {
+	if surfaceName == "" {
+		surfaceName = cw.Definition.Factory.Surface
+	}
+	if sc, ok := cw.Definition.Factory.Surfaces[surfaceName]; ok {
+		return sc.Type == Type
+	}
+	return surfaceName == Type
+}
 
 // channelBinding is the Air binding of a notification channel: notifications.channels.<name>.air.
 type channelBinding struct {

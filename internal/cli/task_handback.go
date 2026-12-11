@@ -125,7 +125,15 @@ func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.
 	if f.Workspaces == nil {
 		return runtimekit.Workspace{}
 	}
-	writeRepo, hasWrite := envSpec.WriteRepo()
+	writeRepos := envSpec.WriteRepos()
+	writeNames := make([]string, len(writeRepos))
+	for i, r := range writeRepos {
+		writeNames[i] = r.Name
+	}
+	primaryWrite := ""
+	if len(writeNames) > 0 {
+		primaryWrite = writeNames[0]
+	}
 	localID := f.Workspaces.LocalRunID(ref.ID)
 	rootDir := f.Workspaces.RunRoot(f.Def.Factory.Name, localID)
 	repoDirs := map[string]string{}
@@ -142,15 +150,18 @@ func handbackWorkspace(f *openedFactory, envSpec core.EnvironmentSpec, ref core.
 		}
 	}
 	ws := runtimekit.Workspace{
-		RunID:     localID,
-		RootDir:   rootDir,
-		WriteRepo: writeRepo.Name,
-		RepoDirs:  repoDirs,
+		RunID:      localID,
+		RootDir:    rootDir,
+		WriteRepo:  primaryWrite,
+		WriteRepos: writeNames,
+		RepoDirs:   repoDirs,
 	}
 	if hasLease && lease.WorkDir != "" {
 		ws.WorkDir = lease.WorkDir
-	} else if hasWrite {
-		ws.WorkDir = repoDirs[writeRepo.Name]
+	} else if len(writeNames) == 1 {
+		ws.WorkDir = repoDirs[writeNames[0]]
+	} else if len(writeNames) > 1 {
+		ws.WorkDir = rootDir
 	}
 	return ws
 }

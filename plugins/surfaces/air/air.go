@@ -55,7 +55,7 @@ func (plugin) Register(r *core.Registry) error {
 		Kind: core.DocKindRunStats, Name: Type, ConfigPath: "factory.yaml: surfaces.<name>.run_stats",
 		Summary: "Queries task run counts and spend from the Air Cloud usage REST API", Doc: runStatsDoc,
 	})
-	r.RegisterDomain(core.Domain{Name: "surface-air", Validate: validateChannelBindings})
+	r.RegisterDomain(core.Domain{Name: "surface-air", Validate: validateAir})
 	return nil
 }
 

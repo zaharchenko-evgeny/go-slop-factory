@@ -38,5 +38,5 @@ var oversizedFuncs = map[string]int{
 	"plugins/surfaces/local/execute.go:driver.executeAgent": 162,
 	"plugins/trackerkit/kittest/kittest.go:RunWithOptions":  418,
 	"plugins/vcs/kittest/kittest.go:Run":                    129,
-	"plugins/workspacekit/workspace.go:Manager.Prepare":     123,
+	"plugins/workspacekit/workspace.go:Manager.Prepare":     120,
 }

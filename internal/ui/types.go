@@ -9,12 +9,13 @@ import (
 )
 
 type EnvInfo struct {
-	Name      string            `json:"name"`
-	Tracker   string            `json:"tracker"`
-	VCS       string            `json:"vcs,omitempty"`
-	Scope     map[string]string `json:"scope,omitempty"`
-	Repos     []string          `json:"repos"`
-	WriteRepo string            `json:"write_repo,omitempty"`
+	Name       string            `json:"name"`
+	Tracker    string            `json:"tracker"`
+	VCS        string            `json:"vcs,omitempty"`
+	Scope      map[string]string `json:"scope,omitempty"`
+	Repos      []string          `json:"repos"`
+	WriteRepo  string            `json:"write_repo,omitempty"`
+	WriteRepos []string          `json:"write_repos,omitempty"`
 }
 
 type StageInfo struct {

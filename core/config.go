@@ -107,7 +107,18 @@ type EnvironmentSpec struct {
 // Decode unmarshals e.Config into dst via YAML.
 func (e EnvironmentSpec) Decode(dst any) error { return decodeInline(e.Config, dst) }
 
-// WriteRepo returns the single writable repository of an environment, if any.
+// WriteRepos returns every writable repository of an environment, in declaration order.
+func (e EnvironmentSpec) WriteRepos() []RepoSpec {
+	var out []RepoSpec
+	for _, r := range e.Repos {
+		if r.Write {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// WriteRepo returns the first writable repository of an environment, if any.
 func (e EnvironmentSpec) WriteRepo() (RepoSpec, bool) {
 	for _, r := range e.Repos {
 		if r.Write {

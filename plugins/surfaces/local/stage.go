@@ -28,7 +28,7 @@ func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string
 		}
 		promptData := runtimekit.PromptData(d.def, d.cw, meta.Environment, meta.Node, facts, map[string]any{
 			"ask": askkit.PromptEntry(d.def, meta.Environment, meta.Node, d.s.name), "branch": branch, "run_id": string(meta.RunID),
-			"repos": repoNames, "write_repo": ws.WriteRepo, "work_dir": ws.WorkDir, "out_dir": ws.OutDir,
+			"repos": repoNames, "write_repo": ws.WriteRepo, "write_repos": ws.WritableRepos(), "work_dir": ws.WorkDir, "out_dir": ws.OutDir,
 		})
 		var err error
 		prompt, err = runtimekit.RenderRolePrompt(d.def, roleName, promptData)

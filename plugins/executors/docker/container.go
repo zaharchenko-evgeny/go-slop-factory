@@ -232,10 +232,11 @@ func (e *Executor) collectContainerMode(ctx context.Context, ws runtimekit.Works
 }
 
 func (e *Executor) HeadSHA(ctx context.Context, ws runtimekit.Workspace) (string, error) {
-	if ws.WorkDir == "" {
+	script := common.ContainerHeadSHAScript(ws)
+	if script == "" {
 		return "", nil
 	}
-	res, err := e.dockerExecShell(ctx, ws, "", fmt.Sprintf("git -C %q rev-parse --verify --quiet HEAD || true", ws.WorkDir))
+	res, err := e.dockerExecShell(ctx, ws, "", script)
 	if err != nil {
 		return "", err
 	}

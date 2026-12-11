@@ -200,9 +200,10 @@ type RunFacts struct {
 
 // EnvFacts holds environment context evaluated by rules.
 type EnvFacts struct {
-	Name      string         `json:"name"`
-	WriteRepo string         `json:"write_repo,omitempty"`
-	Data      map[string]any `json:"data,omitempty"`
+	Name       string         `json:"name"`
+	WriteRepo  string         `json:"write_repo,omitempty"`
+	WriteRepos []string       `json:"write_repos,omitempty"`
+	Data       map[string]any `json:"data,omitempty"`
 }
 
 // FactMap is implemented by plugin fact structs that project into CEL and variable interpolation maps.

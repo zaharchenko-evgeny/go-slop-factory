@@ -158,11 +158,11 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	}
 
 	envSpec := fc.Environments[envName]
-	writeRepo, hasWrite := envSpec.WriteRepo()
+	writeRepos := envSpec.WriteRepos()
 	branch := ""
 	if recovery != nil {
 		branch = recovery.Branch
-	} else if hasWrite {
+	} else if len(writeRepos) > 0 {
 		branch = firstNonEmpty(branchOverride, vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, runID))
 	}
 	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
@@ -210,7 +210,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			return &out, nil, err
 		}
 		bg := context.WithoutCancel(ctx)
-		if publish, err = d.shouldPublish(bg, node, hasWrite, ws, facts); err != nil {
+		if publish, err = d.shouldPublish(bg, node, len(writeRepos) > 0, ws, facts); err != nil {
 			return &out, nil, err
 		}
 		if checkpoint != nil {
@@ -233,7 +233,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(envName, writeRepo, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, out.Outcome)
+		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, out.Outcome)
 		return &out, publication, err
 	}
 	return &out, nil, nil

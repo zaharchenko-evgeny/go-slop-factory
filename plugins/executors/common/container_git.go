@@ -46,7 +46,6 @@ func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, er
 		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
 	}
 	seen := map[string]bool{}
-	writes := 0
 	for _, r := range spec.Environment.Repos {
 		if r.Name == "" || r.URL == "" || strings.ContainsAny(r.Name, `/\`) || r.Name == "." || r.Name == ".." || r.Name == ".git" {
 			return ws, fmt.Errorf("invalid repo spec %+v", r)
@@ -61,24 +60,26 @@ func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, er
 		dir := path.Join(ContainerWorkspaceRoot, r.Name)
 		ws.RepoDirs[r.Name] = dir
 		if r.Write {
-			writes++
-			ws.WriteRepo = r.Name
-			ws.WorkDir = dir
+			ws.WriteRepos = append(ws.WriteRepos, r.Name)
 		} else {
 			ws.ReadOnlySet[r.Name] = true
 		}
 	}
-	if writes > 1 {
-		return ws, errors.New("at most one writable repo is allowed")
-	}
-	if writes == 1 && spec.Branch == "" {
+	if len(ws.WriteRepos) > 0 && spec.Branch == "" {
 		return ws, errors.New("a writable repo requires spec.Branch")
 	}
-	if ws.WorkDir == "" {
+	switch len(ws.WriteRepos) {
+	case 0:
 		ws.WorkDir = ContainerWorkspaceRoot
 		if len(spec.Environment.Repos) > 0 {
 			ws.WorkDir = ws.RepoDirs[spec.Environment.Repos[0].Name]
 		}
+	case 1:
+		ws.WriteRepo = ws.WriteRepos[0]
+		ws.WorkDir = ws.RepoDirs[ws.WriteRepo]
+	default:
+		ws.WriteRepo = ws.WriteRepos[0]
+		ws.WorkDir = ContainerWorkspaceRoot
 	}
 	if spec.TaskKey != "" {
 		ws.Meta["task_key"] = spec.TaskKey
@@ -187,7 +188,7 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 				fmt.Fprintf(&b, "git -C %s checkout --quiet -B %s \"$_start\"\n", qdir, qbr)
 			}
 			if metaDir != "" {
-				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_write_head")))
+				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_write_head_"+r.Name)))
 			}
 		} else {
 			if r.Branch != "" {
@@ -259,7 +260,7 @@ func ContainerHygieneScript(ws runtimekit.Workspace, detach bool) string {
 		} else if detach {
 			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, shQuote("read-only run modified repo "+n))
 			if ws.ConfigDir != "" {
-				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_write_head"))
+				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_write_head_"+n))
 				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, shQuote("read-only run moved HEAD in "+n))
 			}
 		}
@@ -267,17 +268,81 @@ func ContainerHygieneScript(ws runtimekit.Workspace, detach bool) string {
 	return b.String()
 }
 
-// ContainerHasUnpushedScript prints the count of commits on HEAD not yet on any remote ref.
-func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
-	return fmt.Sprintf("set -eu\ngit -C %s rev-list --count HEAD --not --remotes\n", shQuote(ws.WorkDir))
+func writableRepoDir(ws runtimekit.Workspace, name string) string {
+	if dir := ws.RepoDirs[name]; dir != "" {
+		return dir
+	}
+	return ws.WorkDir
 }
 
-// ContainerPushScript pushes HEAD of ws.WorkDir to origin/<branch> inside the container and prints the pushed SHA.
+// ContainerHeadSHAScript prints HEAD of the single writable repo (or ws.WorkDir), or sorted
+// "<repo>=<sha>" lines when the workspace has multiple writable repos.
+func ContainerHeadSHAScript(ws runtimekit.Workspace) string {
+	wrs := ws.WritableRepos()
+	if len(wrs) <= 1 {
+		dir := ws.WorkDir
+		if len(wrs) == 1 {
+			dir = writableRepoDir(ws, wrs[0])
+		}
+		if dir == "" {
+			return ""
+		}
+		return fmt.Sprintf("git -C %s rev-parse --verify --quiet HEAD || true\n", shQuote(dir))
+	}
+	names := slices.Clone(wrs)
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		dir := writableRepoDir(ws, n)
+		fmt.Fprintf(&b, "printf '%%s=%%s\\n' %s \"$(git -C %s rev-parse --verify --quiet HEAD || true)\"\n", shQuote(n), shQuote(dir))
+	}
+	return b.String()
+}
+
+// ContainerHasUnpushedScript prints the count of commits on HEAD not yet on any remote ref across
+// all writable repos in the workspace.
+func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
+	wrs := ws.WritableRepos()
+	if len(wrs) <= 1 {
+		dir := ws.WorkDir
+		if len(wrs) == 1 {
+			dir = writableRepoDir(ws, wrs[0])
+		}
+		return fmt.Sprintf("set -eu\ngit -C %s rev-list --count HEAD --not --remotes\n", shQuote(dir))
+	}
+	var b strings.Builder
+	b.WriteString("set -eu\n_total=0\n")
+	for _, n := range wrs {
+		qdir := shQuote(writableRepoDir(ws, n))
+		fmt.Fprintf(&b, "_n=\"$(git -C %s rev-list --count HEAD --not --remotes)\"\n_total=$((_total + _n))\n", qdir)
+	}
+	b.WriteString("printf '%s\\n' \"$_total\"\n")
+	return b.String()
+}
+
+// ContainerPushScript pushes HEAD of writable repos to origin/<branch> inside the container and
+// prints the pushed SHA. When multiple repos are writable, only repos with unpushed commits are pushed.
 func ContainerPushScript(ws runtimekit.Workspace, branch string) string {
 	var b strings.Builder
 	b.WriteString(askPassPrelude)
-	qdir, qbr := shQuote(ws.WorkDir), shQuote(branch)
-	fmt.Fprintf(&b, "git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
-	fmt.Fprintf(&b, "git -C %s rev-parse HEAD\n", qdir)
+	qbr := shQuote(branch)
+	wrs := ws.WritableRepos()
+	if len(wrs) <= 1 {
+		dir := ws.WorkDir
+		if len(wrs) == 1 {
+			dir = writableRepoDir(ws, wrs[0])
+		}
+		qdir := shQuote(dir)
+		fmt.Fprintf(&b, "git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
+		fmt.Fprintf(&b, "git -C %s rev-parse HEAD\n", qdir)
+		return b.String()
+	}
+	for _, n := range wrs {
+		qdir := shQuote(writableRepoDir(ws, n))
+		fmt.Fprintf(&b, "if [ \"$(git -C %s rev-list --count HEAD --not --remotes)\" != \"0\" ]; then\n", qdir)
+		fmt.Fprintf(&b, "  git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
+		fmt.Fprintf(&b, "  git -C %s rev-parse HEAD\n", qdir)
+		b.WriteString("fi\n")
+	}
 	return b.String()
 }
