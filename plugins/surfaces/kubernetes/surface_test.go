@@ -193,20 +193,112 @@ func TestStartForegroundRefusedOutsideItsPod(t *testing.T) {
 	}
 }
 
-func TestStateCommandsOutsideThePodNameTheExecLine(t *testing.T) {
-	s, def := newSurface(t, &fakeKube{reply: cluster("1")}, nil)
-	_, err := s.Submit(context.Background(), def, core.Delivery{})
-	if err == nil || !strings.Contains(err.Error(), "kubectl --context kind-test -n factory exec -i factory-demo-0 -c factory -- factory -C /etc/factory/definition --surface cluster") {
+func TestKitMethodsRefusedOutsideThePod(t *testing.T) {
+	kube := &fakeKube{reply: cluster("1")}
+	s, def := newSurface(t, kube, nil)
+	ctx := context.Background()
+	if _, err := s.Submit(ctx, def, core.Delivery{}); err == nil || !strings.Contains(err.Error(), "forwards it there") {
 		t.Fatalf("submit err = %v", err)
 	}
-	if _, err := s.RunTask(context.Background(), def, core.TaskRef{}, core.RunOpts{}); err == nil {
+	if _, err := s.RunTask(ctx, def, core.TaskRef{}, core.RunOpts{}); err == nil {
 		t.Fatal("run must be refused")
 	}
-	if _, err := s.Halt(context.Background(), def, core.HaltState{}); err == nil {
+	if _, err := s.Halt(ctx, def, core.HaltState{}); err == nil {
 		t.Fatal("halt must be refused")
 	}
-	if hs, err := s.ReadHalt(context.Background(), def); err != nil || hs.Halted {
+	if err := s.Resume(ctx, def); err == nil {
+		t.Fatal("resume must be refused")
+	}
+	if _, err := s.FollowupTask(ctx, def, core.TaskRef{}, runtimekit.FollowupOpts{}); err == nil {
+		t.Fatal("followup must be refused")
+	}
+	if _, err := s.ExecTask(ctx, def, core.TaskRef{}, runtimekit.ExecOpts{}); err == nil {
+		t.Fatal("exec must be refused")
+	}
+	if hs, err := s.ReadHalt(ctx, def); err != nil || hs.Halted {
 		t.Fatalf("read halt = %+v, %v", hs, err)
+	}
+	if len(kube.calls) != 0 {
+		t.Fatalf("a refused call must not touch the cluster: %v", kube.calls)
+	}
+}
+
+// podReady answers the readiness probe of Forward and records the exec line it streams.
+func podReady(ready string, execCode int, execOut string) func(string, string) (string, int, error) {
+	base := cluster("1")
+	return func(line, in string) (string, int, error) {
+		switch {
+		case strings.HasPrefix(line, "get pod factory-demo-0"):
+			if ready == "notfound" {
+				return "", 1, notFound()
+			}
+			return ready, 0, nil
+		case strings.HasPrefix(line, "exec "):
+			if execCode != 0 {
+				return execOut, execCode, errors.New("exit status")
+			}
+			return execOut, 0, nil
+		}
+		return base(line, in)
+	}
+}
+
+func TestForwardBuildsTheExecLine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tty  bool
+		want string
+	}{
+		"plain": {false, "exec -i factory-demo-0 -c factory -- factory -C /etc/factory/definition --surface cluster --json task show T-1"},
+		"tty":   {true, "exec -i -t factory-demo-0 -c factory -- factory -C /etc/factory/definition --surface cluster --json task show T-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kube := &fakeKube{reply: podReady("true", 0, "")}
+			s, def := newSurface(t, kube, nil)
+			exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{
+				Args: []string{"--json", "task", "show", "T-1"}, Stdin: strings.NewReader("in"), TTY: tc.tty,
+			})
+			if err != nil || exit != 0 || !forwarded {
+				t.Fatalf("forward = %d, %v, %v", exit, forwarded, err)
+			}
+			last := kube.calls[len(kube.calls)-1]
+			if last != tc.want {
+				t.Fatalf("exec line\n got %q\nwant %q", last, tc.want)
+			}
+			if kube.stdin[len(kube.stdin)-1] != "in" {
+				t.Fatalf("stdin = %q", kube.stdin[len(kube.stdin)-1])
+			}
+		})
+	}
+}
+
+func TestForwardReturnsTheRemoteExitCode(t *testing.T) {
+	s, def := newSurface(t, &fakeKube{reply: podReady("true", 7, "")}, nil)
+	exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+	if err != nil || exit != 7 || !forwarded {
+		t.Fatalf("forward = %d, %v, %v", exit, forwarded, err)
+	}
+}
+
+func TestForwardNeedsARunningPod(t *testing.T) {
+	for _, ready := range []string{"", "false", "notfound"} {
+		kube := &fakeKube{reply: podReady(ready, 0, "")}
+		s, def := newSurface(t, kube, nil)
+		_, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+		if err == nil || !forwarded || !strings.Contains(err.Error(), "factory --surface cluster start") {
+			t.Fatalf("ready=%q: forwarded=%v err=%v", ready, forwarded, err)
+		}
+		if kube.called("exec ") {
+			t.Fatalf("ready=%q: exec ran against a pod that is not ready", ready)
+		}
+	}
+}
+
+func TestForwardRunsNothingInsideItsOwnPod(t *testing.T) {
+	kube := &fakeKube{reply: podReady("true", 0, "")}
+	s, def := newSurface(t, kube, map[string]string{"POD_NAME": "factory-demo-0", "POD_NAMESPACE": "factory"})
+	exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+	if err != nil || exit != 0 || forwarded || len(kube.calls) != 0 {
+		t.Fatalf("forward = %d, %v, %v, calls %v", exit, forwarded, err, kube.calls)
 	}
 }
 

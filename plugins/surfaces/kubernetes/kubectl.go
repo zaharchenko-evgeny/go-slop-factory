@@ -11,10 +11,12 @@ import (
 	"time"
 )
 
-// Call is one kubectl invocation; Stdin feeds `apply -f -` and `exec -i`.
+// Call is one kubectl invocation; Stdin feeds `apply -f -` and `exec -i`. A non-nil Stdout or Stderr
+// receives that stream as it arrives instead of Result.
 type Call struct {
-	Args  []string
-	Stdin io.Reader
+	Args           []string
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
 }
 
 // Result is what one kubectl invocation printed. Code is its exit code when it ran and failed.
@@ -33,6 +35,12 @@ func DefaultRunner(ctx context.Context, c Call) (Result, error) {
 	cmd.Stdin = c.Stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
+	if c.Stderr != nil {
+		cmd.Stderr = c.Stderr
+	}
 	err := cmd.Run()
 	res := Result{Stdout: out.String(), Stderr: strings.TrimSpace(errb.String())}
 	if err != nil {

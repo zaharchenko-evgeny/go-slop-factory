@@ -116,8 +116,8 @@ type RemoteSurface interface {
 
 // ForwardRequest is one CLI invocation to run where the surface's state lives.
 type ForwardRequest struct {
-	// Args are the global flags other than -F and -C, then the subcommand and its arguments.
-	// Laptop file arguments are already expanded: the remote side cannot read them.
+	// Args are --json when set, then the subcommand and its arguments; the surface adds -C and --surface
+	// itself. Laptop file arguments are already expanded: the remote side cannot read them.
 	Args           []string
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer

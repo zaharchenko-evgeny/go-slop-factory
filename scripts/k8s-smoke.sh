@@ -24,6 +24,7 @@ SELECTOR=app.kubernetes.io/part-of=$FACTORY_NAME
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
+export FACTORY_STATE="$work/state" # keep the throwaway factory out of the shared registry
 pass=0
 fail=0
 failures=()

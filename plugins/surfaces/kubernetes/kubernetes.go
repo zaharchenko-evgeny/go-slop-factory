@@ -87,10 +87,6 @@ func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube 
 
 func (s *Surface) Name() string { return s.name }
 
-// StartsRemotely tells the CLI that a plain `start` starts the loop elsewhere (scales the
-// StatefulSet) and that only `start --foreground` runs it in this process.
-func (s *Surface) StartsRemotely() bool { return true }
-
 // stateDir is the factory's state directory inside the orchestrator pod.
 func stateDir(factory string) (*statekit.StateDir, error) {
 	if err := validFactoryName(factory); err != nil {
@@ -105,16 +101,17 @@ func (s *Surface) inOwnPod(def core.Definition) bool {
 	return s.getenv("POD_NAME") == PodName(def.Factory.Name) && s.getenv("POD_NAMESPACE") == s.cfg.Namespace
 }
 
-// errNotHere explains where a state command has to run until the CLI forwards it.
-func (s *Surface) errNotHere(def core.Definition, what string) error {
-	return fmt.Errorf("surface %q: %s needs the journal in the orchestrator pod; run the factory command there: kubectl%s exec -i %s -c %s -- factory -C %s --surface %s <command>",
-		s.name, what, s.kubeScope(), PodName(def.Factory.Name), ContainerName, DefinitionDir, s.name)
+// errNotHere refuses a kit method that would open the journal or workspaces in this machine's own
+// state dir. The CLI forwards every command that reaches these (Forward), so this guards a caller
+// that skipped it.
+func (s *Surface) errNotHere(what string) error {
+	return fmt.Errorf("surface %q: %s needs the journal in the orchestrator pod, not this machine; run it through the factory CLI, which forwards it there", s.name, what)
 }
 
 // Submit applies one event next to the journal, in the orchestrator pod.
 func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delivery) (core.SubmitResult, error) {
 	if !s.inOwnPod(def) {
-		return core.SubmitResult{}, s.errNotHere(def, "submit")
+		return core.SubmitResult{}, s.errNotHere("submit")
 	}
 	return s.Runtime.Submit(ctx, def, d)
 }
@@ -122,7 +119,7 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 // RunTask drives one task next to the journal, in the orchestrator pod.
 func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts core.RunOpts) (*core.TickResult, error) {
 	if !s.inOwnPod(def) {
-		return nil, s.errNotHere(def, "run")
+		return nil, s.errNotHere("run")
 	}
 	return s.Runtime.RunTask(ctx, def, ref, opts)
 }
@@ -130,7 +127,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 // Halt writes the kill switch into the state directory, in the orchestrator pod.
 func (s *Surface) Halt(ctx context.Context, def core.Definition, st core.HaltState) (core.HaltState, error) {
 	if !s.inOwnPod(def) {
-		return core.HaltState{}, s.errNotHere(def, "halt")
+		return core.HaltState{}, s.errNotHere("halt")
 	}
 	return s.Runtime.Halt(ctx, def, st)
 }
@@ -138,9 +135,25 @@ func (s *Surface) Halt(ctx context.Context, def core.Definition, st core.HaltSta
 // Resume clears the kill switch, in the orchestrator pod.
 func (s *Surface) Resume(ctx context.Context, def core.Definition) error {
 	if !s.inOwnPod(def) {
-		return s.errNotHere(def, "resume")
+		return s.errNotHere("resume")
 	}
 	return s.Runtime.Resume(ctx, def)
+}
+
+// FollowupTask runs an agent turn through the pod executor and the journal, in the orchestrator pod.
+func (s *Surface) FollowupTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.FollowupOpts) (runtimekit.FollowupResult, error) {
+	if !s.inOwnPod(def) {
+		return runtimekit.FollowupResult{}, s.errNotHere("followup")
+	}
+	return s.Runtime.FollowupTask(ctx, def, ref, opts)
+}
+
+// ExecTask runs a command in the task's pod workspace, from the orchestrator pod.
+func (s *Surface) ExecTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts runtimekit.ExecOpts) (runtimekit.ExecResult, error) {
+	if !s.inOwnPod(def) {
+		return runtimekit.ExecResult{}, s.errNotHere("exec")
+	}
+	return s.Runtime.ExecTask(ctx, def, ref, opts)
 }
 
 // ReadHalt reads the kill switch; outside the pod there is none to read, and status reports the

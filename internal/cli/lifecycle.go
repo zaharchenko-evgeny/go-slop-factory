@@ -133,7 +133,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
-		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec && (explicitFg || !startsRemotely(surf)) {
+		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec && (explicitFg || !isRemote(surf)) {
 			return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
 		}
 	}
@@ -148,13 +148,11 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	return a.writeLifecycleResults(results, jsonOut)
 }
 
-// remoteHost is implemented by a surface that hosts the loop elsewhere, in a cluster: a plain `start`
-// then starts it there, and only an explicit `start --foreground` runs the loop in this process.
-type remoteHost interface{ StartsRemotely() bool }
-
-func startsRemotely(surf core.Surface) bool {
-	r, ok := surf.(remoteHost)
-	return ok && r.StartsRemotely()
+// isRemote reports whether surf hosts its loop elsewhere, in a cluster: a plain `start` then starts it
+// there, and only an explicit `start --foreground` runs the loop in this process.
+func isRemote(surf core.Surface) bool {
+	_, ok := surf.(core.RemoteSurface)
+	return ok
 }
 
 func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, explicitFg, jsonOut bool) (lifecycleResult, error) {
@@ -167,7 +165,7 @@ func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surf
 		return lifecycleResult{}, err
 	}
 	_, isExec := surf.(runtimekit.ExecutorSurface)
-	blocking := foreground && isExec && (explicitFg || !startsRemotely(surf))
+	blocking := foreground && isExec && (explicitFg || !isRemote(surf))
 	if blocking {
 		restore := watchForegroundStop(ctx, cancel, a.Stdin)
 		defer restore()

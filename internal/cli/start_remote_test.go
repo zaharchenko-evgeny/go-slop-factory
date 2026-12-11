@@ -18,7 +18,27 @@ func TestStartOnClusterSurfaceScalesInsteadOfRunningTheLoop(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("POD_NAME", "")
-	def := writeTree(t, map[string]string{
+	def := k8sDefinition(t)
+	out, errOut, err := runCLI(t, "-C", def, "start")
+	if err != nil {
+		t.Fatalf("start: %v (%s)", err, errOut)
+	}
+	if !strings.Contains(out, "started demo on surface cluster") {
+		t.Fatalf("out = %q", out)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(calls), "scale statefulset/factory-demo --replicas=1") {
+		t.Fatalf("kubectl calls:\n%s", calls)
+	}
+	if _, _, err := runCLI(t, "-C", def, "start", "--foreground"); err == nil || !strings.Contains(err.Error(), "only inside its own pod") {
+		t.Fatalf("start --foreground on a laptop: %v", err)
+	}
+}
+
+// k8sDefinition writes a one-node factory on a kubernetes surface named cluster (namespace ns).
+func k8sDefinition(t *testing.T) string {
+	t.Helper()
+	return writeTree(t, map[string]string{
 		"factory.yaml": `name: demo
 surface: cluster
 trackers: {main: {adapter: sqlite, path: /var/lib/factory/demo/tasks.sqlite}}
@@ -41,18 +61,4 @@ nodes:
     outcomes: {done: {do: [{stage.set: done}]}}
 `,
 	})
-	out, errOut, err := runCLI(t, "-C", def, "start")
-	if err != nil {
-		t.Fatalf("start: %v (%s)", err, errOut)
-	}
-	if !strings.Contains(out, "started demo on surface cluster") {
-		t.Fatalf("out = %q", out)
-	}
-	calls, _ := os.ReadFile(log)
-	if !strings.Contains(string(calls), "scale statefulset/factory-demo --replicas=1") {
-		t.Fatalf("kubectl calls:\n%s", calls)
-	}
-	if _, _, err := runCLI(t, "-C", def, "start", "--foreground"); err == nil || !strings.Contains(err.Error(), "only inside its own pod") {
-		t.Fatalf("start --foreground on a laptop: %v", err)
-	}
 }

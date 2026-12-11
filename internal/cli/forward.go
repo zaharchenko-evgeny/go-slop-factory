@@ -36,10 +36,8 @@ func (a *App) forward(ctx context.Context, c invocation, name string) (exit int,
 	if stdin == nil {
 		stdin = a.Stdin
 	}
+	// The surface names itself in the forwarded command line.
 	var global []string
-	if c.surface != "" {
-		global = append(global, "--surface", c.surface)
-	}
 	if c.json {
 		global = append(global, "--json")
 	}

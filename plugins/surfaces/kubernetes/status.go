@@ -95,8 +95,7 @@ func short(h string) string {
 }
 
 func (s *Surface) podStatus(ctx context.Context, def core.Definition) (core.SurfaceStatus, error) {
-	res, err := s.kubectl(ctx, nil, "exec", PodName(def.Factory.Name), "-c", ContainerName, "--",
-		"factory", "-C", DefinitionDir, "--surface", s.name, "--json", "status")
+	res, err := s.kube(ctx, Call{Args: s.execArgs(def, false, false, []string{"--json", "status"})})
 	if err != nil {
 		return core.SurfaceStatus{}, err
 	}
