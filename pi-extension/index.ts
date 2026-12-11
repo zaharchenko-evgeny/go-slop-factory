@@ -110,7 +110,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
       refresh: (ctx) =>
         (inFlight ??= rt
           .client(ctx.cwd)
-          .overview({ timeoutMs: OVERVIEW_TIMEOUT_MS })
+          .overview({ only: settings.factories, timeoutMs: OVERVIEW_TIMEOUT_MS })
           .then(
             (next) => {
               const prev = overview;
@@ -141,8 +141,9 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
           .finally(() => {
             inFlight = undefined;
           })),
-      setWatching: (ctx, enabled) => {
+      setWatching: (ctx, enabled, factories) => {
         settings.watching = enabled;
+        settings.factories = enabled ? (factories?.length ? factories : undefined) : undefined;
         pi.appendEntry<FactorySettings>(SETTINGS_ENTRY, { ...settings });
         if (enabled) {
           startPolling(ctx);
@@ -168,6 +169,7 @@ export function createFactoryExtension(options: FactoryExtensionOptions = {}): (
       }
       settings.surface = saved.surface;
       settings.watching = saved.watching === true;
+      settings.factories = saved.factories;
       if (!settings.watching) {
         stopPolling();
         overview = undefined;

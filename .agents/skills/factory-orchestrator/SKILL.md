@@ -81,6 +81,7 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
 - Inspect one task in full: `factory -F <name> [--surface <S>] --json task show <ref>` (returns `task` with `url`, plus top-level `labels`, `body`, `pr`, `history`, `comments`, `runs`, `branch`, `work_dir`).
 - Non-blocking monitoring:
   - **Pi `factory` extension loaded** (`factory_lifecycle` present, local target): enable monitoring with `factory_lifecycle` (`action: "watch"`) for 15s polling and `factory:event` wakes. Call `action: "unwatch"` to stop. Do not start a second watcher.
+  - **Watch only the factories the user cares about**: pass names to narrow the poll instead of widening it — `/factory watch <name>...` or `factory_lifecycle` `action: "watch"` with `factories: ["<name>", ...]`. CLI-only: `factory --json overview --only <name>[,<name>]`. When a user says not to monitor one factory, narrow the watch; never edit the shared registry (`factory registry remove`) to silence a poll, because that breaks every other session's board. Plain `watch` (or `unwatch` then `watch`) goes back to the full registry.
   - **CLI-only or `air` target**: read [`references/background-watcher.md`](references/background-watcher.md) to run one read-only background watcher over `factory ... --json status`, `task list`, and `task show`. If the agent cannot run background jobs, stay unblocked and check state on demand unless the user explicitly asks to block.
 
 | Signal | Action |

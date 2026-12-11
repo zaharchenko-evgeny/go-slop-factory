@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,7 @@ type fakeAirBlocks struct {
 	requests      []string // "METHOD path"
 	posts         map[string]int
 	next          int
+	pageSize      int    // caps a list page, mimicking Air's server-side page limit
 	failOn        string // "METHOD path" answered with 500
 }
 
@@ -229,7 +231,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, masked)
 		}
-		reply(200, out) // bare array
+		sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["name"]) < fmt.Sprint(out[j]["name"]) })
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"envConfigs": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+envBase+" env-configs":
 		if err := checkKeys(body, envKeys); err != nil {
 			bad(err)
@@ -280,7 +288,12 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, a)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
-		reply(200, obj{"automations": out})
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"automations": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+autoBase+" automations" && len(parts) == 1:
 		if err := checkAutomation(body); err != nil {
 			bad(err)
@@ -341,7 +354,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, b := range f.bots {
 			out = append(out, b)
 		}
-		reply(200, obj{"bots": out})
+		sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["name"]) < fmt.Sprint(out[j]["name"]) })
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"bots": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+autoBase+" bots" && len(parts) == 1:
 		body["botId"] = f.id("bot")
 		f.bots[body["botId"].(string)] = body
@@ -376,6 +395,26 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// listPage serves the request's page of n ordered items and the envelope's paging fields.
+func (f *fakeAirBlocks) listPage(r *http.Request, n int) (from, to int, next string, more bool, err error) {
+	q := r.URL.Query()
+	if q.Get("limit") != "100" {
+		return 0, 0, "", false, fmt.Errorf("limit=%q", q.Get("limit"))
+	}
+	limit := 100
+	if f.pageSize > 0 {
+		limit = f.pageSize
+	}
+	if c := q.Get("cursor"); c != "" {
+		if from, err = strconv.Atoi(c); err != nil || from < 0 || from > n {
+			return 0, 0, "", false, fmt.Errorf("cursor=%q", c)
+		}
+	}
+	if to = min(from+limit, n); to < n {
+		return from, to, strconv.Itoa(to), true, nil
+	}
+	return from, n, "", false, nil
+}
 func (f *fakeAirBlocks) auto(name string) obj {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -795,6 +834,61 @@ func TestEnvConfigRepositoryChangeStillDrifts(t *testing.T) {
 	}
 	if got := e.fake.env("fx/main")["repositoryName"]; got != "app2" {
 		t.Fatalf("repositoryName = %v, want app2", got)
+	}
+}
+
+func TestPaginationSeesEveryItem(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.fake.pageSize = 2 // three automations must span two pages
+	e.apply()
+	if got := e.fake.autoNames(); !reflect.DeepEqual(got, wantAutomations) {
+		t.Fatalf("automations after apply = %v", got)
+	}
+	plan, err := e.surf.Plan(ctx, e.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range plan.Items {
+		if it.Kind != "tracker-stages" && it.Action != "noop" {
+			t.Errorf("paged plan item %+v must be a noop", it)
+		}
+	}
+	before := e.fake.mutations()
+	e.apply()
+	if got := e.fake.mutations(); got != before {
+		t.Fatalf("paged apply created duplicates: %d -> %d mutations", before, got)
+	}
+	if st, _ := e.surf.Status(ctx, e.def); !st.Deployed || st.Detail != "0/3 automations running, 1 environments" {
+		t.Fatalf("status after apply = %+v", st)
+	}
+	if err := e.surf.Start(ctx, e.def, core.StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range wantAutomations {
+		if e.fake.auto(n)["paused"] != false {
+			t.Errorf("%s still paused", n)
+		}
+	}
+	if st, _ := e.surf.Status(ctx, e.def); !st.Running || st.Detail != "3/3 automations running, 1 environments" {
+		t.Fatalf("status running = %+v", st)
+	}
+	if err := e.surf.Stop(ctx, e.def, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range wantAutomations {
+		if e.fake.auto(n)["paused"] != true {
+			t.Errorf("%s not paused", n)
+		}
+	}
+	if err := e.surf.Remove(ctx, e.def, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.fake.autoNames(); len(got) != 0 {
+		t.Fatalf("remove left automations %v", got)
+	}
+	if e.fake.env("fx/main") != nil {
+		t.Fatal("remove left the env-config")
 	}
 }
 

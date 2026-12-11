@@ -35,10 +35,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.dispatch(ctx, resolvedDir, *surfaceOverride, rest[0], rest[1:], *jsonOut)
+	return a.dispatch(ctx, resolvedDir, *surfaceOverride, rest[0], rest[1:], *jsonOut, *factoryName)
 }
 
-func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, subArgs []string, jsonOut bool) error {
+// dispatch routes one subcommand; factoryName is set only by -F, which filters `overview`.
+func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, subArgs []string, jsonOut bool, factoryName string) error {
 	switch cmd {
 	case "help", "-h", "--help":
 		a.printUsage()
@@ -68,7 +69,7 @@ func (a *App) dispatch(ctx context.Context, dir, surfaceOverride, cmd string, su
 	case "status":
 		return a.cmdStatus(ctx, dir, surfaceOverride, jsonOut)
 	case "overview":
-		return a.cmdOverview(ctx, dir, surfaceOverride, jsonOut)
+		return a.cmdOverview(ctx, dir, surfaceOverride, factoryName, subArgs, jsonOut)
 	case "registry":
 		return a.cmdRegistry(subArgs, jsonOut)
 	case "task":
