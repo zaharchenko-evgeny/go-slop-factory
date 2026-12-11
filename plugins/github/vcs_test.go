@@ -45,6 +45,8 @@ type fakeGHVCS struct {
 	bodies   map[string]map[string]any
 	auth     string
 	repo     map[string]any
+	// repoStatus makes GET /repos/o/r fail, which models repo settings we cannot read.
+	repoStatus int
 }
 
 func newFakeVCS(t *testing.T) (*fakeGHVCS, *VCS) {
@@ -120,6 +122,8 @@ func (f *fakeGHVCS) route(w http.ResponseWriter, r *http.Request, body map[strin
 		}
 		f.prs = append(f.prs, &fPR{Number: len(f.prs) + 1, Branch: branch, Base: body["base"].(string), Head: head, State: "open"})
 		jw(w, 201, map[string]any{})
+	case r.Method == "GET" && p == "/repos/o/r" && f.repoStatus != 0:
+		jw(w, f.repoStatus, map[string]string{"message": "nope"})
 	case r.Method == "GET" && p == "/repos/o/r":
 		out := map[string]any{"default_branch": "trunk"}
 		for k, val := range f.repo {
@@ -304,6 +308,22 @@ func TestMergeFallsBackToTheRepoAllowedMethod(t *testing.T) {
 	}
 	if b := f.bodies["PUT /repos/o/r/pulls/1/merge"]; b["merge_method"] != "rebase" {
 		t.Fatalf("merge_method = %v, want rebase", b["merge_method"])
+	}
+}
+
+func TestMergeKeepsDefaultWhenRepoIsUnreadable(t *testing.T) {
+	f, v := newFakeVCS(t)
+	f.add("feat", "h1")
+	f.repoStatus = 500
+	eff := core.Effect{Key: "k", Kind: vcs.EffectMerge, Target: target("feat"), Expect: map[string]any{"head": "h1"}}
+	if err := v.Apply(context.Background(), eff); err != nil {
+		t.Fatal(err)
+	}
+	if b := f.bodies["PUT /repos/o/r/pulls/1/merge"]; b["merge_method"] != "merge" {
+		t.Fatalf("merge_method = %v, want merge", b["merge_method"])
+	}
+	if !strings.Contains(strings.Join(f.calls, ","), "GET /repos/o/r") {
+		t.Fatal("repo settings were never read, so the fallback path is untested")
 	}
 }
 
