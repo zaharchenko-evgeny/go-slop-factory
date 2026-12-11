@@ -1419,6 +1419,9 @@ func TestMultiRepoPromptsLocateTheDefinitionCheckout(t *testing.T) {
 		{Name: defRepo, URL: "https://github.com/acme/" + defRepo + ".git", Branch: "main"},
 	}
 	e.def.Factory.Environments["main"] = envMain
+	devNode := e.def.Workflow.Nodes["dev"]
+	devNode.Settings["ask"] = map[string]any{"enabled": true}
+	e.def.Workflow.Nodes["dev"] = devNode
 	e.apply()
 
 	rec := e.fake.auto("fx/reconcile")
@@ -1441,6 +1444,7 @@ func TestMultiRepoPromptsLocateTheDefinitionCheckout(t *testing.T) {
 	for _, want := range []string{
 		"factory -C ../" + defRepo + " --surface air begin --task <task id> --node dev --env main",
 		"../" + defRepo + "/roles/dev/role.md",
+		"factory -C ../" + defRepo + " --surface air ask",
 		"factory -C ../" + defRepo + " --surface air outcome <outcome> --apply --task <task id> --node dev",
 	} {
 		if !strings.Contains(prompt, want) {

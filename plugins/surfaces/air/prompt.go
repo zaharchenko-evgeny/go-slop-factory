@@ -14,11 +14,10 @@ import (
 )
 
 // definitionDir is where an environment checks the factory definition repo out relative to its
-// working directory. known is false when no repository of the environment matches the definition
-// dir, so the prompts keep their plain, cwd-relative form.
+// working directory. An empty path means the definition sits in the working directory, so the
+// prompts keep their plain, cwd-relative form.
 type definitionDir struct {
-	path  string
-	known bool
+	path string
 }
 
 // definitionDirOf matches the base name of the definition dir against the repository base names.
@@ -26,11 +25,11 @@ type definitionDir struct {
 func definitionDirOf(defDir string, primary repository, others []repository) definitionDir {
 	base := filepath.Base(defDir)
 	if path.Base(primary.FullName) == base {
-		return definitionDir{known: true}
+		return definitionDir{}
 	}
 	for _, r := range others {
 		if path.Base(r.FullName) == base {
-			return definitionDir{path: "../" + base, known: true}
+			return definitionDir{path: "../" + base}
 		}
 	}
 	return definitionDir{}
@@ -38,15 +37,20 @@ func definitionDirOf(defDir string, primary repository, others []repository) def
 
 // cmd renders a factory command that finds the definition when it is not the working directory.
 func (d definitionDir) cmd(rest string) string {
-	if !d.known || d.path == "" {
+	if d.path == "" {
 		return "factory " + rest
 	}
 	return "factory -C " + d.path + " " + rest
 }
 
+// example renders a ready-to-use command such as the ask example through the definition dir.
+func (d definitionDir) example(cmd string) string {
+	return d.cmd(strings.TrimPrefix(cmd, "factory "))
+}
+
 // resolve renders a definition-relative path, such as a role prompt.
 func (d definitionDir) resolve(rel string) string {
-	if !d.known || d.path == "" {
+	if d.path == "" {
 		return rel
 	}
 	return d.path + "/" + rel
@@ -77,7 +81,7 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 	}
 	if askPol, err := askkit.ResolveAskPolicy(def, envName, nodeName); err == nil && askPol.Enabled {
 		fmt.Fprintf(&b, "   If you need a person's decision, run `%s` (omit `--wait` to notify without waiting). If waiting times out (exit 124), finish with outcome `%s`.\n",
-			askkit.AskCommandExample(askPol, surface), askPol.FallbackOutcome)
+			dd.example(askkit.AskCommandExample(askPol, surface)), askPol.FallbackOutcome)
 	}
 	fmt.Fprintf(&b, "4. Finish with `%s`", dd.cmd(fmt.Sprintf("--surface %s outcome <outcome> --apply --task <task id> --node %s", surface, nodeName)))
 	if len(outcomes) > 0 {
