@@ -22,7 +22,7 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 | `extra.automations_token_env` | string | no | `AIR_AUTOMATIONS_TOKEN` | Variable with the air-automations-backend token. |
 | `extra.gateway_token_env` | string | no | `AIR_GATEWAY_TOKEN` | Variable with the air-automations-gateway token. |
 | `extra.token_cmd` | string | no | `jcp-mcp-bridge token --env prod --audience {audience}` | Command that mints a token for one audience, run only when the service and unified variables are both unset. `{audience}` becomes the service name. Split on spaces: no shell, no quoting. `none` disables minting. |
-| `extra.token_ttl` | string | no | `10m` | How long a minted token is cached per audience (Go duration). `0` mints on every call. |
+| `extra.token_ttl` | string or 0 | no | `10m` | How long a minted token is cached per audience (Go duration). `0` (or `"0s"`) mints on every call. |
 | `extra.gateway_invoke` | bool | no | false | Outside an Air session, `run.start` fires the node's automation through the gateway (Run Now). |
 
 `executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read.
@@ -38,9 +38,9 @@ A notification channel reaches Air only through its `air` binding (`notification
 ## Environment
 
 - Tokens, in order: the service variable (`AIR_BACKEND_TOKEN`, `AIR_AUTOMATIONS_TOKEN`, `AIR_GATEWAY_TOKEN`), the unified `AIR_API_TOKEN`, then `extra.token_cmd` run for that service's audience. The first two win for CI and unattended runs; the command covers a developer machine where each Air backend has its own short-lived OAuth token.
-  - The default command is `jcp-mcp-bridge token --env prod --audience {audience}` (JetBrains Air: audiences `air-backend`, `air-automations-backend`, `air-automations-gateway`). It needs `JCP_MCP_CONFIG_DIR` (or the bridge's default config) and a prior browser login. Set `extra.token_cmd: none` to disable it.
+  - The default command is `jcp-mcp-bridge token --env prod --audience {audience}` (JetBrains Air: audiences `air-backend`, `air-automations-backend`, `air-automations-gateway`). It needs `JCP_MCP_CONFIG_DIR` (or the bridge's default config) and a prior browser login (`jcp-mcp-bridge login`). Set `extra.token_cmd: none` to disable it. To use a pilot bridge config, put the variables in the command: `token_cmd: env JCP_MCP_API_URL=... JCP_MCP_CLIENT_ID=... JCP_MCP_REDIRECT_PATH=... jcp-mcp-bridge token --env prod --audience {audience}`.
   - A minted token is cached per audience for `extra.token_ttl` on the surface, so one `deploy`, `status` or daemon process mints once per service, not once per request. Every new process mints again.
-  - A command that fails or prints nothing fails the call with an error naming the service and both variables; no request is sent.
+  - A command that fails or prints nothing fails the call with an error naming the service, both variables and the command's last stderr line (the bridge prints its `login` hint there); no request is sent. The command is killed after 30s.
 - `AIR_API_URL` overrides the API host when `extra.base_url` is empty.
 - `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
 - `AIR_EVENT_KIND` also limits the event probed in `run`.

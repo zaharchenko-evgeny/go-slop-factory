@@ -37,6 +37,8 @@ const (
 	// neither the per-service nor the unified token variable is set.
 	defaultTokenCmd = "jcp-mcp-bridge token --env prod --audience {audience}"
 	defaultTokenTTL = 10 * time.Minute
+	// tokenCmdTimeout bounds the mint so a hung network refresh cannot stall a command.
+	tokenCmdTimeout = 30 * time.Second
 )
 
 // tokenEntry is a token the token command minted, with the end of its cache lifetime.
@@ -76,6 +78,8 @@ func (s *Surface) token(ctx context.Context, svc service) (string, error) {
 	if cmd == "none" || len(argv) == 0 {
 		return "", noToken
 	}
+	ctx, cancel := context.WithTimeout(ctx, tokenCmdTimeout)
+	defer cancel()
 	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
 	if err == nil {
 		if t := strings.TrimSpace(string(out)); t != "" {
@@ -84,7 +88,24 @@ func (s *Surface) token(ctx context.Context, svc service) (string, error) {
 		}
 		err = errors.New("empty output")
 	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if hint := lastLine(exit.Stderr); hint != "" {
+			err = fmt.Errorf("%w: %s", err, hint)
+		}
+	}
 	return "", fmt.Errorf("%w (token command %q: %v)", noToken, argv[0], err)
+}
+
+// lastLine is the last non-empty line of a command's stderr, where the bridge prints its hint.
+func lastLine(b []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return l
+		}
+	}
+	return ""
 }
 
 // cachedToken returns a token the token command minted inside extra.token_ttl.
@@ -112,9 +133,12 @@ func parseTokenTTL(v any) (time.Duration, error) {
 	if v == nil {
 		return defaultTokenTTL, nil
 	}
+	if n, ok := v.(int); ok && n == 0 {
+		return 0, nil
+	}
 	s, ok := v.(string)
 	if !ok {
-		return 0, fmt.Errorf("want a duration string such as \"10m\", got %T", v)
+		return 0, fmt.Errorf("want a duration string such as \"10m\" or 0 to mint on every call, got %T", v)
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {

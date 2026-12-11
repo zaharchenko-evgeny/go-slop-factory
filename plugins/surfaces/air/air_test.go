@@ -1279,6 +1279,18 @@ func TestTokenCommandCachedUntilTTL(t *testing.T) {
 	if n := callsFor(t, marker, "air-backend"); n <= before {
 		t.Fatalf("calls after the ttl = %d, want more than %d", n, before)
 	}
+
+	zero := surfaceWithExtra(t, e, map[string]any{"token_ttl": 0})
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	first = callsFor(t, marker, "air-backend")
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n <= first {
+		t.Fatalf("token_ttl 0 calls = %d, want more than %d", n, first)
+	}
 }
 
 func TestTokenCommandFailureSendsNoRequest(t *testing.T) {
@@ -1298,6 +1310,14 @@ func TestTokenCommandFailureSendsNoRequest(t *testing.T) {
 	}
 	if len(e.fake.requests) != 0 {
 		t.Fatal("no request may be sent without a token")
+	}
+	hint := "#!/bin/sh\necho 'Not logged in, run `jcp-mcp-bridge login` again' >&2\nexit 1\n"
+	if err := os.WriteFile(bridge, []byte(hint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, hintErr := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def)
+	if hintErr == nil || !strings.Contains(hintErr.Error(), "jcp-mcp-bridge login") {
+		t.Fatalf("command stderr dropped: err = %v", hintErr)
 	}
 	_, err := surfaceWithExtra(t, e, map[string]any{"token_cmd": "none"}).Plan(context.Background(), e.def)
 	if err == nil || !strings.Contains(err.Error(), "AIR_BACKEND_TOKEN or AIR_API_TOKEN") {
@@ -1362,6 +1382,9 @@ func TestTokenTTLIsValidated(t *testing.T) {
 	e := newEnv(t)
 	if _, err := airSurface(e, map[string]any{"token_ttl": "10"}); err == nil || !strings.Contains(err.Error(), "extra.token_ttl") {
 		t.Fatalf("err = %v", err)
+	}
+	if _, err := airSurface(e, map[string]any{"token_ttl": 0}); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
 	}
 }
 
