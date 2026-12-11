@@ -80,6 +80,6 @@ gofmt -l .
 3. Do not write an `init` function. A plugin registers in its `Register` method.
 4. Do not add package-level mutable state. Tests may replace a package variable only when it is a function such as a clock or a logger. One exception exists: `active` in `plugins/orchestratorkit` (`plugins/orchestratorkit/serve.go`) maps a state directory to the cancel function of the serve loop in this process.
 5. Keep `Decide` and `Compile` free of I/O.
-6. Test behavior through the interface that callers use. Every adapter must pass its kit conformance suite: `plugins/trackerkit/kittest` (`markdown`, `sqlite`, `github`, `youtrack`, `exec`), `plugins/vcs/kittest` (`localgit`, `github`, `exec`), `plugins/executors/kittest` (`worktree`, `docker`, `sandbox`), and `plugins/journals/kittest` (`sqlite`).
+6. Test behavior through the interface that callers use. Every adapter must pass its kit conformance suite: `plugins/trackerkit/kittest` (`markdown`, `sqlite`, `github`, `youtrack`, `exec`), `plugins/vcs/kittest` (`localgit`, `github`, `exec`), `plugins/executors/kittest` (`worktree`, `docker`, `sandbox`, `pod`), and `plugins/journals/kittest` (`sqlite`).
 7. When you change an API, move every caller and delete the old API in the same change. Do not leave a compatibility layer.
 8. Write a comment only for what a reader cannot get from the code.

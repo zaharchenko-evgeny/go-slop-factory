@@ -1,0 +1,69 @@
+# pod executor
+
+Runs the agent in a Kubernetes pod, one pod per run or, with `reuse`, one per task.
+Repositories are cloned into an `emptyDir` at `/workspace` inside the pod, as `docker` does with `checkout: container`.
+The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconfig works.
+
+## Config options
+
+| Key | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `type` | string | yes | | Must be `pod`. |
+| `namespace` | string | no | kubeconfig default | Namespace of the pods. Inside a cluster it is the orchestrator's namespace. |
+| `context` | string | no | current context | kubeconfig context. Leave empty in a cluster. |
+| `image` | string | one of `image`, `pod_template` | | Agent image. Overrides the image of the agent container in the template. |
+| `pod_template` | string | no | | Path to a v1 `Pod` or `PodTemplate` YAML, relative to the definition directory. |
+| `container` | string | no | `agent` | Name of the agent container in the template. |
+| `isolation` | string | no | `container` | `container`, or `microvm` which needs `spec.runtimeClassName` in the template. |
+| `factory_image` | string | no | | Adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. |
+| `ready_timeout` | int (seconds) | no | `300` | How long to wait for the pod to become Ready, image pull included. |
+| `checkout` | string | no | `container` | Only `container` is supported; `host` is refused. |
+| `reuse` | bool | no | `false` | One pod per task across runs, until `ReleaseTask`. |
+| `reuse_ttl` | duration | no | none | Requires `reuse: true`. Deletes reused pods idle longer than this. |
+| `timeout` | int (seconds) | no | none | Stops the agent after this many seconds. The run fails. |
+| `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. |
+| `secrets` | map NAME to host variable | no | | Written to a 0600 file inside the pod and sourced by the agent. Never on a command line. |
+| `network.mode` | string | no | open | `none` and `allowlist` are refused for now. |
+
+## Pod template
+
+The executor owns these fields and refuses a template that sets them: `metadata.name`, any `factory.*` label or annotation, the agent container's `command` and `args`, and the `workspace` volume and its `/workspace` mount.
+Everything else passes through: resources, `nodeSelector`, `tolerations`, volumes, sidecars, `envFrom` secrets, `runtimeClassName`, `serviceAccountName`, `imagePullSecrets`.
+Sidecars may mount the `workspace` volume.
+The executor sets `automountServiceAccountToken: false` and `restartPolicy: Never` unless the template sets them.
+
+## Environment
+
+- The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- The run's config, skills and out dirs are copied into the pod at the same absolute paths as on the orchestrator. The agent user must be able to create them; images that run as root need nothing.
+- The agent runs detached with its output in `<out>/agent.log` and its exit code in `<out>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
+
+## Prerequisites
+
+- `kubectl` on `PATH` with rights to create, delete and exec into pods in the namespace.
+- An image with `sh`, `tar`, `git` and the agent CLI.
+
+## Caveats
+
+- Pods are named `factory-<executor>-<run>` and labelled `factory.name` and `factory.run`; reused pods also carry `factory.task`. Names over 63 characters get a hash suffix. Two factories that share a namespace need different executor names.
+- `StopTask` only marks a reused pod idle. It keeps its checkout until `ReleaseTask` or `reuse_ttl`.
+- An orchestrator restart does not reattach to a running agent; the run is lost and retried.
+
+## Example
+
+```yaml factory
+name: demo
+surface: dev
+surfaces:
+  dev:
+    type: local
+    executor: agents
+executors:
+  agents:
+    type: pod
+    namespace: factory-agents
+    image: ghcr.io/example/agent:latest
+    timeout: 3600
+    secrets:
+      ANTHROPIC_API_KEY: ANTHROPIC_API_KEY
+```
