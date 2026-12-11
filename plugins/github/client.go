@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
@@ -32,13 +34,33 @@ type client struct {
 	cache   *cache
 }
 
+// ghCLIToken reuses the operator's `gh` login when the configured token env var is empty, so a local
+// run is authenticated instead of sharing the anonymous API quota. Cached once per process.
+func ghCLIToken() string {
+	ghToken.Do(func() {
+		out, err := exec.Command("gh", "auth", "token").Output()
+		if err == nil {
+			ghTokenValue = strings.TrimSpace(string(out))
+		}
+	})
+	return ghTokenValue
+}
+
+var (
+	ghToken      sync.Once
+	ghTokenValue string
+)
+
 func newClient(baseURL, defaultURL, tokenEnv string, extra map[string]any) (*client, error) {
 	if baseURL == "" {
 		baseURL = defaultURL
 	}
 	tok := ""
 	if tokenEnv != "" {
-		tok = os.Getenv(tokenEnv)
+		tok = strings.TrimSpace(os.Getenv(tokenEnv))
+		if tok == "" && strings.TrimRight(baseURL, "/") == defaultURL {
+			tok = ghCLIToken()
+		}
 	}
 	opts, err := cacheOptions(extra, baseURL, tok)
 	if err != nil {
