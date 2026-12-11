@@ -23,7 +23,9 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `timeout` | int (seconds) | no | none | Stops the agent after this many seconds. The run fails. |
 | `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. |
 | `secrets` | map NAME to host variable | no | | Written to a 0600 file inside the pod and sourced by the agent. Never on a command line. |
-| `network.mode` | string | no | open | `none` and `allowlist` are refused for now. |
+| `network_enforced` | bool | no | `false` | Your acknowledgement that the cluster's CNI enforces `NetworkPolicy`. The executor cannot check it. Without it `network.mode` `none` and `allowlist` are refused. |
+| `network.mode` | string | no | open | `open` adds no policy. `none` and `allowlist` need `network_enforced: true`; see Network policy. `environments.<name>.network` wins over this key. |
+| `network.allow` | list of string | no | | With `allowlist`: `CIDR`, `CIDR:port` (TCP), `[IPv6CIDR]:port`, or `kube-dns`. Host names are refused. |
 
 ## Pod template
 
@@ -31,6 +33,28 @@ The executor owns these fields and refuses a template that sets them: `metadata.
 Everything else passes through: resources, `nodeSelector`, `tolerations`, volumes, sidecars, `envFrom` secrets, `runtimeClassName`, `serviceAccountName`, `imagePullSecrets`.
 Sidecars may mount the `workspace` volume.
 The executor sets `automountServiceAccountToken: false` and `restartPolicy: Never` unless the template sets them.
+
+## Per-environment pod template
+
+`environments.<name>.pod.template` is a path, relative to the definition directory, to a `Pod` or `PodTemplate` YAML.
+For runs in that environment it replaces the executor's `pod_template`, with the same refusals. `image` and the other executor keys still apply.
+
+```yaml
+environments:
+  heavy:
+    pod:
+      template: pods/heavy.yaml
+```
+
+## Network policy
+
+With `network_enforced: true`, a run whose effective network mode (the environment's, else the executor's) is `none` or `allowlist` gets a `NetworkPolicy` named like its pod. It selects the pod by `factory.run`, or by `factory.task` for a reused pod, and always denies all ingress.
+- `none` denies all egress.
+- `allowlist` allows egress only to the listed CIDRs, on any port or on the one port after the CIDR. DNS is allowed to the cluster's kube-dns pods (`kube-system`, `k8s-app=kube-dns`, port 53) only when the list contains `kube-dns`; without it the agent cannot resolve names. Host names in `allow` are refused at config load: a `NetworkPolicy` matches IPs. Use Cilium FQDN policies (`CiliumNetworkPolicy` `toFQDNs`) outside this executor for that.
+- The policy is applied after the checkout and before the agent starts, because the clone runs inside the pod and needs the git host. A pushed branch needs egress too, so `none` agents cannot push from the pod: `PushBranch` runs `git push` in the pod.
+- Start then waits 3 seconds, because CNIs program a new policy a moment after the API accepts it. A first policy on an idle kind node lagged once. This is not a proof of enforcement.
+- The policy is deleted with the pod at `Teardown`, `ReleaseTask` and `PruneIdle` (`kubectl delete --ignore-not-found`). A reused pod keeps its policy between runs; a run that re-fetches deletes it first and applies it again after. A policy left by a crashed orchestrator carries the label `factory.name=<executor>`.
+- `Caps().NetworkPolicy` is true only with `network_enforced`.
 
 ## Environment
 

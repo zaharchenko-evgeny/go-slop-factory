@@ -23,6 +23,7 @@ type fakeKube struct {
 
 	calls       []Call
 	pods        map[string]*fakePod
+	policies    map[string]map[string]any // applied NetworkPolicies by name
 	isLong      func(pod string) bool
 	listIDs     func() []string
 	failFollows int               // next N follow calls send half their data, then fail
@@ -115,7 +116,26 @@ func (k *fakeKube) run(ctx context.Context, c Call) (Result, error) {
 		return k.get(args)
 	case "wait":
 		return Result{}, nil
+	case "apply":
+		body, _ := io.ReadAll(c.Stdin)
+		var m map[string]any
+		if err := json.Unmarshal(body, &m); err != nil {
+			return Result{}, err
+		}
+		k.mu.Lock()
+		if k.policies == nil {
+			k.policies = map[string]map[string]any{}
+		}
+		k.policies[m["metadata"].(map[string]any)["name"].(string)] = m
+		k.mu.Unlock()
+		return Result{}, nil
 	case "delete":
+		if args[1] == "networkpolicy" {
+			k.mu.Lock()
+			delete(k.policies, args[2])
+			k.mu.Unlock()
+			return Result{}, nil
+		}
 		k.deletePodNow(args[2])
 		return Result{}, nil
 	case "annotate":

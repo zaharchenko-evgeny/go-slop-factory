@@ -32,10 +32,13 @@ type Executor struct {
 	getenv     func(string) string
 	now        func() time.Time
 	retryDelay time.Duration
+	baseDir    string
+	policyWait time.Duration // wait after applying a NetworkPolicy: CNIs enforce it asynchronously
 
 	mu      sync.Mutex
 	running map[core.RunID]bool
 	runs    map[core.RunID]*runState
+	envTmpl map[string]*Template // environments.<env>.pod.template by path
 }
 
 var (
@@ -54,7 +57,7 @@ func NewWithRunner(name string, cfg Config, template []byte, run Runner) (*Execu
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
 	return &Executor{
-		name: name, cfg: cfg, tmpl: tmpl, run: run, getenv: os.Getenv, now: time.Now, retryDelay: 2 * time.Second,
+		name: name, cfg: cfg, tmpl: tmpl, run: run, getenv: os.Getenv, now: time.Now, retryDelay: 2 * time.Second, policyWait: policySettle,
 		running: map[core.RunID]bool{}, runs: map[core.RunID]*runState{},
 	}, nil
 }
@@ -66,13 +69,17 @@ func (e *Executor) Caps() runtimekit.Caps {
 	if iso == "" {
 		iso = "container"
 	}
-	return runtimekit.Caps{Isolation: iso, RestoreWorkspace: e.cfg.Reuse}
+	return runtimekit.Caps{Isolation: iso, NetworkPolicy: e.cfg.NetworkEnforced, RestoreWorkspace: e.cfg.Reuse}
 }
 
-// Prepare computes the in-pod workspace. Network policies are not created yet, so none and allowlist are refused.
+// Prepare computes the in-pod workspace and refuses a network policy or pod template this
+// executor cannot honour.
 func (e *Executor) Prepare(_ context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
-	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "none" || p.Mode == "allowlist" {
-		return runtimekit.Workspace{}, fmt.Errorf("executor %q: pod cannot enforce network mode %q yet; use open", e.name, p.Mode)
+	if err := e.cfg.checkNetwork(common.NetworkMode(spec, e.cfg.Config)); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	}
+	if _, err := e.templateFor(spec); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
 	}
 	ws, err := common.ContainerWorkspace(spec)
 	if err != nil {
@@ -132,7 +139,11 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	}
 	labels[labelRun] = labelValue(string(id))
 	ann[labelRun] = string(id)
-	return e.tmpl.Render(PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann})
+	tmpl, err := e.templateFor(entry.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return tmpl.Render(PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann})
 }
 
 // ensurePod makes sure a Running-or-starting pod called name exists and reports whether it
@@ -180,7 +191,7 @@ func (e *Executor) deletePod(ctx context.Context, name string) error {
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("delete pod %s: %w", name, err)
 	}
-	return nil
+	return e.deletePolicy(ctx, name)
 }
 
 func (e *Executor) getRun(id core.RunID) *runState {

@@ -19,6 +19,11 @@ import (
 // wc, tail, head and git).
 func liveExecutor(t *testing.T, wrap func(Runner) Runner) (*Executor, string) {
 	t.Helper()
+	return liveExecutorWith(t, wrap, Config{})
+}
+
+func liveExecutorWith(t *testing.T, wrap func(Runner) Runner, cfg Config) (*Executor, string) {
+	t.Helper()
 	kctx := os.Getenv("FACTORY_K8S_CONTEXT")
 	if kctx == "" {
 		t.Skip("FACTORY_K8S_CONTEXT is not set")
@@ -31,7 +36,8 @@ func liveExecutor(t *testing.T, wrap func(Runner) Runner) (*Executor, string) {
 	if wrap != nil {
 		run = wrap(run)
 	}
-	e, err := NewWithRunner("it", Config{Context: kctx, Image: image}, nil, run)
+	cfg.Context, cfg.Image = kctx, image
+	e, err := NewWithRunner("it", cfg, nil, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,5 +165,43 @@ func TestLiveStopCancelsAgentAndFailingAgentFails(t *testing.T) {
 	out2, err := e.Collect(ctx, ws2)
 	if err != nil || out2.State != core.RunStateFailed || out2.ExitCode != 3 || !strings.Contains(out2.Stdout, "boom") {
 		t.Fatalf("failing agent: %+v, %v", out2, err)
+	}
+}
+
+// The cluster's CNI must enforce NetworkPolicy (kind's default kindnet does).
+func TestLiveNetworkPolicyBlocksEgressUnderNone(t *testing.T) {
+	const probe = "if wget -q -T 5 -O- http://1.1.1.1 >/dev/null 2>&1; then echo NET=up; else echo NET=down; fi; "
+	for _, tc := range []struct{ mode, want string }{{"none", "NET=down"}, {"open", "NET=up"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			e, kctx := liveExecutorWith(t, nil, Config{NetworkEnforced: true})
+			id := fmt.Sprintf("it-net-%s-%d", tc.mode, time.Now().UnixNano())
+			sp := specFor(t, id)
+			sp.Environment.Network = core.NetworkPolicy{Mode: tc.mode}
+			ws, err := e.Prepare(context.Background(), sp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = e.Teardown(context.Background(), ws.RunID) })
+			cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", probe + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, err := e.Start(ctx, ws, cmd); err != nil {
+				t.Fatal(err)
+			}
+			out, err := e.Collect(ctx, ws)
+			if err != nil || out.State != core.RunStateSucceeded {
+				t.Fatalf("out = %+v, %v", out, err)
+			}
+			if !strings.Contains(out.Stdout, tc.want) {
+				t.Fatalf("stdout %q, want %s", out.Stdout, tc.want)
+			}
+			if err := e.Teardown(ctx, ws.RunID); err != nil {
+				t.Fatal(err)
+			}
+			left, _ := exec.Command("kubectl", "--context", kctx, "get", "networkpolicy", "-l", "factory.name=it", "-o", "name").CombinedOutput()
+			if strings.Contains(string(left), podName("it", id)) {
+				t.Fatalf("policy remains after Teardown: %s", left)
+			}
+		})
 	}
 }

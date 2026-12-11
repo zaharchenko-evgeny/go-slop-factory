@@ -114,8 +114,13 @@ ready_timeout: 90
 func TestConfigRefusals(t *testing.T) {
 	cases := map[string]struct{ src, want string }{
 		"host checkout":     {"image: i\ncheckout: host", "host worktrees"},
-		"network none":      {"image: i\nnetwork: {mode: none}", "NetworkPolicy"},
-		"network allow":     {"image: i\nnetwork: {mode: allowlist, allow: [x]}", "NetworkPolicy"},
+		"network none":      {"image: i\nnetwork: {mode: none}", "network_enforced"},
+		"network allow":     {"image: i\nnetwork: {mode: allowlist, allow: [10.0.0.0/8]}", "network_enforced"},
+		"allow host":        {"image: i\nnetwork_enforced: true\nnetwork: {mode: allowlist, allow: [example.com]}", "Cilium"},
+		"allow host port":   {"image: i\nnetwork_enforced: true\nnetwork: {mode: allowlist, allow: ['example.com:443']}", "Cilium"},
+		"allow bad port":    {"image: i\nnetwork_enforced: true\nnetwork: {mode: allowlist, allow: ['10.0.0.0/8:99999']}", "port"},
+		"none with allow":   {"image: i\nnetwork_enforced: true\nnetwork: {mode: none, allow: [10.0.0.0/8]}", "mode none"},
+		"bad mode":          {"image: i\nnetwork_enforced: true\nnetwork: {mode: wide}", "invalid network mode"},
 		"bad isolation":     {"image: i\nisolation: vm", "isolation"},
 		"microvm":           {"image: i\nisolation: microvm", "runtimeClassName"},
 		"ttl without reuse": {"image: i\nreuse_ttl: 1h", "reuse"},

@@ -91,9 +91,19 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 		return fail(fmt.Errorf("copy run files into pod: %w", err))
 	}
 	if len(entry.Spec.Environment.Repos) > 0 && (created || !entry.Spec.Restore) {
+		// a reused pod may still carry the previous run's policy, which would block the fetch
+		if !created {
+			if err := e.deletePolicy(ctx, pod); err != nil {
+				return fail(err)
+			}
+		}
 		if _, err := e.shell(ctx, pod, sourceEnv(ws)+common.ContainerPrepareScript(entry.Spec, ws)); err != nil {
 			return fail(fmt.Errorf("checkout in pod: %w", err))
 		}
+	}
+	// the checkout needs the git host, so the policy lands after it and before the agent runs
+	if err := e.applyPolicy(ctx, pod, entry, ws.RunID); err != nil {
+		return fail(err)
 	}
 	if _, err := e.shell(ctx, pod, launchScript(ws)); err != nil {
 		return fail(fmt.Errorf("launch agent: %w", err))
