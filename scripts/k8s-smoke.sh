@@ -106,7 +106,8 @@ task_stage() { jx 'd["task"]["stage"]' rj task show "$1" 2>/dev/null; }
 task_in() { [[ "$(task_stage "$1")" == "$2" ]]; }
 task_done() { task_in "$1" done; }
 needs_reply() { [[ "$(jx 'any(t["id"] == "'"$1"'" and t.get("needs_reply") for g in d["stages"] for t in g["tasks"])' rj task list)" == True ]]; }
-agent_pods() { kn get pods -l factory.name=$FACTORY_NAME -o name 2>/dev/null; }
+# Agent pods carry factory.run (the orchestrator pod does not) and the factory in part-of; factory.name is the executor name.
+agent_pods() { kn get pods -l "$SELECTOR,factory.run" -o name 2>/dev/null; }
 agent_pod_exists() { [[ -n "$(agent_pods)" ]]; }
 no_agent_pods() { [[ -z "$(agent_pods)" ]]; }
 orchestrator_ready() { [[ "$(kn get pod "$POD" -o jsonpath='{.status.containerStatuses[?(@.name=="factory")].ready}' 2>/dev/null)" == true ]]; }
@@ -395,7 +396,7 @@ task_done "$t1" && ok "$t1 is still done after the restart (journal and tracker 
 log "stop with an agent pod mid-run"
 t6=$(submit "smoke 6" work)
 [[ -n "$t6" ]] && ok "submitted $t6" || die "task submit failed"
-leftover_pods() { kn get pods -l "$SELECTOR,factory.run" -o name 2>/dev/null; }
+leftover_pods() { agent_pods; }
 wait_for 90 bash -c '[[ -n "$(kubectl --context '"$CTX"' -n '"$NS"' get pods -l '"$SELECTOR"',factory.run -o name 2>/dev/null)" ]]' && ok "an agent pod labelled $SELECTOR is running" || bad "no agent pod carries $SELECTOR"
 # a graceful stop tears the run's pod down; --now kills the orchestrator first, as a crash does
 fac stop --now >"$work/stop.out" 2>&1 && ok "stop --now" || bad "stop --now: $(cat "$work/stop.out")"

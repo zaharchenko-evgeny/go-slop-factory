@@ -640,3 +640,33 @@ func TestInPodRunTaskReachesTheDriver(t *testing.T) {
 		t.Errorf("run did not initialise FACTORY_STATE/demo: %v", err)
 	}
 }
+
+func TestValidateChecksThePodContract(t *testing.T) {
+	const pod = "agents: {type: pod, image: alpine/git}"
+	cases := map[string]struct{ executor, want string }{
+		"plain pod":        {pod, ""},
+		"namespace equals": {"agents: {type: pod, image: x, namespace: factory}", ""},
+		"other type":       {"agents: {type: docker, image: x}", `has type "docker"`},
+		"other namespace":  {"agents: {type: pod, image: x, namespace: other}", `namespace "other" differs`},
+		"kube context":     {"agents: {type: pod, image: x, context: kind-x}", `sets context "kind-x"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			yaml := strings.Replace(factoryYAML, pod, tc.executor, 1)
+			s, def := newSurfaceFrom(t, yaml, &fakeKube{reply: cluster("")}, nil)
+			_, err := s.Validate(def)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("Validate = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate = %v, want %q", err, tc.want)
+			}
+			if _, err := s.Plan(context.Background(), def); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Plan = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
