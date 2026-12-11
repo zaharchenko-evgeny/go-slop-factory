@@ -275,15 +275,7 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 			map[string]string{"expected_head_sha": pr.Head.SHA}, nil)
 		return err
 	default: // merge
-		if _, ok := eff.Expect["head"]; !ok {
-			return errors.New("merge requires expect.head")
-		}
-		if err := checkHead(eff, pr.Head.SHA); err != nil {
-			return err
-		}
-		_, err := v.c.Do(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, pr.Number),
-			map[string]string{"sha": str(eff.Expect["head"]), "merge_method": "merge"}, nil)
-		return err
+		return v.merge(ctx, repo, pr, eff)
 	}
 }
 
