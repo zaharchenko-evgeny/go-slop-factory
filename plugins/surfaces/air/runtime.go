@@ -69,6 +69,9 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object 
 	var out []object
 	for _, k := range slices.Sorted(maps.Keys(specs)) {
 		spec := specs[k]
+		if spec.ProvidedBy != "" && spec.Value == "" {
+			continue // the surface injects its own value; never replace it with the deployer's
+		}
 		value := cmp.Or(spec.Value, s.getenv(k))
 		if value == "" && spec.Secret {
 			continue // never blank a secret Air already holds

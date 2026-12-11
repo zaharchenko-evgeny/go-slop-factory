@@ -41,6 +41,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 - `AIR_EVENT_KIND` also limits the event probed in `run`.
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
 - When `defaults.git` (`name` / `email`) is set in `factory.yaml`, it is exported as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` Air environment variables (unless overridden by `defaults.env` or `roles.<name>.env`). Host git config is never read for Air.
+- A `defaults.env` or `roles.<name>.env` variable with `provided_by: surface` is never uploaded to an env-config unless it also sets `value:`, so Air's own injected variables such as the `jetbrains-air[bot]` `GH_TOKEN` survive a deploy.
 
 ## Caveats
 

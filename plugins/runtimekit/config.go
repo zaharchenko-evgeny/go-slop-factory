@@ -134,6 +134,9 @@ type EnvVarSpec struct {
 	Secret      bool   `yaml:"secret,omitempty" json:"secret,omitempty"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	Value       string `yaml:"value,omitempty" json:"value,omitempty"`
+	// ProvidedBy names the party that supplies the value, such as "surface". A surface never
+	// uploads such a variable unless Value is set, and doctor does not ask for it.
+	ProvidedBy string `yaml:"provided_by,omitempty" json:"provided_by,omitempty"`
 }
 
 // DefaultsConfig holds factory-wide defaults inherited down the config merge chain.

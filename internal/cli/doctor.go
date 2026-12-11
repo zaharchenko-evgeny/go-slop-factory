@@ -147,15 +147,29 @@ func doctorCredentials(report *DoctorReport, def core.Definition) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		spec := envVars[k]
-		if spec.Required && os.Getenv(k) == "" {
-			report.Findings = append(report.Findings, DoctorFinding{
-				Level:   "warn",
-				Check:   "credentials",
-				Message: fmt.Sprintf("required env var %s is not set", k),
-				Fix:     fmt.Sprintf("export %s before running against live trackers/surfaces", k),
-			})
+		if !spec.Required || spec.ProvidedBy != "" || credentialAvailable(k) {
+			continue
 		}
+		report.Findings = append(report.Findings, DoctorFinding{
+			Level:   "warn",
+			Check:   "credentials",
+			Message: fmt.Sprintf("required env var %s is not set", k),
+			Fix:     fmt.Sprintf("export %s before running against live trackers/surfaces", k),
+		})
 	}
+}
+
+// credentialAvailable reports whether a required variable already has a value, in the environment or
+// from the operator's local gh login, so doctor never tells them to export a token gh already holds.
+func credentialAvailable(key string) bool {
+	if os.Getenv(key) != "" {
+		return true
+	}
+	switch key {
+	case "GH_TOKEN", "GITHUB_TOKEN":
+		return runtimekit.GHAuthToken() != ""
+	}
+	return false
 }
 
 func (a *App) emitDoctor(r DoctorReport, jsonOut bool) error {

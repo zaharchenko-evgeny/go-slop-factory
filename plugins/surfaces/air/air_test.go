@@ -1415,3 +1415,28 @@ func (sectionPlugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{Name: "notifications-section", Sections: []string{notifications.Section}})
 	return nil
 }
+
+func TestSurfaceProvidedEnvIsNotUploaded(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("GH_TOKEN", "deployer-token")
+	t.Setenv("OVERRIDE_TOKEN", "host-token")
+	rk := runtimekit.Config(e.def)
+	rk.Defaults.Env = map[string]runtimekit.EnvVarSpec{
+		"GH_TOKEN":       {Required: true, Secret: true, ProvidedBy: "surface"},
+		"OVERRIDE_TOKEN": {Required: true, Secret: true, ProvidedBy: "surface", Value: "explicit"},
+	}
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
+
+	e.apply()
+	vars := map[string]string{}
+	for _, raw := range e.fake.env("fx/main")["variables"].([]any) {
+		v := raw.(obj)
+		vars[v["key"].(string)] = v["value"].(string)
+	}
+	if _, ok := vars["GH_TOKEN"]; ok {
+		t.Errorf("surface-provided GH_TOKEN was uploaded: %v", vars)
+	}
+	if got := vars["OVERRIDE_TOKEN"]; got != "explicit" {
+		t.Errorf("OVERRIDE_TOKEN = %q, want the explicit value to win", got)
+	}
+}
