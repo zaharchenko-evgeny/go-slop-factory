@@ -138,6 +138,30 @@ func TestRenderPodTemplateKindAndConfigImage(t *testing.T) {
 	}
 }
 
+func TestRenderMountsEmptyDirAtStateDir(t *testing.T) {
+	m := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n", StateDir: "/var/lib/factory/fx"})
+	spec := m["spec"].(map[string]any)
+	var mounted bool
+	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
+		if mm := mt.(map[string]any); mm["name"] == "factory-state" && mm["mountPath"] == "/var/lib/factory/fx" {
+			mounted = true
+		}
+	}
+	var vol bool
+	for _, v := range spec["volumes"].([]any) {
+		if vv := v.(map[string]any); vv["name"] == "factory-state" && vv["emptyDir"] != nil {
+			vol = true
+		}
+	}
+	if !mounted || !vol {
+		t.Fatalf("state emptyDir missing: mounted=%v volume=%v", mounted, vol)
+	}
+	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
+	if len(bare["spec"].(map[string]any)["volumes"].([]any)) != 1 {
+		t.Fatal("no StateDir must add no state volume")
+	}
+}
+
 func TestRenderBarePodFromImage(t *testing.T) {
 	m := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
 	c := containerNamed(m["spec"].(map[string]any), "agent")
@@ -164,6 +188,7 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 		"args":               {pod("  {}", "      args: [a]", ""), Config{}, "command and args"},
 		"workspace mount":    {pod("  {}", "      volumeMounts: [{name: data, mountPath: /workspace}]", ""), Config{}, "/workspace"},
 		"workspace volume":   {pod("  {}", "", "  volumes: [{name: workspace, emptyDir: {}}]"), Config{}, "workspace"},
+		"factory-state":      {pod("  {}", "", "  volumes: [{name: factory-state, emptyDir: {}}]"), Config{}, "factory-state"},
 		"factory-bin":        {pod("  {}", "", "  volumes: [{name: factory-bin, emptyDir: {}}]"), Config{FactoryImage: "o"}, "factory-bin"},
 		"init factory-bin":   {pod("  {}", "", "  initContainers: [{name: factory-bin, image: x}]"), Config{FactoryImage: "o"}, "factory-bin"},
 		"missing container":  {pod("  {}", "", ""), Config{Container: "other"}, "no container named"},

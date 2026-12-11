@@ -82,5 +82,8 @@ func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
 			return nil, fmt.Errorf("executor %q: read pod_template: %w", name, err)
 		}
 	}
+	if c.FactoryImage == "" {
+		c.FactoryImage = os.Getenv("FACTORY_IMAGE") // set in the orchestrator pod: agent pods get the matching binary
+	}
 	return NewWithRunner(name, c, raw, DefaultRunner)
 }

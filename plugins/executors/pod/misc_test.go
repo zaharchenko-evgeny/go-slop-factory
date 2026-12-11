@@ -237,3 +237,18 @@ func TestLauncherAndScriptsAreWellFormed(t *testing.T) {
 		t.Error("run dir fallback")
 	}
 }
+
+func TestFactoryImageDefaultsToEnvironment(t *testing.T) {
+	t.Setenv("FACTORY_IMAGE", "orch:1")
+	e, err := New("fx", runtimekit.ExecutorConfig{Type: "pod", Config: map[string]any{"image": "alpine/git"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.cfg.FactoryImage != "orch:1" {
+		t.Fatalf("factory_image = %q, want $FACTORY_IMAGE", e.cfg.FactoryImage)
+	}
+	e, err = New("fx", runtimekit.ExecutorConfig{Type: "pod", Config: map[string]any{"image": "alpine/git", "factory_image": "mine:2"}})
+	if err != nil || e.cfg.FactoryImage != "mine:2" {
+		t.Fatalf("explicit factory_image must win: %v %q", err, e.cfg.FactoryImage)
+	}
+}

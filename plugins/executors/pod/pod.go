@@ -132,7 +132,7 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	}
 	labels[labelRun] = labelValue(string(id))
 	ann[labelRun] = string(id)
-	return e.tmpl.Render(PodInput{Name: name, Labels: labels, Annotations: ann})
+	return e.tmpl.Render(PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann})
 }
 
 // ensurePod makes sure a Running-or-starting pod called name exists and reports whether it

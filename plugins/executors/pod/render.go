@@ -14,6 +14,7 @@ import (
 const (
 	workspaceVolume = "workspace"
 	factoryBinName  = "factory-bin"
+	stateVolume     = "factory-state"
 	factoryBinDir   = "/opt/factory/bin"
 	labelPrefix     = "factory."
 
@@ -34,7 +35,10 @@ type Template struct {
 
 // PodInput is what the executor owns in a rendered pod.
 type PodInput struct {
-	Name        string
+	Name string
+	// StateDir is the orchestrator's state directory; the run's out, config and skills dirs live
+	// under it and are created in the pod at the same paths, so an emptyDir is mounted there.
+	StateDir    string
 	Labels      map[string]string
 	Annotations map[string]string
 }
@@ -125,7 +129,7 @@ func (t *Template) validate(c Config) error {
 		}
 	}
 	for _, v := range asList(spec["volumes"]) {
-		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || (t.factoryImage != "" && n == factoryBinName) {
+		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || n == stateVolume || (t.factoryImage != "" && n == factoryBinName) {
 			return fmt.Errorf("pod_template: volume %q is owned by the executor", n)
 		}
 	}
@@ -200,6 +204,10 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 			"command":      []any{"cp", "/usr/local/bin/factory", factoryBinDir + "/factory"},
 			"volumeMounts": []any{obj{"name": factoryBinName, "mountPath": factoryBinDir}},
 		})
+	}
+	if in.StateDir != "" {
+		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": stateVolume, "emptyDir": obj{}})
+		mounts = append(mounts, obj{"name": stateVolume, "mountPath": in.StateDir})
 	}
 	agent["volumeMounts"] = mounts
 	return json.Marshal(pod)

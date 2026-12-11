@@ -15,7 +15,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `pod_template` | string | no | | Path to a v1 `Pod` or `PodTemplate` YAML, relative to the definition directory. |
 | `container` | string | no | `agent` | Name of the agent container in the template. |
 | `isolation` | string | no | `container` | `container`, or `microvm` which needs `spec.runtimeClassName` in the template. |
-| `factory_image` | string | no | | Adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. |
+| `factory_image` | string | no | `$FACTORY_IMAGE` | Adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. In the `kubernetes` surface's orchestrator pod `$FACTORY_IMAGE` is the orchestrator image, so agent pods get the matching `factory` binary. |
 | `ready_timeout` | int (seconds) | no | `300` | How long to wait for the pod to become Ready, image pull included. |
 | `checkout` | string | no | `container` | Only `container` is supported; `host` is refused. |
 | `reuse` | bool | no | `false` | One pod per task across runs, until `ReleaseTask`. |
@@ -27,7 +27,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 
 ## Pod template
 
-The executor owns these fields and refuses a template that sets them: `metadata.name`, any `factory.*` label or annotation, the agent container's `command` and `args`, and the `workspace` volume and its `/workspace` mount.
+The executor owns these fields and refuses a template that sets them: `metadata.name`, any `factory.*` label or annotation, the agent container's `command` and `args`, the `workspace` volume and its `/workspace` mount, and the `factory-state` volume (see below).
 Everything else passes through: resources, `nodeSelector`, `tolerations`, volumes, sidecars, `envFrom` secrets, `runtimeClassName`, `serviceAccountName`, `imagePullSecrets`.
 Sidecars may mount the `workspace` volume.
 The executor sets `automountServiceAccountToken: false` and `restartPolicy: Never` unless the template sets them.
@@ -35,7 +35,7 @@ The executor sets `automountServiceAccountToken: false` and `restartPolicy: Neve
 ## Environment
 
 - The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
-- The run's config, skills and out dirs are copied into the pod at the same absolute paths as on the orchestrator. The agent user must be able to create them; images that run as root need nothing.
+- The run's config, skills and out dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them.
 - The agent runs detached with its output in `<out>/agent.log` and its exit code in `<out>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
 
 ## Prerequisites
