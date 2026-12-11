@@ -310,6 +310,23 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 	}
 }
 
+// noteDrive clears the task's reconcile backoff after a drive that succeeded and logs one that
+// failed; a failed reconcile drive (no delivery) also backs the task off.
+func (l *loop) noteDrive(ctx context.Context, key string, ref core.TaskRef, hasDelivery bool, started time.Time, err error) {
+	switch {
+	case err == nil:
+		l.mu.Lock()
+		delete(l.backoff, key)
+		l.mu.Unlock()
+	case ctx.Err() != nil:
+	case !hasDelivery:
+		delay := l.recordReconcileFailure(key, started)
+		l.d.s.logf("drive %s: %v (next reconcile in %s)", ref, err, delay)
+	default:
+		l.d.s.logf("drive %s: %v", ref, err)
+	}
+}
+
 // spawn drives one task in the background unless it is leased, locked by another process or
 // already being driven; a delivery for a task being driven is queued and drives it again once the
 // current drive ends. Each delivery is settled when its drive ends; one for a leased or locked task
@@ -362,16 +379,7 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 			}
 			started := time.Now()
 			_, deferred, err := l.d.drive(ctx, envName, ref, false, dl)
-			if err == nil {
-				l.mu.Lock()
-				delete(l.backoff, key)
-				l.mu.Unlock()
-			} else if ctx.Err() == nil && dl == nil {
-				delay := l.recordReconcileFailure(key, started)
-				l.d.s.logf("drive %s: %v (next reconcile in %s)", ref, err, delay)
-			} else if ctx.Err() == nil {
-				l.d.s.logf("drive %s: %v", ref, err)
-			}
+			l.noteDrive(ctx, key, ref, dl != nil, started, err)
 			if dl != nil {
 				if deferred {
 					l.d.dl.Release(dl.Event.Key) // a due run.start this wave did not launch: retry

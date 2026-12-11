@@ -32,7 +32,7 @@ var oversizedFuncs = map[string]int{
 	"plugins/journals/kittest/kittest.go:Run":               178,
 	"plugins/surfaces/air/air.go:Surface.Apply":             108,
 	"plugins/surfaces/air/compile.go:Surface.desired":       125,
-	"plugins/surfaces/local/drive.go:driver.drive":          159,
+	"plugins/surfaces/local/drive.go:driver.drive":          151,
 	"plugins/surfaces/local/execute.go:driver.execute":      97,
 	"plugins/surfaces/local/execute.go:driver.executeAgent": 160,
 	"plugins/trackerkit/kittest/kittest.go:RunWithOptions":  418,
