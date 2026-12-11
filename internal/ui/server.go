@@ -199,6 +199,10 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 				out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", key, err))
 				continue
 			}
+			// A label outside workflow.stages (leftover or a foreign tag) is not a factory task.
+			if _, ok := cw.Stages[facts.Task.Stage]; !ok {
+				continue
+			}
 			card := card(facts, envName, cw, now)
 			card.CostUSD = taskCost[key]
 			g := groups[card.Stage]

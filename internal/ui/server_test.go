@@ -38,7 +38,8 @@ type env struct {
 		core.DeliveryJournal
 		runtimekit.RunStore
 	}
-	base string
+	base  string
+	tasks string
 }
 
 func setup(t *testing.T) env {
@@ -131,7 +132,7 @@ nodes:
 				}
 				return j.(RunJournal), nil
 			}, Now: func() time.Time { return now }}),
-		state: sd, journal: j, base: base,
+		state: sd, journal: j, base: base, tasks: filepath.Join(dir, "tasks"),
 	}
 }
 
@@ -241,6 +242,21 @@ func TestTasksOverdue(t *testing.T) {
 	raw := get(t, e.srv.Handler(), "/api/tasks").Body.String()
 	if strings.Count(raw, `"overdue":true`) != 1 {
 		t.Fatalf("expected exactly one overdue flag: %s", raw)
+	}
+}
+
+func TestTasksSkipStagesOutsideWorkflow(t *testing.T) {
+	e := setup(t)
+	writeTask(t, e.tasks, "T-3", "Legacy approved", "approved", now.Add(-time.Minute))
+	var ti TasksInfo
+	getJSON(t, e.srv.Handler(), "/api/tasks", &ti)
+	if ti.Total != 2 || ti.Overdue != 1 {
+		t.Fatalf("tasks: %+v", ti)
+	}
+	for _, g := range ti.Stages {
+		if g.Stage != "in-dev" {
+			t.Fatalf("group for a stage outside workflow.stages: %+v", g)
+		}
 	}
 }
 
