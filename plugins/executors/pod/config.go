@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
@@ -11,8 +12,9 @@ import (
 )
 
 const (
-	defaultContainer = "agent"
-	defaultReadySec  = 300
+	defaultContainer  = "agent"
+	defaultQueueSec   = 3600
+	defaultEvictAfter = 30
 )
 
 // Config is the pod executor's executors.<name> block.
@@ -25,7 +27,8 @@ type Config struct {
 	Container       string `yaml:"container,omitempty"`
 	Isolation       string `yaml:"isolation,omitempty"`
 	FactoryImage    string `yaml:"factory_image,omitempty"`
-	ReadyTimeoutSec int    `yaml:"ready_timeout,omitempty"`
+	QueueTimeoutSec int    `yaml:"queue_timeout,omitempty"`
+	EvictAfterSec   int    `yaml:"evict_after,omitempty"`
 	NetworkEnforced bool   `yaml:"network_enforced,omitempty"`
 }
 
@@ -54,14 +57,26 @@ func (c *Config) normalize() error {
 	if c.Container == "" {
 		c.Container = defaultContainer
 	}
-	if c.ReadyTimeoutSec < 0 {
-		return fmt.Errorf("ready_timeout %d must not be negative", c.ReadyTimeoutSec)
+	if c.QueueTimeoutSec < 0 {
+		return fmt.Errorf("queue_timeout %d must not be negative", c.QueueTimeoutSec)
 	}
-	if c.ReadyTimeoutSec == 0 {
-		c.ReadyTimeoutSec = defaultReadySec
+	if c.QueueTimeoutSec == 0 {
+		c.QueueTimeoutSec = defaultQueueSec
+	}
+	if c.EvictAfterSec < 0 {
+		return fmt.Errorf("evict_after %d must not be negative", c.EvictAfterSec)
+	}
+	if c.EvictAfterSec == 0 {
+		c.EvictAfterSec = defaultEvictAfter
 	}
 	return nil
 }
+
+// queueTimeout bounds how long Start waits for capacity: a rejected create, or a pod without a node.
+func (c Config) queueTimeout() time.Duration { return time.Duration(c.QueueTimeoutSec) * time.Second }
+
+// evictAfter is how long Start waits before it evicts idle task pods to make room.
+func (c Config) evictAfter() time.Duration { return time.Duration(c.EvictAfterSec) * time.Second }
 
 // New builds a pod executor from its executors.<name> block, reading pod_template from disk.
 func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {

@@ -16,7 +16,8 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `container` | string | no | `agent` | Name of the agent container in the template. |
 | `isolation` | string | no | `container` | `container`, or `microvm` which needs `spec.runtimeClassName` in the template. |
 | `factory_image` | string | no | `$FACTORY_IMAGE` | Adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. In the `kubernetes` surface's orchestrator pod `$FACTORY_IMAGE` is the orchestrator image, so agent pods get the matching `factory` binary. |
-| `ready_timeout` | int (seconds) | no | `300` | How long to wait for the pod to become Ready, image pull included. |
+| `queue_timeout` | int (seconds) | no | `3600` | How long `Start` waits for capacity: a create the namespace `ResourceQuota` rejects, or a pod that is Pending, Unschedulable, or held by a scheduling gate. |
+| `evict_after` | int (seconds) | no | `30` | After this long of waiting for capacity, the executor deletes idle reused task pods. |
 | `checkout` | string | no | `container` | Only `container` is supported; `host` is refused. |
 | `reuse` | bool | no | `false` | One pod per task across runs, until `ReleaseTask`. |
 | `reuse_ttl` | duration | no | none | Requires `reuse: true`. Deletes reused pods idle longer than this. |
@@ -26,6 +27,37 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `network_enforced` | bool | no | `false` | Your acknowledgement that the cluster's CNI enforces `NetworkPolicy`. The executor cannot check it. Without it `network.mode` `none` and `allowlist` are refused. |
 | `network.mode` | string | no | open | `open` adds no policy. `none` and `allowlist` need `network_enforced: true`; see Network policy. `environments.<name>.network` wins over this key. |
 | `network.allow` | list of string | no | | With `allowlist`: `CIDR`, `CIDR:port` (TCP), `[IPv6CIDR]:port`, or `kube-dns`. Host names are refused. |
+
+## Waiting for capacity
+
+A namespace of task pods is finite. The executor classifies what `Start` sees:
+
+| Pod state | Action |
+| --- | --- |
+| `exceeded quota` at create, `Pending`, `Unschedulable`, `SchedulingGated` | Wait, retrying the create, until `queue_timeout`. |
+| `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`, `CreateContainerConfigError`, `CrashLoopBackOff` | Fail at once, with the reason and message. |
+| phase `Failed` or `Succeeded` before Ready | Fail at once. |
+
+After `evict_after` of waiting, the executor calls `common.Containers.EvictIdle`: it deletes idle reused task pods, oldest first, and logs each pod it deleted.
+It never deletes a pod with an active run, and never one whose `/workspace` holds an unpushed commit; a pod whose workspace cannot be inspected keeps its work.
+
+Queue time is not agent time:
+- `settings.limits.run_timeout_minutes` starts when the executor has started the run, so the wait for capacity, an image build and the checkout do not consume it. `queue_timeout` bounds the wait itself.
+- The working stage's `timeout` cannot fire during the wait: the drive holds the run and the task lock, and it only probes the stage when no run of the drive is active. A run that already used more than the stage timeout therefore still reports its outcome first, and only a later probe can call `run.lost`.
+- A queued run holds its `max_parallel` slot: the semaphore is taken before `Start`, and the wait happens inside it. Take `queue_timeout < stage timeout` (or raise the stage timeout) if you want the stage to outlast the queue.
+- A `run.cancel` that arrives while the pod waits for capacity takes effect when `Start` returns, so the run keeps its slot until then. Shorten `queue_timeout` for work you often cancel.
+
+## Kueue and other queues
+
+Kueue is optional. Enabling it means one label in `pod_template`:
+
+```yaml
+metadata:
+  labels:
+    kueue.x-k8s.io/queue-name: factory-agents
+```
+
+The pods stay bare pods, not Jobs: the executor keeps its own create/exec/delete lifecycle, and Kueue admits a pod as it does any other workload. `queue_timeout` covers the admission wait, and `SchedulingGated` is one of the waiting states above.
 
 ## Pod template
 
@@ -66,6 +98,11 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 - The run's config, skills and out dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them.
 - The agent runs detached with its output in `<out>/agent.log` and its exit code in `<out>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
 
+## Idle pods under pressure
+
+`reuse` keeps one pod per task, which is what makes a task wait for review without paying a clone again. Under a namespace quota those idle pods are capacity.
+`EvictIdle` is the pressure valve: called by `Start` after `evict_after` of waiting, it removes idle task pods so the waiting run can be admitted. A pod with unpushed commits stays: its checkout is the only copy of that work. Pruning by age stays with `reuse_ttl` (`PruneIdle`).
+
 ## Prerequisites
 
 - `kubectl` on `PATH` with rights to create, delete and exec into pods in the namespace.
@@ -74,7 +111,7 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 ## Caveats
 
 - Pods are named `factory-<executor>-<run>` and labelled `factory.name` and `factory.run`; reused pods also carry `factory.task`. Names over 63 characters get a hash suffix. Two factories that share a namespace need different executor names.
-- `StopTask` only marks a reused pod idle. It keeps its checkout until `ReleaseTask` or `reuse_ttl`.
+- `StopTask` only marks a reused pod idle. It keeps its checkout until `ReleaseTask`, `reuse_ttl`, or a capacity wait that evicts it.
 - An orchestrator restart does not reattach to a running agent; the run is lost and retried.
 
 ## Example

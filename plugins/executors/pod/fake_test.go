@@ -31,6 +31,54 @@ type fakeKube struct {
 	failFollows int               // next N follow calls send half their data, then fail
 	outFiles    map[string]string // what `tar -cf` returns from the out dir
 	shellOut    func(pod, script string) (string, error)
+	quotaLeft   int          // next N creates are rejected for the namespace quota
+	statuses    []fakeStatus // served one per `get pod -o json`, the last one repeats
+}
+
+// fakeStatus is the pod status a `get pod -o json` answers with.
+type fakeStatus struct {
+	phase   string // empty means Running
+	ready   bool
+	reason  string // container waiting reason, with message in message
+	message string
+	sched   string // PodScheduled reason while not scheduled: Unschedulable, SchedulingGated
+}
+
+// statusJSON renders st as the part of a pod document the executor reads.
+func statusJSON(st fakeStatus) string {
+	phase := st.phase
+	if phase == "" {
+		phase = "Running"
+	}
+	var conds []map[string]any
+	if st.sched != "" {
+		conds = append(conds, map[string]any{"type": "PodScheduled", "status": "False", "reason": st.sched, "message": "0/3 nodes are available"})
+	}
+	if st.ready {
+		conds = append(conds, map[string]any{"type": "Ready", "status": "True"})
+	}
+	status := map[string]any{"phase": phase, "conditions": conds}
+	if st.reason != "" {
+		status["containerStatuses"] = []map[string]any{{"name": "agent", "state": map[string]any{
+			"waiting": map[string]any{"reason": st.reason, "message": st.message},
+		}}}
+	}
+	raw, _ := json.Marshal(map[string]any{"status": status})
+	return string(raw)
+}
+
+// nextStatus pops the next queued status, repeating the last one.
+func (k *fakeKube) nextStatus() fakeStatus {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.statuses) == 0 {
+		return fakeStatus{ready: true}
+	}
+	st := k.statuses[0]
+	if len(k.statuses) > 1 {
+		k.statuses = k.statuses[1:]
+	}
+	return st
 }
 
 type fakePod struct {
@@ -116,8 +164,6 @@ func (k *fakeKube) run(ctx context.Context, c kubekit.Call) (kubekit.Result, err
 		return k.create(c)
 	case "get":
 		return k.get(args)
-	case "wait":
-		return kubekit.Result{}, nil
 	case "apply":
 		body, _ := io.ReadAll(c.Stdin)
 		var m map[string]any
@@ -169,6 +215,15 @@ func (k *fakeKube) create(c kubekit.Call) (kubekit.Result, error) {
 	}
 	meta := m["metadata"].(map[string]any)
 	name := meta["name"].(string)
+	k.mu.Lock()
+	quota := k.quotaLeft > 0
+	if quota {
+		k.quotaLeft--
+	}
+	k.mu.Unlock()
+	if quota {
+		return kubekit.Result{}, fmt.Errorf("Error from server (Forbidden): pods %q is forbidden: exceeded quota: pods, requested: pods=1, used: 4, limited: 4", name)
+	}
 	p := &fakePod{manifest: m, done: make(chan struct{}), annotations: map[string]string{}, labels: map[string]string{}, uploadData: map[string]string{}}
 	for key, v := range meta["annotations"].(map[string]any) {
 		p.annotations[key] = v.(string)
@@ -189,6 +244,9 @@ func (k *fakeKube) get(args []string) (kubekit.Result, error) {
 	if args[1] == "pod" {
 		if k.pod(args[2]) == nil {
 			return kubekit.Result{}, notFound(args[2])
+		}
+		if len(args) > 4 && args[3] == "-o" && args[4] == "json" {
+			return kubekit.Result{Stdout: statusJSON(k.nextStatus())}, nil
 		}
 		return kubekit.Result{Stdout: "Running"}, nil
 	}
