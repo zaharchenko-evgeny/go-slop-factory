@@ -108,7 +108,7 @@ func TestSetupInstallsToolsIntoRootAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// --skills-dir materializes the role's skills, and needs a role.
+// --skills-dir materializes the role's skills.
 func TestSetupMaterializesSkillsOnRequest(t *testing.T) {
 	dir, _ := setupFactory(t)
 	skills := t.TempDir()
@@ -118,8 +118,21 @@ func TestSetupMaterializesSkillsOnRequest(t *testing.T) {
 	if entries, err := os.ReadDir(skills); err != nil || len(entries) == 0 {
 		t.Fatalf("skills dir = %v, %v", entries, err)
 	}
-	if _, _, err := runCLI(t, "-C", dir, "setup", "--env", "main", "--root", t.TempDir(), "--skills-dir", t.TempDir()); err == nil {
-		t.Fatal("want an error for --skills-dir without --role")
+}
+
+// Without --role, setup covers the whole environment: Air installs one tool root and skills dir per
+// machine from its startup script.
+func TestSetupWithoutRoleCoversTheEnvironment(t *testing.T) {
+	dir, _ := setupFactory(t)
+	root, skills := t.TempDir(), t.TempDir()
+	if _, _, err := runCLI(t, "-C", dir, "setup", "--env", "main", "--root", root, "--skills-dir", skills); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if hits := installedHello(t, root); len(hits) != 1 {
+		t.Fatalf("installed = %v, want the environment's tool", hits)
+	}
+	if entries, err := os.ReadDir(skills); err != nil || len(entries) == 0 {
+		t.Fatalf("skills dir = %v, %v", entries, err)
 	}
 }
 

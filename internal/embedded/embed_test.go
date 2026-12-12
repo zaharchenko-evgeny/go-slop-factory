@@ -2,7 +2,10 @@ package embedded
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -209,6 +212,40 @@ func TestInitTemplateDefaultsTrackerAndSurface(t *testing.T) {
 	}
 	if def.Factory.Surface != "local" || def.Factory.Trackers["main"].Adapter != "github" {
 		t.Fatalf("defaults = surface %q adapter %q", def.Factory.Surface, def.Factory.Trackers["main"].Adapter)
+	}
+}
+
+func TestInitTemplateScaffoldsAirStartupScript(t *testing.T) {
+	for _, name := range []string{"minimal", "multi-repo"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			written, err := InitTemplate(name, dir, "demo-factory", "youtrack", "air")
+			if err != nil {
+				t.Fatalf("InitTemplate: %v", err)
+			}
+			p := filepath.Join(dir, AirStartupScript)
+			if got := filepath.Join(dir, AirStartupScript); !slices.Contains(written, got) {
+				t.Fatalf("written = %v, want %s", written, got)
+			}
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("startup script: %v", err)
+			}
+			if info.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("startup script mode = %v, want executable", info.Mode().Perm())
+			}
+			if out, err := exec.Command("sh", "-n", p).CombinedOutput(); err != nil {
+				t.Fatalf("sh -n: %v\n%s", err, out)
+			}
+		})
+	}
+
+	local := t.TempDir()
+	if _, err := InitTemplate("minimal", local, "demo", "", "local"); err != nil {
+		t.Fatalf("InitTemplate local: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(local, AirStartupScript)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("local scaffold wrote an Air startup script: %v", err)
 	}
 }
 

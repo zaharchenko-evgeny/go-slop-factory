@@ -6,7 +6,40 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
+
+// Air starts before the orchestrator exists: the pinned engine and the environment's tools must be
+// downloadable under an allowlist, and the startup script needs FACTORY_ENV.
+func TestAirAllowlistAddsEngineAndToolHosts(t *testing.T) {
+	e := newEnv(t)
+	rk := runtimekit.Config(e.def)
+	rk.Engine = runtimekit.EngineSpec{Version: "1.2.3"}
+	rk.Tools = map[string]runtimekit.ToolSpec{"down": {Bin: []runtimekit.BinToolSpec{{URL: "https://tools.example/x.tgz"}}}}
+	rk.Roles["dev"] = runtimekit.RoleSpec{Tools: []string{"down"}, Env: map[string]runtimekit.EnvVarSpec{"FACTORY_ENV": {Value: "wrong"}}}
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
+
+	e.apply()
+	envBody := e.fake.env("fx/main")
+	var domains []string
+	for _, raw := range envBody["allowedDomains"].([]any) {
+		domains = append(domains, raw.(string))
+	}
+	for _, want := range []string{"github.com", "release-assets.githubusercontent.com", "tools.example", "proxy.golang.org"} {
+		if !slices.Contains(domains, want) {
+			t.Errorf("allowedDomains = %v, want %q", domains, want)
+		}
+	}
+
+	vars := map[string]string{}
+	for _, raw := range envBody["variables"].([]any) {
+		v := raw.(obj)
+		vars[v["key"].(string)] = v["value"].(string)
+	}
+	if got := vars["FACTORY_ENV"]; got != "main" {
+		t.Errorf("FACTORY_ENV = %q, want the environment name", got)
+	}
+}
 
 func TestAirProvisionsSecretsAndEgressFromEffectNeeds(t *testing.T) {
 	e := newEnv(t)

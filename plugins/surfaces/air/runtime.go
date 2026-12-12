@@ -12,28 +12,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-// envRoles lists the roles of the agents whose nodes run in envName, plus its standalone roles.
-func envRoles(def core.Definition, envName string) []string {
-	rk := runtimekit.Config(def)
-	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
-	for _, n := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
-		node := def.Workflow.Nodes[n]
-		for _, e := range nodeEnvs(def, node) {
-			if e == envName {
-				roles = append(roles, rk.Agents[node.Agent].Role)
-			}
-		}
-	}
-	var out []string
-	for _, r := range dedupe(roles) {
-		if _, ok := rk.Roles[r]; ok {
-			out = append(out, r)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object {
 	def := cw.Definition
 	rk := runtimekit.Config(def)
@@ -41,11 +19,12 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object 
 	if specs == nil {
 		specs = map[string]runtimekit.EnvVarSpec{}
 	}
-	for _, r := range envRoles(def, envName) {
+	for _, r := range runtimekit.EnvRoles(def, envName) {
 		for k, v := range rk.Roles[r].Env {
 			specs[k] = v
 		}
 	}
+	specs["FACTORY_ENV"] = runtimekit.EnvVarSpec{Value: envName} // the startup script reads it
 	if name := strings.TrimSpace(rk.Defaults.Git.Name); name != "" {
 		for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 			if spec, ok := specs[k]; !ok || (!spec.Secret && spec.Value == "" && s.getenv(k) == "") {
@@ -92,6 +71,10 @@ func allowedDomains(cw *core.CompiledWorkflow, envName string) []string {
 	}
 	_, egress := core.EnvironmentNeeds(cw, envName)
 	allow := dedupe(env.Network.Allow, egress)
+	if env.Network.Mode == "allowlist" {
+		// Air starts outside the orchestrator: it downloads the pinned engine and the environment's tools.
+		allow = dedupe(allow, runtimekit.EngineDownloadHosts(cw.Definition), runtimekit.ListDownloadHosts(runtimekit.EnvTools(cw.Definition, envName)))
+	}
 	sort.Strings(allow)
 	return allow
 }

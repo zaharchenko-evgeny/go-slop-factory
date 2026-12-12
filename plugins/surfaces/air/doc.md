@@ -42,6 +42,9 @@ A notification channel reaches Air only through its `air` binding (`notification
   - A minted token is cached per audience for `extra.token_ttl` on the surface, so one `deploy`, `status` or daemon process mints once per service, not once per request. Every new process mints again.
   - A command that fails or prints nothing fails the call with an error naming the service, both variables and the command's last stderr line (the bridge prints its `login` hint there); no request is sent. The command is killed after 30s.
 - `AIR_API_URL` overrides the API host when `extra.base_url` is empty.
+- `FACTORY_ENV` is set to the environment's name on every env-config, and it overrides any `defaults.env` or role value with that name. The Air startup script reads it.
+- Under `network.mode: allowlist`, `allowedDomains` also allows the download hosts Air needs before the orchestrator exists: the pinned engine's release hosts (`github.com`, `release-assets.githubusercontent.com`) and the tool download hosts of the environment (`runtimekit.ListDownloadHosts` over `runtimekit.EnvTools`).
+- The startup script is `.air/cloud/startup.sh` in the factory root. `factory init --surface air` scaffolds it, `factory doctor` reports it when it is missing or not executable, and Air runs it after checkout so the pinned engine and the environment's tools are installed. No prompt carries a boot step.
 - `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
 - `AIR_EVENT_KIND` also limits the event probed in `run`.
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.

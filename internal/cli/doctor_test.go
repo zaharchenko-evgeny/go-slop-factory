@@ -148,6 +148,32 @@ func TestDoctorCredentialsGitHubTokenFromGHLogin(t *testing.T) {
 	}
 }
 
+func TestDoctorChecksAirStartupScript(t *testing.T) {
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true, provided_by: surface }
+`)
+	if out := doctorFindings(t, dir, "air"); !strings.Contains(out, "air-startup") || !strings.Contains(out, "is missing") {
+		t.Fatalf("doctor missed the missing Air startup script:\n%s", out)
+	}
+
+	p := filepath.Join(dir, ".air", "cloud", "startup.sh")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "air"); !strings.Contains(out, "not executable") {
+		t.Fatalf("doctor missed a non-executable Air startup script:\n%s", out)
+	}
+
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "air"); strings.Contains(out, "air-startup") {
+		t.Fatalf("doctor flagged an executable Air startup script:\n%s", out)
+	}
+}
+
 func TestDoctorRejectsUnknownProvidedBy(t *testing.T) {
 	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true, provided_by: cloud }
 `)
