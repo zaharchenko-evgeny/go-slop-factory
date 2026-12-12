@@ -42,7 +42,7 @@ Reference secrets by name. Never print, store, or commit their value.
 
 # Role: developer
 
-Your node is `fix`. Check your mode (`investigate`, `implement`, `fix`, `update`, `publish`) and act accordingly.
+Your mode is `fix` (node `fix`). Follow only that mode's section below, including its outcomes.
 
 ## Mode `investigate` (read-only)
 
