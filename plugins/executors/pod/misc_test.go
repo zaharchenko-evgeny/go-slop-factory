@@ -96,17 +96,18 @@ reuse: true
 reuse_ttl: 2h
 env: [A=1]
 secrets: {K: HOST}
-ready_timeout: 90
+queue_timeout: 90
+evict_after: 10
 `)
 	if c.Namespace != "agents" || c.Context != "kind-gsf" || c.Image != "img" || c.PodTemplate != "pod.yaml" || c.Container != "main" ||
-		c.FactoryImage != "orch:1" || c.TimeoutSec != 600 || !c.Reuse || c.ReuseTTL != "2h" || c.ReadyTimeoutSec != 90 || c.Secrets["K"] != "HOST" {
+		c.FactoryImage != "orch:1" || c.TimeoutSec != 600 || !c.Reuse || c.ReuseTTL != "2h" || c.QueueTimeoutSec != 90 || c.EvictAfterSec != 10 || c.Secrets["K"] != "HOST" {
 		t.Fatalf("decoded %+v", c)
 	}
 	d := decode(t, "type: pod\nimage: img\n")
 	if err := d.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if d.Checkout != "container" || d.Container != "agent" || d.Isolation != "container" || d.ReadyTimeoutSec != 300 {
+	if d.Checkout != "container" || d.Container != "agent" || d.Isolation != "container" || d.QueueTimeoutSec != 3600 || d.EvictAfterSec != 30 {
 		t.Fatalf("defaults %+v", d)
 	}
 }
@@ -125,7 +126,8 @@ func TestConfigRefusals(t *testing.T) {
 		"microvm":           {"image: i\nisolation: microvm", "runtimeClassName"},
 		"ttl without reuse": {"image: i\nreuse_ttl: 1h", "reuse"},
 		"no image":          {"namespace: x", "image or pod_template"},
-		"neg ready":         {"image: i\nready_timeout: -1", "ready_timeout"},
+		"neg queue":         {"image: i\nqueue_timeout: -1", "queue_timeout"},
+		"neg evict":         {"image: i\nevict_after: -1", "evict_after"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

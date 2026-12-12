@@ -272,6 +272,7 @@ func (f *fakeContainerExec) StopTask(_ context.Context, taskKey string) error {
 }
 func (f *fakeContainerExec) ReleaseTask(context.Context, string) error        { return nil }
 func (f *fakeContainerExec) PruneIdle(context.Context, []string) (int, error) { return 0, nil }
+func (f *fakeContainerExec) EvictIdle(context.Context) ([]string, error)      { return nil, nil }
 
 func TestExecTaskUsesContainerExecutorRestoreAndPush(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())

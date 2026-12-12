@@ -239,6 +239,18 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	return &out, nil, nil
 }
 
+// agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
+func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Duration {
+	if limits.RunTimeoutMinutes <= 0 {
+		return 0
+	}
+	limit := time.Duration(limits.RunTimeoutMinutes) * time.Minute
+	if askPol.Enabled && askPol.WaitTimeout > 0 {
+		limit += askPol.WaitTimeout
+	}
+	return limit
+}
+
 func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
 	var out runtimekit.RunOutput
 	var err error
@@ -352,30 +364,27 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 			return d.checkpoint(context.WithoutCancel(ctx), runID, recovery)
 		}}
 	}
-	runCtx := ctx
-	if mins := d.def.Workflow.Settings.Limits.RunTimeoutMinutes; mins > 0 {
-		limit := time.Duration(mins) * time.Minute
-		if askPol.Enabled && askPol.WaitTimeout > 0 {
-			limit += askPol.WaitTimeout
-		}
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, limit)
-		defer cancel()
-	}
-	if err := runCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return out, recovery, fmt.Errorf("start agent: %w", err)
 	}
-	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
 		return out, recovery, err
 	}
-	preHead := d.preRunHead(runCtx, ws)
-	handle, err := d.ex.Start(runCtx, ws, cmd)
+	preHead := d.preRunHead(ctx, ws)
+	handle, err := d.ex.Start(ctx, ws, cmd)
 	if err != nil {
 		return out, recovery, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
 	}
 	d.s.logf("run %s: start node=%s env=%s task=%s agent=%s", runID, nodeName, envName, meta.Task.ID, meta.Agent)
-	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
 		return out, recovery, err
+	}
+	// The run limit starts after Start, so a pod that waits for capacity does not consume it.
+	runCtx := ctx
+	if limit := agentRunLimit(d.def.Workflow.Settings.Limits, askPol); limit > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
 	}
 	if err := d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{State: core.RunStateRunning, ExternalID: handle.ExternalID}); err != nil {
 		stopErr := d.ex.Stop(context.WithoutCancel(ctx), runID)

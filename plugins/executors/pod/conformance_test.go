@@ -29,6 +29,7 @@ func TestPodContainerKittest(t *testing.T) {
 			Exists:     func(task string) bool { return k.pod(e.taskPod(task)) != nil },
 			Creates:    func() int { return k.countCalls("create -f -") },
 			Age:        func(d time.Duration) { now = now.Add(d) },
+			Evictable:  true,
 		}
 	})
 }

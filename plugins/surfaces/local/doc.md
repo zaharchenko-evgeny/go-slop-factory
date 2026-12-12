@@ -31,7 +31,7 @@ It applies every standard effect kind.
 - Nodes whose agent harness is `human` are not run.
 - A node with `min_isolation` above the executor's isolation fails.
 - Host `tools` are installed only for `host` isolation executors.
-- `settings.limits.run_timeout_minutes` in the workflow bounds each agent run.
+- `settings.limits.run_timeout_minutes` in the workflow bounds each agent run from the moment the executor has started it, so a pod that waits for capacity does not consume it. The executor bounds its own setup (`queue_timeout` for the pod executor).
 - Tracker poll events, event-source events, `run.finished` and `run.lost` are journaled before they are processed. The daemon replays pending ones at start and on each pass. An event that fails 5 times is retired and logged.
 - `factory outcome --apply`, `factory task handback --outcome`, `factory tick`, `factory task stage` and local `factory trigger` journal their event too, then apply it under the task lock. A taskless event takes the state lock instead. When another driver holds the lock, the command prints `queued` and the daemon applies the event on its next pass. These commands launch no agent: the daemon or `factory run` decides `run.start` again. A queued `factory task stage` names the stage it was asked for, not the stage the task still has.
 - A delivery whose `run.start` could not launch stays pending for the next pass instead of being completed: a full `max_parallel`, a held task lock or a refused `ClaimRun` never retires the delivery. The journal's `run.start` key stops a retry from starting the same run twice.

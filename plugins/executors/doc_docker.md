@@ -38,6 +38,7 @@ Every path is mounted at its host location, so worktree gitdir pointers and `FAC
 - The container runs as the host user (`--user uid:gid`).
 - Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
 - Containers are named `factory-<factory>-<run>` and labelled `factory.name` and `factory.run`.
+- `EvictIdle` is a no-op: a stopped container cannot be inspected for unpushed commits, so only `reuse_ttl` prunes idle containers.
 
 ## Example
 

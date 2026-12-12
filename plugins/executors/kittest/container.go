@@ -39,6 +39,9 @@ type ContainerHarness struct {
 	Creates func() int
 	// Age moves time forward for both the executor and the backend's idle timestamps.
 	Age func(d time.Duration)
+	// Evictable reports whether the executor can inspect an idle target's workspace, and so can
+	// evict one. Executors whose idle targets are stopped and unreadable leave it false.
+	Evictable bool
 }
 
 // ContainerSpec is a container-checkout spec for one run of a task with a writable repository.
@@ -68,6 +71,8 @@ func RunContainer(t *testing.T, newHarness func(t *testing.T, reuseTTL string) C
 	t.Run("a run cannot start twice until it is collected", cs.doubleStart)
 	t.Run("PruneIdle removes idle task targets past reuse_ttl except kept and active ones", cs.pruneIdle)
 	t.Run("PruneIdle does nothing without reuse_ttl", cs.pruneWithoutTTL)
+	t.Run("EvictIdle removes idle task targets oldest first, sparing active ones and unpushed work", cs.evictIdle)
+	t.Run("EvictIdle keeps a target it cannot inspect", cs.evictIdleFailsClosed)
 }
 
 type containerSuite struct {
@@ -337,5 +342,97 @@ func (cs containerSuite) pruneWithoutTTL(t *testing.T) {
 	h.Age(1000 * time.Hour)
 	if n, err := h.Executor.PruneIdle(ctx, nil); err != nil || n != 0 || !h.Exists("t1") {
 		t.Fatalf("PruneIdle = %d, %v exists=%v, want 0, nil, true", n, err, h.Exists("t1"))
+	}
+}
+
+// evictIdle checks the order EvictIdle frees capacity in and the two guards around it. An
+// executor that cannot inspect an idle target evicts nothing, which is the other half of the
+// contract: it must never delete work it could not read.
+func (cs containerSuite) evictIdle(t *testing.T) {
+	ctx, h := cs.ctx, cs.new(t, "")
+	unpushed := map[string]string{}
+	h.SetShell(func(target, _ string) (string, error) {
+		if n := unpushed[target]; n != "" {
+			return n, nil
+		}
+		return "0", nil
+	})
+	evict := func(want ...string) {
+		t.Helper()
+		got, err := h.Executor.EvictIdle(ctx)
+		if err != nil {
+			t.Fatalf("EvictIdle: %v", err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("EvictIdle = %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("EvictIdle = %v, want %v", got, want)
+			}
+		}
+	}
+	idle := func(id core.RunID, task string) {
+		t.Helper()
+		cs.runOnce(t, h, id, task)
+		if err := h.Executor.StopTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idle("r1", "t1") // the oldest
+	h.Age(time.Hour)
+	idle("r2", "t2")
+	ws := cs.prepare(t, h, "r3", "t3") // an active run protects its target
+	if _, err := h.Executor.Start(ctx, ws, h.LongCmd()); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Evictable {
+		evict()
+		for _, task := range []string{"t1", "t2", "t3"} {
+			if !h.Exists(task) {
+				t.Fatalf("EvictIdle deleted %s without inspecting its workspace", task)
+			}
+		}
+		return
+	}
+	evict(h.TaskTarget("t1"), h.TaskTarget("t2"))
+	if h.Exists("t1") || h.Exists("t2") || !h.Exists("t3") {
+		t.Fatalf("after the first eviction: t1=%v t2=%v t3=%v, want false false true", h.Exists("t1"), h.Exists("t2"), h.Exists("t3"))
+	}
+	h.ReleaseLong("t3")
+	cs.collect(t, h, ws)
+	if err := h.Executor.Teardown(ctx, "r3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Executor.StopTask(ctx, "t3"); err != nil {
+		t.Fatal(err)
+	}
+	unpushed[h.TaskTarget("t3")] = "2\n"
+	evict()
+	if !h.Exists("t3") {
+		t.Fatal("EvictIdle deleted a target whose workspace holds unpushed commits")
+	}
+	delete(unpushed, h.TaskTarget("t3"))
+	evict(h.TaskTarget("t3"))
+	if h.Exists("t3") {
+		t.Fatal("EvictIdle kept a clean idle target")
+	}
+}
+
+// evictIdleFailsClosed checks that an inspector failure is not an empty workspace: the target
+// stays, and the error is reported so the caller does not read it as capacity made.
+func (cs containerSuite) evictIdleFailsClosed(t *testing.T) {
+	ctx, h := cs.ctx, cs.new(t, "")
+	if !h.Evictable {
+		t.Skip("executor cannot inspect an idle target")
+	}
+	cs.runOnce(t, h, "r1", "t1")
+	if err := h.Executor.StopTask(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetShell(func(string, string) (string, error) { return "", errors.New("exit status 128") })
+	got, err := h.Executor.EvictIdle(ctx)
+	if err == nil || len(got) != 0 || !h.Exists("t1") {
+		t.Fatalf("EvictIdle on an uninspectable target = %v, %v, exists=%v; want nothing evicted and an error", got, err, h.Exists("t1"))
 	}
 }
