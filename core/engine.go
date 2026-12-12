@@ -28,11 +28,6 @@ type ProcessOpts struct {
 	// key. Only durable deliveries set it: synthetic keys (probes, reconcile ticks) repeat across
 	// drives and would skip real work.
 	Ledger EffectLedger
-	// StageEntry reads how many stage entries the task has and so which run.start key the tick
-	// builds. Every tick sets it, a probe included: a probe that keys a start differently from the
-	// durable tick that ran the node starts that node twice. Recording an entry stays with the
-	// durable ledger, because a synthetic tick repeats.
-	StageEntry StageEntryJournal
 }
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.
@@ -46,6 +41,7 @@ type Engine struct {
 	factProviders  []FactProvider
 	observerSink   Observer
 	runStats       RunStatsProvider
+	stageEntries   StageEntryJournal // entries drive the run.start key on trackers without history
 	readHalt       func(context.Context) (HaltState, error)
 	extensions     map[string]any
 	now            func() time.Time
@@ -61,6 +57,11 @@ type EngineOptions struct {
 	TargetHandlers []TargetEffectHandler
 	FactProviders  []FactProvider
 	Extensions     map[string]Extension
+	// StageEntries reads how many stage entries a task has and so which run.start key every tick
+	// builds, a probe included: a probe that keyed a start differently from the durable tick that ran
+	// the node would start that node twice. Recording stays with the durable ledger, because a
+	// synthetic tick repeats.
+	StageEntries StageEntryJournal
 }
 
 // NewEngine constructs an immutable Engine from cw, reg, and opts.
@@ -75,6 +76,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine
 		targetHandlers: map[string][]TargetEffectHandler{},
 		observerSink:   opts.Observer,
 		runStats:       opts.RunStats,
+		stageEntries:   opts.StageEntries,
 		readHalt:       opts.CheckHalt,
 		extensions:     map[string]any{},
 		now:            opts.Now,

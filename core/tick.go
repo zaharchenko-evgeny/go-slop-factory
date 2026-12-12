@@ -84,7 +84,7 @@ func (e *Engine) finishObservation(obs TickObservation, started time.Time, res *
 // effects after it. A stored effect whose precondition no longer holds makes the decision stale:
 // the tick is decided again, once.
 func (e *Engine) runTick(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts, root string, deferStarts bool) (*TickResult, tickApplied, error) {
-	facts, err := e.tickFacts(ctx, ev.Environment, ev.Task, runFacts, opts)
+	facts, err := e.tickFacts(ctx, ev.Environment, ev.Task, runFacts)
 	if err != nil {
 		return nil, tickApplied{}, err
 	}
@@ -123,7 +123,7 @@ func (e *Engine) runTick(ctx context.Context, ev Event, runFacts *RunFacts, opts
 func (e *Engine) redecide(ctx context.Context, res *TickResult, runFacts *RunFacts, opts ProcessOpts, root string, deferStarts bool) (*TickResult, tickApplied, error) {
 	var err error
 	res.Applied = 0
-	if res.Facts, err = e.tickFacts(ctx, res.Event.Environment, res.Event.Task, runFacts, opts); err != nil {
+	if res.Facts, err = e.tickFacts(ctx, res.Event.Environment, res.Event.Task, runFacts); err != nil {
 		return res, tickApplied{}, err
 	}
 	e.decide(res)

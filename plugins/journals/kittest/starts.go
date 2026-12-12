@@ -27,8 +27,9 @@ func (s *startStore) StartRun(_ context.Context, eff core.Effect, _ core.Facts) 
 func (s *startStore) CancelRun(context.Context, core.Effect, core.Facts) error { return nil }
 
 // devEngine builds an engine whose node dev starts on a manual event while the task is in in-dev,
-// where a done run of dev moves the task on and a manual event in in-review moves it back.
-func devEngine(t *testing.T) (*core.Engine, *stageTracker) {
+// where a done run of dev moves the task on and a manual event in in-review moves it back. The engine
+// reads the task's stage entries from j, so every tick keys its starts like the running daemon.
+func devEngine(t *testing.T, j core.DeliveryJournal) (*core.Engine, *stageTracker) {
 	t.Helper()
 	reg := core.NewRegistry()
 	reg.RegisterDomain(core.Domain{Name: "test", Effects: []core.EffectSpec{{Kind: "merge", DefaultTarget: "task"}}})
@@ -51,7 +52,11 @@ func devEngine(t *testing.T) (*core.Engine, *stageTracker) {
 		t.Fatal(err)
 	}
 	tr := &stageTracker{task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "in-dev"}, count: map[string]int{}}
-	eng, err := core.NewEngine(cw, nil, core.EngineOptions{Trackers: map[string]core.Tracker{"t": tr}})
+	var se core.StageEntryJournal
+	if s, ok := j.(core.StageEntryJournal); ok {
+		se = s
+	}
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{Trackers: map[string]core.Tracker{"t": tr}, StageEntries: se})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,8 +98,8 @@ func drive(t *testing.T, q *core.Deliveries, eng *core.Engine, runs *startStore,
 // startsAgainAfterReentry is the stranded-task case: a node that ran, moved the task on, and got
 // the task back starts again instead of reusing the start key of its earlier run.
 func startsAgainAfterReentry(t *testing.T, open Open) {
-	eng, tr := devEngine(t)
 	j, _ := freshJournal(t, open)
+	eng, tr := devEngine(t, j)
 	q := core.NewDeliveries(j)
 	runs := &startStore{keys: map[string]bool{}}
 
@@ -120,8 +125,8 @@ func startsAgainAfterReentry(t *testing.T, open Open) {
 // processed again after the run finished resumes its stored start key and starts nothing.
 func replayStartsOnce(t *testing.T, open Open) {
 	ctx := context.Background()
-	eng, _ := devEngine(t)
 	j, p := freshJournal(t, open)
+	eng, _ := devEngine(t, j)
 	q := core.NewDeliveries(j)
 	runs := &startStore{keys: map[string]bool{}}
 	d := manualEvent("e1")
