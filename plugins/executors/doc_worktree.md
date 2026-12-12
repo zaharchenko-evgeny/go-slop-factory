@@ -18,7 +18,7 @@ The local surface uses it with zero config when `surfaces.<name>.executor` is em
 
 - The agent sees only an allowlist of host variables: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`, `LANG`, `TZ` and `LC_*`.
 - Order of precedence, lowest first: allowlist, `env`, `secrets`, the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
-- Tool bin dirs from `tools` are put in front of `PATH`.
+- The running `factory` binary is symlinked to `<run config dir>/bin/factory`, and that dir is first on `PATH`. Tool bin dirs from `tools` come next.
 
 ## Caveats
 

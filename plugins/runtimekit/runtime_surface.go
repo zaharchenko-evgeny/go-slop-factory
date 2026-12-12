@@ -25,6 +25,14 @@ type LocalOnlyAgent interface {
 	LocalOnly() bool
 }
 
+// EngineMountExecutor is optionally implemented by an Executor that mounts the host engine binary
+// into its container at EngineBinDir/factory. The orchestrator resolves WorkspaceSpec.EngineBinary
+// only for such an executor; one that brings its own binary (the pod executor's init container)
+// does not implement it.
+type EngineMountExecutor interface {
+	MountsEngineBinary() bool
+}
+
 // IsLocalOnlyAgent reports whether a declares itself local-only.
 func IsLocalOnlyAgent(a Agent) bool {
 	if l, ok := a.(LocalOnlyAgent); ok {

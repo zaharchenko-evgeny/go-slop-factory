@@ -3,6 +3,12 @@
 Runs the agent in a Docker container on top of host git worktrees.
 Every path is mounted at its host location, so worktree gitdir pointers and `FACTORY_OUT` work unchanged.
 
+The container gets the definition read-only at its host path and the engine binary read-only at
+`/opt/factory/bin/factory`, with `/opt/factory/bin` first on the agent's `PATH`. The binary is the
+running one on a Linux host; elsewhere it is the release pinned by `engine.version`, downloaded
+into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `.sha256`.
+`FACTORY_LINUX_BIN` overrides it with an explicit host path.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
@@ -37,6 +43,7 @@ Every path is mounted at its host location, so worktree gitdir pointers and `FAC
 
 - The container runs as the host user (`--user uid:gid`).
 - Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
+- The definition and the engine binary mount read-only, so agent edits cannot reach them.
 - Containers are named `factory-<factory>-<run>` and labelled `factory.name` and `factory.run`.
 - `EvictIdle` is a no-op: a stopped container cannot be inspected for unpushed commits, so only `reuse_ttl` prunes idle containers.
 

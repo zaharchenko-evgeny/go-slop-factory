@@ -152,14 +152,10 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mounts := common.Mounts(ws)
+	mounts := common.Mounts(entry.Spec, ws)
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
-		suffix := ""
-		if m.ReadOnly {
-			suffix = ":ro"
-		}
-		args = append(args, m.Path+suffix)
+		args = append(args, pathSpec(m))
 	}
 	if len(ws.RepoDirs) > 0 {
 		args = append(args, common.MirrorsDir(entry.Spec))
@@ -168,6 +164,18 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, f+":ro")
 	}
 	return args
+}
+
+// pathSpec renders a mount as the `sbx create` path argument HOST[:TARGET][:ro].
+func pathSpec(m common.RepoMount) string {
+	p := m.Path
+	if m.Target != "" {
+		p += ":" + m.Target
+	}
+	if m.ReadOnly {
+		p += ":ro"
+	}
+	return p
 }
 
 func sortPrimary(m []common.RepoMount, primary string) {
@@ -194,11 +202,7 @@ func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runti
 	}
 	args = append(args, agent)
 	for _, m := range common.ContainerMounts(entry.Spec, ws) {
-		suffix := ""
-		if m.ReadOnly {
-			suffix = ":ro"
-		}
-		args = append(args, m.Path+suffix)
+		args = append(args, pathSpec(m))
 	}
 	for _, f := range e.authFiles() {
 		args = append(args, f+":ro")

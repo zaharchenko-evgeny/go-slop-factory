@@ -231,7 +231,7 @@ func TestEnvScriptQuotesAndRejectsBadNames(t *testing.T) {
 
 func TestLauncherAndScriptsAreWellFormed(t *testing.T) {
 	ws := runtimekit.Workspace{RunID: "r", OutDir: "/o/out", ConfigDir: "/o/cfg"}
-	l := string(launcher(ws, "/workspace/app", common.WrapPrompt(runtimekit.AgentCmd{Binary: "ag", Args: []string{"a b"}, PromptFile: "/o/cfg/p.md"}), false))
+	l := string(launcher(ws, "/workspace/app", common.WrapPrompt(runtimekit.AgentCmd{Binary: "ag", Args: []string{"a b"}, PromptFile: "/o/cfg/p.md"}, ""), false))
 	for _, want := range []string{"( cd '/workspace/app' && exec 'sh' '-c'", "'a b'", "> '/o/out/agent.log' 2>&1", "mv '/o/out/exit.tmp' '/o/out/exit'", ". '/o/cfg/secrets.sh'"} {
 		if !strings.Contains(l, want) {
 			t.Errorf("launcher lacks %q:\n%s", want, l)

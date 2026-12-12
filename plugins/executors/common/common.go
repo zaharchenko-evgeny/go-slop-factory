@@ -331,14 +331,19 @@ func Sanitize(s string) string {
 	return b.String()
 }
 
+// EngineBinPath is where docker and docker-sandbox mount spec.EngineBinary, first on the agent's PATH.
+const EngineBinPath = runtimekit.EngineBinDir + "/factory"
+
 // RepoMount is one host path to expose to a container.
 type RepoMount struct {
 	Path     string
+	Target   string // container path; empty means Path
 	ReadOnly bool
 }
 
-// Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs.
-func Mounts(ws runtimekit.Workspace) []RepoMount {
+// Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs
+// and the definition, read-only at its host path.
+func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount {
 	names := make([]string, 0, len(ws.RepoDirs))
 	for n := range ws.RepoDirs {
 		names = append(names, n)
@@ -353,6 +358,12 @@ func Mounts(ws runtimekit.Workspace) []RepoMount {
 			out = append(out, RepoMount{Path: p, ReadOnly: p == ws.SkillsDir || p == ws.ConfigDir})
 		}
 	}
+	if spec.DefinitionDir != "" {
+		out = append(out, RepoMount{Path: spec.DefinitionDir, ReadOnly: true})
+	}
+	if spec.EngineBinary != "" {
+		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
+	}
 	return out
 }
 
@@ -362,10 +373,31 @@ func MirrorsDir(spec runtimekit.WorkspaceSpec) string {
 }
 
 // WrapPrompt builds the command line that feeds promptFile to the agent's stdin without a pipe:
-// sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>.
-func WrapPrompt(cmd runtimekit.AgentCmd) []string {
-	if cmd.PromptFile == "" {
+// sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>. pathDir, when set, goes first on the
+// container's PATH so the engine mounted there wins over anything the image ships.
+func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
+	prologue := PathPrologue(pathDir)
+	if cmd.PromptFile == "" && prologue == "" {
 		return append([]string{cmd.Binary}, cmd.Args...)
 	}
-	return append([]string{"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
+	if cmd.PromptFile == "" {
+		return append([]string{"sh", "-c", prologue + `exec "$0" "$@"`, cmd.Binary}, cmd.Args...)
+	}
+	return append([]string{"sh", "-c", prologue + `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
+}
+
+// PathPrologue is the shell prefix that puts dir first on PATH, or "" when dir is empty.
+func PathPrologue(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return "PATH=" + dir + `:"$PATH"; export PATH; `
+}
+
+// EnginePathDir is the directory a container run puts first on PATH, or "" when spec mounts no engine.
+func EnginePathDir(spec runtimekit.WorkspaceSpec) string {
+	if spec.EngineBinary == "" {
+		return ""
+	}
+	return runtimekit.EngineBinDir
 }

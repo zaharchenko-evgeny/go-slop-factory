@@ -507,3 +507,41 @@ func TestSandboxKittest(t *testing.T) {
 		}
 	})
 }
+
+func TestStartMountsDefinitionAndEngine(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeSBX{}
+	e := newExec(t, Config{}, f)
+	sp := spec(t, "run-e", core.NetworkPolicy{})
+	defDir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(bin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp.DefinitionDir, sp.EngineBinary = defDir, bin
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(ws.ConfigDir, "prompt.md")
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "codex", PromptFile: prompt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	create := f.find("create")
+	if len(create) != 1 {
+		t.Fatalf("create calls = %q", create)
+	}
+	if got := strings.Join(create[0], " "); !strings.Contains(got, defDir+":ro") || !strings.Contains(got, bin+":/opt/factory/bin/factory:ro") {
+		t.Errorf("sandbox create lacks the definition and engine mounts:\n%s", got)
+	}
+	execs := f.find("exec")
+	if len(execs) == 0 {
+		t.Fatal("no exec call")
+	}
+	if got := strings.Join(execs[len(execs)-1], " "); !strings.Contains(got, `PATH=/opt/factory/bin:"$PATH"; export PATH;`) {
+		t.Errorf("agent exec does not put the engine first on PATH:\n%s", got)
+	}
+}

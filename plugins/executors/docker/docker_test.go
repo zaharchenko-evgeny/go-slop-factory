@@ -578,3 +578,34 @@ func TestDockerKittest(t *testing.T) {
 		}
 	})
 }
+
+func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
+	ctx := context.Background()
+	rw := bareRepo(t, t.TempDir(), "rw")
+	fr := &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid1"}, nil }}
+	e := newExec(t, Config{Image: "img"}, fr)
+	sp := spec(t, "run-e", core.NetworkPolicy{}, core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
+	sp.DefinitionDir = t.TempDir()
+	sp.EngineBinary = filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(sp.EngineBinary, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "claude", PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
+	if _, err := e.Start(ctx, ws, cmd); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(fr.last(), " ")
+	for _, want := range []string{
+		"-v " + sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
+		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
+		`sh -c PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker args lack %q in:\n%s", want, got)
+		}
+	}
+}

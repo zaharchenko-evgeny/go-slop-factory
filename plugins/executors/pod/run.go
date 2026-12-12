@@ -74,7 +74,7 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 	}
 	files := []memFile{
 		{Path: envPath(ws), Data: env, Mode: 0o600},
-		{Path: launcherPath(ws), Data: launcher(ws, workDir, common.WrapPrompt(cmd), e.cfg.FactoryImage != ""), Mode: 0o755},
+		{Path: launcherPath(ws), Data: launcher(ws, workDir, common.WrapPrompt(cmd, ""), e.cfg.FactoryImage != ""), Mode: 0o755},
 	}
 	if _, err := e.shell(ctx, pod, mkdirScript(ws)); err != nil {
 		return fail(fmt.Errorf("create run dirs in pod: %w", err))

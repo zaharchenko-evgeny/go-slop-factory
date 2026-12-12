@@ -52,11 +52,7 @@ func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws
 		args = append(args, "--user", e.uid)
 	}
 	for _, m := range common.ContainerMounts(entry.Spec, ws) {
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
-		args = append(args, mount(m.Path, mode)...)
+		args = append(args, mount(m)...)
 	}
 	args = append(args, image, "sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done")
 	return args
@@ -141,7 +137,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 		args = append(args, "-e", kv)
 	}
 	args = append(args, name)
-	args = append(args, common.WrapPrompt(cmd)...)
+	args = append(args, common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec))...)
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &execRun{cancel: cancel, done: make(chan struct{})}

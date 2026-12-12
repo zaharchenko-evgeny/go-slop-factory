@@ -127,25 +127,22 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 			return runtimekit.Workspace{}, err
 		}
 	}
-	var toolDirs []string
-	if d.ex.Caps().Isolation == "host" {
-		tools := runtimekit.ResolveTools(d.def, tw.envName, roleName, agent)
-		d.toolsMu.Lock()
-		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools)
-		d.toolsMu.Unlock()
-		if err != nil {
-			return runtimekit.Workspace{}, fmt.Errorf("install tools: %w", err)
-		}
-		toolDirs = bins
+	toolDirs, err := d.installTools(ctx, d.ex.Caps(), tw.envName, roleName, agent)
+	if err != nil {
+		return runtimekit.Workspace{}, err
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
+	defDir, engineBin, err := d.runPaths(ctx)
+	if err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("%w: %w", errInfraLaunch, err)
+	}
 	return d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs,
+		ToolBinDirs: toolDirs, DefinitionDir: defDir, EngineBinary: engineBin,
 	})
 }
 

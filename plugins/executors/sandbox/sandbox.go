@@ -155,6 +155,9 @@ func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 
 func (e *Executor) Name() string { return e.name }
 
+// MountsEngineBinary reports that a sandbox mounts the host engine binary read-only at EngineBinDir.
+func (e *Executor) MountsEngineBinary() bool { return true }
+
 func (e *Executor) Caps() runtimekit.Caps {
 	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
 }
@@ -204,8 +207,8 @@ func (e *Executor) writeEnvFile(ws runtimekit.Workspace, cmd runtimekit.AgentCmd
 	return p, nil, nil
 }
 
-// execArgs builds `sbx exec` for the agent command.
-func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
+// execArgs builds `sbx exec` for the agent command, with pathDir first on PATH when it is set.
+func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string, pathDir string) []string {
 	workDir := cmd.WorkDir
 	if workDir == "" {
 		workDir = ws.WorkDir
@@ -215,15 +218,16 @@ func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, en
 		args = append(args, "-e", kv)
 	}
 	args = append(args, e.Target(ws.RunID))
+	prologue := common.PathPrologue(pathDir)
 	if envFile != "" {
 		if cmd.PromptFile != "" {
-			out := append(args, "sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
+			out := append(args, "sh", "-c", prologue+`e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
 			return append(out, cmd.Args...)
 		}
-		out := append(args, "sh", "-c", `e="$1"; shift; . "$e" && exec "$@"`, "sh", envFile, cmd.Binary)
+		out := append(args, "sh", "-c", prologue+`e="$1"; shift; . "$e" && exec "$@"`, "sh", envFile, cmd.Binary)
 		return append(out, cmd.Args...)
 	}
-	return append(args, common.WrapPrompt(cmd)...)
+	return append(args, common.WrapPrompt(cmd, pathDir)...)
 }
 
 func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -269,7 +273,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	}
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
-	args := e.execArgs(ws, cmd, envFile, envFlags)
+	args := e.execArgs(ws, cmd, envFile, envFlags, common.EnginePathDir(entry.Spec))
 	go func() {
 		defer close(r.done)
 		defer cancel()
