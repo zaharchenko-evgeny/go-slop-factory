@@ -342,7 +342,7 @@ registers one or more providers, slots, or domains:
 | Surface | `r.RegisterSurface(kind, fn)` | `core.Surface` (optional `core.PlacementSurface`, `core.JournalSurface`, `core.HaltSurface`, `runtimekit.RuntimeSurface`, `runtimekit.ExecutorSurface`) |
 | Executor | `runtimekit.RegisterExecutor(r, kind, fn)` | `runtimekit.Executor` |
 | Agent harness | `runtimekit.RegisterAgent(r, agent)` | `runtimekit.Agent` (optional `runtimekit.LocalOnlyAgent`, `runtimekit.SkillDirProvider`, `runtimekit.UsageParser`) |
-| Journal | `r.RegisterJournal(name, fn)` | `core.DeliveryJournal` (plus `runtimekit.RunStore` and `runtimekit.RunCompletionStore` for agent-running surfaces) |
+| Journal | `r.RegisterJournal(name, fn)` | `core.DeliveryJournal` (plus `core.StageEntryJournal` for the stage-entry count, and `runtimekit.RunStore` and `runtimekit.RunCompletionStore` for agent-running surfaces) |
 | Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
 | Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
 | Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |

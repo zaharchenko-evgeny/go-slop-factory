@@ -21,31 +21,15 @@ func delivery(key string) core.Delivery {
 // Run executes the suite. Each subtest opens a fresh path; the suite closes what it opens.
 func Run(t *testing.T, open Open) {
 	ctx := context.Background()
-	fresh := func(t *testing.T) (core.DeliveryJournal, string) {
-		t.Helper()
-		p := filepath.Join(t.TempDir(), "journal")
-		j := open(t, p)
-		t.Cleanup(func() { j.Close() })
-		return j, p
-	}
-	reopen := func(t *testing.T, j core.DeliveryJournal, p string) core.DeliveryJournal {
-		t.Helper()
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
-		j = open(t, p)
-		t.Cleanup(func() { j.Close() })
-		return j
-	}
 
 	t.Run("durable", func(t *testing.T) {
-		if j, _ := fresh(t); !j.Durable() {
+		if j, _ := freshJournal(t, open); !j.Durable() {
 			t.Fatal("Durable must report true")
 		}
 	})
 
 	t.Run("accept is fresh once", func(t *testing.T) {
-		j, p := fresh(t)
+		j, p := freshJournal(t, open)
 		if ok, err := j.AcceptEvent(ctx, delivery("k1")); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
@@ -55,14 +39,14 @@ func Run(t *testing.T, open Open) {
 		if _, err := j.AcceptEvent(ctx, core.Delivery{}); err == nil {
 			t.Fatal("empty key")
 		}
-		j = reopen(t, j, p)
+		j = reopenJournal(t, open, j, p)
 		if ok, err := j.AcceptEvent(ctx, delivery("k1")); ok || err != nil {
 			t.Fatal("a reopened journal must still reject the duplicate", ok, err)
 		}
 	})
 
 	t.Run("pending, complete and fail then retire", func(t *testing.T) {
-		j, p := fresh(t)
+		j, p := freshJournal(t, open)
 		fin := core.Delivery{
 			Event: core.Event{Key: "run.finished|r1", Kind: core.EventRunFinished, Environment: "main",
 				Task: core.TaskRef{Tracker: "t", ID: "1"}, Data: map[string]any{"node": "dev", "outcome": "done"}},
@@ -88,7 +72,7 @@ func Run(t *testing.T, open Open) {
 		if _, err := j.FailEvent(ctx, "poison", "again", 3); !errors.Is(err, core.ErrNotFound) {
 			t.Fatalf("a retired event takes no more attempts, got %v", err)
 		}
-		j = reopen(t, j, p)
+		j = reopenJournal(t, open, j, p)
 		pending, err := j.PendingEvents(ctx)
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("pending = %+v, %v", pending, err)
@@ -101,7 +85,7 @@ func Run(t *testing.T, open Open) {
 	})
 
 	t.Run("pending events are oldest first", func(t *testing.T) {
-		j, _ := fresh(t)
+		j, _ := freshJournal(t, open)
 		for _, k := range []string{"b", "a", "c"} {
 			if _, err := j.AcceptEvent(ctx, delivery(k)); err != nil {
 				t.Fatal(err)
@@ -114,7 +98,7 @@ func Run(t *testing.T, open Open) {
 	})
 
 	t.Run("effect ledger", func(t *testing.T) {
-		j, p := fresh(t)
+		j, p := freshJournal(t, open)
 		if done, err := j.EffectApplied(ctx, "ev", "e1"); done || err != nil {
 			t.Fatal(done, err)
 		}
@@ -123,7 +107,7 @@ func Run(t *testing.T, open Open) {
 				t.Fatal(err)
 			}
 		}
-		j = reopen(t, j, p)
+		j = reopenJournal(t, open, j, p)
 		if done, _ := j.EffectApplied(ctx, "ev", "e1"); !done {
 			t.Fatal("e1 must be applied for ev")
 		}
@@ -133,7 +117,7 @@ func Run(t *testing.T, open Open) {
 	})
 
 	t.Run("stored decisions are replaced and deleted with their event", func(t *testing.T) {
-		j, p := fresh(t)
+		j, p := freshJournal(t, open)
 		eff := func(key string) core.Effect {
 			return core.Effect{Key: key, Kind: "merge", Target: core.Ref{Kind: "pr", Attrs: map[string]string{"branch": "b"}},
 				Args: map[string]any{"value": "x"}, Expect: map[string]any{"head": "h1"}}
@@ -162,7 +146,7 @@ func Run(t *testing.T, open Open) {
 		if err := j.StoreDecision(ctx, "done", "done", []core.Effect{eff("a"), eff("b")}); err != nil {
 			t.Fatal(err)
 		}
-		j = reopen(t, j, p)
+		j = reopenJournal(t, open, j, p)
 		got, ok, err := j.Decision(ctx, "done", "done")
 		if err != nil || !ok || len(got) != 2 || got[1].Key != "b" || got[1].Target.Attr("branch") != "b" || got[1].Expect["head"] != "h1" {
 			t.Fatalf("decision = %+v, %v, %v", got, ok, err)
@@ -196,6 +180,38 @@ func Run(t *testing.T, open Open) {
 	t.Run("a stored decision is resumed after reopen", func(t *testing.T) {
 		replayAfterReopen(t, open)
 	})
+
+	t.Run("a node starts again when the task re-enters its stage", func(t *testing.T) {
+		startsAgainAfterReentry(t, open)
+	})
+
+	t.Run("a replayed root delivery does not start the node twice", func(t *testing.T) {
+		replayStartsOnce(t, open)
+	})
+
+	t.Run("stage entries advance and survive a reopen", func(t *testing.T) {
+		stageEntriesAdvance(t, open)
+	})
+}
+
+// freshJournal opens the journal at a new path and closes it when the test ends.
+func freshJournal(t *testing.T, open Open) (core.DeliveryJournal, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "journal")
+	j := open(t, p)
+	t.Cleanup(func() { j.Close() })
+	return j, p
+}
+
+// reopenJournal closes j and opens the journal at p again, so the test sees only what j stored.
+func reopenJournal(t *testing.T, open Open, j core.DeliveryJournal, p string) core.DeliveryJournal {
+	t.Helper()
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = open(t, p)
+	t.Cleanup(func() { j.Close() })
+	return j
 }
 
 // stageTracker applies stage.set to its one task and fails the first merge.
