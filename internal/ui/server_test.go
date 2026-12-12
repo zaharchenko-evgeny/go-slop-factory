@@ -1,13 +1,16 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +34,26 @@ func (fakeVCS) ReadPR(_ context.Context, repo core.RepoSpec, branch string) (*vc
 func (fakeVCS) PushBranch(context.Context, string, string) (string, error) { return "", nil }
 func (fakeVCS) Apply(context.Context, core.Effect) error                   { return nil }
 
+// slowVCS answers like fakeVCS after a delay and counts reads, so a test can tell
+// overlapping reads from cached ones.
+type slowVCS struct {
+	delay time.Duration
+	calls atomic.Int64
+}
+
+func (*slowVCS) Name() string { return "gh" }
+func (s *slowVCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*vcs.PRFacts, error) {
+	s.calls.Add(1)
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return fakeVCS{}.ReadPR(ctx, repo, branch)
+}
+func (*slowVCS) PushBranch(context.Context, string, string) (string, error) { return "", nil }
+func (*slowVCS) Apply(context.Context, core.Effect) error                   { return nil }
+
 type env struct {
 	srv     *Server
 	state   *statekit.StateDir
@@ -38,10 +61,17 @@ type env struct {
 		core.DeliveryJournal
 		runtimekit.RunStore
 	}
-	base string
+	base  string
+	tasks string
 }
 
 func setup(t *testing.T) env {
+	t.Helper()
+	return setupN(t, 2, fakeVCS{})
+}
+
+// setupN builds a factory with n tasks (T-1 slow, the rest fresh) on the given VCS adapter.
+func setupN(t *testing.T, n int, adapter vcs.VCS) env {
 	t.Helper()
 	dir := t.TempDir()
 	factory := `
@@ -95,7 +125,7 @@ nodes:
 	for _, p := range []core.Plugin{trackerkit.Plugin(), vcs.Plugin(), runtimekit.Plugin(), markdown.Plugin(), sqlite.Plugin()} {
 		must(t, reg.Register(p))
 	}
-	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return fakeVCS{}, nil })
+	vcs.RegisterAdapter(reg, "fake-vcs", func(string, vcs.Config) (vcs.VCS, error) { return adapter, nil })
 	cw, err := core.Compile(def, reg)
 	must(t, err)
 	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
@@ -113,7 +143,13 @@ nodes:
 	})
 
 	writeTask(t, filepath.Join(dir, "tasks"), "T-1", "Slow task", "in-dev", now.Add(-2*time.Hour))
-	writeTask(t, filepath.Join(dir, "tasks"), "T-2", "Fresh task", "in-dev", now.Add(-5*time.Minute))
+	if n > 1 {
+		writeTask(t, filepath.Join(dir, "tasks"), "T-2", "Fresh task", "in-dev", now.Add(-5*time.Minute))
+	}
+	for i := 3; i <= n; i++ {
+		id := fmt.Sprintf("T-%d", i)
+		writeTask(t, filepath.Join(dir, "tasks"), id, "Task "+id, "in-dev", now.Add(-5*time.Minute))
+	}
 
 	ok, err := j.ClaimRun(context.Background(), runtimekit.RunRecord{
 		RunID: "run-1", Factory: "demo", Environment: "main", Tracker: "md", TaskID: "T-1",
@@ -131,7 +167,7 @@ nodes:
 				}
 				return j.(RunJournal), nil
 			}, Now: func() time.Time { return now }}),
-		state: sd, journal: j, base: base,
+		state: sd, journal: j, base: base, tasks: filepath.Join(dir, "tasks"),
 	}
 }
 
@@ -241,6 +277,83 @@ func TestTasksOverdue(t *testing.T) {
 	raw := get(t, e.srv.Handler(), "/api/tasks").Body.String()
 	if strings.Count(raw, `"overdue":true`) != 1 {
 		t.Fatalf("expected exactly one overdue flag: %s", raw)
+	}
+}
+
+func TestTasksSkipStagesOutsideWorkflow(t *testing.T) {
+	e := setup(t)
+	writeTask(t, e.tasks, "T-3", "Legacy approved", "approved", now.Add(-time.Minute))
+	var ti TasksInfo
+	getJSON(t, e.srv.Handler(), "/api/tasks", &ti)
+	if ti.Total != 2 || ti.Overdue != 1 {
+		t.Fatalf("tasks: %+v", ti)
+	}
+	for _, g := range ti.Stages {
+		if g.Stage != "in-dev" {
+			t.Fatalf("group for a stage outside workflow.stages: %+v", g)
+		}
+	}
+}
+
+func TestTasksReadsPRsInParallel(t *testing.T) {
+	slow := &slowVCS{delay: 250 * time.Millisecond}
+	e := setupN(t, 20, slow)
+
+	start := time.Now()
+	var got TasksInfo
+	getJSON(t, e.srv.Handler(), "/api/tasks", &got)
+	elapsed := time.Since(start)
+
+	if got.Total != 20 || got.Overdue != 1 || len(got.Errors) != 0 {
+		t.Fatalf("tasks: total=%d overdue=%d errors=%v", got.Total, got.Overdue, got.Errors)
+	}
+	if n := slow.calls.Load(); n != 20 {
+		t.Fatalf("ReadPR calls = %d, want one per task (20): reads did not all happen", n)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("20 x 250ms task reads took %v, want < 2s (reads must overlap)", elapsed)
+	}
+
+	// Card order must stay the listing order, not the completion order.
+	tr, ok := e.srv.opts.Engine.Tracker("md")
+	if !ok {
+		t.Fatal("no md tracker")
+	}
+	refs, err := tr.ListActive(context.Background(), nil)
+	must(t, err)
+	var listed, cards []string
+	for _, ref := range refs {
+		listed = append(listed, ref.ID)
+	}
+	for _, g := range got.Stages {
+		for _, c := range g.Tasks {
+			cards = append(cards, c.ID)
+		}
+	}
+	if strings.Join(cards, ",") != strings.Join(listed, ",") {
+		t.Fatalf("card order = %v, want listing order %v", cards, listed)
+	}
+
+	// Identical content to a run with no delay: parallel reads must not change output.
+	var fast TasksInfo
+	getJSON(t, setupN(t, 20, fakeVCS{}).srv.Handler(), "/api/tasks", &fast)
+	dropURLs(&got)
+	dropURLs(&fast)
+	gotJSON, err := json.Marshal(got)
+	must(t, err)
+	fastJSON, err := json.Marshal(fast)
+	must(t, err)
+	if !bytes.Equal(gotJSON, fastJSON) {
+		t.Fatalf("parallel result differs from serial-shaped result:\n%s\n%s", gotJSON, fastJSON)
+	}
+}
+
+// dropURLs clears the markdown tracker's file-path URLs, which differ per temp dir.
+func dropURLs(info *TasksInfo) {
+	for gi := range info.Stages {
+		for ti := range info.Stages[gi].Tasks {
+			info.Stages[gi].Tasks[ti].URL = ""
+		}
 	}
 }
 

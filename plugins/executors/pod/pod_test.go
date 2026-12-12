@@ -2,6 +2,7 @@ package pod
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -348,6 +349,79 @@ func TestPrepareRefusesNetworkPoliciesWithoutEnforcement(t *testing.T) {
 	if !newExec(t, Config{NetworkEnforced: true}, newFakeKube(t)).Caps().NetworkPolicy {
 		t.Fatal("Caps.NetworkPolicy with network_enforced")
 	}
+}
+
+func TestPodManifestMountsTheDefinitionOnlyInsideTheOrchestrator(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, body := range map[string]string{"factory.yaml": "name: fx\n", "roles/dev.md": "# dev\n"} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := newExec(t, Config{}, newFakeKube(t))
+	e.definitionDir = dir
+	entry := common.Entry{Spec: specFor(t, "r1")}
+
+	inCluster := func(string) string { return "factory" }
+	e.getenv = inCluster
+	volumes, mounts := renderedVolumes(t, e, entry)
+	if got := volumes["definition"]; got == nil {
+		t.Fatalf("no definition volume: %v", volumes)
+	} else if cm, _ := got["configMap"].(map[string]any); cm["name"] != "factory-fx-definition" || len(cm["items"].([]any)) != 2 {
+		t.Errorf("configMap = %v", cm)
+	}
+	if m := mounts["definition"]; m == nil || m["mountPath"] != kubekit.DefinitionDir || m["readOnly"] != true {
+		t.Errorf("mount = %v", m)
+	}
+
+	e.cfg.Namespace = "factory" // a dedicated namespace is fine when it is the orchestrator's own
+	if _, mounts = renderedVolumes(t, e, entry); mounts["definition"] == nil {
+		t.Error("no definition mount in the orchestrator's own namespace")
+	}
+
+	other := newExec(t, Config{Namespace: "elsewhere"}, newFakeKube(t))
+	other.definitionDir, other.getenv = dir, inCluster
+	if volumes, mounts = renderedVolumes(t, other, entry); volumes["definition"] != nil || mounts["definition"] != nil {
+		t.Errorf("definition mount in another namespace: %v %v", volumes, mounts)
+	}
+
+	e.getenv = func(string) string { return "" }
+	volumes, mounts = renderedVolumes(t, e, entry)
+	if volumes["definition"] != nil || mounts["definition"] != nil {
+		t.Errorf("definition mount outside the orchestrator: %v %v", volumes, mounts)
+	}
+}
+
+func renderedVolumes(t *testing.T, e *Executor, entry common.Entry) (volumes, mounts map[string]map[string]any) {
+	t.Helper()
+	raw, err := e.podManifest("pod-1", entry, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	spec := m["spec"].(map[string]any)
+	volumes, mounts = map[string]map[string]any{}, map[string]map[string]any{}
+	for _, v := range spec["volumes"].([]any) {
+		vv := v.(map[string]any)
+		volumes[vv["name"].(string)] = vv
+	}
+	for _, c := range spec["containers"].([]any) {
+		cc := c.(map[string]any)
+		if cc["name"] != "agent" {
+			continue
+		}
+		for _, mt := range cc["volumeMounts"].([]any) {
+			mm := mt.(map[string]any)
+			mounts[mm["name"].(string)] = mm
+		}
+	}
+	return volumes, mounts
 }
 
 func TestListReturnsRunIDs(t *testing.T) {

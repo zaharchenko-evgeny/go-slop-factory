@@ -6,15 +6,15 @@ package archtest
 var oversizedFiles = map[string]int{
 	"plugins/askkit/ask.go":                 482,
 	"plugins/eval/harbor/harbor.go":         593,
-	"plugins/github/tracker.go":             598,
+	"plugins/github/tracker.go":             602,
 	"plugins/github/vcs.go":                 503,
 	"plugins/localgit/localgit.go":          518,
 	"plugins/observers/otel/otel.go":        675,
-	"plugins/surfaces/air/air.go":           580,
+	"plugins/surfaces/air/air.go":           577,
 	"plugins/trackerkit/domain.go":          473,
-	"plugins/trackerkit/kittest/kittest.go": 472,
+	"plugins/trackerkit/kittest/kittest.go": 494,
 	"plugins/vcs/vcs.go":                    451,
-	"plugins/youtrack/youtrack.go":          677,
+	"plugins/youtrack/youtrack.go":          682,
 }
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.
@@ -28,12 +28,12 @@ var oversizedFuncs = map[string]int{
 	"plugins/executors/kittest/kittest.go:Run":               126,
 	"plugins/executors/worktree/worktree.go:Executor.Start":  105,
 	"plugins/journals/kittest/kittest.go:Run":                178,
-	"plugins/orchestratorkit/drive.go:driver.drive":          159,
+	"plugins/orchestratorkit/drive.go:driver.drive":          151,
 	"plugins/orchestratorkit/execute.go:driver.execute":      97,
 	"plugins/orchestratorkit/execute.go:driver.executeAgent": 157,
 	"plugins/surfaces/air/air.go:Surface.Apply":              108,
 	"plugins/surfaces/air/compile.go:Surface.desired":        125,
-	"plugins/trackerkit/kittest/kittest.go:RunWithOptions":   418,
+	"plugins/trackerkit/kittest/kittest.go:RunWithOptions":   436,
 	"plugins/vcs/kittest/kittest.go:Run":                     129,
 	"plugins/workspacekit/workspace.go:Manager.Prepare":      120,
 }

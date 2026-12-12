@@ -82,8 +82,9 @@ type OverviewInput struct {
 func CollectOverview(ctx context.Context, now func() time.Time, entries []OverviewInput) Overview {
 	sorted := append([]OverviewInput(nil), entries...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
-	out := Overview{GeneratedAt: now(), Factories: []FactorySummary{}}
-	for _, e := range sorted {
+	out := Overview{GeneratedAt: now(), Factories: make([]FactorySummary, len(sorted))}
+	forEachBounded(len(sorted), maxFactWorkers, func(i int) {
+		e := sorted[i]
 		sum := FactorySummary{Name: e.Name, Description: e.Description, Dir: e.Dir, Surface: e.Surface}
 		status, tasks, err := e.Load(ctx)
 		sum.Status, sum.Tasks, sum.CostUSD = status, tasks, tasks.CostUSD
@@ -96,7 +97,7 @@ func CollectOverview(ctx context.Context, now func() time.Time, entries []Overvi
 		if sum.Tasks.Errors == nil {
 			sum.Tasks.Errors = []string{}
 		}
-		out.Factories = append(out.Factories, sum)
-	}
+		out.Factories[i] = sum
+	})
 	return out
 }

@@ -51,7 +51,9 @@ type fComment struct {
 	CreatedAt time.Time
 }
 
-func newFake(t *testing.T) (*fakeGH, *Tracker) {
+func newFake(t *testing.T) (*fakeGH, *Tracker) { return newFakePrefix(t, "stage:") }
+
+func newFakePrefix(t *testing.T, prefix string) (*fakeGH, *Tracker) {
 	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, now: time.Now().UTC().Add(-time.Hour)}
 	mux := http.NewServeMux()
 	p := "/repos/o/r"
@@ -72,7 +74,7 @@ func newFake(t *testing.T) (*fakeGH, *Tracker) {
 	t.Setenv("GH_TEST_TOKEN", "tok")
 	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
 	tr, err := NewTracker("gh", trackerkit.Config{
-		Adapter: trackerAdapter, URL: srv.URL, Repo: "o/r", TokenEnv: "GH_TEST_TOKEN", LabelPrefix: "stage:",
+		Adapter: trackerAdapter, URL: srv.URL, Repo: "o/r", TokenEnv: "GH_TEST_TOKEN", LabelPrefix: prefix,
 		DoneState: "Done", StateMirror: map[string]string{"done": "Done"}, ScopedPrefix: []string{"risk:", "tier:"},
 		Extra: map[string]any{"cache_ttl": "0s"},
 	})
@@ -151,7 +153,12 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	var since time.Time
 	if s := q.Get("since"); s != "" {
-		since, _ = time.Parse(time.RFC3339, s)
+		var err error
+		since, err = time.Parse(time.RFC3339, s)
+		if err != nil || since.Year() < 1970 {
+			writeJSON(w, 422, map[string]string{"message": "The since parameter needs to be in ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ"})
+			return
+		}
 	}
 	var nums []int
 	for n := range f.issues {
@@ -276,7 +283,12 @@ func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.PathValue("n"))
 	var since time.Time
 	if s := r.URL.Query().Get("since"); s != "" {
-		since, _ = time.Parse(time.RFC3339, s)
+		var err error
+		since, err = time.Parse(time.RFC3339, s)
+		if err != nil || since.Year() < 1970 {
+			writeJSON(w, 422, map[string]string{"message": "The since parameter needs to be in ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ"})
+			return
+		}
 	}
 	out := []map[string]any{}
 	for _, c := range f.comments[n] {
@@ -468,11 +480,11 @@ func TestCommentUpsertUpdatesInPlaceAndPutAlwaysAppends(t *testing.T) {
 
 func TestListActiveSkipsPRsClosedAndOutOfScope(t *testing.T) {
 	f, tr := newFake(t)
-	f.add("a", "", "Subsystem:Harbor")
-	f.add("b", "", "Subsystem:Other")
-	pr := f.add("pr", "", "Subsystem:Harbor")
+	f.add("a", "", "Subsystem:Harbor", "stage:todo")
+	f.add("b", "", "Subsystem:Other", "stage:todo")
+	pr := f.add("pr", "", "Subsystem:Harbor", "stage:todo")
 	pr.PR = true
-	c := f.add("closed", "", "Subsystem:Harbor")
+	c := f.add("closed", "", "Subsystem:Harbor", "stage:todo")
 	c.State = "closed"
 	refs, err := tr.ListActive(context.Background(), map[string]string{"Subsystem": "Harbor"})
 	if err != nil || len(refs) != 1 || refs[0].ID != "1" || refs[0].Tracker != "gh" {
@@ -483,11 +495,35 @@ func TestListActiveSkipsPRsClosedAndOutOfScope(t *testing.T) {
 func TestListActivePaginates(t *testing.T) {
 	f, tr := newFake(t)
 	for i := 0; i < 250; i++ {
-		f.add("t", "")
+		f.add("t", "", "stage:todo")
 	}
 	refs, err := tr.ListActive(context.Background(), nil)
 	if err != nil || len(refs) != 250 {
 		t.Fatalf("got %d err %v", len(refs), err)
+	}
+}
+
+func TestListActiveSkipsIssuesWithoutStageLabel(t *testing.T) {
+	f, tr := newFake(t)
+	f.add("bug only", "", "bug")
+	staged := f.add("todo", "", "stage:todo")
+	refs, err := tr.ListActive(context.Background(), nil)
+	if err != nil || len(refs) != 1 || refs[0].ID != strconv.Itoa(staged.Number) {
+		t.Fatalf("refs=%v err=%v", refs, err)
+	}
+}
+
+func TestFactoryPrefixIgnoresLessonLabel(t *testing.T) {
+	f, tr := newFakePrefix(t, "factory:")
+	lesson := f.add("lesson", "", trackerkit.LessonLabel)
+	blocked := f.add("blocked", "", "factory:blocked")
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{Tracker: "gh", ID: strconv.Itoa(lesson.Number)})
+	if err != nil || got.Stage != "" {
+		t.Fatalf("lesson stage = %q err=%v", got.Stage, err)
+	}
+	refs, err := tr.ListActive(context.Background(), nil)
+	if err != nil || len(refs) != 1 || refs[0].ID != strconv.Itoa(blocked.Number) {
+		t.Fatalf("refs=%v err=%v", refs, err)
 	}
 }
 
@@ -512,6 +548,26 @@ func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 	}
 	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 {
 		t.Fatalf("kinds %v", kinds)
+	}
+}
+
+func TestPollZeroSinceOmitsSinceAndSkipsClosed(t *testing.T) {
+	f, tr := newFake(t)
+	closed := f.add("closed", "", "stage:done")
+	closed.State = "closed"
+	open := f.add("open", "", "stage:triage")
+	f.addComment(open.Number, "alice", "User", "hi")
+	evs, err := tr.Poll(context.Background(), nil, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("got %d events (%+v), want 2 for open issue only", len(evs), evs)
+	}
+	for _, e := range evs {
+		if e.Task.ID != strconv.Itoa(open.Number) {
+			t.Fatalf("unexpected event for task %s", e.Task.ID)
+		}
 	}
 }
 
@@ -670,6 +726,18 @@ func TestTrackerKittest(t *testing.T) {
 					f.addComment(n, c.Author, "User", c.Body)
 				}
 				is.UpdatedAt = f.now
+			},
+			StageLess: func() []string {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				var out []string
+				for n, i := range f.issues {
+					if i.State != "closed" && !slices.ContainsFunc(i.Labels, func(l string) bool { return strings.HasPrefix(l, "stage:") }) {
+						out = append(out, strconv.Itoa(n))
+					}
+				}
+				sort.Strings(out)
+				return out
 			},
 		}
 	})

@@ -172,7 +172,67 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 			}
 		}
 	}
+	work, refErrs := s.activeRefs(ctx, def)
+	out.Errors = append(out.Errors, refErrs...)
+
+	// Per-task facts are the expensive part (VCS PR reads); read them bounded-parallel
+	// and assemble in listing order so the JSON order stays identical.
+	type refFacts struct {
+		facts core.Facts
+		err   error
+	}
+	results := make([]refFacts, len(work))
+	forEachBounded(len(work), maxFactWorkers, func(i int) {
+		results[i].facts, results[i].err = s.readFacts(ctx, work[i].env, work[i].ref)
+	})
+
 	groups := map[string]*StageGroup{}
+	for i, w := range work {
+		if results[i].err != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", w.key, results[i].err))
+			continue
+		}
+		// A tag outside workflow.stages (leftover or a foreign tag) is not a factory task.
+		if _, ok := cw.Stages[results[i].facts.Task.Stage]; !ok {
+			continue
+		}
+		card := card(results[i].facts, w.env, cw, now)
+		card.CostUSD = taskCost[w.key]
+		g := groups[card.Stage]
+		if g == nil {
+			g = &StageGroup{Stage: card.Stage, Kind: string(cw.Stages[card.Stage].Kind), Tasks: []TaskCard{}}
+			groups[card.Stage] = g
+		}
+		g.Tasks = append(g.Tasks, card)
+		out.Total++
+		if card.Overdue {
+			out.Overdue++
+		}
+		out.CostUSD += card.CostUSD
+	}
+	// Every configured stage appears (kind order: waiting, working, final).
+	for _, kind := range []string{string(core.StageWaiting), string(core.StageWorking), string(core.StageFinal)} {
+		for _, name := range sortedKeys(groups) {
+			if groups[name].Kind == kind {
+				out.Stages = append(out.Stages, *groups[name])
+			}
+		}
+	}
+	return out, nil
+}
+
+// refWork is one (environment, task) pair whose facts the task list reads.
+type refWork struct {
+	env string
+	ref core.TaskRef
+	key string
+}
+
+// activeRefs lists the open tasks of every environment once per tracker and id, in
+// definition and tracker order. Listing failures are returned as errors.
+func (s *Server) activeRefs(ctx context.Context, def core.Definition) ([]refWork, []string) {
+	var work []refWork
+	var errs []string
 	seen := map[string]bool{}
 	for _, envName := range core.OrderedEnvironments(def.Factory.Environments) {
 		env := def.Factory.Environments[envName]
@@ -182,7 +242,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 		}
 		refs, err := tr.ListActive(ctx, env.Scope)
 		if err != nil {
-			out.Errors = append(out.Errors, fmt.Sprintf("env %s: %v", envName, err))
+			errs = append(errs, fmt.Sprintf("env %s: %v", envName, err))
 			continue
 		}
 		for _, ref := range refs {
@@ -194,38 +254,10 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 				continue
 			}
 			seen[key] = true
-			facts, err := s.readFacts(ctx, envName, ref)
-			if err != nil {
-				out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", key, err))
-				continue
-			}
-			card := card(facts, envName, cw, now)
-			card.CostUSD = taskCost[key]
-			g := groups[card.Stage]
-			if g == nil {
-				g = &StageGroup{Stage: card.Stage, Kind: string(cw.Stages[card.Stage].Kind), Tasks: []TaskCard{}}
-				if g.Kind == "" {
-					g.Kind = "unknown"
-				}
-				groups[card.Stage] = g
-			}
-			g.Tasks = append(g.Tasks, card)
-			out.Total++
-			if card.Overdue {
-				out.Overdue++
-			}
-			out.CostUSD += card.CostUSD
+			work = append(work, refWork{env: envName, ref: ref, key: key})
 		}
 	}
-	// Every configured stage appears (kind order: waiting, working, final), then unknown stages.
-	for _, kind := range []string{string(core.StageWaiting), string(core.StageWorking), string(core.StageFinal), "unknown"} {
-		for _, name := range sortedKeys(groups) {
-			if groups[name].Kind == kind {
-				out.Stages = append(out.Stages, *groups[name])
-			}
-		}
-	}
-	return out, nil
+	return work, errs
 }
 
 // readFacts reads task + PR; if PR lookup fails the task is still returned.

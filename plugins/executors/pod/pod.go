@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"strings"
@@ -39,6 +40,10 @@ type Executor struct {
 	baseDir    string
 	policyWait time.Duration // wait after applying a NetworkPolicy: CNIs enforce it asynchronously
 
+	// definitionDir is where the orchestrator mounts the definition ConfigMap; tests replace it.
+	definitionDir string
+	noDefinition  sync.Once // logs once that pods run without the definition
+
 	mu      sync.Mutex
 	runs    map[core.RunID]*runState
 	envTmpl map[string]*Template // environments.<env>.pod.template by path
@@ -61,8 +66,9 @@ func NewWithRunner(name string, cfg Config, template []byte, run kubekit.Runner)
 	}
 	e := &Executor{
 		name: name, cfg: cfg, tmpl: tmpl, run: run, getenv: os.Getenv, now: time.Now, retryDelay: 2 * time.Second, policyWait: policySettle,
-		logf: func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
-		runs: map[core.RunID]*runState{},
+		logf:          func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
+		definitionDir: kubekit.DefinitionDir,
+		runs:          map[core.RunID]*runState{},
 	}
 	e.Containers = e.newContainers()
 	return e, nil
@@ -142,7 +148,23 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	if err != nil {
 		return nil, err
 	}
-	return tmpl.Render(PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann})
+	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann}
+	// The ConfigMap exists only in the orchestrator's namespace, so a pod elsewhere would never start.
+	if ns := e.getenv("POD_NAMESPACE"); ns != "" && (e.cfg.Namespace == "" || e.cfg.Namespace == ns) {
+		files, err := kubekit.CollectFiles(e.definitionDir)
+		if err != nil {
+			return nil, fmt.Errorf("read definition for agent pods: %w", err)
+		}
+		if _, _, in.DefinitionItems, err = kubekit.ConfigMapItems(files); err != nil {
+			return nil, fmt.Errorf("definition for agent pods: %w", err)
+		}
+		in.DefinitionName = kubekit.DefinitionName(entry.Spec.FactoryName)
+	} else {
+		e.noDefinition.Do(func() {
+			log.Printf("pod executor %s: FACTORY_DIR %s is unavailable in pods, which see it only in the orchestrator pod's namespace", e.name, e.definitionDir)
+		})
+	}
+	return tmpl.Render(in)
 }
 
 // ensurePod makes sure a Running-or-starting pod called name exists and reports whether it

@@ -216,7 +216,7 @@ func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref cor
 	}
 	resumeID := tw.resolveResumeSession(opts, ag.harnessName)
 	runID := core.RunID("followup-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, ag.roleName)
+	ws, err := tw.prepareWorkspace(ctx, runID, ag.roleName, ag.harness)
 	if err != nil {
 		return runtimekit.FollowupResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}
