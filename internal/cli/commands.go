@@ -102,7 +102,7 @@ func laptopCommands() map[string]command {
 			return a.cmdValidate(c.dir, c.surface, c.args, c.json)
 		}),
 		"doctor": laptopCmd(func(a *App, _ context.Context, c invocation) error {
-			return a.cmdDoctor(c.dir, c.surface, c.json)
+			return a.cmdDoctor(c.dir, c.surface, c.args, c.json)
 		}),
 		"deploy": laptopCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdDeploy(ctx, c.dir, c.surface, c.args, c.json)
