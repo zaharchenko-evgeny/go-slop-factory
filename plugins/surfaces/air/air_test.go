@@ -1780,7 +1780,7 @@ func TestMultiRepoPromptsLocateTheDefinitionCheckout(t *testing.T) {
 		t.Fatalf("automations = %v", e.fake.autoNames())
 	}
 	add, _ := rec["additionalRepositories"].([]any)
-	if len(add) != 1 || add[0].(obj)["fullName"] != "acme/"+defRepo {
+	if len(add) != 1 || add[0].(obj)["repository"].(obj)["fullName"] != "acme/"+defRepo {
 		t.Errorf("reconcile additionalRepositories = %v, want the definition repo", rec["additionalRepositories"])
 	}
 	if got, want := rec["prompt"].(string), "factory -C ../"+defRepo+" --surface air tick --all"; !strings.Contains(got, want) {
