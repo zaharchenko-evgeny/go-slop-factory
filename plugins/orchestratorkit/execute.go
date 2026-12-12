@@ -148,7 +148,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown node %q", nodeName)
 	}
-	roleName, err := d.checkAgent(meta, node)
+	roleName, agent, err := d.checkAgent(meta, node)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,7 +174,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	var toolDirs []string
 	if caps.Isolation == "host" {
 		d.toolsMu.Lock()
-		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), runtimekit.ResolveTools(d.def, envName, roleName))
+		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), runtimekit.ResolveTools(d.def, envName, roleName, agent))
 		d.toolsMu.Unlock()
 		if err != nil {
 			return nil, nil, fmt.Errorf("install tools: %w", err)

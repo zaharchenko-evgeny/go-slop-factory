@@ -49,6 +49,7 @@ func TestCommandPlacements(t *testing.T) {
 		{"outcome", []string{"done", "--apply=false"}, PlaceAgent},
 		{"tui", nil, PlaceLaptop}, // no terminal in a test
 		{"begin", nil, PlaceAgent}, {"ask", nil, PlaceAgent}, {"mcp", nil, PlaceAgent},
+		{"setup", nil, PlaceAgent},
 	} {
 		c, ok := commands()[tc.name]
 		if !ok {

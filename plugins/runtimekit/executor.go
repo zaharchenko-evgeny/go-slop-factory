@@ -23,6 +23,12 @@ type SkillDirProvider interface {
 	SkillDir() string
 }
 
+// ToolProvider is optionally implemented by an Agent whose CLI is a tool of the run, so a team never
+// installs it by hand. A tools entry with the same name replaces the default spec.
+type ToolProvider interface {
+	DefaultTool() (name string, spec ToolSpec)
+}
+
 // Caps declares what isolation and policy guarantees an Executor enforces.
 type Caps struct {
 	Isolation        string `json:"isolation"` // "host", "container", "microvm"
