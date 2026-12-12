@@ -19,6 +19,10 @@ type Harness struct {
 	Tracker core.Tracker
 	Put     func(*trackerkit.Task)
 	Edit    func(id string, fn func(*trackerkit.Task))
+	// StageLess returns the ids of the issues ListActive hides because they carry no
+	// stage tag (issue.create children, blocker.park blockers). Leave nil when the
+	// tracker lists them.
+	StageLess func() []string
 }
 
 // Config is the tracker config the suite expects the harness to be built with.
@@ -96,6 +100,20 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		}
 		h.Put(&trackerkit.Task{ID: opts.TaskID, Title: "First", Body: "do it", Stage: "todo", Fields: map[string]string{"Subsystem": "Harbor"}})
 		return h
+	}
+	// others names the issues a task created besides itself. A tracker that filters
+	// ListActive on the stage tag reports them through Harness.StageLess instead.
+	others := func(h Harness, parent string, refs []core.TaskRef) []string {
+		if h.StageLess != nil {
+			return h.StageLess()
+		}
+		var out []string
+		for _, r := range refs {
+			if r.ID != parent {
+				out = append(out, r.ID)
+			}
+		}
+		return out
 	}
 
 	t.Run("read task and unknown", func(t *testing.T) {
@@ -240,16 +258,18 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(refs) != 3 {
-			t.Fatalf("active = %v, want parent + 2 children inheriting scope", refs)
+		if !slices.ContainsFunc(refs, func(r core.TaskRef) bool { return r.ID == opts.TaskID }) {
+			t.Fatalf("parent missing from active = %v", refs)
+		}
+		kids := others(h, opts.TaskID, refs)
+		if len(kids) != 2 {
+			t.Fatalf("active = %v, stage-less = %v, want parent + 2 children inheriting scope", refs, kids)
 		}
 		if ti(read(t, h, opts.TaskID)).ChildrenClosed {
 			t.Fatal("children open")
 		}
-		for _, r := range refs {
-			if r.ID != opts.TaskID {
-				apply(t, h, eff(core.EffectStageSet, r.ID, map[string]any{"value": "done"}))
-			}
+		for _, id := range kids {
+			apply(t, h, eff(core.EffectStageSet, id, map[string]any{"value": "done"}))
 		}
 		if !ti(read(t, h, opts.TaskID)).ChildrenClosed {
 			t.Fatal("children closed")
@@ -274,10 +294,12 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, r := range refs {
-			if r.ID != opts.TaskID {
-				apply(t, h, eff(core.EffectStageSet, r.ID, map[string]any{"value": "done"}))
-			}
+		blockers := others(h, opts.TaskID, refs)
+		if len(blockers) != 1 {
+			t.Fatalf("active = %v, stage-less = %v, want one blocker", refs, blockers)
+		}
+		for _, id := range blockers {
+			apply(t, h, eff(core.EffectStageSet, id, map[string]any{"value": "done"}))
 		}
 		if !ti(read(t, h, opts.TaskID)).BlockersClosed {
 			t.Fatal("blocker closed")
@@ -326,7 +348,7 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 
 	t.Run("list active filters by scope", func(t *testing.T) {
 		h := newOne(t)
-		h.Put(&trackerkit.Task{ID: opts.SecondTaskID, Title: "Other", Fields: map[string]string{"Subsystem": "Other"}})
+		h.Put(&trackerkit.Task{ID: opts.SecondTaskID, Title: "Other", Stage: "todo", Fields: map[string]string{"Subsystem": "Other"}})
 		refs, err := h.Tracker.ListActive(ctx, map[string]string{"Subsystem": "Harbor"})
 		if err != nil {
 			t.Fatal(err)
