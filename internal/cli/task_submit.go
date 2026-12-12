@@ -131,6 +131,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	envName := fs.String("env", "", "environment name")
 	trackerName := fs.String("tracker", "", "tracker name")
 	labelsFlag := fs.String("labels", "", "comma-separated labels")
+	blockedByFlag := fs.String("blocked-by", "", "comma-separated task refs on the same tracker that must close first")
 	batchFile := fs.String("batch", "", "path to JSON array of tasks to submit (- reads stdin)")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
@@ -152,7 +153,7 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	if !ok {
 		return fmt.Errorf("tracker %q does not support creating standalone tasks", trName)
 	}
-	specs, err := submitSpecs(fs, a.Stdin, *batchFile, *title, *body, *stage, *labelsFlag)
+	specs, err := submitSpecs(fs, a.Stdin, *batchFile, *title, *body, *stage, *labelsFlag, *blockedByFlag)
 	if err != nil {
 		return err
 	}
@@ -181,8 +182,25 @@ func (a *App) cmdTaskSubmit(ctx context.Context, dir, surfaceOverride string, ar
 	return nil
 }
 
+// batchEntry is one --batch element: a task plus an optional key that another entry may block on.
+type batchEntry struct {
+	core.NewTaskSpec
+	Key string `json:"key,omitempty"`
+}
+
+// splitRefs parses a comma-separated ref list, dropping blanks.
+func splitRefs(v string) []string {
+	var out []string
+	for _, r := range strings.Split(v, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // submitSpecs reads the tasks to create: the entries of --batch (a file, or stdin for "-"), or the one task the flags describe.
-func submitSpecs(fs *flag.FlagSet, stdin io.Reader, batchFile, title, body, stage, labelsFlag string) ([]core.NewTaskSpec, error) {
+func submitSpecs(fs *flag.FlagSet, stdin io.Reader, batchFile, title, body, stage, labelsFlag, blockedByFlag string) ([]batchEntry, error) {
 	if batchFile != "" {
 		var raw []byte
 		var err error
@@ -194,41 +212,135 @@ func submitSpecs(fs *flag.FlagSet, stdin io.Reader, batchFile, title, body, stag
 		if err != nil {
 			return nil, fmt.Errorf("read --batch: %w", err)
 		}
-		var specs []core.NewTaskSpec
-		if err := json.Unmarshal(raw, &specs); err != nil {
+		var entries []batchEntry
+		if err := json.Unmarshal(raw, &entries); err != nil {
 			return nil, fmt.Errorf("parse --batch: %w", err)
 		}
-		if len(specs) == 0 {
+		if len(entries) == 0 {
 			return nil, &ExitError{Code: 2, Err: errors.New("--batch file contains no tasks")}
 		}
-		return specs, nil
+		return entries, nil
 	}
 	t := strings.TrimSpace(title)
 	if t == "" && fs.NArg() > 0 {
 		t = strings.TrimSpace(strings.Join(fs.Args(), " "))
 	}
 	if t == "" {
-		return nil, &ExitError{Code: 2, Err: errors.New("usage: factory task submit --title T [--body B] [--stage S] [--env E] [--tracker TR] [--labels a,b] OR --batch file.json")}
+		return nil, &ExitError{Code: 2, Err: errors.New("usage: factory task submit --title T [--body B] [--stage S] [--env E] [--tracker TR] [--labels a,b] [--blocked-by 21,22] OR --batch file.json")}
 	}
 	bodyText, err := readMaybeFile(body)
 	if err != nil {
 		return nil, err
 	}
-	var labels []string
-	for _, l := range strings.Split(labelsFlag, ",") {
-		if l = strings.TrimSpace(l); l != "" {
-			labels = append(labels, l)
-		}
-	}
-	return []core.NewTaskSpec{{Title: t, Body: bodyText, Stage: stage, Labels: labels}}, nil
+	return []batchEntry{{NewTaskSpec: core.NewTaskSpec{Title: t, Body: bodyText, Stage: stage, Labels: splitRefs(labelsFlag), BlockedBy: splitRefs(blockedByFlag)}}}, nil
 }
 
-// createTasks creates each task in the tracker and returns the views of the created tasks.
-func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator, envSpec core.EnvironmentSpec, fallbackStage string, specs []core.NewTaskSpec) (SubmitResult, error) {
-	out := SubmitResult{Created: make([]CreatedTaskView, 0, len(specs))}
-	for _, spec := range specs {
+// orderEntries returns the entry indexes in dependency order and refuses a cycle before any create.
+func orderEntries(entries []batchEntry) ([]int, error) {
+	byKey := make(map[string]int, len(entries))
+	for i, e := range entries {
+		if e.Key == "" {
+			continue
+		}
+		if _, dup := byKey[e.Key]; dup {
+			return nil, fmt.Errorf("duplicate --batch key %q", e.Key)
+		}
+		byKey[e.Key] = i
+	}
+	name := func(i int) string {
+		if entries[i].Key != "" {
+			return entries[i].Key
+		}
+		return fmt.Sprintf("#%d (%s)", i+1, entries[i].Title)
+	}
+	const grey, black = 1, 2
+	state := make([]int, len(entries))
+	order := make([]int, 0, len(entries))
+	var visit func(i int, path []string) error
+	visit = func(i int, path []string) error {
+		switch state[i] {
+		case grey:
+			start := 0
+			for k, n := range path {
+				if n == name(i) {
+					start = k
+					break
+				}
+			}
+			loop := append(append([]string(nil), path[start:]...), name(i))
+			return fmt.Errorf("dependency cycle in --batch: %s", strings.Join(loop, " -> "))
+		case black:
+			return nil
+		}
+		state[i] = grey
+		for _, ref := range entries[i].BlockedBy {
+			j, ok := byKey[ref]
+			if !ok {
+				continue
+			}
+			if err := visit(j, append(path, name(i))); err != nil {
+				return err
+			}
+		}
+		state[i] = black
+		order = append(order, i)
+		return nil
+	}
+	for i := range entries {
+		if err := visit(i, nil); err != nil {
+			return nil, err
+		}
+	}
+	return order, nil
+}
+
+// checkBlockedByRefs refuses a blocked_by ref that names neither a batch key nor an existing task,
+// so a typo cannot create a task that no tracker read then resolves.
+func checkBlockedByRefs(ctx context.Context, tr core.Tracker, entries []batchEntry) error {
+	keys := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.Key != "" {
+			keys[e.Key] = true
+		}
+	}
+	for _, e := range entries {
+		for _, ref := range e.NewTaskSpec.BlockedBy {
+			if keys[ref] {
+				continue
+			}
+			if _, err := tr.ReadTask(ctx, core.TaskRef{Tracker: tr.Name(), ID: ref}); err != nil {
+				return &ExitError{Code: 2, Err: fmt.Errorf("blocked_by %q on tracker %s: %w", ref, tr.Name(), err)}
+			}
+		}
+	}
+	return nil
+}
+
+// createTasks creates each task in dependency order, resolving a blocked_by key to the id it created.
+func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator, envSpec core.EnvironmentSpec, fallbackStage string, entries []batchEntry) (SubmitResult, error) {
+	order, err := orderEntries(entries)
+	if err != nil {
+		return SubmitResult{}, &ExitError{Code: 2, Err: err}
+	}
+	if err := checkBlockedByRefs(ctx, tr, entries); err != nil {
+		return SubmitResult{}, err
+	}
+	ids := map[string]string{}
+	out := SubmitResult{Created: make([]CreatedTaskView, 0, len(entries))}
+	for _, i := range order {
+		spec := entries[i].NewTaskSpec
 		if spec.Stage == "" {
 			spec.Stage = fallbackStage
+		}
+		if len(spec.BlockedBy) > 0 {
+			blockers := make([]string, 0, len(spec.BlockedBy))
+			for _, ref := range spec.BlockedBy {
+				if id, ok := ids[ref]; ok {
+					ref = id
+				}
+				blockers = append(blockers, ref)
+			}
+			spec.BlockedBy = blockers
 		}
 		if len(envSpec.Scope) > 0 {
 			fields := core.CloneMap(spec.Fields)
@@ -245,6 +357,9 @@ func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator,
 		ref, err := creator.CreateTask(ctx, spec)
 		if err != nil {
 			return SubmitResult{}, err
+		}
+		if entries[i].Key != "" {
+			ids[entries[i].Key] = ref.ID
 		}
 		view := CreatedTaskView{
 			Tracker: ref.Tracker,

@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -40,6 +42,11 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 		return err
 	}
 	view := TaskShowView{TaskDetail: detail}
+	if tr, ok := f.Engine.Tracker(ref.Tracker); ok {
+		info := trackerkit.ReadTaskData(detail.Task)
+		view.Blockers = taskEdges(ctx, tr, info.Blockers)
+		view.Children = taskEdges(ctx, tr, info.Children)
+	}
 	envSpec := f.Def.Factory.Environments[envResolved]
 	if wrs := envSpec.WriteRepos(); len(wrs) > 0 {
 		view.Branch = vcs.CanonicalBranch(f.Engine.Workflow().Definition, envResolved, detail.Task)
@@ -64,6 +71,36 @@ func (a *App) cmdTaskShow(ctx context.Context, dir, surfaceOverride string, args
 	return nil
 }
 
+// taskEdges resolves each ref to its open or closed state; an unreadable ref is missing.
+func taskEdges(ctx context.Context, tr core.Tracker, ids []string) []TaskEdge {
+	out := make([]TaskEdge, 0, len(ids))
+	for _, id := range ids {
+		e := TaskEdge{ID: id}
+		if f, err := tr.ReadTask(ctx, core.TaskRef{Tracker: tr.Name(), ID: id}); err != nil {
+			e.Missing = true
+		} else {
+			e.Closed = f.Closed
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func formatEdges(edges []TaskEdge) string {
+	parts := make([]string, 0, len(edges))
+	for _, e := range edges {
+		state := "open"
+		switch {
+		case e.Missing:
+			state = "missing"
+		case e.Closed:
+			state = "closed"
+		}
+		parts = append(parts, e.ID+" ("+state+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
 func writeTaskShowText(w io.Writer, view TaskShowView) {
 	fmt.Fprintf(w, "%s:%s stage=%s branch=%s %s\n", view.Task.Tracker, view.Task.ID, view.Task.Stage, view.Branch, view.Task.Title)
 	if len(view.Labels) > 0 {
@@ -83,6 +120,12 @@ func writeTaskShowText(w io.Writer, view TaskShowView) {
 	}
 	if view.PR != nil && view.PR.URL != "" {
 		fmt.Fprintf(w, "pr: %s (ci=%s)\n", view.PR.URL, view.PR.CI)
+	}
+	if len(view.Blockers) > 0 {
+		fmt.Fprintf(w, "blockers: %s\n", formatEdges(view.Blockers))
+	}
+	if len(view.Children) > 0 {
+		fmt.Fprintf(w, "children: %s\n", formatEdges(view.Children))
 	}
 	if len(view.Runs) > 0 {
 		var inTok, outTok, cacheTok int64

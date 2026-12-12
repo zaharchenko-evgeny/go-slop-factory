@@ -176,6 +176,8 @@ type wireTaskFacts struct {
 	State                    string                       `json:"state,omitempty"`
 	Labels                   []string                     `json:"labels,omitempty"`
 	Assignee                 string                       `json:"assignee,omitempty"`
+	Blockers                 []string                     `json:"blockers,omitempty"`
+	Children                 []string                     `json:"children,omitempty"`
 	BlockersClosed           *bool                        `json:"blockers_closed,omitempty"`
 	ChildrenClosed           *bool                        `json:"children_closed,omitempty"`
 	Comments                 []trackerkit.Comment         `json:"comments,omitempty"`
@@ -195,6 +197,7 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	}
 	// Preserve backward compatibility with external tracker binaries returning flat legacy fields.
 	if len(out.Data) == 0 && (raw.Body != "" || raw.State != "" || len(raw.Labels) > 0 || raw.Assignee != "" ||
+		len(raw.Blockers) > 0 || len(raw.Children) > 0 ||
 		raw.BlockersClosed != nil || raw.ChildrenClosed != nil || len(raw.Comments) > 0 ||
 		raw.LastHumanCommentAfterBot != nil || len(raw.History) > 0) {
 		info := trackerkit.TaskInfo{
@@ -202,6 +205,8 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 			State:    raw.State,
 			Labels:   raw.Labels,
 			Assignee: raw.Assignee,
+			Blockers: raw.Blockers,
+			Children: raw.Children,
 			Comments: raw.Comments,
 			History:  raw.History,
 		}

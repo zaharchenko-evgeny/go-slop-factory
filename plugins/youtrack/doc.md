@@ -32,6 +32,7 @@ Keys sit under `trackers.<name>`.
 - `State` is written as a state field and `Assignee` as a user field.
 - Comments with a factory marker always count as bot comments.
 - Child issues are linked as subtasks. A child with an existing title is skipped.
+- `factory task submit --blocked-by PRJ-1` adds a `Depend` INWARD link to each blocker, the link `ReadTask` counts as a blocker.
 
 ## Example
 

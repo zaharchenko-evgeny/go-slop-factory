@@ -38,6 +38,7 @@ type loop struct {
 	lastPrune     time.Time
 	pruning       bool
 	backoff       map[string]taskBackoff // per task: exponential backoff after repeated synthetic reconcile errors
+	graphBusy     map[string]bool        // per environment: a background graph check is running
 }
 
 // startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
@@ -301,6 +302,7 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 		l.lastReconcile[envName] = now
 		l.mu.Unlock()
 		l.pruneBackoff(envName, refs)
+		l.warnGraph(ctx, envName, env.Tracker, tr, l.checkable(envName, refs))
 		for _, ref := range refs {
 			if l.backedOff(envName, ref) {
 				continue

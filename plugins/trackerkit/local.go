@@ -118,7 +118,9 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	now := b.Now()
 	t := &Task{
 		ID: id, Title: spec.Title, Body: spec.Body,
-		Labels: append([]string(nil), spec.Labels...), Fields: core.CloneMap(spec.Fields),
+		Labels:    append([]string(nil), spec.Labels...),
+		Fields:    core.CloneMap(spec.Fields),
+		Blockers:  append([]string(nil), spec.BlockedBy...),
 		UpdatedAt: now,
 	}
 	if t.Fields == nil {
@@ -181,6 +183,8 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 		State:                    t.State,
 		Labels:                   append([]string{}, t.Labels...),
 		Assignee:                 t.Assignee,
+		Blockers:                 append([]string{}, t.Blockers...),
+		Children:                 append([]string{}, t.Children...),
 		BlockersClosed:           allClosed(t.Blockers),
 		ChildrenClosed:           allClosed(t.Children),
 		Comments:                 comments,
