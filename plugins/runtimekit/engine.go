@@ -10,6 +10,10 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+// DefaultEngineRepo publishes the engine releases: the engine's own repository. A pin that names
+// only a version takes its release image and downloads from here.
+const DefaultEngineRepo = "zaharchenko-evgeny/go-slop-factory"
+
 // EngineSpec pins the engine build a definition runs: the factory binary and the repository whose
 // release publishes it.
 type EngineSpec struct {
@@ -19,11 +23,12 @@ type EngineSpec struct {
 
 var (
 	engineVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
-	engineRepo    = regexp.MustCompile(`^([A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	engineRepo    = regexp.MustCompile(`^(github\.com/)?[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 )
 
 // UnmarshalYAML accepts the short form `engine: "0.2.0"` and the object form
-// `engine: {version, repo}`, and rejects a version or repository that is not a release one.
+// `engine: {version, repo}`, and rejects a version or repository that is not a release one. A pin
+// without a repo takes DefaultEngineRepo.
 func (e *EngineSpec) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind == yaml.ScalarNode {
 		*e = EngineSpec{}
@@ -38,19 +43,24 @@ func (e *EngineSpec) UnmarshalYAML(node *yaml.Node) error {
 		}
 		*e = EngineSpec(p)
 	}
-	if e.Version != "" && !engineVersion.MatchString(e.Version) {
+	if e.Version == "" {
+		return fmt.Errorf("engine.version is required: pin a release version like \"0.2.0\"")
+	}
+	if !engineVersion.MatchString(e.Version) {
 		return fmt.Errorf("version %q is not a release version like \"0.2.0\"", e.Version)
 	}
 	if e.Repo != "" && !engineRepo.MatchString(e.Repo) {
 		return fmt.Errorf("repo %q must be <owner>/<name>, optionally prefixed with github.com/", e.Repo)
 	}
+	if e.Repo == "" {
+		e.Repo = DefaultEngineRepo
+	}
 	return nil
 }
 
-// Owner is the GitHub owner of Repo, lowercased for an image reference; empty when Repo is unset.
+// Owner is the GitHub owner of Repo, lowercased for an image reference.
 func (e EngineSpec) Owner() string {
-	r := strings.TrimPrefix(strings.TrimPrefix(e.Repo, "https://"), "github.com/")
-	owner, _, _ := strings.Cut(r, "/")
+	owner, _, _ := strings.Cut(strings.TrimPrefix(e.Repo, "github.com/"), "/")
 	return strings.ToLower(owner)
 }
 

@@ -565,7 +565,7 @@ func TestNewRejectsBadBlocks(t *testing.T) {
 
 func TestEngineDefaultsTheOrchestratorImage(t *testing.T) {
 	factory := strings.Replace(factoryYAML, "    image: factory:dev\n", "", 1)
-	factory = strings.Replace(factory, "surfaces:", "engine: {version: \"0.2.0\", repo: \"octo/repo\"}\nsurfaces:", 1)
+	factory = strings.Replace(factory, "surfaces:", "engine: \"0.2.0\"\nsurfaces:", 1)
 	s, def := newSurfaceFrom(t, factory, &fakeKube{reply: cluster("")}, nil)
 	if _, err := s.Validate(def); err != nil {
 		t.Fatalf("engine must default the image: %v", err)

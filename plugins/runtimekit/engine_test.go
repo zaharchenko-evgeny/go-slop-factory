@@ -17,8 +17,9 @@ func TestEngineSpecDecodesBothForms(t *testing.T) {
 		raw  any
 		want EngineSpec
 	}{
-		"short":  {"0.2.0", EngineSpec{Version: "0.2.0"}},
-		"object": {map[string]any{"version": "0.2.0", "repo": "zaharchenko-evgeny/go-slop-factory"}, EngineSpec{Version: "0.2.0", Repo: "zaharchenko-evgeny/go-slop-factory"}},
+		"short":               {"0.2.0", EngineSpec{Version: "0.2.0", Repo: DefaultEngineRepo}},
+		"object":              {map[string]any{"version": "0.2.0", "repo": "zaharchenko-evgeny/go-slop-factory"}, EngineSpec{Version: "0.2.0", Repo: "zaharchenko-evgeny/go-slop-factory"}},
+		"object without repo": {map[string]any{"version": "0.2.0"}, EngineSpec{Version: "0.2.0", Repo: DefaultEngineRepo}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -38,9 +39,12 @@ func TestEngineSpecRejectsBadValues(t *testing.T) {
 		raw  any
 		want string
 	}{
-		"unversioned":   {"latest", "not a release version"},
-		"short version": {"0.2", "not a release version"},
-		"bad repo":      {map[string]any{"version": "0.2.0", "repo": "just-a-name"}, "must be <owner>/<name>"},
+		"unversioned":          {"latest", "not a release version"},
+		"short version":        {"0.2", "not a release version"},
+		"empty":                {"", "version is required"},
+		"bad repo":             {map[string]any{"version": "0.2.0", "repo": "just-a-name"}, "must be <owner>/<name>"},
+		"repo without version": {map[string]any{"repo": "octo/repo"}, "version is required"},
+		"repo with host":       {map[string]any{"version": "0.2.0", "repo": "gitlab.com/octo/repo"}, "must be <owner>/<name>"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -58,7 +62,8 @@ func TestEngineSpecImage(t *testing.T) {
 		want string
 	}{
 		"owner and version": {EngineSpec{Version: "0.2.0", Repo: "Octo/repo"}, "ghcr.io/octo/factory:0.2.0"},
-		"github prefix":     {EngineSpec{Version: "0.2.0", Repo: "https://github.com/Octo/repo"}, "ghcr.io/octo/factory:0.2.0"},
+		"github prefix":     {EngineSpec{Version: "0.2.0", Repo: "github.com/Octo/repo"}, "ghcr.io/octo/factory:0.2.0"},
+		"default repo":      {EngineSpec{Version: "0.2.0", Repo: DefaultEngineRepo}, "ghcr.io/zaharchenko-evgeny/factory:0.2.0"},
 		"no repo":           {EngineSpec{Version: "0.2.0"}, ""},
 		"no version":        {EngineSpec{Repo: "octo/repo"}, ""},
 	}

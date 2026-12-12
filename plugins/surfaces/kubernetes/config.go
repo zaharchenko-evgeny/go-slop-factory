@@ -158,7 +158,7 @@ func (s *Surface) orchestratorImage(def core.Definition) (string, error) {
 	if img := eng.Image(); img != "" {
 		return img, nil
 	}
-	return "", fmt.Errorf("surface %q: image is required: set image, or engine.version with engine.repo to default to ghcr.io/<owner>/factory:<version>", s.name)
+	return "", fmt.Errorf("surface %q: image is required: set image, or engine.version to default to ghcr.io/<owner>/factory:<version>", s.name)
 }
 
 func withListenAddr(extra map[string]any, addr string) map[string]any {

@@ -53,10 +53,11 @@ func TestOrchestratorImage(t *testing.T) {
 		want string
 		err  string
 	}{
-		"configured image":    {cfg: Config{Image: "ghcr.io/acme/factory:v1"}, want: "ghcr.io/acme/factory:v1"},
-		"engine default":      {def: withEngine("0.2.0", "octo/repo"), want: "ghcr.io/octo/factory:0.2.0"},
-		"no image or engine":  {err: "image is required"},
-		"engine without repo": {def: withEngine("0.2.0", ""), err: "image is required"},
+		"configured image":   {cfg: Config{Image: "ghcr.io/acme/factory:v1"}, want: "ghcr.io/acme/factory:v1"},
+		"engine default":     {def: withEngine("0.2.0", "octo/repo"), want: "ghcr.io/octo/factory:0.2.0"},
+		"no image or engine": {err: "image is required"},
+		"engine without repo": {def: withEngine("0.2.0", ""),
+			want: "ghcr.io/zaharchenko-evgeny/factory:0.2.0"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

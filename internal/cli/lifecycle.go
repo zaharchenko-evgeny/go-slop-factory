@@ -132,14 +132,14 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
-		if err := a.checkEngineVersion(def); err != nil {
-			return err
-		}
 		surf, surfName, err := a.resolveSurface(def, surfaceOverride)
 		if err != nil {
 			return err
 		}
 		if _, isExec := surf.(runtimekit.ExecutorSurface); isExec && (explicitFg || !isRemote(surf)) {
+			if err := a.checkEngineVersion(def); err != nil {
+				return err
+			}
 			return a.runFactoryTUI(sigCtx, def, surf, surfName, true)
 		}
 	}
