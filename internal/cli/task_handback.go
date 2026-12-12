@@ -30,6 +30,9 @@ func (a *App) cmdTaskHandback(ctx context.Context, dir, surfaceOverride string, 
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task handback <ref> [--outcome O] [--note N] [--push] [--node N] [--env E] [--tracker TR]")}
 	}
+	if err := a.refuseRemoteCheckout(dir, surfaceOverride, "handback"); err != nil {
+		return err
+	}
 	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err

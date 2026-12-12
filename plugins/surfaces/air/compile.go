@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -28,6 +27,12 @@ type repository struct {
 	Host      string `json:"host,omitempty"`
 }
 
+// additionalRepo is the automation shape: an env-config uses {url, ref} instead.
+type additionalRepo struct {
+	Repository repository `json:"repository"`
+	Branch     string     `json:"branch"`
+}
+
 type agentAndModel struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -47,21 +52,21 @@ type webhook struct {
 }
 
 type automation struct {
-	ID                     *string        `json:"id"` // null creates; a real id writes a new snapshot
-	Name                   string         `json:"name"`
-	ProjectID              string         `json:"projectId,omitempty"`
-	Prompt                 string         `json:"prompt"`
-	Repository             repository     `json:"repository"`
-	AdditionalRepositories []repository   `json:"additionalRepositories,omitempty"`
-	Branch                 string         `json:"branch"`
-	Executor               string         `json:"executor"`
-	AgentAndModel          *agentAndModel `json:"agentAndModel,omitempty"`
-	OutputDescription      string         `json:"outputDescription,omitempty"`
-	Triggers               []Trigger      `json:"triggers"`
-	TriggerVcs             []triggerVcs   `json:"triggerVcs"`
-	EnvironmentConfigID    *string        `json:"environmentConfigId"`
-	MCPConnectors          []string       `json:"mcpConnectors"`
-	OutboundWebhooks       []webhook      `json:"outboundWebhooks"`
+	ID                     *string          `json:"id"` // null creates; a real id writes a new snapshot
+	Name                   string           `json:"name"`
+	ProjectID              string           `json:"projectId,omitempty"`
+	Prompt                 string           `json:"prompt"`
+	Repository             repository       `json:"repository"`
+	AdditionalRepositories []additionalRepo `json:"additionalRepositories,omitempty"`
+	Branch                 string           `json:"branch"`
+	Executor               string           `json:"executor"`
+	AgentAndModel          *agentAndModel   `json:"agentAndModel,omitempty"`
+	OutputDescription      string           `json:"outputDescription,omitempty"`
+	Triggers               []Trigger        `json:"triggers"`
+	TriggerVcs             []triggerVcs     `json:"triggerVcs"`
+	EnvironmentConfigID    *string          `json:"environmentConfigId"`
+	MCPConnectors          []string         `json:"mcpConnectors"`
+	OutboundWebhooks       []webhook        `json:"outboundWebhooks"`
 }
 
 // autoSpec is one desired automation before Air ids are known.
@@ -242,7 +247,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 
 	repos := map[string]struct {
 		primary repository
-		others  []repository
+		others  []additionalRepo
 		branch  string
 	}{}
 	for _, envName := range slices.Sorted(maps.Keys(fc.Environments)) {
@@ -261,7 +266,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			if err != nil {
 				return d, fmt.Errorf("environment %q: %w", envName, err)
 			}
-			r.others = append(r.others, or)
+			r.others = append(r.others, additionalRepo{Repository: or, Branch: cmp.Or(o.Branch, "main")})
 		}
 		r.branch = cmp.Or(primary.Branch, "main")
 		repos[envName] = r
@@ -402,89 +407,3 @@ func upstreamsFirst(autos map[string]*autoSpec) []string {
 }
 
 func stringOf(v any) string { s, _ := v.(string); return s }
-
-// ---- diffing against what Air returns ----
-
-// subset reports whether every field of want is present and equal in have. Air adds ids, timestamps
-// and defaults of its own, so only the fields the factory sets are compared.
-// shortcut: a field dropped from the definition is not detected as a change; it clears on the next real update.
-func subset(want, have any) bool {
-	switch w := want.(type) {
-	case nil:
-		return true
-	case map[string]any:
-		h, _ := have.(map[string]any)
-		for k, wv := range w {
-			if !subset(wv, h[k]) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		h, _ := have.([]any)
-		if len(w) != len(h) {
-			return false
-		}
-		for i := range w {
-			if !subset(w[i], h[i]) {
-				return false
-			}
-		}
-		return true
-	}
-	return reflect.DeepEqual(want, have)
-}
-
-// comparable drops what Air never echoes back: the request id and secret values (masked on read).
-func comparable(want object) object {
-	out := core.CloneMap(want)
-	delete(out, "id")
-	if vars, ok := out["variables"].([]any); ok {
-		masked := make([]any, len(vars))
-		for i, v := range vars {
-			m := core.CloneMap(v.(map[string]any))
-			if m["isSecret"] == true {
-				delete(m, "value")
-			}
-			masked[i] = m
-		}
-		out["variables"] = masked
-	}
-	return out
-}
-
-func changedKeys(want, have object) string {
-	var out []string
-	for _, k := range slices.Sorted(maps.Keys(want)) {
-		if !subset(want[k], have[k]) {
-			out = append(out, k)
-		}
-	}
-	return "changed: " + strings.Join(out, ", ")
-}
-
-func diffItems(kind string, want, have map[string]object) []core.PlanItem {
-	names := map[string]bool{}
-	for n := range want {
-		names[n] = true
-	}
-	for n := range have {
-		names[n] = true
-	}
-	var items []core.PlanItem
-	for _, n := range slices.Sorted(maps.Keys(names)) {
-		w, wok := want[n]
-		h, hok := have[n]
-		switch {
-		case wok && !hok:
-			items = append(items, core.PlanItem{Action: "create", Kind: kind, Name: n})
-		case !wok:
-			items = append(items, core.PlanItem{Action: "delete", Kind: kind, Name: n})
-		case !subset(comparable(w), h):
-			items = append(items, core.PlanItem{Action: "update", Kind: kind, Name: n, Detail: changedKeys(comparable(w), h)})
-		default:
-			items = append(items, core.PlanItem{Action: "noop", Kind: kind, Name: n})
-		}
-	}
-	return items
-}

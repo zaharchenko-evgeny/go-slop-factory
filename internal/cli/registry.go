@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,17 +80,22 @@ func resolveFactoryDir(dirFlag, factoryName string, dirExplicit bool) (string, e
 	}
 	rec, ok := reg.Factories[factoryName]
 	if !ok {
-		names := make([]string, 0, len(reg.Factories))
-		for n := range reg.Factories {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		if len(names) == 0 {
-			return "", &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (no factories registered; run 'factory registry add <dir>')", factoryName)}
-		}
-		return "", &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (registered: %s)", factoryName, strings.Join(names, ", "))}
+		return "", unknownFactoryError(reg, factoryName)
 	}
 	return rec.Dir, nil
+}
+
+// unknownFactoryError is the one message for a name that the registry does not hold.
+func unknownFactoryError(reg state.RegistryFile, name string) error {
+	names := make([]string, 0, len(reg.Factories))
+	for n := range reg.Factories {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (no factories registered; run 'factory registry add <dir>')", name)}
+	}
+	return &ExitError{Code: 2, Err: fmt.Errorf("unknown factory %q (registered: %s)", name, strings.Join(names, ", "))}
 }
 
 func (a *App) cmdRegistry(args []string, jsonOut bool) error {
@@ -172,7 +178,29 @@ func (a *App) printRegistryList(path string, jsonOut bool) error {
 	return nil
 }
 
-func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
+// cmdOverview reports the registry; --only (repeatable or comma-separated) and -F narrow it to chosen factories.
+func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride, factoryName string, args []string, jsonOut bool) error {
+	fs := flag.NewFlagSet("overview", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	var only stringSliceFlag
+	fs.Var(&only, "only", "report only these registered factories (repeatable or comma-separated)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return &ExitError{Code: 2, Err: err}
+	}
+	if fs.NArg() > 0 {
+		return &ExitError{Code: 2, Err: fmt.Errorf("unexpected overview argument %q", fs.Arg(0))}
+	}
+	want := map[string]bool{}
+	for _, v := range only {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				want[name] = true
+			}
+		}
+	}
+	if factoryName != "" {
+		want[factoryName] = true
+	}
 	path, err := state.RegistryPath()
 	if err != nil {
 		return err
@@ -181,8 +209,16 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride string, json
 	if err != nil {
 		return err
 	}
+	for name := range want {
+		if _, ok := reg.Factories[name]; !ok {
+			return unknownFactoryError(reg, name)
+		}
+	}
 	records := make([]state.FactoryRecord, 0, len(reg.Factories))
-	for _, rec := range reg.Factories {
+	for name, rec := range reg.Factories {
+		if len(want) > 0 && !want[name] {
+			continue
+		}
 		records = append(records, refreshFactoryRecord(rec))
 	}
 	if len(records) == 0 {
@@ -245,6 +281,15 @@ func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride stri
 }
 
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
+	if def, err := plugins.LoadDefinition(dir); err == nil {
+		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
+			if remote, ok := surf.(core.RemoteSurface); ok {
+				if st, tasks, handled, err := remoteSnapshot(ctx, def, surf, remote); handled {
+					return st, tasks, err
+				}
+			}
+		}
+	}
 	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return core.SurfaceStatus{}, ui.TasksInfo{}, err

@@ -1,0 +1,168 @@
+package kubernetes
+
+import (
+	"fmt"
+	"net"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
+)
+
+const (
+	defaultNamespace   = "default"
+	defaultStorageSize = "1Gi"
+	defaultGrace       = 10 * time.Minute
+	defaultWebhookPort = 8080
+)
+
+var (
+	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+	quantity     = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$`)
+)
+
+// Config is the kubernetes-specific keys of a surfaces.<name> block. The runtime keys (executor,
+// harness, max_parallel, poll_interval, reconcile_interval, extra) belong to orchestratorkit.Config.
+type Config struct {
+	Context     string   `yaml:"context,omitempty"`
+	Namespace   string   `yaml:"namespace,omitempty"`
+	Image       string   `yaml:"image,omitempty"`
+	Storage     Storage  `yaml:"storage,omitempty"`
+	GracePeriod string   `yaml:"grace_period,omitempty"`
+	EnvFrom     []string `yaml:"env_from,omitempty"`
+	Manifests   []string `yaml:"manifests,omitempty"`
+	Webhooks    Webhooks `yaml:"webhooks,omitempty"`
+
+	grace time.Duration
+}
+
+// Storage sizes the PVC that holds the state directory.
+type Storage struct {
+	Size  string `yaml:"size,omitempty"`
+	Class string `yaml:"class,omitempty"`
+}
+
+// Webhooks exposes the webhook event source of the orchestrator pod.
+type Webhooks struct {
+	Service bool    `yaml:"service,omitempty"`
+	Ingress Ingress `yaml:"ingress,omitempty"`
+}
+
+// Ingress routes a host to the webhook Service.
+type Ingress struct {
+	Host string `yaml:"host,omitempty"`
+}
+
+// knownKeys are the keys of a surfaces.<name> block besides type, journal and run_stats: this
+// surface's own and the runtime keys of orchestratorkit.Config that apply in a cluster.
+var knownKeys = []string{
+	"context", "namespace", "image", "storage", "grace_period", "env_from", "manifests", "webhooks",
+	"executor", "harness", "max_parallel", "poll_interval", "reconcile_interval", "extra",
+}
+
+// decodeConfig validates the surface block at the boundary: unknown keys, value shapes and defaults.
+func decodeConfig(name string, sc core.SurfaceConfig) (Config, orchestratorkit.Config, error) {
+	fail := func(format string, args ...any) (Config, orchestratorkit.Config, error) {
+		return Config{}, orchestratorkit.Config{}, fmt.Errorf("surface %q: %s", name, fmt.Sprintf(format, args...))
+	}
+	var c Config
+	if err := sc.Decode(&c); err != nil {
+		return fail("%v", err)
+	}
+	for k := range sc.Config {
+		if !slices.Contains(knownKeys, k) {
+			return fail("unknown key %q (known: %s)", k, strings.Join(knownKeys, ", "))
+		}
+	}
+	var rt orchestratorkit.Config
+	rt.SurfaceConfig = sc
+	if err := sc.Decode(&rt); err != nil {
+		return fail("%v", err)
+	}
+
+	if rt.Executor == "" {
+		return fail("executor is required: a key in executors, with type pod and an image")
+	}
+	if c.Namespace == "" {
+		c.Namespace = defaultNamespace
+	}
+	if !dnsLabel.MatchString(c.Namespace) || len(c.Namespace) > 63 {
+		return fail("namespace %q is not a valid DNS label", c.Namespace)
+	}
+	if strings.TrimSpace(c.Image) == "" || strings.ContainsAny(c.Image, " \t\n") {
+		return fail("image is required: the orchestrator image, for example ghcr.io/org/factory:v1")
+	}
+	if strings.ContainsAny(c.Context, " \t\n") {
+		return fail("invalid context %q", c.Context)
+	}
+	if c.Storage.Size == "" {
+		c.Storage.Size = defaultStorageSize
+	}
+	if !quantity.MatchString(c.Storage.Size) {
+		return fail("storage.size %q is not a Kubernetes quantity (for example 10Gi)", c.Storage.Size)
+	}
+	if c.Storage.Class != "" && !dnsSubdomain.MatchString(c.Storage.Class) {
+		return fail("storage.class %q is not a valid StorageClass name", c.Storage.Class)
+	}
+	c.grace = defaultGrace
+	if c.GracePeriod != "" {
+		d, err := time.ParseDuration(c.GracePeriod)
+		if err != nil || d < 0 {
+			return fail("invalid grace_period %q", c.GracePeriod)
+		}
+		c.grace = d
+	}
+	for _, s := range c.EnvFrom {
+		if !dnsSubdomain.MatchString(s) || len(s) > 253 {
+			return fail("env_from %q is not a valid Secret name", s)
+		}
+	}
+	for _, m := range c.Manifests {
+		if clean := path.Clean(m); m == "" || path.IsAbs(m) || clean == ".." || strings.HasPrefix(clean, "../") {
+			return fail("manifests entry %q must be a directory inside the definition directory", m)
+		}
+	}
+	if h := c.Webhooks.Ingress.Host; h != "" {
+		if !dnsSubdomain.MatchString(h) || len(h) > 253 {
+			return fail("webhooks.ingress.host %q is not a valid host name", h)
+		}
+		c.Webhooks.Service = true
+	}
+	if c.Webhooks.Service {
+		addr, _ := rt.Extra["listen_addr"].(string)
+		if addr == "" {
+			rt.Extra = withListenAddr(rt.Extra, "0.0.0.0:"+strconv.Itoa(defaultWebhookPort))
+		} else if _, err := webhookPort(addr); err != nil {
+			return fail("extra.listen_addr %q: %v", addr, err)
+		}
+	}
+	return c, rt, nil
+}
+
+func withListenAddr(extra map[string]any, addr string) map[string]any {
+	out := map[string]any{}
+	for k, v := range extra {
+		out[k] = v
+	}
+	out["listen_addr"] = addr
+	return out
+}
+
+// webhookPort is the port of the webhook source's listen address.
+func webhookPort(addr string) (int, error) {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, fmt.Errorf("invalid port %q", p)
+	}
+	return n, nil
+}
