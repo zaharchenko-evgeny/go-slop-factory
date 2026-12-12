@@ -43,6 +43,7 @@ Host worktrees are bind-mounted at their own paths. The agent command runs with 
 - `env` and `secrets` are passed as `sbx exec -e NAME=value` arguments, so values show in the host process list.
 - The writable repo is the primary workspace. Sibling repos, the skills dir and the config dir mount read-only.
 - Sandboxes are named `factory-<factory>-<run>`.
+- `EvictIdle` is a no-op: a stopped sandbox cannot be inspected for unpushed commits, so only `reuse_ttl` prunes idle sandboxes.
 
 ## Example
 

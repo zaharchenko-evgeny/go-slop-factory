@@ -173,6 +173,10 @@ type ContainerExecutor interface {
 	StopTask(ctx context.Context, taskKey string) error
 	ReleaseTask(ctx context.Context, taskKey string) error
 	PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error)
+	// EvictIdle frees capacity under pressure: it deletes idle task targets, oldest first, and
+	// returns the targets it deleted. It never touches a target with an active run or one whose
+	// workspace still holds work.
+	EvictIdle(ctx context.Context) ([]string, error)
 }
 
 // Agent translates a neutral AgentRunSpec into a harness-specific CLI command and config files.

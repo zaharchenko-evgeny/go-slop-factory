@@ -58,17 +58,14 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 		return runtimekit.RunHandle{}, err
 	}
 	pod := e.Target(ws.RunID)
-	created, err := e.ensurePod(ctx, pod, entry, ws.RunID)
-	if err != nil {
-		return runtimekit.RunHandle{}, fmt.Errorf("create pod %s: %w", pod, err)
-	}
+	created := false
 	fail := func(err error) (runtimekit.RunHandle, error) {
 		if created {
 			_ = e.deletePod(context.WithoutCancel(ctx), pod)
 		}
 		return runtimekit.RunHandle{}, err
 	}
-	if err := e.waitReady(ctx, pod); err != nil {
+	if created, err = e.awaitPod(ctx, pod, entry, ws.RunID); err != nil {
 		return fail(err)
 	}
 	workDir := cmd.WorkDir

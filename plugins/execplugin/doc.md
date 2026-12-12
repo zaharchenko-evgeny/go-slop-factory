@@ -33,6 +33,7 @@ The program speaks newline-delimited JSON-RPC 2.0 over stdin and stdout. Any lan
 | Tracker | `tracker.ensure_stages` | `{stages}` | none |
 | Tracker | `tracker.apply` | `{effect}` | none |
 | Tracker | `tracker.poll` | `{scope, since}` | list of Event |
+| Tracker | `tracker.create_task` | `{spec}` where spec carries `title`, `body`, `stage`, `labels`, `fields` and the optional `blocked_by` ref list | TaskRef |
 | VCS | `vcs.read_pr` | `{repo, branch}` | PRFacts or null |
 | VCS | `vcs.push_branch` | `{worktree, branch}` | `{head_sha}` |
 | VCS | `vcs.apply` | `{effect}` | none |
@@ -55,6 +56,7 @@ Secrets reach the program through the inherited environment. Do not write secret
 - An exec effect handler takes precedence for its kinds, including built-in kinds.
 - List custom kinds in `kinds` on the `effects:` entry, next to `adapter`, so Compile accepts them. Without `kinds` the handler serves `log.put`.
 - Tracker results with no `tracker` field get the tracker name.
+- `tracker.create_task` is optional: implement it to support `factory task submit`. Honour `spec.blocked_by` by creating the same blocker edge `tracker.read_task` reports as `blockers_closed`.
 - List the event kinds the source emits in `exec_event_source.events`; a node's `on:` accepts only declared kinds.
 - The event source starts only when `exec_event_source` is set. The first poll asks for events since the surface loop started. `since` advances to the start of the last successful poll, so a failed poll is retried over the same window. Give events stable keys.
 

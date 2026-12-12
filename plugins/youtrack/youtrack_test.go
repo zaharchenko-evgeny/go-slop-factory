@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,10 @@ type fakeYT struct {
 }
 
 func newFake(t *testing.T, extra map[string]any) (*fakeYT, *Tracker) {
+	return newFakePrefix(t, "stage:", extra)
+}
+
+func newFakePrefix(t *testing.T, prefix string, extra map[string]any) (*fakeYT, *Tracker) {
 	f := &fakeYT{issues: map[string]*yIssue{}, tags: map[string]string{}, clock: time.Now().Add(-time.Hour).UnixMilli()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/issues", f.h(f.search))
@@ -71,7 +76,7 @@ func newFake(t *testing.T, extra map[string]any) (*fakeYT, *Tracker) {
 	t.Cleanup(srv.Close)
 	t.Setenv("YT_TEST_TOKEN", "perm:abc")
 	tr, err := New("yt", trackerkit.Config{
-		Adapter: adapter, URL: srv.URL, Project: "PRJ", TokenEnv: "YT_TEST_TOKEN", LabelPrefix: "stage:",
+		Adapter: adapter, URL: srv.URL, Project: "PRJ", TokenEnv: "YT_TEST_TOKEN", LabelPrefix: prefix,
 		DoneState:    "Done",
 		StateMirror:  map[string]string{"in-progress": "In Progress", "done": "Done"},
 		ScopedPrefix: []string{"risk:"}, Extra: extra,
@@ -393,9 +398,12 @@ func read(t *testing.T, tr *Tracker, id string) core.TaskFacts {
 
 func TestListActiveBuildsScopedQueryAndSkipsResolved(t *testing.T) {
 	f, tr := newFake(t, nil)
-	f.add("a", map[string]string{"Subsystem": "Harbor"})
-	f.add("b", map[string]string{"Subsystem": "Other"})
+	a := f.add("a", map[string]string{"Subsystem": "Harbor"})
+	a.Tags = []string{f.tagID("stage:todo")}
+	b := f.add("b", map[string]string{"Subsystem": "Other"})
+	b.Tags = []string{f.tagID("stage:todo")}
 	done := f.add("c", map[string]string{"Subsystem": "Harbor"})
+	done.Tags = []string{f.tagID("stage:todo")}
 	now := int64(1)
 	done.Resolved = &now
 	refs, err := tr.ListActive(context.Background(), map[string]string{"Subsystem": "Harbor"})
@@ -413,11 +421,40 @@ func TestListActiveBuildsScopedQueryAndSkipsResolved(t *testing.T) {
 func TestListActivePaginates(t *testing.T) {
 	f, tr := newFake(t, nil)
 	for i := 0; i < 230; i++ {
-		f.add("t", nil)
+		if i := f.add("t", nil); i != nil {
+			i.Tags = []string{f.tagID("stage:todo")}
+		}
 	}
 	refs, err := tr.ListActive(context.Background(), nil)
 	if err != nil || len(refs) != 230 {
 		t.Fatalf("got %d err %v", len(refs), err)
+	}
+}
+
+func TestListActiveSkipsIssuesWithoutStageTag(t *testing.T) {
+	f, tr := newFake(t, nil)
+	plain := f.add("just a bug", map[string]string{"Subsystem": "Harbor"})
+	plain.Tags = []string{f.tagID("bug")}
+	staged := f.add("todo", map[string]string{"Subsystem": "Harbor"})
+	staged.Tags = []string{f.tagID("stage:todo")}
+	refs, err := tr.ListActive(context.Background(), nil)
+	if err != nil || len(refs) != 1 || refs[0].ID != staged.ID {
+		t.Fatalf("refs=%v err=%v", refs, err)
+	}
+}
+
+func TestFactoryPrefixIgnoresLessonTag(t *testing.T) {
+	f, tr := newFakePrefix(t, "factory:", nil)
+	lesson := f.add("lesson", nil)
+	lesson.Tags = []string{f.tagID(trackerkit.LessonLabel)}
+	blocked := f.add("blocked", nil)
+	blocked.Tags = []string{f.tagID("factory:blocked")}
+	if got := read(t, tr, lesson.ID).Stage; got != "" {
+		t.Fatalf("lesson stage = %q, want empty", got)
+	}
+	refs, err := tr.ListActive(context.Background(), nil)
+	if err != nil || len(refs) != 1 || refs[0].ID != blocked.ID {
+		t.Fatalf("refs=%v err=%v", refs, err)
 	}
 }
 
@@ -691,6 +728,19 @@ func TestYouTrackKittest(t *testing.T) {
 					is.Comments = append(is.Comments, yComment{ID: c.ID, Text: c.Body, Created: f.clock, Login: c.Author})
 				}
 				is.Updated = f.clock
+			},
+			StageLess: func() []string {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				var out []string
+				for id, i := range f.issues {
+					staged := i.Resolved == nil && slices.ContainsFunc(i.Tags, func(tg string) bool { return strings.HasPrefix(f.tags[tg], "stage:") })
+					if i.Resolved == nil && !staged {
+						out = append(out, id)
+					}
+				}
+				sort.Strings(out)
+				return out
 			},
 		}
 	})
