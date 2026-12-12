@@ -54,7 +54,8 @@
       "ID": "finish-merged",
       "Node": "",
       "On": [
-        "pr.merged"
+        "pr.merged",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,
@@ -90,7 +91,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"needs-review\" \u0026\u0026 pr != null \u0026\u0026 (pr.human_approved_at_head || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind",
+      "When": "task.stage == \"needs-review\" \u0026\u0026 pr != null \u0026\u0026 !pr.merged \u0026\u0026 (pr.human_approved_at_head || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind",
       "Do": [
         {
           "Kind": "label.unset",
@@ -715,7 +716,7 @@
         "engine"
       ],
       "Filters": null,
-      "When": "task.stage == \"triage\"",
+      "When": "task.stage == \"triage\" \u0026\u0026 !task.closed",
       "Do": [
         {
           "Kind": "run.start",
@@ -1238,7 +1239,8 @@
       "On": [
         "ci.updated",
         "pr.pushed",
-        "schedule.tick"
+        "schedule.tick",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,
@@ -1323,7 +1325,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"ready\" \u0026\u0026 task.blockers_closed",
+      "When": "task.stage == \"ready\" \u0026\u0026 task.blockers_closed \u0026\u0026 !task.closed",
       "Do": [
         {
           "Kind": "stage.set",
@@ -1422,7 +1424,8 @@
       "On": [
         "ci.updated",
         "pr.pushed",
-        "schedule.tick"
+        "schedule.tick",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,
@@ -1444,7 +1447,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "(task.stage == \"needs-answers\" || task.stage == \"blocked\") \u0026\u0026 task.last_human_comment_after_bot",
+      "When": "(task.stage == \"needs-answers\" || task.stage == \"blocked\") \u0026\u0026 task.last_human_comment_after_bot \u0026\u0026 !task.closed",
       "Do": [
         {
           "Kind": "label.unset",
