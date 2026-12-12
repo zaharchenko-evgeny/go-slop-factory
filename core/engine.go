@@ -28,6 +28,11 @@ type ProcessOpts struct {
 	// key. Only durable deliveries set it: synthetic keys (probes, reconcile ticks) repeat across
 	// drives and would skip real work.
 	Ledger EffectLedger
+	// StageEntry reads how many stage entries the task has and so which run.start key the tick
+	// builds. Every tick sets it, a probe included: a probe that keys a start differently from the
+	// durable tick that ran the node starts that node twice. Recording an entry stays with the
+	// durable ledger, because a synthetic tick repeats.
+	StageEntry StageEntryJournal
 }
 
 // Engine executes the core read -> decide -> apply loop using registered plugins.

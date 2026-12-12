@@ -117,6 +117,9 @@ func (q *Deliveries) Process(ctx context.Context, eng *Engine, d Delivery, opts 
 		return nil, errors.New("deliveries engine is nil")
 	}
 	opts.Ledger = q.j
+	if se, ok := q.j.(StageEntryJournal); ok {
+		opts.StageEntry = se
+	}
 	return eng.ProcessEvent(ctx, d.Event, d.Run, opts)
 }
 

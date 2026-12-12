@@ -81,17 +81,16 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 // tickFacts reads fresh facts for one tick and, when the tracker reports no attempt count, fills it
 // from the journal's stage entries. A task on a tracker without history then still gets a run.start
 // key that changes on every stage entry, rather than one fixed key per node.
-func (e *Engine) tickFacts(ctx context.Context, envName string, ref TaskRef, runFacts *RunFacts, l EffectLedger) (Facts, error) {
+func (e *Engine) tickFacts(ctx context.Context, envName string, ref TaskRef, runFacts *RunFacts, opts ProcessOpts) (Facts, error) {
 	facts, err := e.ReadFacts(ctx, envName, ref, runFacts)
 	if err != nil {
 		return Facts{}, err
 	}
-	se, ok := l.(StageEntryJournal)
-	if !ok || facts.Task.ID == "" || facts.Task.StageAttempts != 0 {
+	if opts.StageEntry == nil || facts.Task.ID == "" || facts.Task.StageAttempts != 0 {
 		return facts, nil
 	}
 	taskRef := TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	n, err := se.StageEntries(ctx, envName, taskRef)
+	n, err := opts.StageEntry.StageEntries(ctx, envName, taskRef)
 	if err != nil {
 		return Facts{}, fmt.Errorf("read stage entries of %s: %w", taskRef, err)
 	}

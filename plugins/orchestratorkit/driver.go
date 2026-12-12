@@ -214,6 +214,9 @@ func (c runControl) CancelRun(ctx context.Context, eff core.Effect, facts core.F
 // processEvent drains a synthetic event (a probe) and its derived domain events.
 func (d *driver) processEvent(ctx context.Context, ev core.Event, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	opts.Runs = runControl{d: d, rs: rs}
+	if se, ok := d.j.(core.StageEntryJournal); ok {
+		opts.StageEntry = se // a probe keys its starts like the durable tick that ran the node
+	}
 	return d.eng.ProcessEvent(ctx, ev, nil, opts)
 }
 

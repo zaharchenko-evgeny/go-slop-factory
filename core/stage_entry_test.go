@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -23,17 +24,32 @@ func (s *stageLedger) EnterStage(context.Context, string, core.TaskRef) error {
 	return nil
 }
 
-// startKey drives one manual delivery through eng and returns the run.start key it handed over.
-func startKey(t *testing.T, eng *core.Engine, l core.EffectLedger, root string) string {
+// startKey drives one manual delivery through eng with opts and returns the run.start key it handed over.
+func startKey(t *testing.T, eng *core.Engine, opts core.ProcessOpts, root string) string {
 	t.Helper()
 	runs := &recordingRuns{}
-	if _, err := eng.ProcessEvent(context.Background(), manualDelivery(root).Event, nil, core.ProcessOpts{Ledger: l, Runs: runs}); err != nil {
+	opts.Runs = runs
+	if _, err := eng.ProcessEvent(context.Background(), manualDelivery(root).Event, nil, opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(runs.started) != 1 {
 		t.Fatalf("started = %v, want one run", runs.started)
 	}
 	return runs.started[0].Key
+}
+
+// claimingRuns refuses a run.start key a run already holds, like runtimekit.RunStore.ClaimRun.
+type claimingRuns struct {
+	recordingRuns
+	keys map[string]bool
+}
+
+func (c *claimingRuns) StartRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
+	if c.keys[eff.Key] {
+		return errors.New("start key held by a run")
+	}
+	c.keys[eff.Key] = true
+	return c.recordingRuns.StartRun(ctx, eff, facts)
 }
 
 // nodeEngine decides the one node n's start for every manual event.
@@ -48,12 +64,41 @@ func TestRunStartKeyTakesStageEntriesFromTheJournal(t *testing.T) {
 	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}
 	eng := nodeEngine(t, tr)
 	l := &stageLedger{EffectLedger: newMemJournal(), entries: 1}
-	if got := startKey(t, eng, l, "ev-1"); !strings.HasSuffix(got, ":n:1") {
+	if got := startKey(t, eng, core.ProcessOpts{Ledger: l, StageEntry: l}, "ev-1"); !strings.HasSuffix(got, ":n:1") {
 		t.Fatalf("key = %s, want the first stage entry", got)
 	}
 	l.entries = 2
-	if got := startKey(t, eng, l, "ev-2"); !strings.HasSuffix(got, ":n:2") {
+	if got := startKey(t, eng, core.ProcessOpts{Ledger: l, StageEntry: l}, "ev-2"); !strings.HasSuffix(got, ":n:2") {
 		t.Fatalf("key = %s, want the second stage entry", got)
+	}
+}
+
+// A probe tick and the durable tick of the same stage entry must build the same key: otherwise a node
+// started by a durable tick is started again by the next probe.
+func TestProbeTickKeysAStartLikeTheDurableTick(t *testing.T) {
+	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}
+	eng := nodeEngine(t, tr)
+	l := &stageLedger{EffectLedger: newMemJournal(), entries: 3}
+	durable := startKey(t, eng, core.ProcessOpts{Ledger: l, StageEntry: l}, "ev-1")
+	probe := startKey(t, eng, core.ProcessOpts{StageEntry: l}, "probe-1")
+	if durable != probe {
+		t.Fatalf("durable = %s, probe = %s, want one key", durable, probe)
+	}
+}
+
+// A stranded task keeps the run that holds the pre-journal key :0; a probe tick reads the journal's
+// count and starts the node again under a key no run holds.
+func TestProbeTickStartsAStrandedTaskAgain(t *testing.T) {
+	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}
+	eng := nodeEngine(t, tr)
+	l := &stageLedger{EffectLedger: newMemJournal(), entries: 2}
+	runs := &claimingRuns{keys: map[string]bool{"run.start:main:t:T-1:n:0": true}}
+	if _, err := eng.ProcessEvent(context.Background(), manualDelivery("probe-1").Event, nil,
+		core.ProcessOpts{StageEntry: l, Runs: runs}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.started) != 1 || !strings.HasSuffix(runs.started[0].Key, ":n:2") {
+		t.Fatalf("started = %v, want the second stage entry of the node", runs.started)
 	}
 }
 
@@ -62,7 +107,7 @@ func TestRunStartKeyKeepsTheTrackersAttemptCount(t *testing.T) {
 	tr := &stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open", StageAttempts: 4}}
 	eng := nodeEngine(t, tr)
 	l := &stageLedger{EffectLedger: newMemJournal(), entries: 1}
-	if got := startKey(t, eng, l, "ev"); !strings.HasSuffix(got, ":n:4") {
+	if got := startKey(t, eng, core.ProcessOpts{Ledger: l, StageEntry: l}, "ev"); !strings.HasSuffix(got, ":n:4") {
 		t.Fatalf("key = %s, want the tracker's attempt count", got)
 	}
 }
@@ -76,7 +121,7 @@ func TestMovingStageSetRecordsAStageEntry(t *testing.T) {
 	l := &stageLedger{EffectLedger: newMemJournal(), entries: 1}
 	for i, want := range []int{2, 2} { // the second stage.set sets the stage the task is already in
 		dl := manualDelivery("ev-" + string(rune('a'+i)))
-		if _, err := eng.ProcessEvent(ctx, dl.Event, nil, core.ProcessOpts{Ledger: l}); err != nil {
+		if _, err := eng.ProcessEvent(ctx, dl.Event, nil, core.ProcessOpts{Ledger: l, StageEntry: l}); err != nil {
 			t.Fatal(err)
 		}
 		if l.entries != want {
