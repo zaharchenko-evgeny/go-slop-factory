@@ -239,7 +239,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	}, "a", "b")
 
 	root := t.TempDir()
-	bins, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev"))
+	bins, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	if err := os.Remove(filepath.Join(def.Dir, "dl", "b")); err != nil {
 		t.Fatal(err)
 	}
-	again, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev"))
+	again, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
 	if err != nil || !slices.Equal(again, bins) {
 		t.Fatalf("repeat run: %q %v", again, err)
 	}
@@ -282,7 +282,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	badRoot := t.TempDir()
 	bad := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x", URL: fileURL("a"),
 		SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}}}, "a")
-	if _, err := EnsureTools(context.Background(), badRoot, ResolveTools(bad, "", "dev")); err == nil || !strings.Contains(err.Error(), "mismatch") {
+	if _, err := EnsureTools(context.Background(), badRoot, ResolveTools(bad, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("want mismatch, got %v", err)
 	}
 	if markers := readyMarkers(t, badRoot); len(markers) != 0 {
@@ -292,7 +292,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	// No url for the running platform.
 	none := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x",
 		URLs: map[string]string{"other/arch": fileURL("a")}, SHA256: sums(payloadA)}}}}, "a")
-	if _, err := EnsureTools(context.Background(), t.TempDir(), ResolveTools(none, "", "dev")); err == nil || !strings.Contains(err.Error(), platform) {
+	if _, err := EnsureTools(context.Background(), t.TempDir(), ResolveTools(none, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), platform) {
 		t.Fatalf("want missing url for %s, got %v", platform, err)
 	}
 }
@@ -442,4 +442,74 @@ func TestRuntimeSurfaceFailClosedAndHarnessCheck(t *testing.T) {
 	if errs := validate("remote", map[string]AgentSpec{"a": {Harness: "cloud-cli"}}, map[string]core.NodeSpec{"n": {Agent: "a"}}); len(errs) != 0 {
 		t.Fatalf("remote surface with cloud-cli harness: errs = %v", errs)
 	}
+}
+
+// toolAgent stands in for a harness that ships its CLI as a default tool.
+type toolAgent struct {
+	pkg string
+}
+
+func (a toolAgent) Name() string                                { return "fake" }
+func (a toolAgent) BuildCommand(AgentRunSpec) (AgentCmd, error) { return AgentCmd{}, nil }
+
+func (a toolAgent) DefaultTool() (string, ToolSpec) {
+	return "fake", ToolSpec{Config: map[string]any{"npm": []string{a.pkg}}}
+}
+
+func toolNames(tools []Tool) []string {
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+func TestResolveToolsUnionsAgentDefaultAndOverride(t *testing.T) {
+	def := newDef(t)
+	withTools := func(tools map[string]ToolSpec) {
+		rk := Config(def)
+		rk.Defaults.Tools = []string{"base"}
+		rk.Roles["dev"] = RoleSpec{Tools: []string{"mine"}}
+		rk.Tools = tools
+		def.Factory = Set(def.Factory, rk)
+	}
+	withTools(map[string]ToolSpec{"base": {Script: "base.sh"}, "mine": {Script: "mine.sh"}, "extra": {Script: "extra.sh"}})
+	def.Factory.Environments = map[string]core.EnvironmentSpec{"main": {Tools: []string{"extra", "base"}}}
+
+	agent := toolAgent{pkg: "@example/cli@1.0.0"}
+	tools := ResolveTools(def, "main", "dev", agent)
+	// defaults, then environment, then role, then the agent's default tool; repeats drop to the first.
+	if got, want := toolNames(tools), []string{"base", "extra", "mine", "fake"}; !slices.Equal(got, want) {
+		t.Fatalf("union = %v, want %v", got, want)
+	}
+	if got := tools[3].Spec.Config["npm"]; !slices.Equal(toAnySlice(got), []any{"@example/cli@1.0.0"}) {
+		t.Fatalf("default spec = %v", got)
+	}
+
+	// A tools entry with the same name replaces the default spec.
+	withTools(map[string]ToolSpec{"base": {Script: "base.sh"}, "mine": {Script: "mine.sh"}, "extra": {Script: "extra.sh"}, "fake": {Script: "pin.sh"}})
+	tools = ResolveTools(def, "main", "dev", agent)
+	if got := tools[3].Spec.Script; got != "pin.sh" {
+		t.Fatalf("override spec = %q", got)
+	}
+
+	// Without an agent, or with an agent that installs nothing, the union is the declared tools.
+	for _, a := range []Agent{nil, noToolAgent{}} {
+		if got := toolNames(ResolveTools(def, "main", "dev", a)); slices.Contains(got, "fake") {
+			t.Fatalf("%T added a default tool: %v", a, got)
+		}
+	}
+}
+
+// noToolAgent is a harness with no default tool, such as command.
+type noToolAgent struct{}
+
+func (noToolAgent) Name() string                                { return "command" }
+func (noToolAgent) BuildCommand(AgentRunSpec) (AgentCmd, error) { return AgentCmd{}, nil }
+
+func toAnySlice(v any) []any {
+	b, _ := json.Marshal(v)
+	var out []any
+	_ = json.Unmarshal(b, &out)
+	return out
 }

@@ -35,8 +35,9 @@ type packageToolSpec struct {
 	NPM []string `yaml:"npm" json:"npm"`
 }
 
-// ResolveTools returns the ordered, deduped tools of defaults + environment + role.
-func ResolveTools(def core.Definition, envName, roleName string) []Tool {
+// ResolveTools returns the ordered, deduped tools of defaults + environment + role + the agent's
+// default tool. An entry in tools with the same name replaces a default spec.
+func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []Tool {
 	d := Config(def)
 	var names []string
 	names = append(names, d.Defaults.Tools...)
@@ -46,13 +47,34 @@ func ResolveTools(def core.Definition, envName, roleName string) []Tool {
 	if role, ok := d.Roles[roleName]; ok {
 		names = append(names, role.Tools...)
 	}
+	defaultName, defaultSpec := agentDefaultTool(agent)
+	if defaultName != "" {
+		names = append(names, defaultName)
+	}
 	var out []Tool
 	for _, n := range dedupe(names) {
-		if spec, ok := d.Tools[n]; ok {
+		spec, ok := d.Tools[n]
+		if !ok && n == defaultName {
+			spec, ok = defaultSpec, true
+		}
+		if ok {
 			out = append(out, Tool{Name: n, Spec: spec, Dir: def.Dir})
 		}
 	}
 	return out
+}
+
+// agentDefaultTool returns the tool the agent installs for itself; empty when it provides none.
+func agentDefaultTool(agent Agent) (string, ToolSpec) {
+	tp, ok := agent.(ToolProvider)
+	if !ok || agent == nil {
+		return "", ToolSpec{}
+	}
+	name, spec := tp.DefaultTool()
+	if name == "" {
+		return "", ToolSpec{}
+	}
+	return name, spec
 }
 
 // toolHash returns a deterministic 16-hex-char hash of one tool spec, including any Script content.

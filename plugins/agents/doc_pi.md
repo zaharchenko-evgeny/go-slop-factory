@@ -21,7 +21,7 @@ Runs `pi -p --mode json [--model M] [--thinking R] [--mcp-config <run config dir
 
 ## Prerequisites
 
-- The `pi` CLI on the executor `PATH` (host or image).
+- `pi` is a tool of the run: the engine installs it from npm (`@earendil-works/pi-coding-agent`, pinned in Go) unless `factory.yaml` declares a `tools.pi` entry, which replaces the default. On `worktree`, the installed default tool goes first on `PATH` and shadows a `pi` CLI the user installed.
 - MCP servers from the role are written to `mcp-config.json` (mode 0600) and passed with `--mcp-config`.
 
 ## Example

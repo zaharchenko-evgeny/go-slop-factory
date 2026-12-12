@@ -230,6 +230,9 @@ func agentCommands() map[string]command {
 		"mcp": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdMCP(ctx, c.dir, c.args)
 		}),
+		"setup": agentCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdSetup(ctx, c.dir, c.args)
+		}),
 	}
 }
 

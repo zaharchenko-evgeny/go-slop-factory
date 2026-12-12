@@ -119,7 +119,7 @@ func latestTaskRun(ctx context.Context, rs runtimekit.RunStore, ref core.TaskRef
 	return nil
 }
 
-func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName string) (runtimekit.Workspace, error) {
+func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
 	d := tw.d
 	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
 	for _, p := range []string{outDir, skillsDir, configDir} {
@@ -129,7 +129,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	var toolDirs []string
 	if d.ex.Caps().Isolation == "host" {
-		tools := runtimekit.ResolveTools(d.def, tw.envName, roleName)
+		tools := runtimekit.ResolveTools(d.def, tw.envName, roleName, agent)
 		d.toolsMu.Lock()
 		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools)
 		d.toolsMu.Unlock()
@@ -180,7 +180,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.close(ctx)
 
 	runID := core.RunID("exec-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, "")
+	ws, err := tw.prepareWorkspace(ctx, runID, "", nil)
 	if err != nil {
 		return runtimekit.ExecResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}
