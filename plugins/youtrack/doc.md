@@ -28,6 +28,7 @@ Keys sit under `trackers.<name>`.
 ## Behavior
 
 - Queries are `project: <project>` plus one `<key>: <value>` term per `environments.<env>.scope` entry.
+- Only unresolved issues carrying a tag that starts with `label_prefix` count as active tasks, so a shared project's other issues are not read or reconciled. Tags such as `factory:lesson` are never a stage.
 - `State` is written as a state field and `Assignee` as a user field.
 - Comments with a factory marker always count as bot comments.
 - Child issues are linked as subtasks. A child with an existing title is skipped.

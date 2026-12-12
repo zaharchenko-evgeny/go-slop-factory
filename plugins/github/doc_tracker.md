@@ -28,6 +28,7 @@ Keys sit under `trackers.<name>`.
 - `factory task submit --blocked-by N` appends a `Blocked by #N` line to the body; `ReadTask` reads those lines back as `blockers_closed`. The native issue-dependency and sub-issue APIs are not used, so those body lines are the whole edge.
 - `field.set` writes a `<field>:<value>` label and drops other labels with that prefix.
 - `environments.<env>.scope` filters issues by `<key>:<value>` labels.
+- Only open issues carrying a label that starts with `label_prefix` count as active tasks, so a shared repository's other issues are not read or reconciled. Labels such as `factory:lesson` are never a stage.
 - Comments from Bot users or with a factory marker count as bot comments.
 - Label changes use add and delete calls, never a full replace.
 - GET reads share the bounded ETag cache described in `doc_vcs.md`; `extra.cache_dir`, `extra.cache_ttl` and `extra.cache_entries` configure it. The PR snapshot cache is not used by the tracker.

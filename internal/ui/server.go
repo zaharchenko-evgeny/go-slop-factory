@@ -192,14 +192,15 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", w.key, results[i].err))
 			continue
 		}
+		// A tag outside workflow.stages (leftover or a foreign tag) is not a factory task.
+		if _, ok := cw.Stages[results[i].facts.Task.Stage]; !ok {
+			continue
+		}
 		card := card(results[i].facts, w.env, cw, now)
 		card.CostUSD = taskCost[w.key]
 		g := groups[card.Stage]
 		if g == nil {
 			g = &StageGroup{Stage: card.Stage, Kind: string(cw.Stages[card.Stage].Kind), Tasks: []TaskCard{}}
-			if g.Kind == "" {
-				g.Kind = "unknown"
-			}
 			groups[card.Stage] = g
 		}
 		g.Tasks = append(g.Tasks, card)
@@ -209,8 +210,8 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 		}
 		out.CostUSD += card.CostUSD
 	}
-	// Every configured stage appears (kind order: waiting, working, final), then unknown stages.
-	for _, kind := range []string{string(core.StageWaiting), string(core.StageWorking), string(core.StageFinal), "unknown"} {
+	// Every configured stage appears (kind order: waiting, working, final).
+	for _, kind := range []string{string(core.StageWaiting), string(core.StageWorking), string(core.StageFinal)} {
 		for _, name := range sortedKeys(groups) {
 			if groups[name].Kind == kind {
 				out.Stages = append(out.Stages, *groups[name])

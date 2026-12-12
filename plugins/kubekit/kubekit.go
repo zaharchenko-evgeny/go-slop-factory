@@ -1,18 +1,26 @@
 // Package kubekit holds what the kubernetes surface and the pod executor share: the kubectl
-// runner, the not-found check, the DNS-1123 name rule and the object label contract.
+// runner, the not-found check, the DNS-1123 name rule, the object label contract and the
+// definition ConfigMap.
 package kubekit
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -24,7 +32,121 @@ const (
 
 	// MaxNameLen is the DNS-1123 label limit.
 	MaxNameLen = 63
+
+	// DefinitionDir is where the definition ConfigMap is mounted, read-only.
+	DefinitionDir = "/etc/factory/definition"
+	// MaxDefinitionBytes is the ConfigMap size limit.
+	MaxDefinitionBytes = 1 << 20
 )
+
+// DefinitionName is the ConfigMap that holds factory's definition.
+func DefinitionName(factory string) string { return "factory-" + factory + "-definition" }
+
+// ConfigMapItems maps definition files to ConfigMap keys, which allow no slash, and returns the
+// volume items that map each key back to its relative path.
+func ConfigMapItems(files map[string][]byte) (data, binary map[string]string, items []map[string]string, err error) {
+	total := 0
+	data, binary = map[string]string{}, map[string]string{}
+	keys := map[string]string{}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		total += len(files[p])
+		key := strings.ReplaceAll(p, "/", "--")
+		if other, dup := keys[key]; dup {
+			return nil, nil, nil, fmt.Errorf("definition files %q and %q map to the same ConfigMap key %q", other, p, key)
+		}
+		keys[key] = p
+		if utf8.Valid(files[p]) {
+			data[key] = string(files[p])
+		} else {
+			binary[key] = base64.StdEncoding.EncodeToString(files[p])
+		}
+		items = append(items, map[string]string{"key": key, "path": p})
+	}
+	if total > MaxDefinitionBytes {
+		return nil, nil, nil, fmt.Errorf("definition is %d bytes, above the %d byte ConfigMap limit: keep only the factory definition in the directory", total, MaxDefinitionBytes)
+	}
+	if len(files) == 0 {
+		return nil, nil, nil, errors.New("definition has no files")
+	}
+	return data, binary, items, nil
+}
+
+// skipDirs are never part of the definition.
+var skipDirs = map[string]bool{".git": true, "node_modules": true}
+
+// CollectFiles reads the definition directory: every regular file, by slash-separated relative path.
+// A ConfigMap mount links each top-level entry to its payload in "..data", so the mount is followed:
+// a link inside the directory may be a nested directory. ".." names and links that leave the
+// directory or dangle are skipped.
+func CollectFiles(dir string) (map[string][]byte, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read definition %s: %w", dir, err)
+	}
+	files := map[string][]byte{}
+	total := 0
+	seen := map[string]bool{root: true}
+	var walk func(real, rel string) error
+	walk = func(real, rel string) error {
+		entries, err := os.ReadDir(real)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, "..") || skipDirs[name] {
+				continue
+			}
+			target, err := filepath.EvalSymlinks(filepath.Join(real, name))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !within(root, target) {
+				continue
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				return err
+			}
+			path := filepath.Join(rel, name)
+			if info.IsDir() {
+				if seen[target] {
+					continue
+				}
+				seen[target] = true
+				if err := walk(target, path); err != nil {
+					return err
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if total += int(info.Size()); total > MaxDefinitionBytes {
+				return fmt.Errorf("definition directory %s is above the %d byte ConfigMap limit", dir, MaxDefinitionBytes)
+			}
+			b, err := os.ReadFile(target)
+			if err != nil {
+				return err
+			}
+			files[filepath.ToSlash(path)] = b
+		}
+		return nil
+	}
+	if err := walk(root, ""); err != nil {
+		return nil, fmt.Errorf("read definition %s: %w", dir, err)
+	}
+	return files, nil
+}
+
+// within reports whether p is dir or below it.
+func within(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // Call is one kubectl invocation; Stdin feeds `apply -f -` and `exec -i`. A non-nil Stdout or Stderr
 // receives that stream as it arrives instead of Result.

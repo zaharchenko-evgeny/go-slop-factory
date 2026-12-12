@@ -28,7 +28,7 @@ func (s *Surface) execArgs(def core.Definition, stdin, tty bool, factoryArgs []s
 		args = append(args, "-t")
 	}
 	args = append(args, PodName(def.Factory.Name), "-c", ContainerName, "--",
-		"factory", "-C", DefinitionDir, "--surface", s.name)
+		"factory", "-C", kubekit.DefinitionDir, "--surface", s.name)
 	return append(args, factoryArgs...)
 }
 

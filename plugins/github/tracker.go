@@ -138,7 +138,8 @@ func (t *Tracker) fieldsFromLabels(labels []string) map[string]string {
 
 func (t *Tracker) stageOf(labels []string) string {
 	for _, l := range labels {
-		if strings.HasPrefix(l, t.prefix) {
+		// The lesson label shares the factory: prefix but is metadata, not a stage.
+		if l != trackerkit.LessonLabel && strings.HasPrefix(l, t.prefix) {
 			return strings.TrimPrefix(l, t.prefix)
 		}
 	}
@@ -237,8 +238,12 @@ func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]co
 	if err != nil {
 		return nil, err
 	}
+	// A shared repository holds unrelated issues; only a stage label makes one a factory task.
 	out := make([]core.TaskRef, 0, len(issues))
 	for _, i := range issues {
+		if t.stageOf(i.labelNames()) == "" {
+			continue
+		}
 		out = append(out, core.TaskRef{Tracker: t.name, ID: strconv.Itoa(i.Number)})
 	}
 	return out, nil

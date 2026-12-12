@@ -170,7 +170,8 @@ func (t *Tracker) coreComment(c ytComment) trackerkit.Comment {
 
 func (t *Tracker) stageOf(tags []string) string {
 	for _, l := range tags {
-		if strings.HasPrefix(l, t.prefix) {
+		// The lesson tag shares the factory: prefix but is metadata, not a stage.
+		if l != trackerkit.LessonLabel && strings.HasPrefix(l, t.prefix) {
 			return strings.TrimPrefix(l, t.prefix)
 		}
 	}
@@ -260,8 +261,12 @@ func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]co
 	if err != nil {
 		return nil, err
 	}
+	// A shared project holds unrelated issues; only a stage tag makes one a factory task.
 	out := make([]core.TaskRef, 0, len(issues))
 	for _, i := range issues {
+		if t.stageOf(i.tagNames()) == "" {
+			continue
+		}
 		out = append(out, core.TaskRef{Tracker: t.name, ID: i.ID})
 	}
 	return out, nil

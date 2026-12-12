@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 const teamTemplate = `
@@ -170,6 +171,50 @@ func TestRenderBarePodFromImage(t *testing.T) {
 	}
 }
 
+func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
+	items := []map[string]string{
+		{"key": "factory.yaml", "path": "factory.yaml"},
+		{"key": "roles--dev.md", "path": "roles/dev.md"},
+	}
+	m := render(t, teamTemplate, Config{Config: common.Config{Checkout: "container"}},
+		PodInput{Name: "n", DefinitionName: "factory-fx-definition", DefinitionItems: items})
+	spec := m["spec"].(map[string]any)
+	var vol map[string]any
+	for _, v := range spec["volumes"].([]any) {
+		if vv := v.(map[string]any); vv["name"] == "definition" {
+			vol = vv
+		}
+	}
+	if vol == nil {
+		t.Fatalf("no definition volume: %v", spec["volumes"])
+	}
+	cm := vol["configMap"].(map[string]any)
+	if cm["name"] != "factory-fx-definition" || len(cm["items"].([]any)) != 2 {
+		t.Fatalf("configMap = %v", cm)
+	}
+	if second := cm["items"].([]any)[1].(map[string]any); second["key"] != "roles--dev.md" || second["path"] != "roles/dev.md" {
+		t.Errorf("items = %v", cm["items"])
+	}
+	var mount map[string]any
+	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
+		if mm := mt.(map[string]any); mm["name"] == "definition" {
+			mount = mm
+		}
+	}
+	if mount == nil || mount["mountPath"] != kubekit.DefinitionDir || mount["readOnly"] != true {
+		t.Fatalf("mount = %v", mount)
+	}
+	for _, mt := range containerNamed(spec, "model")["volumeMounts"].([]any) {
+		if mm := mt.(map[string]any); mm["name"] == "definition" {
+			t.Error("the definition mount belongs to the agent container only")
+		}
+	}
+	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
+	if got := len(bare["spec"].(map[string]any)["volumes"].([]any)); got != 1 {
+		t.Errorf("volumes = %d, want only the workspace", got)
+	}
+}
+
 func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 	pod := func(meta, agent, extraSpec string) string {
 		return "kind: Pod\nmetadata:\n" + meta + "\nspec:\n" + extraSpec + "\n  containers:\n    - name: agent\n      image: x\n" + agent + "\n"
@@ -189,6 +234,8 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 		"command":            {pod("  {}", "      command: [sleep]", ""), Config{}, "command and args"},
 		"args":               {pod("  {}", "      args: [a]", ""), Config{}, "command and args"},
 		"workspace mount":    {pod("  {}", "      volumeMounts: [{name: data, mountPath: /workspace}]", ""), Config{}, "/workspace"},
+		"definition mount":   {pod("  {}", "      volumeMounts: [{name: data, mountPath: /etc/factory/definition}]", ""), Config{}, "definition volume"},
+		"definition volume":  {pod("  {}", "", "  volumes: [{name: definition, configMap: {name: x}}]"), Config{}, "definition"},
 		"workspace volume":   {pod("  {}", "", "  volumes: [{name: workspace, emptyDir: {}}]"), Config{}, "workspace"},
 		"factory-state":      {pod("  {}", "", "  volumes: [{name: factory-state, emptyDir: {}}]"), Config{}, "factory-state"},
 		"factory-bin":        {pod("  {}", "", "  volumes: [{name: factory-bin, emptyDir: {}}]"), Config{FactoryImage: "o"}, "factory-bin"},
