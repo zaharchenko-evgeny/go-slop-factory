@@ -129,13 +129,14 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	var toolDirs []string
 	if d.ex.Caps().Isolation == "host" {
+		tools := runtimekit.ResolveTools(d.def, tw.envName, roleName)
 		d.toolsMu.Lock()
-		bin, err := runtimekit.EnsureHostTools(ctx, d.def, tw.envName, roleName, d.sd.ToolsDir())
+		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools)
 		d.toolsMu.Unlock()
 		if err != nil {
 			return runtimekit.Workspace{}, fmt.Errorf("install tools: %w", err)
 		}
-		toolDirs = []string{bin}
+		toolDirs = bins
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
@@ -144,7 +145,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, tw.envName, roleName),
+		ToolBinDirs: toolDirs,
 	})
 }
 
