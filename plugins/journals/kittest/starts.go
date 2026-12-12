@@ -45,6 +45,11 @@ func devEngine(t *testing.T, j core.DeliveryJournal) (*core.Engine, *stageTracke
 					Do: []map[string]any{{core.EffectStageSet: "in-review"}}},
 				{ID: "round-two", On: []string{core.EventManual}, When: `task.stage == "in-review"`,
 					Do: []map[string]any{{core.EffectStageSet: "in-dev"}}},
+				// The probes a reconcile drive sends: they move the task without a delivery ledger.
+				{ID: "probe-out", On: []string{core.EventStageChanged}, When: `event.key == "probe-out"`,
+					Do: []map[string]any{{core.EffectStageSet: "in-review"}}},
+				{ID: "probe-back", On: []string{core.EventStageChanged}, When: `event.key == "probe-back"`,
+					Do: []map[string]any{{core.EffectStageSet: "in-dev"}}},
 			},
 		},
 	}, reg)
@@ -150,6 +155,32 @@ func replayStartsOnce(t *testing.T, open Open) {
 	}
 	if len(runs.starts) != 1 {
 		t.Fatalf("starts = %v, want the replay to start nothing", runs.starts)
+	}
+}
+
+// startsAgainAfterProbeReentry is the row a reconcile drive hits: probes, not deliveries, move the
+// task out of the node's stage and back, so no ledger records the entries. The node's next start
+// must still get a token of its own instead of the one the earlier run holds.
+func startsAgainAfterProbeReentry(t *testing.T, open Open) {
+	ctx := context.Background()
+	j, _ := freshJournal(t, open)
+	eng, tr := devEngine(t, j)
+	q := core.NewDeliveries(j)
+	runs := &startStore{keys: map[string]bool{}}
+
+	drive(t, q, eng, runs, manualEvent("e1"))
+	for _, key := range []string{"probe-out", "probe-back"} {
+		ev := core.Event{Key: key, Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}}
+		if _, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{}); err != nil {
+			t.Fatalf("probe %s: %v", key, err)
+		}
+	}
+	if tr.task.Stage != "in-dev" {
+		t.Fatalf("stage = %q, want the probes to move the task back to in-dev", tr.task.Stage)
+	}
+	drive(t, q, eng, runs, manualEvent("e2"))
+	if len(runs.starts) != 2 || runs.starts[0] == runs.starts[1] {
+		t.Fatalf("starts = %v, want a second start with a new key", runs.starts)
 	}
 }
 

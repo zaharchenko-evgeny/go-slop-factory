@@ -57,10 +57,10 @@ type EngineOptions struct {
 	TargetHandlers []TargetEffectHandler
 	FactProviders  []FactProvider
 	Extensions     map[string]Extension
-	// StageEntries reads how many stage entries a task has and so which run.start key every tick
-	// builds, a probe included: a probe that keyed a start differently from the durable tick that ran
-	// the node would start that node twice. Recording stays with the durable ledger, because a
-	// synthetic tick repeats.
+	// StageEntries reads and records how many stage entries a task has and so which run.start key
+	// every tick builds, a probe included: a probe that keyed a start differently from the durable tick
+	// that ran the node would start that node twice, and an entry a probe never recorded would leave
+	// the next start on the key of the entry before it.
 	StageEntries StageEntryJournal
 }
 

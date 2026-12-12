@@ -35,13 +35,15 @@ type EffectLedger interface {
 // StageEntryJournal records how often the engine moved a task into a stage. A tracker without
 // history reports no attempt count, so the engine takes the count from here for the run.start key:
 // the key changes when the task genuinely enters the stage again and stays the same on a replay of
-// one delivery. Every durable journal passes the plugins/journals/kittest stage-entry cases.
+// one delivery. The engine both reads and writes it, so a durable tick and a probe derive one token.
+// Every durable journal passes the plugins/journals/kittest stage-entry cases.
 type StageEntryJournal interface {
 	// StageEntries returns the number of the stage entry the task is in, the first one being 1, so a
 	// task no journal recorded yet still gets a count that no earlier run.start key holds.
 	StageEntries(ctx context.Context, envName string, ref TaskRef) (int, error)
-	// EnterStage records one more stage entry for the task. Repeating it is safe: it only makes the
-	// next run.start key more distinct.
+	// EnterStage records one more stage entry for the task. The engine calls it for every stage.set
+	// that moves the task, from a synthetic tick too, so an entry a probe dropped cannot reuse the key
+	// of the entry before it. Repeating it is safe: it only makes the next run.start key more distinct.
 	EnterStage(ctx context.Context, envName string, ref TaskRef) error
 }
 

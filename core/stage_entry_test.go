@@ -114,20 +114,50 @@ func TestRunStartKeyKeepsTheTrackersAttemptCount(t *testing.T) {
 	}
 }
 
-// A stage.set that moves the task records a stage entry; a no-op one records nothing.
+// A stage.set that moves the task records a stage entry, from a synthetic tick too: the entry must
+// not depend on which path applied the move, or a probe's entry would reuse the key of the entry
+// before it. A stage.set to the stage the task is already in records nothing.
 func TestMovingStageSetRecordsAStageEntry(t *testing.T) {
 	ctx := context.Background()
 	tr := &statefulTracker{stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}}
 	l := &stageLedger{EffectLedger: newMemJournal(), entries: 1}
 	eng := replayEngineWith(t, tr,
 		[]core.RawRule{{ID: "move", On: []string{core.EventManual}, Do: []map[string]any{{core.EffectStageSet: "review"}}}}, nil, l)
-	for i, want := range []int{2, 2} { // the second stage.set sets the stage the task is already in
+	opts := []core.ProcessOpts{{}, {Ledger: l}} // a probe first, then a durable tick
+	for i, want := range []int{2, 2} {          // the second stage.set sets the stage the task is already in
 		dl := manualDelivery("ev-" + string(rune('a'+i)))
-		if _, err := eng.ProcessEvent(ctx, dl.Event, nil, core.ProcessOpts{Ledger: l}); err != nil {
+		if _, err := eng.ProcessEvent(ctx, dl.Event, nil, opts[i]); err != nil {
 			t.Fatal(err)
 		}
 		if l.entries != want {
 			t.Fatalf("after attempt %d entries = %d, want %d", i+1, l.entries, want)
 		}
+	}
+}
+
+// A stage a probe moved the task into is an entry like any other: the node's next start gets a token
+// of its own, so it does not collide with the run of the entry the task came from.
+func TestProbeStageMoveGivesTheNodeANewStartKey(t *testing.T) {
+	ctx := context.Background()
+	tr := &statefulTracker{stubTracker{name: "t", task: core.TaskFacts{ID: "T-1", Tracker: "t", Stage: "open"}}}
+	l := &stageLedger{EffectLedger: newMemJournal(), entries: 1}
+	eng := replayEngineWith(t, tr, []core.RawRule{
+		{ID: "probe-out", On: []string{core.EventStageChanged}, When: `event.key == "probe-out"`,
+			Do: []map[string]any{{core.EffectStageSet: "review"}}},
+		{ID: "probe-back", On: []string{core.EventStageChanged}, When: `event.key == "probe-back"`,
+			Do: []map[string]any{{core.EffectStageSet: "open"}}},
+	}, map[string]core.NodeSpec{"n": {Agent: "a", On: []string{core.EventManual}}}, l)
+	first := startKey(t, eng, core.ProcessOpts{Ledger: l}, "ev-1")
+	for _, key := range []string{"probe-out", "probe-back"} { // the probes carry no ledger
+		ev := core.Event{Key: key, Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "T-1"}}
+		if _, err := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{}); err != nil {
+			t.Fatalf("probe %s: %v", key, err)
+		}
+	}
+	if tr.task.Stage != "open" {
+		t.Fatalf("stage = %q, want the probes to move the task back to open", tr.task.Stage)
+	}
+	if second := startKey(t, eng, core.ProcessOpts{Ledger: l}, "ev-2"); first == second {
+		t.Fatalf("key = %s both times, want a new token for the entry the probes made", second)
 	}
 }

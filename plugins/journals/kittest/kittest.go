@@ -177,21 +177,15 @@ func Run(t *testing.T, open Open) {
 		}
 	})
 
-	t.Run("a stored decision is resumed after reopen", func(t *testing.T) {
-		replayAfterReopen(t, open)
-	})
+	t.Run("a stored decision is resumed after reopen", func(t *testing.T) { replayAfterReopen(t, open) })
 
-	t.Run("a node starts again when the task re-enters its stage", func(t *testing.T) {
-		startsAgainAfterReentry(t, open)
-	})
+	t.Run("a node starts again when the task re-enters its stage", func(t *testing.T) { startsAgainAfterReentry(t, open) })
 
-	t.Run("a replayed root delivery does not start the node twice", func(t *testing.T) {
-		replayStartsOnce(t, open)
-	})
+	t.Run("a replayed root delivery does not start the node twice", func(t *testing.T) { replayStartsOnce(t, open) })
 
-	t.Run("stage entries advance and survive a reopen", func(t *testing.T) {
-		stageEntriesAdvance(t, open)
-	})
+	t.Run("a node starts again after probes moved its stage", func(t *testing.T) { startsAgainAfterProbeReentry(t, open) })
+
+	t.Run("stage entries advance and survive a reopen", func(t *testing.T) { stageEntriesAdvance(t, open) })
 }
 
 // freshJournal opens the journal at a new path and closes it when the test ends.
