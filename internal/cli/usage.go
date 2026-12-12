@@ -26,7 +26,8 @@ Lifecycle commands:
   registry <list|add|remove>      Manage the local factory registry
   task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
                                   Submit, attach, change stage, inspect, open locally, reply to, reset limits,
-                                  follow up, exec in sandbox, and hand back tasks
+                                  follow up, exec in sandbox, and hand back tasks. Submit takes
+                                  --blocked-by R1,R2 and a --batch whose entries may set key and blocked_by
   task reset-limits <ref> [--env E] [--tracker T] [--reason R]
                                   Reset a task's agent-run, fix-round, and spend counters without deleting run history
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
@@ -52,7 +53,8 @@ Agent & automation commands:
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
-  doctor                          Run validate, then check skills, prompts, notifications, env
+  doctor                          Run validate, then check skills, prompts, notifications, env, and the
+                                  task dependency graph (cycles, dangling blockers, stalled waits)
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies

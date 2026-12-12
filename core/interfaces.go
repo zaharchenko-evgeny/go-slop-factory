@@ -25,6 +25,8 @@ type NewTaskSpec struct {
 	Stage  string            `json:"stage,omitempty"`
 	Labels []string          `json:"labels,omitempty"`
 	Fields map[string]string `json:"fields,omitempty"`
+	// BlockedBy lists refs on the same tracker that must close before this task proceeds.
+	BlockedBy []string `json:"blocked_by,omitempty"`
 }
 
 // TaskCreator is implemented by trackers that can create standalone root tasks.

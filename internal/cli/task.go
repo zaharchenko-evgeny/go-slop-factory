@@ -27,11 +27,20 @@ type SubmitResult struct {
 	Created []CreatedTaskView `json:"created"`
 }
 
-// TaskShowView extends ui.TaskDetail with git branch and local checkout path.
+// TaskShowView extends ui.TaskDetail with git branch, local checkout path, and dependency edges.
 type TaskShowView struct {
 	ui.TaskDetail
-	Branch  string `json:"branch,omitempty"`
-	WorkDir string `json:"work_dir,omitempty"`
+	Branch   string     `json:"branch,omitempty"`
+	WorkDir  string     `json:"work_dir,omitempty"`
+	Blockers []TaskEdge `json:"blockers"`
+	Children []TaskEdge `json:"children"`
+}
+
+// TaskEdge is one dependency ref of a task, resolved to its state.
+type TaskEdge struct {
+	ID      string `json:"id"`
+	Closed  bool   `json:"closed"`
+	Missing bool   `json:"missing,omitempty"`
 }
 
 // LocalCheckout is the JSON payload of `factory task open`.
