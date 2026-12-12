@@ -1758,6 +1758,62 @@ func TestDefaultsGitExportsVariables(t *testing.T) {
 	}
 }
 
+// A factory whose definition repo is an additional checkout of a project primary repo: the
+// reconcile automation checks the definition repo out and every command names it with -C.
+func TestMultiRepoPromptsLocateTheDefinitionCheckout(t *testing.T) {
+	e := newEnv(t)
+	const defRepo = "offline-eval-factory"
+	e.def.Dir = filepath.Join(t.TempDir(), defRepo)
+	envMain := e.def.Factory.Environments["main"]
+	envMain.Repos = []core.RepoSpec{
+		{Name: "jbeval", URL: "https://github.com/acme/jbeval.git", Branch: "main", Write: true},
+		{Name: defRepo, URL: "https://github.com/acme/" + defRepo + ".git", Branch: "main"},
+	}
+	e.def.Factory.Environments["main"] = envMain
+	devNode := e.def.Workflow.Nodes["dev"]
+	devNode.Settings["ask"] = map[string]any{"enabled": true}
+	e.def.Workflow.Nodes["dev"] = devNode
+	e.apply()
+
+	rec := e.fake.auto("fx/reconcile")
+	if rec == nil {
+		t.Fatalf("automations = %v", e.fake.autoNames())
+	}
+	add, _ := rec["additionalRepositories"].([]any)
+	if len(add) != 1 || add[0].(obj)["repository"].(obj)["fullName"] != "acme/"+defRepo {
+		t.Errorf("reconcile additionalRepositories = %v, want the definition repo", rec["additionalRepositories"])
+	}
+	if got, want := rec["prompt"].(string), "factory -C ../"+defRepo+" --surface air tick --all"; !strings.Contains(got, want) {
+		t.Errorf("reconcile prompt lacks %q:\n%s", want, got)
+	}
+
+	dev := e.fake.auto("fx/dev@main")
+	if dev == nil {
+		t.Fatalf("automations = %v", e.fake.autoNames())
+	}
+	prompt := dev["prompt"].(string)
+	for _, want := range []string{
+		"factory -C ../" + defRepo + " --surface air begin --task <task id> --node dev --env main",
+		"../" + defRepo + "/roles/dev/role.md",
+		"factory -C ../" + defRepo + " --surface air ask",
+		"factory -C ../" + defRepo + " --surface air outcome <outcome> --apply --task <task id> --node dev",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("dev prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+}
+
+// A definition repo that is the primary checkout keeps the plain, cwd-relative prompt.
+func TestMultiRepoPrimaryDefinitionKeepsPlainPrompt(t *testing.T) {
+	e := newEnv(t)
+	e.def.Dir = filepath.Join(t.TempDir(), "app")
+	e.apply()
+	if prompt := e.fake.auto("fx/dev@main")["prompt"].(string); strings.Contains(prompt, "-C ") {
+		t.Errorf("primary definition prompt must not pass -C:\n%s", prompt)
+	}
+}
+
 // sectionPlugin claims the notifications section without the real channel validation.
 type sectionPlugin struct{}
 
