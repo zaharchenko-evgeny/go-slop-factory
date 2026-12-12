@@ -75,16 +75,19 @@ const FactoryLinuxBinEnv = "FACTORY_LINUX_BIN"
 
 // engineReleaseURL is the download root of a pinned release; a test replaces it with a local server.
 var engineReleaseURL = func(repo, version string) string {
-	return "https://github.com/" + repo + "/releases/download/v" + version
+	return "https://github.com/" + strings.TrimPrefix(repo, "github.com/") + "/releases/download/v" + version
 }
 
 // EngineCacheDir is where downloaded engines live: $XDG_CACHE_HOME/factory or ~/.cache/factory.
 func EngineCacheDir() string {
-	dir, err := os.UserCacheDir()
+	if dir := os.Getenv("XDG_CACHE_HOME"); dir != "" {
+		return filepath.Join(dir, "factory")
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "factory")
+	return filepath.Join(home, ".cache", "factory")
 }
 
 // EnsureEngineBinary returns a host path of a linux/<arch> factory binary that a container
@@ -94,6 +97,11 @@ func EngineCacheDir() string {
 // explicit FACTORY_LINUX_BIN overrides both.
 func EnsureEngineBinary(ctx context.Context, engine EngineSpec, goos, goarch, cacheDir string) (string, error) {
 	if p := os.Getenv(FactoryLinuxBinEnv); p != "" {
+		if st, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("%s %s is not a readable binary: %w", FactoryLinuxBinEnv, p, err)
+		} else if st.IsDir() {
+			return "", fmt.Errorf("%s %s is a directory, not a factory binary", FactoryLinuxBinEnv, p)
+		}
 		return p, nil
 	}
 	if goos == "linux" && goarch == runtime.GOARCH {

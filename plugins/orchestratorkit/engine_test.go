@@ -2,6 +2,7 @@ package orchestratorkit
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -32,6 +33,9 @@ func (f fakeExec) List(context.Context) ([]core.RunID, error) { return nil, nil 
 func TestRunPathsCarriesTheDefinitionAndTheEngine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "definition")
 	bin := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(runtimekit.FactoryLinuxBinEnv, bin)
 
 	d := &driver{def: core.Definition{Dir: dir}, ex: fakeExec{mountsEngine: true}}
