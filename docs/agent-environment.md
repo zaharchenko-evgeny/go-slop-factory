@@ -26,7 +26,7 @@ A team declares roles, agents, environments, tools and a base image or Dockerfil
 
 ### D1. Pin one engine version
 
-- **Pin.** `engine: "0.2.0"`, or `engine: {version, repo}`, is a section that `plugins/runtimekit` claims through `SectionNames`.
+- **Pin.** `engine: "0.2.0"`, or `engine: {version, repo}`, is a section that `plugins/runtimekit` claims through `SectionNames`. A pin without `repo` names the engine's own repository, `zaharchenko-evgeny/go-slop-factory`.
 - **Version command.** `factory version [--json]` prints `internal/cli.Version`. The build sets it with `-ldflags`, and a source build reports `dev`. The command placement table runs it on the laptop.
 - **Mismatch check.** `validate`, `start`, `run` and `deploy` compare the binary's version with `engine.version`. A `dev` build warns. A release build with a different version fails unless `FACTORY_ALLOW_VERSION_MISMATCH=1` is set.
 - **Release workflow.** `.github/workflows/release.yml` runs on `v*` tags and publishes:

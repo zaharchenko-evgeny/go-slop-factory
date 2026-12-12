@@ -53,6 +53,7 @@ Agent & automation commands:
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
+  version [--json]                Print this binary's engine version ("dev" for a source build)
   doctor                          Run validate, then check skills, prompts, notifications, env, and the
                                   task dependency graph (cycles, dangling blockers, stalled waits)
   skills install --agent A        Install embedded engine skills for an agent harness

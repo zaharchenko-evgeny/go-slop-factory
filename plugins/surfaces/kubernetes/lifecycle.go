@@ -69,8 +69,12 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition) ([]Object,
 	if err != nil {
 		return nil, nil, cur, err
 	}
+	img, err := s.orchestratorImage(def)
+	if err != nil {
+		return nil, nil, cur, err
+	}
 	in := Input{
-		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: s.cfg.Image,
+		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: img,
 		StorageSize: s.cfg.Storage.Size, StorageClass: s.cfg.Storage.Class, Grace: int(s.cfg.grace.Seconds()),
 		EnvFrom: s.cfg.EnvFrom, Replicas: cur.replicas, PollSeconds: int(s.pollInterval().Seconds()),
 		WebhookService: s.cfg.Webhooks.Service, IngressHost: s.cfg.Webhooks.Ingress.Host, Files: files,

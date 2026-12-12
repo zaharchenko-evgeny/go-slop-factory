@@ -26,7 +26,7 @@ The pod template carries a hash of the definition as an annotation, so `deploy` 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `kubernetes`. |
-| `image` | string | yes | | Orchestrator image: the `factory` binary with `sh`, `git` and `kubectl`. Build it from the `Dockerfile` in this repository. |
+| `image` | string | no | the pinned engine's release image | Orchestrator image: the `factory` binary with `sh`, `git` and `kubectl`. Build it from the `Dockerfile` in this repository, or set `engine.version` in `factory.yaml` to default to `ghcr.io/<engine repo owner>/factory:<engine.version>`; the owner is `engine.repo`'s, `zaharchenko-evgeny` unless set. |
 | `context` | string | no | current kubectl context | kubeconfig context for `deploy`, `start`, `stop`, `status` and `undeploy`. Set it: a wrong current context deploys to the wrong cluster. |
 | `namespace` | string | no | `default` | Namespace of the orchestrator and, by default, of the agent pods. |
 | `storage.size` | quantity | no | `1Gi` | Size of the state PVC (journal, run dirs, logs, a sqlite or markdown tracker). |

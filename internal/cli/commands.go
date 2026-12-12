@@ -86,6 +86,9 @@ func laptopCommands() map[string]command {
 		"plugins": laptopCmd(func(a *App, _ context.Context, c invocation) error {
 			return a.cmdPlugins(c.args, c.json)
 		}),
+		"version": laptopCmd(func(a *App, _ context.Context, c invocation) error {
+			return a.cmdVersion(c.args, c.json)
+		}),
 		"init": laptopCmd(func(a *App, _ context.Context, c invocation) error {
 			return a.cmdInit(c.dir, c.args)
 		}),

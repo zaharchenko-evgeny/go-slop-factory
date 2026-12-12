@@ -39,6 +39,43 @@ func TestDecodeConfigWebhooksSetListenAddr(t *testing.T) {
 	}
 }
 
+func TestOrchestratorImage(t *testing.T) {
+	withEngine := func(version, repo string) core.Definition {
+		spec := map[string]any{"version": version}
+		if repo != "" {
+			spec["repo"] = repo
+		}
+		return core.Definition{Factory: core.FactoryConfig{Config: map[string]any{"engine": spec}}}
+	}
+	cases := map[string]struct {
+		cfg  Config
+		def  core.Definition
+		want string
+		err  string
+	}{
+		"configured image":   {cfg: Config{Image: "ghcr.io/acme/factory:v1"}, want: "ghcr.io/acme/factory:v1"},
+		"engine default":     {def: withEngine("0.2.0", "octo/repo"), want: "ghcr.io/octo/factory:0.2.0"},
+		"no image or engine": {err: "image is required"},
+		"engine without repo": {def: withEngine("0.2.0", ""),
+			want: "ghcr.io/zaharchenko-evgeny/factory:0.2.0"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := &Surface{name: "cluster", cfg: tc.cfg}
+			got, err := s.orchestratorImage(tc.def)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("image = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecodeConfigRejects(t *testing.T) {
 	ok := func(kv map[string]any) map[string]any {
 		m := map[string]any{"image": "f:1", "executor": "agents"}
@@ -51,8 +88,8 @@ func TestDecodeConfigRejects(t *testing.T) {
 		kv   map[string]any
 		want string
 	}{
-		"no image":        {map[string]any{"executor": "agents"}, "image is required"},
 		"no executor":     {map[string]any{"image": "f:1"}, "executor is required"},
+		"bad image":       {ok(map[string]any{"image": "f 1"}), "invalid image"},
 		"unknown key":     {ok(map[string]any{"namspace": "x"}), `unknown key "namspace"`},
 		"worktree_root":   {ok(map[string]any{"worktree_root": "/x"}), "unknown key"},
 		"bad namespace":   {ok(map[string]any{"namespace": "Bad_NS"}), "namespace"},

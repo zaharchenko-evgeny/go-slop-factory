@@ -9,8 +9,8 @@ import (
 )
 
 // Plugin registers the agent runtime domain: it owns the models, defaults, skills, mcps, tools,
-// roles, agents and executors sections, starts no node run by a human, and checks that nodes and
-// environments name declared agents, roles, skills, MCP servers and tools.
+// roles, agents, executors and engine sections, starts no node run by a human, and checks that
+// nodes and environments name declared agents, roles, skills, MCP servers and tools.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}

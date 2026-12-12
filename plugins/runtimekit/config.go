@@ -21,18 +21,19 @@ const (
 	SectionRoles     = "roles"
 	SectionAgents    = "agents"
 	SectionExecutors = "executors"
+	SectionEngine    = "engine"
 )
 
 // SectionNames lists the factory.yaml keys this kit claims.
 func SectionNames() []string {
-	return []string{SectionModels, SectionDefaults, SectionSkills, SectionMCPs, SectionTools, SectionRoles, SectionAgents, SectionExecutors}
+	return []string{SectionModels, SectionDefaults, SectionSkills, SectionMCPs, SectionTools, SectionRoles, SectionAgents, SectionExecutors, SectionEngine}
 }
 
 // HarnessHuman is the harness of agents that are people: their nodes never start automatically.
 const HarnessHuman = "human"
 
 // Declared is the agent runtime part of a factory.yaml: models, defaults, skills, MCP servers,
-// tools, roles, agents and executors.
+// tools, roles, agents, executors and the pinned engine.
 type Declared struct {
 	Models    map[string]string         `yaml:"models,omitempty"`
 	Defaults  DefaultsConfig            `yaml:"defaults,omitempty"`
@@ -42,6 +43,7 @@ type Declared struct {
 	Roles     map[string]RoleSpec       `yaml:"roles,omitempty"`
 	Agents    map[string]AgentSpec      `yaml:"agents,omitempty"`
 	Executors map[string]ExecutorConfig `yaml:"executors,omitempty"`
+	Engine    EngineSpec                `yaml:"engine,omitempty"`
 }
 
 // Config parses the agent runtime sections of def. It reads the definition on every call, so a
@@ -67,6 +69,7 @@ func parse(def core.Definition) (Declared, error) {
 	}{
 		{SectionModels, &d.Models}, {SectionDefaults, &d.Defaults}, {SectionSkills, &d.Skills}, {SectionMCPs, &d.MCPs},
 		{SectionTools, &d.Tools}, {SectionRoles, &d.Roles}, {SectionAgents, &d.Agents}, {SectionExecutors, &d.Executors},
+		{SectionEngine, &d.Engine},
 	} {
 		if _, err := def.Factory.Section(s.key, s.dst); err != nil {
 			errs = append(errs, err)
