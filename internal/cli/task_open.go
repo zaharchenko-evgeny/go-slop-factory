@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -45,6 +46,9 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 	if fs.NArg() < 1 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task open <ref> [--env E] [--tracker TR]")}
 	}
+	if err := a.refuseRemoteCheckout(dir, surfaceOverride, "open"); err != nil {
+		return err
+	}
 	f, err := a.openFactory(ctx, dir, surfaceOverride)
 	if err != nil {
 		return err
@@ -72,6 +76,20 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 		}
 	}
 	return a.printCheckout(ref, out, jsonOut)
+}
+
+// refuseRemoteCheckout fails task open and handback on a surface whose state lives elsewhere: the
+// lease, the checkout and the push would land in this machine's state dir, which that surface never reads.
+func (a *App) refuseRemoteCheckout(dir, surfaceOverride, verb string) error {
+	def, err := plugins.LoadDefinition(dir)
+	if err != nil {
+		return nil // the command reports the bad definition itself
+	}
+	surf, name, err := a.resolveSurface(def, surfaceOverride)
+	if err != nil || !isRemote(surf) {
+		return nil
+	}
+	return fmt.Errorf("task %s: surface %q keeps its state in a cluster, so a checkout cannot be leased on this machine; work on the task there with `factory --surface %s task followup` or `task exec`", verb, name, name)
 }
 
 // refuseActiveRun fails when an automated engine run is currently executing on the task.

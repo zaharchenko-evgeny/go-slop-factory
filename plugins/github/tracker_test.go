@@ -151,7 +151,12 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	var since time.Time
 	if s := q.Get("since"); s != "" {
-		since, _ = time.Parse(time.RFC3339, s)
+		var err error
+		since, err = time.Parse(time.RFC3339, s)
+		if err != nil || since.Year() < 1970 {
+			writeJSON(w, 422, map[string]string{"message": "The since parameter needs to be in ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ"})
+			return
+		}
 	}
 	var nums []int
 	for n := range f.issues {
@@ -276,7 +281,12 @@ func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.PathValue("n"))
 	var since time.Time
 	if s := r.URL.Query().Get("since"); s != "" {
-		since, _ = time.Parse(time.RFC3339, s)
+		var err error
+		since, err = time.Parse(time.RFC3339, s)
+		if err != nil || since.Year() < 1970 {
+			writeJSON(w, 422, map[string]string{"message": "The since parameter needs to be in ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ"})
+			return
+		}
 	}
 	out := []map[string]any{}
 	for _, c := range f.comments[n] {
@@ -512,6 +522,26 @@ func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 	}
 	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 {
 		t.Fatalf("kinds %v", kinds)
+	}
+}
+
+func TestPollZeroSinceOmitsSinceAndSkipsClosed(t *testing.T) {
+	f, tr := newFake(t)
+	closed := f.add("closed", "", "stage:done")
+	closed.State = "closed"
+	open := f.add("open", "", "stage:triage")
+	f.addComment(open.Number, "alice", "User", "hi")
+	evs, err := tr.Poll(context.Background(), nil, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("got %d events (%+v), want 2 for open issue only", len(evs), evs)
+	}
+	for _, e := range evs {
+		if e.Task.ID != strconv.Itoa(open.Number) {
+			t.Fatalf("unexpected event for task %s", e.Task.ID)
+		}
 	}
 }
 
