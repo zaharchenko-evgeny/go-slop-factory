@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
@@ -528,7 +529,7 @@ func newEnv(t *testing.T) *env {
 			"reconcile_cron":    "*/5 * * * *",
 			"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
 			"environments":      map[string]any{"main": map[string]any{"exposedPorts": []any{8080}, "agentImage": "img:1"}},
-			"extra":             map[string]any{"base_url": srv.URL},
+			"extra":             map[string]any{"base_url": srv.URL, "token_cmd": "none"},
 		}}}}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{Harness: "claude", Model: "fast", MCPs: []string{"slack"},
 			Env: map[string]runtimekit.EnvVarSpec{"LOG_LEVEL": {Value: "debug"}, "API_KEY": {Secret: true, Description: "api"}, "UNSET_SECRET": {Secret: true}}}, Models: map[string]string{"fast": "model-fast-1"}, MCPs: map[string]runtimekit.MCPSpec{
 			"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
@@ -1293,6 +1294,180 @@ func TestPerServiceTokens(t *testing.T) {
 	t.Setenv("AIR_AUTOMATIONS_TOKEN", "")
 	if _, err := s.Plan(ctx, e.def); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTokenEnvBeatsTokenCommand(t *testing.T) {
+	e := newEnv(t)
+	marker := bridgeStub(t)
+	if _, err := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("token command ran although the unified token is set")
+	}
+}
+
+func TestTokenCommandResolvesPerAudience(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	marker := bridgeStub(t)
+	e.fake.tokens = map[string]string{envBase: "tok-air-backend", autoBase: "tok-air-automations-backend", gwBase: "tok-air-automations-gateway"}
+	ctx := context.Background()
+	s := surfaceWithExtra(t, e, nil)
+	if err := s.Apply(ctx, e.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIR_GATEWAY_INVOKE", "1")
+	if _, err := s.RunTask(ctx, e.def, e.writeTask("T-1", "todo"), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, aud := range []string{"air-backend", "air-automations-backend", "air-automations-gateway"} {
+		if callsFor(t, marker, aud) == 0 {
+			t.Fatalf("token command not run for audience %s", aud)
+		}
+	}
+}
+
+func TestTokenCommandCachedUntilTTL(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	marker := bridgeStub(t)
+	e.fake.tokens = map[string]string{envBase: "tok-air-backend", autoBase: "tok-air-automations-backend", gwBase: "tok-air-automations-gateway"}
+	ctx := context.Background()
+	s := surfaceWithExtra(t, e, map[string]any{"token_ttl": "1h"})
+	if _, err := s.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	first := callsFor(t, marker, "air-backend")
+	if first == 0 {
+		t.Fatal("token command did not run")
+	}
+	if _, err := s.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n != first {
+		t.Fatalf("calls inside the ttl = %d, want %d", n, first)
+	}
+
+	short := surfaceWithExtra(t, e, map[string]any{"token_ttl": "1ms"})
+	if _, err := short.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	before := callsFor(t, marker, "air-backend")
+	time.Sleep(5 * time.Millisecond)
+	if _, err := short.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n <= before {
+		t.Fatalf("calls after the ttl = %d, want more than %d", n, before)
+	}
+
+	zero := surfaceWithExtra(t, e, map[string]any{"token_ttl": 0})
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	first = callsFor(t, marker, "air-backend")
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n <= first {
+		t.Fatalf("token_ttl 0 calls = %d, want more than %d", n, first)
+	}
+}
+
+func TestTokenCommandFailureSendsNoRequest(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	dir := t.TempDir()
+	bridge := filepath.Join(dir, "jcp-mcp-bridge")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, script := range []string{"#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 0\n"} {
+		if err := os.WriteFile(bridge, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def)
+		if err == nil || !strings.Contains(err.Error(), "air-backend") || !strings.Contains(err.Error(), "AIR_BACKEND_TOKEN or AIR_API_TOKEN") {
+			t.Fatalf("script %q: err = %v", script, err)
+		}
+	}
+	if len(e.fake.requests) != 0 {
+		t.Fatal("no request may be sent without a token")
+	}
+	hint := "#!/bin/sh\necho 'Not logged in, run `jcp-mcp-bridge login` again' >&2\nexit 1\n"
+	if err := os.WriteFile(bridge, []byte(hint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, hintErr := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def)
+	if hintErr == nil || !strings.Contains(hintErr.Error(), "jcp-mcp-bridge login") {
+		t.Fatalf("command stderr dropped: err = %v", hintErr)
+	}
+	_, err := surfaceWithExtra(t, e, map[string]any{"token_cmd": "none"}).Plan(context.Background(), e.def)
+	if err == nil || !strings.Contains(err.Error(), "AIR_BACKEND_TOKEN or AIR_API_TOKEN") {
+		t.Fatalf("token_cmd none: err = %v", err)
+	}
+}
+
+// bridgeStub puts a stub jcp-mcp-bridge on PATH that prints tok-<audience> and records its args.
+func bridgeStub(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho \"$@\" >> " + marker + "\nfor aud; do :; done\nprintf 'tok-%s\\n' \"$aud\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "jcp-mcp-bridge"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return marker
+}
+
+// surfaceWithExtra rebuilds the environment's Air surface with the given extra keys.
+func surfaceWithExtra(t *testing.T, e *env, extra map[string]any) *air.Surface {
+	t.Helper()
+	s, err := airSurface(e, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func airSurface(e *env, extra map[string]any) (*air.Surface, error) {
+	cfg := e.def.Factory.Surfaces["air"]
+	cfg.Config = maps.Clone(cfg.Config)
+	m := map[string]any{"base_url": e.srv.URL}
+	for k, v := range extra {
+		m[k] = v
+	}
+	cfg.Config["extra"] = m
+	return air.New("air", cfg, e.reg)
+}
+
+// callsFor counts the token command calls made for one audience.
+func callsFor(t *testing.T, marker, audience string) int {
+	t.Helper()
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[len(f)-1] == audience {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTokenTTLIsValidated(t *testing.T) {
+	e := newEnv(t)
+	if _, err := airSurface(e, map[string]any{"token_ttl": "10"}); err == nil || !strings.Contains(err.Error(), "extra.token_ttl") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := airSurface(e, map[string]any{"token_ttl": 0}); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
 	}
 }
 
