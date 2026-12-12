@@ -15,7 +15,7 @@ func newTestClient(t *testing.T, h http.Handler) *client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &client{base: srv.URL, hc: srv.Client(), token: func(service) (string, error) { return "tok", nil }}
+	return &client{base: srv.URL, hc: srv.Client(), token: func(context.Context, service) (string, error) { return "tok", nil }}
 }
 
 // pagedServer answers the three list paths from items, two items per page by default.

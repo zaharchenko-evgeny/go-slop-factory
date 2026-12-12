@@ -21,7 +21,7 @@ Runs `junie --task=<rendered prompt> --output-format json-stream`. The prompt te
 
 ## Prerequisites
 
-- The `junie` CLI on the executor `PATH` (host or image).
+- `junie` is a tool of the run: the engine installs it from npm (`@jetbrains/junie`, pinned in Go) unless `factory.yaml` declares a `tools.junie` entry, which replaces the default. On `worktree`, the installed default tool goes first on `PATH` and shadows a `junie` CLI the user installed.
 
 ## Caveats
 

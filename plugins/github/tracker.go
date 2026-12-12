@@ -193,15 +193,11 @@ func (t *Tracker) allClosed(ctx context.Context, re *regexp.Regexp, body string,
 }
 
 func scopeLabels(scope map[string]string) string {
-	keys := make([]string, 0, len(scope))
-	for k := range scope {
-		keys = append(keys, k)
+	parts := make([]string, 0, len(scope))
+	for k, v := range scope {
+		parts = append(parts, k+":"+v)
 	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, k+":"+scope[k])
-	}
+	sort.Strings(parts) // keys are unique, so sorting "k:v" sorts by key
 	return strings.Join(parts, ",")
 }
 
@@ -274,8 +270,11 @@ func (t *Tracker) createLabel(ctx context.Context, name string) error {
 }
 
 func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.Time) ([]core.Event, error) {
-	sinceStr := since.UTC().Format(time.RFC3339)
-	issues, err := t.listIssues(ctx, "all", scope, sinceStr)
+	sinceStr, state := "", "open"
+	if !since.IsZero() {
+		sinceStr, state = since.UTC().Format(time.RFC3339), "all"
+	}
+	issues, err := t.listIssues(ctx, state, scope, sinceStr)
 	if err != nil {
 		return nil, err
 	}

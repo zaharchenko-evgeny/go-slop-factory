@@ -146,3 +146,23 @@ func TestDecodeBinding(t *testing.T) {
 		t.Fatalf("unknown field = %v, %v; want error", ok, err)
 	}
 }
+
+func TestChannelsInDirDefaultsExecChannelToTheDefinitionDir(t *testing.T) {
+	got := notifications.ChannelsInDir("/def", map[string]map[string]any{
+		"desktop": {"type": "exec", "command": "python3", "args": []any{"scripts/notify.py"}},
+		"slack":   {"type": "slack", "token_env": "SLACK_TOKEN"},
+		"own":     {"type": "exec", "command": "python3", "dir": "/elsewhere"},
+	})
+	if got["desktop"]["dir"] != "/def" {
+		t.Fatalf("desktop dir = %v, want /def", got["desktop"]["dir"])
+	}
+	if _, ok := got["slack"]["dir"]; ok {
+		t.Fatalf("slack got a dir: %v", got["slack"])
+	}
+	if got["own"]["dir"] != "/elsewhere" {
+		t.Fatalf("an explicit dir must win, got %v", got["own"]["dir"])
+	}
+	if d := notifications.ChannelsInDir("/def", map[string]map[string]any{"none": nil})["none"]; d == nil || len(d) != 0 {
+		t.Fatalf("a nil binding must stay empty, got %v", d)
+	}
+}

@@ -16,14 +16,18 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-type namedTool struct {
+// Tool is a tool bundle resolved from the definition. Dir is the definition directory, which a
+// script tool runs from.
+type Tool struct {
 	Name string   `json:"name"`
 	Spec ToolSpec `json:"spec"`
+	Dir  string   `json:"-"`
 }
 
 type packageToolSpec struct {
@@ -31,8 +35,9 @@ type packageToolSpec struct {
 	NPM []string `yaml:"npm" json:"npm"`
 }
 
-// resolveTools returns the ordered, deduped tools of defaults + environment + role.
-func resolveTools(def core.Definition, envName, roleName string) []namedTool {
+// ResolveTools returns the ordered, deduped tools of defaults + environment + role + the agent's
+// default tool. An entry in tools with the same name replaces a default spec.
+func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []Tool {
 	d := Config(def)
 	var names []string
 	names = append(names, d.Defaults.Tools...)
@@ -42,89 +47,144 @@ func resolveTools(def core.Definition, envName, roleName string) []namedTool {
 	if role, ok := d.Roles[roleName]; ok {
 		names = append(names, role.Tools...)
 	}
-	var out []namedTool
+	defaultName, defaultSpec := agentDefaultTool(agent)
+	if defaultName != "" {
+		names = append(names, defaultName)
+	}
+	var out []Tool
 	for _, n := range dedupe(names) {
-		if spec, ok := d.Tools[n]; ok {
-			out = append(out, namedTool{n, spec})
+		spec, ok := d.Tools[n]
+		if !ok && n == defaultName {
+			spec, ok = defaultSpec, true
+		}
+		if ok {
+			out = append(out, Tool{Name: n, Spec: spec, Dir: def.Dir})
 		}
 	}
 	return out
 }
 
-// ToolsHash returns a deterministic 16-hex-char hash of the resolved tool specs
-// (including the content of any Script file).
-func ToolsHash(def core.Definition, envName, roleName string) string {
+// agentDefaultTool returns the tool the agent installs for itself; empty when it provides none.
+func agentDefaultTool(agent Agent) (string, ToolSpec) {
+	tp, ok := agent.(ToolProvider)
+	if !ok || agent == nil {
+		return "", ToolSpec{}
+	}
+	name, spec := tp.DefaultTool()
+	if name == "" {
+		return "", ToolSpec{}
+	}
+	return name, spec
+}
+
+// toolHash returns a deterministic 16-hex-char hash of one tool spec, including any Script content.
+func toolHash(t Tool) string {
 	h := sha256.New()
-	for _, t := range resolveTools(def, envName, roleName) {
-		b, _ := json.Marshal(t)
-		h.Write(b)
-		if t.Spec.Script != "" {
-			if p, err := safeJoin(def.Dir, t.Spec.Script); err == nil {
-				if sb, err := os.ReadFile(p); err == nil {
-					h.Write(sb)
-				}
+	b, _ := json.Marshal(t.Spec)
+	h.Write(b)
+	if t.Spec.Script != "" {
+		if p, err := safeJoin(t.Dir, t.Spec.Script); err == nil {
+			if sb, err := os.ReadFile(p); err == nil {
+				h.Write(sb)
 			}
 		}
-		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// EnsureHostTools installs the resolved tools into <toolsBaseDir>/<hash>/bin once.
+// EnsureTools installs each tool into <root>/<tool>/<tool hash>/ once and returns each tool's bin
+// directory.
 // shortcut: no cross-process lock, concurrent first runs may duplicate work; add flock if that bites.
-func EnsureHostTools(ctx context.Context, def core.Definition, envName, roleName, toolsBaseDir string) (string, error) {
-	root := filepath.Join(toolsBaseDir, ToolsHash(def, envName, roleName))
-	binDir := filepath.Join(root, "bin")
-	marker := filepath.Join(root, ".ready")
-	if _, err := os.Stat(marker); err == nil {
+func EnsureTools(ctx context.Context, root string, tools []Tool) ([]string, error) {
+	bins := make([]string, 0, len(tools))
+	for _, t := range tools {
+		binDir, err := ensureTool(ctx, root, t)
+		if err != nil {
+			return nil, err
+		}
+		bins = append(bins, binDir)
+	}
+	return bins, nil
+}
+
+func ensureTool(ctx context.Context, root string, t Tool) (string, error) {
+	if t.Name == "" || t.Name == "." || t.Name == ".." || strings.ContainsAny(t.Name, `/\`) {
+		return "", fmt.Errorf("invalid tool name %q", t.Name)
+	}
+	dir := filepath.Join(root, t.Name, toolHash(t))
+	binDir := filepath.Join(dir, "bin")
+	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
 		return binDir, nil
 	}
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return "", err
 	}
 	env := append(os.Environ(), "FACTORY_TOOLS_BIN="+binDir, "UV_TOOL_BIN_DIR="+binDir)
-	run := func(dir string, name string, args ...string) error {
+	run := func(workDir string, name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir, cmd.Env = dir, env
+		cmd.Dir, cmd.Env = workDir, env
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
 		return nil
 	}
-	for _, t := range resolveTools(def, envName, roleName) {
-		var pkgs packageToolSpec
-		if err := t.Spec.Decode(&pkgs); err != nil {
-			return "", fmt.Errorf("tool %q: %w", t.Name, err)
-		}
-		for _, pkg := range pkgs.UV {
-			if err := run(root, "uv", "tool", "install", pkg); err != nil {
-				return "", err
-			}
-		}
-		for _, pkg := range pkgs.NPM {
-			if err := run(root, "npm", "install", "-g", "--prefix", root, pkg); err != nil {
-				return "", err
-			}
-		}
-		for _, b := range t.Spec.Bin {
-			if err := installBin(ctx, b, binDir); err != nil {
-				return "", fmt.Errorf("tool %s: %w", t.Name, err)
-			}
-		}
-		if t.Spec.Script != "" {
-			p, err := safeJoin(def.Dir, t.Spec.Script)
-			if err != nil {
-				return "", err
-			}
-			if err := run(def.Dir, "sh", p); err != nil {
-				return "", err
-			}
+	var pkgs packageToolSpec
+	if err := t.Spec.Decode(&pkgs); err != nil {
+		return "", fmt.Errorf("tool %q: %w", t.Name, err)
+	}
+	for _, pkg := range pkgs.UV {
+		if err := run(dir, "uv", "tool", "install", pkg); err != nil {
+			return "", err
 		}
 	}
-	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+	for _, pkg := range pkgs.NPM {
+		if err := run(dir, "npm", "install", "-g", "--prefix", dir, pkg); err != nil {
+			return "", err
+		}
+	}
+	for _, b := range t.Spec.Bin {
+		if err := installBin(ctx, b, binDir); err != nil {
+			return "", fmt.Errorf("tool %s: %w", t.Name, err)
+		}
+	}
+	if t.Spec.Script != "" {
+		p, err := safeJoin(t.Dir, t.Spec.Script)
+		if err != nil {
+			return "", err
+		}
+		if err := run(t.Dir, "sh", p); err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644); err != nil {
 		return "", err
 	}
 	return binDir, nil
+}
+
+// ListDownloadHosts returns the sorted, deduped download hosts of the tools' bin specs, for the
+// Air and sandbox network allowlists.
+func ListDownloadHosts(tools []Tool) []string {
+	seen := make(map[string]bool, len(tools))
+	var hosts []string
+	add := func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || seen[u.Hostname()] {
+			return
+		}
+		seen[u.Hostname()] = true
+		hosts = append(hosts, u.Hostname())
+	}
+	for _, t := range tools {
+		for _, b := range t.Spec.Bin {
+			add(b.URL)
+			for _, raw := range b.URLs {
+				add(raw)
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return hosts
 }
 
 func fetch(ctx context.Context, rawURL string) ([]byte, error) {
@@ -154,11 +214,19 @@ func installBin(ctx context.Context, b BinToolSpec, binDir string) error {
 	if b.Name == "" || strings.ContainsAny(b.Name, `/\`) {
 		return fmt.Errorf("invalid bin name %q", b.Name)
 	}
-	want := strings.ToLower(b.SHA256[runtime.GOOS+"/"+runtime.GOARCH])
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	want := strings.ToLower(b.SHA256[platform])
 	if want == "" {
-		return fmt.Errorf("bin %s: no sha256 for %s/%s", b.Name, runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("bin %s: no sha256 for %s", b.Name, platform)
 	}
-	data, err := fetch(ctx, b.URL)
+	rawURL := b.URLs[platform]
+	if rawURL == "" {
+		rawURL = b.URL
+	}
+	if rawURL == "" {
+		return fmt.Errorf("bin %s: no url for %s", b.Name, platform)
+	}
+	data, err := fetch(ctx, rawURL)
 	if err != nil {
 		return err
 	}

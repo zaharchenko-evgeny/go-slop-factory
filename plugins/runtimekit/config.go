@@ -128,12 +128,19 @@ func (d Declared) AgentRole(agent string) (AgentSpec, RoleSpec) {
 	return ag, d.Roles[ag.Role]
 }
 
+// ProvidedBySurface is the provided_by value of a variable the hosting surface supplies itself.
+const ProvidedBySurface = "surface"
+
 // EnvVarSpec declares a required or optional environment variable/secret.
 type EnvVarSpec struct {
 	Required    bool   `yaml:"required,omitempty" json:"required,omitempty"`
 	Secret      bool   `yaml:"secret,omitempty" json:"secret,omitempty"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	Value       string `yaml:"value,omitempty" json:"value,omitempty"`
+	// ProvidedBy names the party that supplies the value; the only accepted value is "surface". A
+	// surface that supplies it never uploads such a variable unless Value is set, and doctor asks for
+	// the value only on a surface that does not.
+	ProvidedBy string `yaml:"provided_by,omitempty" json:"provided_by,omitempty"`
 }
 
 // DefaultsConfig holds factory-wide defaults inherited down the config merge chain.
@@ -185,11 +192,13 @@ func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
 	return true, nil
 }
 
-// BinToolSpec declares a checksum-pinned downloadable binary tool.
+// BinToolSpec declares a checksum-pinned downloadable binary tool. URLs is keyed by "os/arch" and
+// URL is the fallback for a platform it does not list. There is no URL templating.
 type BinToolSpec struct {
 	Name    string            `yaml:"name" json:"name"`
 	Version string            `yaml:"version" json:"version"`
-	URL     string            `yaml:"url" json:"url"`
+	URL     string            `yaml:"url,omitempty" json:"url,omitempty"`
+	URLs    map[string]string `yaml:"urls,omitempty" json:"urls,omitempty"` // key: "os/arch"
 	Member  string            `yaml:"member,omitempty" json:"member,omitempty"`
 	SHA256  map[string]string `yaml:"sha256,omitempty" json:"sha256,omitempty"` // key: "os/arch"
 }

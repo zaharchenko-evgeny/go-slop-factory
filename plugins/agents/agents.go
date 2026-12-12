@@ -56,6 +56,7 @@ type harness struct {
 	name      string
 	binary    string
 	skillDir  string
+	npmPkg    string // pinned CLI package for DefaultTool; empty when the harness installs nothing
 	stdin     bool
 	localOnly bool
 	session   func(runtimekit.AgentRunSpec) (string, func([]byte) string)
@@ -66,11 +67,21 @@ type harness struct {
 	doc       string                     // embedded ProviderDoc Markdown
 }
 
+// DefaultTool installs the harness CLI from its pinned npm package, so a tools entry with the same
+// name is optional. The command harness implements no ToolProvider and installs nothing.
+func (h harness) DefaultTool() (string, runtimekit.ToolSpec) {
+	if h.npmPkg == "" {
+		return "", runtimekit.ToolSpec{}
+	}
+	return h.name, runtimekit.ToolSpec{Config: map[string]any{"npm": []string{h.npmPkg}}}
+}
+
 var (
 	claude = harness{
 		name:     "claude",
 		binary:   "claude",
 		skillDir: ".claude/skills",
+		npmPkg:   "@anthropic-ai/claude-code@2.1.346",
 		stdin:    true,
 		session:  assignedSession,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
@@ -93,6 +104,7 @@ var (
 		name:     "codex",
 		binary:   "codex",
 		skillDir: ".codex/skills",
+		npmPkg:   "@openai/codex@0.177.3",
 		stdin:    true,
 		session: func(s runtimekit.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
@@ -124,6 +136,7 @@ var (
 		name:     "pi",
 		binary:   "pi",
 		skillDir: ".pi/skills",
+		npmPkg:   "@earendil-works/pi-coding-agent@1.10.0",
 		stdin:    true,
 		session:  assignedSession,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
@@ -145,6 +158,7 @@ var (
 		name:     "junie",
 		binary:   "junie",
 		skillDir: ".junie/skills",
+		npmPkg:   "@jetbrains/junie@3110.7.0",
 		session: func(s runtimekit.AgentRunSpec) (string, func([]byte) string) {
 			if s.ResumeSessionID != "" {
 				return s.ResumeSessionID, nil
