@@ -18,8 +18,7 @@ A team declares roles, agents, environments, tools and a base image or Dockerfil
 
 - **No engine version.** `internal/cli` has no `version` command, there is no `engine` key, and `.github/workflows/` holds only `ci.yml`. Yet `pi-extension/binary.ts` already expects release assets `v<version>/factory-<goos>-<goarch>` with `.sha256` files.
 - **No definition in docker or sandbox runs.** `FACTORY_DIR` is set to the host definition path, but those executors do not mount that path. Docker and sandbox get no `factory` binary unless it is baked into the image. The pod executor already copies the binary with an init container (`plugins/executors/pod/render.go`).
-- **No tools in container runs.** `plugins/orchestratorkit/execute.go` installs `tools` only for host isolation. `WorkspaceSpec.ToolHash` is set but never read.
-- **No per-platform tools.** `BinToolSpec` keys `sha256` by `os/arch`, but downloads one literal `url`.
+- **No tools in container runs.** `plugins/orchestratorkit/execute.go` installs `tools` only for host isolation.
 - **Agent CLIs installed by hand.** Every harness doc says its CLI must be "on the executor `PATH` (host or image)".
 - **Pods fail on capacity.** On a full namespace, the pod executor fails a run on quota rejection, or after `ready_timeout` when the pod is unschedulable. Idle reused pods of waiting tasks keep their quota.
 

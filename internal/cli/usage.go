@@ -48,6 +48,8 @@ Agent & automation commands:
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
   mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
+  setup --env E --root D [--role R] [--agent A] [--skills-dir S]
+                                  Install the run's tools under D (and its skills with --skills-dir)
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]

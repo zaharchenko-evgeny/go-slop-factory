@@ -258,7 +258,7 @@ func (s *Runtime) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	if err != nil {
 		return last, err
 	}
-	res, err := d.drive(ctx, envName, ref, opts.Step, nil)
+	res, _, err := d.drive(ctx, envName, ref, opts.Step, nil)
 	return cmp.Or(res, last), err
 }
 

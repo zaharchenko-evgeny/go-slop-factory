@@ -205,67 +205,123 @@ func TestMCPResolveAndWrite(t *testing.T) {
 	}
 }
 
-func TestToolsHashAndEnsureHostTools(t *testing.T) {
+func TestEnsureToolsPerToolDirs(t *testing.T) {
 	def := newDef(t)
-	payload := []byte("#!/bin/sh\necho hi\n")
-	write(t, def.Dir, "dl/mytool", string(payload))
-	sum := sha256.Sum256(payload)
 	platform := goruntime.GOOS + "/" + goruntime.GOARCH
-	write(t, def.Dir, "setup.sh", "touch \"$FACTORY_TOOLS_BIN/from-script\"\n")
-	tools := map[string]ToolSpec{
-		"a": {Bin: []BinToolSpec{{Name: "mytool", URL: "file://" + filepath.Join(def.Dir, "dl/mytool"),
-			SHA256: map[string]string{platform: hex.EncodeToString(sum[:])}}}, Script: "setup.sh", Config: map[string]any{"uv": []string{"ruff"}}},
-		"b": {Config: map[string]any{"npm": []string{"left-pad"}}},
+	sums := func(b []byte) map[string]string {
+		s := sha256.Sum256(b)
+		return map[string]string{platform: hex.EncodeToString(s[:])}
 	}
-	withTools := func(d core.Definition, tools map[string]ToolSpec) core.Definition {
+	payloadA := []byte("#!/bin/sh\necho a\n")
+	payloadB := []byte("#!/bin/sh\necho b\n")
+	payloadF := []byte("#!/bin/sh\necho fallback\n")
+	write(t, def.Dir, "dl/a", string(payloadA))
+	write(t, def.Dir, "dl/b", string(payloadB))
+	write(t, def.Dir, "dl/fallback", string(payloadF))
+	write(t, def.Dir, "setup.sh", "touch \"$FACTORY_TOOLS_BIN/from-script\"\n")
+	fileURL := func(rel string) string { return "file://" + filepath.Join(def.Dir, "dl", rel) }
+	withTools := func(d core.Definition, tools map[string]ToolSpec, roleTools ...string) core.Definition {
 		rk := Config(d)
 		rk.Tools = tools
+		rk.Roles["dev"] = RoleSpec{Tools: roleTools}
 		d.Factory = Set(d.Factory, rk)
 		return d
 	}
-	def = withTools(def, tools)
-	def.Factory.Environments = map[string]core.EnvironmentSpec{"e": {Tools: []string{"b"}}}
-	rk := Config(def)
-	rk.Roles["dev"] = RoleSpec{Tools: []string{"a"}}
-	def.Factory = Set(def.Factory, rk)
+	def = withTools(def, map[string]ToolSpec{
+		"a": {
+			Bin: []BinToolSpec{
+				{Name: "fallback", URL: fileURL("fallback"), SHA256: sums(payloadF)},
+				{Name: "platform", URL: fileURL("b"), URLs: map[string]string{platform: fileURL("a")}, SHA256: sums(payloadA)},
+			},
+			Script: "setup.sh",
+		},
+		"b": {Bin: []BinToolSpec{{Name: "toolb", URL: fileURL("b"), SHA256: sums(payloadB)}}},
+	}, "a", "b")
 
-	h1, h2 := ToolsHash(def, "e", "dev"), ToolsHash(def, "e", "dev")
-	if h1 != h2 || len(h1) != 16 {
-		t.Fatalf("hash %q %q", h1, h2)
-	}
-	if ToolsHash(def, "", "dev") == h1 {
-		t.Fatal("hash should depend on environment tools")
-	}
-	// uv/npm need network; use a host-installable subset.
-	hostDef := withTools(def, map[string]ToolSpec{"a": {Bin: tools["a"].Bin, Script: "setup.sh"}})
-	hostDef.Factory.Environments = nil
-	base := t.TempDir()
-	bin, err := EnsureHostTools(context.Background(), hostDef, "", "dev", base)
+	root := t.TempDir()
+	bins, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(bin, "mytool")); err != nil || !bytes.Equal(b, payload) {
-		t.Fatalf("download: %q %v", b, err)
+	if len(bins) != 2 || bins[0] == bins[1] {
+		t.Fatalf("want two distinct bin dirs, got %q", bins)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "from-script")); err != nil {
+	// urls[os/arch] wins over url, which is the fallback.
+	if b, err := os.ReadFile(filepath.Join(bins[0], "platform")); err != nil || !bytes.Equal(b, payloadA) {
+		t.Fatalf("platform url: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(bins[0], "fallback")); err != nil || !bytes.Equal(b, payloadF) {
+		t.Fatalf("fallback url: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(bins[0], "from-script")); err != nil {
 		t.Fatal(err)
 	}
-	// cache hit: removing the binary must not trigger a re-download.
-	os.Remove(filepath.Join(bin, "mytool"))
-	if _, err := EnsureHostTools(context.Background(), hostDef, "", "dev", base); err != nil {
+	if _, err := os.Stat(filepath.Join(bins[1], "toolb")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "mytool")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(bins[1], "from-script")); !os.IsNotExist(err) {
+		t.Fatal("tool b must not see tool a's script output")
+	}
+
+	// A repeat run is a no-op, even when the sources are gone.
+	if err := os.Remove(filepath.Join(bins[1], "toolb")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(def.Dir, "dl", "b")); err != nil {
+		t.Fatal(err)
+	}
+	again, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
+	if err != nil || !slices.Equal(again, bins) {
+		t.Fatalf("repeat run: %q %v", again, err)
+	}
+	if _, err := os.Stat(filepath.Join(bins[1], "toolb")); !os.IsNotExist(err) {
 		t.Fatal("expected cache hit to skip install")
 	}
 
-	// bad checksum fails and leaves no marker.
-	spec := tools["a"]
-	spec.Bin = []BinToolSpec{{Name: "mytool", URL: spec.Bin[0].URL, SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}
-	spec.Config, spec.Script = nil, "setup.sh"
-	bad := withTools(hostDef, map[string]ToolSpec{"a": spec})
-	if _, err := EnsureHostTools(context.Background(), bad, "", "dev", t.TempDir()); err == nil || !strings.Contains(err.Error(), "mismatch") {
+	// A checksum mismatch fails and leaves no marker.
+	badRoot := t.TempDir()
+	bad := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x", URL: fileURL("a"),
+		SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}}}, "a")
+	if _, err := EnsureTools(context.Background(), badRoot, ResolveTools(bad, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("want mismatch, got %v", err)
+	}
+	if markers := readyMarkers(t, badRoot); len(markers) != 0 {
+		t.Fatalf("marker after failed install: %q", markers)
+	}
+
+	// No url for the running platform.
+	none := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x",
+		URLs: map[string]string{"other/arch": fileURL("a")}, SHA256: sums(payloadA)}}}}, "a")
+	if _, err := EnsureTools(context.Background(), t.TempDir(), ResolveTools(none, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), platform) {
+		t.Fatalf("want missing url for %s, got %v", platform, err)
+	}
+}
+
+func readyMarkers(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Name() == ".ready" {
+			out = append(out, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestListDownloadHosts(t *testing.T) {
+	tools := []Tool{
+		{Name: "a", Spec: ToolSpec{Bin: []BinToolSpec{
+			{URL: "https://one.example/x.tgz", URLs: map[string]string{"linux/amd64": "https://two.example/x.tgz"}},
+			{URL: "file:///tmp/local"},
+		}}},
+		{Name: "b", Spec: ToolSpec{Bin: []BinToolSpec{{URL: "https://one.example/y.tgz"}, {URL: "file:///tmp/other"}}}},
+	}
+	if got, want := ListDownloadHosts(tools), []string{"one.example", "two.example"}; !slices.Equal(got, want) {
+		t.Fatalf("hosts %q want %q", got, want)
 	}
 }
 
@@ -386,4 +442,74 @@ func TestRuntimeSurfaceFailClosedAndHarnessCheck(t *testing.T) {
 	if errs := validate("remote", map[string]AgentSpec{"a": {Harness: "cloud-cli"}}, map[string]core.NodeSpec{"n": {Agent: "a"}}); len(errs) != 0 {
 		t.Fatalf("remote surface with cloud-cli harness: errs = %v", errs)
 	}
+}
+
+// toolAgent stands in for a harness that ships its CLI as a default tool.
+type toolAgent struct {
+	pkg string
+}
+
+func (a toolAgent) Name() string                                { return "fake" }
+func (a toolAgent) BuildCommand(AgentRunSpec) (AgentCmd, error) { return AgentCmd{}, nil }
+
+func (a toolAgent) DefaultTool() (string, ToolSpec) {
+	return "fake", ToolSpec{Config: map[string]any{"npm": []string{a.pkg}}}
+}
+
+func toolNames(tools []Tool) []string {
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+func TestResolveToolsUnionsAgentDefaultAndOverride(t *testing.T) {
+	def := newDef(t)
+	withTools := func(tools map[string]ToolSpec) {
+		rk := Config(def)
+		rk.Defaults.Tools = []string{"base"}
+		rk.Roles["dev"] = RoleSpec{Tools: []string{"mine"}}
+		rk.Tools = tools
+		def.Factory = Set(def.Factory, rk)
+	}
+	withTools(map[string]ToolSpec{"base": {Script: "base.sh"}, "mine": {Script: "mine.sh"}, "extra": {Script: "extra.sh"}})
+	def.Factory.Environments = map[string]core.EnvironmentSpec{"main": {Tools: []string{"extra", "base"}}}
+
+	agent := toolAgent{pkg: "@example/cli@1.0.0"}
+	tools := ResolveTools(def, "main", "dev", agent)
+	// defaults, then environment, then role, then the agent's default tool; repeats drop to the first.
+	if got, want := toolNames(tools), []string{"base", "extra", "mine", "fake"}; !slices.Equal(got, want) {
+		t.Fatalf("union = %v, want %v", got, want)
+	}
+	if got := tools[3].Spec.Config["npm"]; !slices.Equal(toAnySlice(got), []any{"@example/cli@1.0.0"}) {
+		t.Fatalf("default spec = %v", got)
+	}
+
+	// A tools entry with the same name replaces the default spec.
+	withTools(map[string]ToolSpec{"base": {Script: "base.sh"}, "mine": {Script: "mine.sh"}, "extra": {Script: "extra.sh"}, "fake": {Script: "pin.sh"}})
+	tools = ResolveTools(def, "main", "dev", agent)
+	if got := tools[3].Spec.Script; got != "pin.sh" {
+		t.Fatalf("override spec = %q", got)
+	}
+
+	// Without an agent, or with an agent that installs nothing, the union is the declared tools.
+	for _, a := range []Agent{nil, noToolAgent{}} {
+		if got := toolNames(ResolveTools(def, "main", "dev", a)); slices.Contains(got, "fake") {
+			t.Fatalf("%T added a default tool: %v", a, got)
+		}
+	}
+}
+
+// noToolAgent is a harness with no default tool, such as command.
+type noToolAgent struct{}
+
+func (noToolAgent) Name() string                                { return "command" }
+func (noToolAgent) BuildCommand(AgentRunSpec) (AgentCmd, error) { return AgentCmd{}, nil }
+
+func toAnySlice(v any) []any {
+	b, _ := json.Marshal(v)
+	var out []any
+	_ = json.Unmarshal(b, &out)
+	return out
 }

@@ -119,7 +119,7 @@ func latestTaskRun(ctx context.Context, rs runtimekit.RunStore, ref core.TaskRef
 	return nil
 }
 
-func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName string) (runtimekit.Workspace, error) {
+func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
 	d := tw.d
 	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
 	for _, p := range []string{outDir, skillsDir, configDir} {
@@ -129,13 +129,14 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	var toolDirs []string
 	if d.ex.Caps().Isolation == "host" {
+		tools := runtimekit.ResolveTools(d.def, tw.envName, roleName, agent)
 		d.toolsMu.Lock()
-		bin, err := runtimekit.EnsureHostTools(ctx, d.def, tw.envName, roleName, d.sd.ToolsDir())
+		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools)
 		d.toolsMu.Unlock()
 		if err != nil {
 			return runtimekit.Workspace{}, fmt.Errorf("install tools: %w", err)
 		}
-		toolDirs = []string{bin}
+		toolDirs = bins
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
@@ -144,7 +145,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs, ToolHash: runtimekit.ToolsHash(d.def, tw.envName, roleName),
+		ToolBinDirs: toolDirs,
 	})
 }
 
@@ -179,7 +180,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.close(ctx)
 
 	runID := core.RunID("exec-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, "")
+	ws, err := tw.prepareWorkspace(ctx, runID, "", nil)
 	if err != nil {
 		return runtimekit.ExecResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +100,41 @@ func TestCollectOverviewSurvivesFailingFactory(t *testing.T) {
 	}
 	if z.Name != "zeta" || z.Error != "" || !z.Status.Running || z.Tasks.Total != 4 || z.Dir != "/z" {
 		t.Fatalf("ok factory = %+v", z)
+	}
+}
+
+func TestCollectOverviewLoadsFactoriesInParallel(t *testing.T) {
+	var calls atomic.Int64
+	load := func(ctx context.Context) (core.SurfaceStatus, TasksInfo, error) {
+		calls.Add(1)
+		select {
+		case <-time.After(250 * time.Millisecond):
+		case <-ctx.Done():
+			return core.SurfaceStatus{}, TasksInfo{}, ctx.Err()
+		}
+		return core.SurfaceStatus{Running: true}, TasksInfo{Stages: []StageGroup{}, Errors: []string{}}, nil
+	}
+	entries := []OverviewInput{
+		{Name: "delta", Load: load},
+		{Name: "alpha", Load: load},
+		{Name: "charlie", Load: load},
+		{Name: "bravo", Load: load},
+	}
+
+	start := time.Now()
+	ov := CollectOverview(context.Background(), func() time.Time { return now }, entries)
+	elapsed := time.Since(start)
+
+	if calls.Load() != 4 || len(ov.Factories) != 4 {
+		t.Fatalf("calls=%d factories=%d", calls.Load(), len(ov.Factories))
+	}
+	if elapsed >= 700*time.Millisecond {
+		t.Fatalf("4 x 250ms factory loads took %v, want < 700ms (loads must overlap)", elapsed)
+	}
+	for i, want := range []string{"alpha", "bravo", "charlie", "delta"} {
+		if got := ov.Factories[i].Name; got != want {
+			t.Fatalf("factory %d = %q, want sorted %q", i, got, want)
+		}
 	}
 }
 

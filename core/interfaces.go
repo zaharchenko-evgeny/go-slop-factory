@@ -102,6 +102,13 @@ type JournalSurface interface {
 	DefaultJournal() string
 }
 
+// EnvSupplyingSurface is optionally implemented by a Surface that reaches agents without a local
+// export: it injects the value of a provided_by env spec itself, and it deploys through the local gh
+// login rather than a GH_TOKEN the deployer exported. A surface without it needs the export.
+type EnvSupplyingSurface interface {
+	SuppliesEnv() bool
+}
+
 // HaltSurface is optionally implemented by a Surface that supports a local kill switch.
 type HaltSurface interface {
 	Halt(ctx context.Context, def Definition, state HaltState) (HaltState, error)

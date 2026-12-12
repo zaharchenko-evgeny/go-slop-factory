@@ -21,7 +21,7 @@ Runs Claude Code in print mode: `claude -p --output-format json [--model M] [--e
 
 ## Prerequisites
 
-- The `claude` CLI on the executor `PATH` (host or image).
+- `claude` is a tool of the run: the engine installs it from npm (`@anthropic-ai/claude-code`, pinned in Go) unless `factory.yaml` declares a `tools.claude` entry, which replaces the default. On `worktree`, the installed default tool goes first on `PATH` and shadows a `claude` CLI the user installed.
 - MCP servers from the role are written to `mcp-config.json` (mode 0600) and passed with `--mcp-config`.
 
 ## Example
