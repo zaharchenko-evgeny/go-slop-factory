@@ -7,13 +7,16 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
@@ -50,6 +53,7 @@ type fakeAirBlocks struct {
 	requests      []string // "METHOD path"
 	posts         map[string]int
 	next          int
+	pageSize      int    // caps a list page, mimicking Air's server-side page limit
 	failOn        string // "METHOD path" answered with 500
 }
 
@@ -66,7 +70,8 @@ var (
 		"agentAndModel", "outputDescription", "triggers", "triggerVcs", "environmentConfigId", "mcpConnectors", "outboundWebhooks")
 	envKeys = set("name", "orgProjectId", "repositoryUrl", "additionalRepositories", "instanceTypeKey", "networkAccess",
 		"allowedDomains", "variables", "predefinedDomainLists", "exposedPorts", "agentImage", "airWorkspaceImageUrl",
-		"shallowClone", "teamcityBuildConfigurationId", "startupScriptTimeoutSeconds", "repositoryStartupScripts", "externalSecrets")
+		"shallowClone", "teamcityBuildConfigurationId", "startupScriptTimeoutSeconds", "repositoryStartupScripts", "externalSecrets",
+		"serviceHost", "organization", "repositoryName")
 	outputs = set("read-only", "push-to-source", "push-to-new-branch", "create-pr", "as-instructed")
 )
 
@@ -113,6 +118,14 @@ func checkAutomation(b obj) error {
 	if ex := b["executor"]; ex != "AGENT" && ex != "HUMAN" {
 		return fmt.Errorf("executor %v", ex)
 	}
+	add, _ := b["additionalRepositories"].([]any)
+	for _, a := range add {
+		o, _ := a.(obj)
+		repo, _ := o["repository"].(obj)
+		if o["branch"] == nil || repo["fullName"] == nil || repo["cloneUrl"] == nil {
+			return fmt.Errorf("additionalRepositories entries need repository {fullName, cloneUrl} and branch: %v", a)
+		}
+	}
 	trigs, _ := b["triggers"].([]any)
 	vcs, _ := b["triggerVcs"].([]any)
 	if len(trigs) == 0 || len(trigs) != len(vcs) {
@@ -140,6 +153,25 @@ func checkAutomation(b obj) error {
 		}
 	}
 	return nil
+}
+
+// envReadShape is what Air returns for an env-config: no repositoryUrl, the repo split into
+// serviceHost, organization and repositoryName.
+func envReadShape(body obj) obj {
+	e := core.CloneMap(body)
+	raw, _ := e["repositoryUrl"].(string)
+	if raw == "" {
+		return e
+	}
+	delete(e, "repositoryUrl")
+	u, err := url.Parse(raw)
+	if err != nil {
+		return e
+	}
+	path := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+	org, name, _ := strings.Cut(path, "/")
+	e["serviceHost"], e["organization"], e["repositoryName"] = u.Host, org, name
+	return e
 }
 
 func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +232,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, masked)
 		}
-		reply(200, out) // bare array
+		sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["name"]) < fmt.Sprint(out[j]["name"]) })
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"envConfigs": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+envBase+" env-configs":
 		if err := checkKeys(body, envKeys); err != nil {
 			bad(err)
@@ -216,8 +254,9 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		body["id"] = f.id("env")
 		body["createdAt"] = "2026-12-08T00:00:00Z"
-		f.envs[body["id"].(string)] = body
-		reply(201, body)
+		stored := envReadShape(body)
+		f.envs[stored["id"].(string)] = stored
+		reply(201, stored)
 	case route == "PATCH "+envBase+" env-configs" && len(parts) == 2:
 		e, ok := f.envs[parts[1]]
 		if !ok {
@@ -228,10 +267,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			bad(err)
 			return
 		}
+		merged := core.CloneMap(e)
 		for k, v := range body {
-			e[k] = v
+			merged[k] = v
 		}
-		reply(200, e)
+		stored := envReadShape(merged)
+		f.envs[parts[1]] = stored
+		reply(200, stored)
 	case route == "DELETE "+envBase+" env-configs" && len(parts) == 2:
 		delete(f.envs, parts[1])
 		w.WriteHeader(http.StatusNoContent)
@@ -247,7 +289,12 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, a)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
-		reply(200, obj{"automations": out})
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"automations": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+autoBase+" automations" && len(parts) == 1:
 		if err := checkAutomation(body); err != nil {
 			bad(err)
@@ -308,7 +355,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, b := range f.bots {
 			out = append(out, b)
 		}
-		reply(200, obj{"bots": out})
+		sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["name"]) < fmt.Sprint(out[j]["name"]) })
+		from, to, next, more, err := f.listPage(r, len(out))
+		if err != nil {
+			bad(err)
+			return
+		}
+		reply(200, obj{"bots": out[from:to], "nextCursor": next, "hasMore": more})
 	case route == "POST "+autoBase+" bots" && len(parts) == 1:
 		body["botId"] = f.id("bot")
 		f.bots[body["botId"].(string)] = body
@@ -343,6 +396,26 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// listPage serves the request's page of n ordered items and the envelope's paging fields.
+func (f *fakeAirBlocks) listPage(r *http.Request, n int) (from, to int, next string, more bool, err error) {
+	q := r.URL.Query()
+	if q.Get("limit") != "100" {
+		return 0, 0, "", false, fmt.Errorf("limit=%q", q.Get("limit"))
+	}
+	limit := 100
+	if f.pageSize > 0 {
+		limit = f.pageSize
+	}
+	if c := q.Get("cursor"); c != "" {
+		if from, err = strconv.Atoi(c); err != nil || from < 0 || from > n {
+			return 0, 0, "", false, fmt.Errorf("cursor=%q", c)
+		}
+	}
+	if to = min(from+limit, n); to < n {
+		return from, to, strconv.Itoa(to), true, nil
+	}
+	return from, n, "", false, nil
+}
 func (f *fakeAirBlocks) auto(name string) obj {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -433,7 +506,8 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	for _, k := range []string{"AIR_API_URL", "AIR_EVENT_KIND", "AIR_SESSION", "AIR_GATEWAY_INVOKE", "AIR_BACKEND_TOKEN", "AIR_AUTOMATIONS_TOKEN", "AIR_GATEWAY_TOKEN"} {
+	for _, k := range []string{"AIR_API_URL", "AIR_EVENT_KIND", "AIR_SESSION", "AIR_GATEWAY_INVOKE", "AIR_BACKEND_TOKEN", "AIR_AUTOMATIONS_TOKEN", "AIR_GATEWAY_TOKEN",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("AIR_API_TOKEN", "tok")
@@ -455,7 +529,7 @@ func newEnv(t *testing.T) *env {
 			"reconcile_cron":    "*/5 * * * *",
 			"outbound_webhooks": []any{"https://hooks/a", map[string]any{"url": "https://hooks/b"}},
 			"environments":      map[string]any{"main": map[string]any{"exposedPorts": []any{8080}, "agentImage": "img:1"}},
-			"extra":             map[string]any{"base_url": srv.URL},
+			"extra":             map[string]any{"base_url": srv.URL, "token_cmd": "none"},
 		}}}}, runtimekit.Declared{Defaults: runtimekit.DefaultsConfig{Harness: "claude", Model: "fast", MCPs: []string{"slack"},
 			Env: map[string]runtimekit.EnvVarSpec{"LOG_LEVEL": {Value: "debug"}, "API_KEY": {Secret: true, Description: "api"}, "UNSET_SECRET": {Secret: true}}}, Models: map[string]string{"fast": "model-fast-1"}, MCPs: map[string]runtimekit.MCPSpec{
 			"gh":    {Bindings: map[string]any{"air": map[string]any{"connector": "github"}}, ReadOnly: true},
@@ -614,7 +688,8 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		t.Fatal("env-config fx/main not created")
 	}
 	wantEnv := obj{
-		"name": "fx/main", "orgProjectId": "p1", "repositoryUrl": "https://github.com/acme/app.git",
+		"name": "fx/main", "orgProjectId": "p1",
+		"serviceHost": "github.com", "organization": "acme", "repositoryName": "app",
 		"additionalRepositories": []any{obj{"url": "https://github.com/acme/docs.git", "ref": "v2"}},
 		"instanceTypeKey":        "large", "networkAccess": "RESTRICTED",
 		"allowedDomains": []any{"github.com", "proxy.golang.org"},
@@ -630,6 +705,9 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 			t.Errorf("env-config %s = %#v, want %#v", k, envCfg[k], v)
 		}
 	}
+	if _, ok := envCfg["repositoryUrl"]; ok {
+		t.Errorf("env-config stores repositoryUrl %v; Air returns serviceHost/organization/repositoryName", envCfg["repositoryUrl"])
+	}
 
 	dev := e.fake.auto("fx/dev@main")
 	if dev == nil {
@@ -641,7 +719,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	wantDev := obj{
 		"projectId": "p1", "branch": "main", "executor": "AGENT", "outputDescription": "A branch with the change",
 		"repository":             obj{"fullName": "acme/app", "cloneUrl": "https://github.com/acme/app.git", "browseUrl": "https://github.com/acme/app", "provider": "github", "host": "github.com"},
-		"additionalRepositories": []any{obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}},
+		"additionalRepositories": []any{obj{"repository": obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}, "branch": "v2"}},
 		"agentAndModel":          obj{"id": "model-fast-1", "name": "dev", "isDefault": false, "agentId": "claude", "reasoningEffort": "high"},
 		"mcpConnectors":          []any{"github", "slack"},
 		"outboundWebhooks":       []any{obj{"url": "https://hooks/a"}, obj{"url": "https://hooks/b"}, obj{"url": "https://hooks/c"}},
@@ -713,6 +791,105 @@ func TestPlanAfterApplyIsNoopAndApplyIdempotent(t *testing.T) {
 	e.apply()
 	if e.fake.mutations() != before {
 		t.Fatalf("a noop apply mutated Air: %d -> %d", before, e.fake.mutations())
+	}
+}
+
+func TestAutomationAdditionalRepositoriesWrapBranch(t *testing.T) {
+	e := newEnv(t)
+	env := e.def.Factory.Environments["main"]
+	env.Repos = append(env.Repos, core.RepoSpec{Name: "tools", URL: "https://github.com/acme/tools"})
+	e.def.Factory.Environments["main"] = env
+	e.apply()
+
+	docs := obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}
+	tools := obj{"fullName": "acme/tools", "cloneUrl": "https://github.com/acme/tools.git", "browseUrl": "https://github.com/acme/tools", "provider": "github", "host": "github.com"}
+	want := []any{obj{"repository": docs, "branch": "v2"}, obj{"repository": tools, "branch": "main"}}
+	if got := e.fake.auto("fx/dev@main")["additionalRepositories"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("additionalRepositories = %#v, want %#v", got, want)
+	}
+}
+
+func TestEnvConfigRepositoryChangeStillDrifts(t *testing.T) {
+	e := newEnv(t)
+	e.apply()
+
+	env := e.def.Factory.Environments["main"]
+	for i := range env.Repos {
+		if env.Repos[i].Write {
+			env.Repos[i].URL = "https://github.com/acme/app2.git"
+		}
+	}
+	e.def.Factory.Environments["main"] = env
+	plan, err := e.surf.Plan(context.Background(), e.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(plan, "environment")["fx/main"]; got != "update" {
+		t.Fatalf("environment action = %q, want update after the repo moved", got)
+	}
+
+	before := e.fake.mutations()
+	e.apply()
+	if e.fake.mutations() == before {
+		t.Fatal("apply did not update a moved env-config")
+	}
+	if got := e.fake.env("fx/main")["repositoryName"]; got != "app2" {
+		t.Fatalf("repositoryName = %v, want app2", got)
+	}
+}
+
+func TestPaginationSeesEveryItem(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.fake.pageSize = 2 // three automations must span two pages
+	e.apply()
+	if got := e.fake.autoNames(); !reflect.DeepEqual(got, wantAutomations) {
+		t.Fatalf("automations after apply = %v", got)
+	}
+	plan, err := e.surf.Plan(ctx, e.def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range plan.Items {
+		if it.Kind != "tracker-stages" && it.Action != "noop" {
+			t.Errorf("paged plan item %+v must be a noop", it)
+		}
+	}
+	before := e.fake.mutations()
+	e.apply()
+	if got := e.fake.mutations(); got != before {
+		t.Fatalf("paged apply created duplicates: %d -> %d mutations", before, got)
+	}
+	if st, _ := e.surf.Status(ctx, e.def); !st.Deployed || st.Detail != "0/3 automations running, 1 environments" {
+		t.Fatalf("status after apply = %+v", st)
+	}
+	if err := e.surf.Start(ctx, e.def, core.StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range wantAutomations {
+		if e.fake.auto(n)["paused"] != false {
+			t.Errorf("%s still paused", n)
+		}
+	}
+	if st, _ := e.surf.Status(ctx, e.def); !st.Running || st.Detail != "3/3 automations running, 1 environments" {
+		t.Fatalf("status running = %+v", st)
+	}
+	if err := e.surf.Stop(ctx, e.def, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range wantAutomations {
+		if e.fake.auto(n)["paused"] != true {
+			t.Errorf("%s not paused", n)
+		}
+	}
+	if err := e.surf.Remove(ctx, e.def, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.fake.autoNames(); len(got) != 0 {
+		t.Fatalf("remove left automations %v", got)
+	}
+	if e.fake.env("fx/main") != nil {
+		t.Fatal("remove left the env-config")
 	}
 }
 
@@ -1117,6 +1294,180 @@ func TestPerServiceTokens(t *testing.T) {
 	t.Setenv("AIR_AUTOMATIONS_TOKEN", "")
 	if _, err := s.Plan(ctx, e.def); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTokenEnvBeatsTokenCommand(t *testing.T) {
+	e := newEnv(t)
+	marker := bridgeStub(t)
+	if _, err := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("token command ran although the unified token is set")
+	}
+}
+
+func TestTokenCommandResolvesPerAudience(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	marker := bridgeStub(t)
+	e.fake.tokens = map[string]string{envBase: "tok-air-backend", autoBase: "tok-air-automations-backend", gwBase: "tok-air-automations-gateway"}
+	ctx := context.Background()
+	s := surfaceWithExtra(t, e, nil)
+	if err := s.Apply(ctx, e.def, core.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIR_GATEWAY_INVOKE", "1")
+	if _, err := s.RunTask(ctx, e.def, e.writeTask("T-1", "todo"), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, aud := range []string{"air-backend", "air-automations-backend", "air-automations-gateway"} {
+		if callsFor(t, marker, aud) == 0 {
+			t.Fatalf("token command not run for audience %s", aud)
+		}
+	}
+}
+
+func TestTokenCommandCachedUntilTTL(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	marker := bridgeStub(t)
+	e.fake.tokens = map[string]string{envBase: "tok-air-backend", autoBase: "tok-air-automations-backend", gwBase: "tok-air-automations-gateway"}
+	ctx := context.Background()
+	s := surfaceWithExtra(t, e, map[string]any{"token_ttl": "1h"})
+	if _, err := s.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	first := callsFor(t, marker, "air-backend")
+	if first == 0 {
+		t.Fatal("token command did not run")
+	}
+	if _, err := s.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n != first {
+		t.Fatalf("calls inside the ttl = %d, want %d", n, first)
+	}
+
+	short := surfaceWithExtra(t, e, map[string]any{"token_ttl": "1ms"})
+	if _, err := short.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	before := callsFor(t, marker, "air-backend")
+	time.Sleep(5 * time.Millisecond)
+	if _, err := short.Plan(ctx, e.def); err != nil {
+		t.Fatal(err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n <= before {
+		t.Fatalf("calls after the ttl = %d, want more than %d", n, before)
+	}
+
+	zero := surfaceWithExtra(t, e, map[string]any{"token_ttl": 0})
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	first = callsFor(t, marker, "air-backend")
+	if _, err := zero.Plan(ctx, e.def); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
+	}
+	if n := callsFor(t, marker, "air-backend"); n <= first {
+		t.Fatalf("token_ttl 0 calls = %d, want more than %d", n, first)
+	}
+}
+
+func TestTokenCommandFailureSendsNoRequest(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AIR_API_TOKEN", "")
+	dir := t.TempDir()
+	bridge := filepath.Join(dir, "jcp-mcp-bridge")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, script := range []string{"#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 0\n"} {
+		if err := os.WriteFile(bridge, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def)
+		if err == nil || !strings.Contains(err.Error(), "air-backend") || !strings.Contains(err.Error(), "AIR_BACKEND_TOKEN or AIR_API_TOKEN") {
+			t.Fatalf("script %q: err = %v", script, err)
+		}
+	}
+	if len(e.fake.requests) != 0 {
+		t.Fatal("no request may be sent without a token")
+	}
+	hint := "#!/bin/sh\necho 'Not logged in, run `jcp-mcp-bridge login` again' >&2\nexit 1\n"
+	if err := os.WriteFile(bridge, []byte(hint), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, hintErr := surfaceWithExtra(t, e, nil).Plan(context.Background(), e.def)
+	if hintErr == nil || !strings.Contains(hintErr.Error(), "jcp-mcp-bridge login") {
+		t.Fatalf("command stderr dropped: err = %v", hintErr)
+	}
+	_, err := surfaceWithExtra(t, e, map[string]any{"token_cmd": "none"}).Plan(context.Background(), e.def)
+	if err == nil || !strings.Contains(err.Error(), "AIR_BACKEND_TOKEN or AIR_API_TOKEN") {
+		t.Fatalf("token_cmd none: err = %v", err)
+	}
+}
+
+// bridgeStub puts a stub jcp-mcp-bridge on PATH that prints tok-<audience> and records its args.
+func bridgeStub(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho \"$@\" >> " + marker + "\nfor aud; do :; done\nprintf 'tok-%s\\n' \"$aud\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "jcp-mcp-bridge"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return marker
+}
+
+// surfaceWithExtra rebuilds the environment's Air surface with the given extra keys.
+func surfaceWithExtra(t *testing.T, e *env, extra map[string]any) *air.Surface {
+	t.Helper()
+	s, err := airSurface(e, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func airSurface(e *env, extra map[string]any) (*air.Surface, error) {
+	cfg := e.def.Factory.Surfaces["air"]
+	cfg.Config = maps.Clone(cfg.Config)
+	m := map[string]any{"base_url": e.srv.URL}
+	for k, v := range extra {
+		m[k] = v
+	}
+	cfg.Config["extra"] = m
+	return air.New("air", cfg, e.reg)
+}
+
+// callsFor counts the token command calls made for one audience.
+func callsFor(t *testing.T, marker, audience string) int {
+	t.Helper()
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[len(f)-1] == audience {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTokenTTLIsValidated(t *testing.T) {
+	e := newEnv(t)
+	if _, err := airSurface(e, map[string]any{"token_ttl": "10"}); err == nil || !strings.Contains(err.Error(), "extra.token_ttl") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := airSurface(e, map[string]any{"token_ttl": 0}); err != nil {
+		t.Fatalf("token_ttl 0: %v", err)
 	}
 }
 

@@ -13,12 +13,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"cmp"
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"maps"
 )
@@ -59,18 +59,6 @@ func (plugin) Register(r *core.Registry) error {
 	return nil
 }
 
-// docCaps reports the trigger mappers whose adapter is a registered tracker or VCS.
-func docCaps(r *core.Registry) map[string]any {
-	adapters := append(r.ListTrackers(), vcs.ListAdapters(r)...)
-	mappers := []string{}
-	for _, m := range triggerkit.MapperAdapters(r) {
-		if slices.Contains(adapters, m) {
-			mappers = append(mappers, m)
-		}
-	}
-	return map[string]any{"trigger_mappers": mappers}
-}
-
 // Surface implements core.Surface on JetBrains Air.
 type Surface struct {
 	name   string
@@ -78,6 +66,10 @@ type Surface struct {
 	reg    *core.Registry
 	client *http.Client
 	getenv func(string) string
+
+	tokenMu  sync.Mutex
+	tokens   map[string]tokenEntry // per audience, filled by extra.token_cmd
+	tokenTTL time.Duration         // extra.token_ttl; 0 mints on every call
 }
 
 var (
@@ -87,6 +79,7 @@ var (
 
 // New builds an Air surface. extra.base_url (or AIR_API_URL) overrides https://api.jetbrains.cloud;
 // extra.token_env and extra.<backend|automations|gateway>_token_env name the token variables.
+// extra.token_cmd mints a token per audience when those are unset, and extra.token_ttl caches it.
 func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, error) {
 	if reg == nil {
 		return nil, errors.New("air surface needs a registry")
@@ -95,7 +88,11 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("surface %q: %w", name, err)
 	}
-	return &Surface{name: name, cfg: c, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv}, nil
+	ttl, err := parseTokenTTL(c.Extra["token_ttl"])
+	if err != nil {
+		return nil, fmt.Errorf("surface %q: extra.token_ttl: %w", name, err)
+	}
+	return &Surface{name: name, cfg: c, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv, tokens: map[string]tokenEntry{}, tokenTTL: ttl}, nil
 }
 
 func (s *Surface) Name() string { return s.name }
@@ -225,7 +222,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		w := want.envs[n]
 		if h, ok := cur.envs[n]; ok {
 			envIDs[n] = str(h, "id")
-			if !subset(comparable(w), h) {
+			if !subset(envComparable(w, h), h) {
 				if err := c.updateEnvConfig(ctx, envIDs[n], w); err != nil {
 					return err
 				}

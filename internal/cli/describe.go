@@ -49,6 +49,9 @@ type cliSurfaceCapabilities struct {
 	Exec     bool `json:"exec"`
 	Executor bool `json:"executor"`
 	Journal  bool `json:"journal"`
+	// Remote: the loop and its state live elsewhere (a cluster); state commands are forwarded there,
+	// start and stop scale it, and logs come from `factory logs`.
+	Remote bool `json:"remote"`
 }
 
 type cliTrackerCapability struct {
@@ -104,6 +107,7 @@ func (a *App) buildFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride
 func surfaceCapabilities(surf core.Surface, surfCfg core.SurfaceConfig) cliSurfaceCapabilities {
 	caps := cliSurfaceCapabilities{}
 	_, caps.Halt = surf.(core.HaltSurface)
+	_, caps.Remote = surf.(core.RemoteSurface)
 	_, hasTaskWork := surf.(runtimekit.TaskWorkSurface)
 	caps.Followup = hasTaskWork
 	caps.Exec = hasTaskWork

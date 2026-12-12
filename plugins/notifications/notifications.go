@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"sort"
 
@@ -145,12 +146,29 @@ func newExtension(cw *core.CompiledWorkflow, reg *core.Registry) (core.Extension
 	if err != nil || nc == nil {
 		return core.Extension{}, err
 	}
-	cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": nc.Channels}
+	cfg := map[string]any{"default_channel": nc.DefaultChannel, "channels": ChannelsInDir(cw.Definition.Dir, nc.Channels)}
 	h, err := New("notifications", cfg, reg)
 	if err != nil {
 		return core.Extension{}, err
 	}
 	return core.Extension{Effects: h, Value: h}, nil
+}
+
+// ChannelsInDir copies channels, giving each exec-style channel (one with a command) no dir of
+// its own the definition dir, so its args resolve like every other definition path.
+func ChannelsInDir(dir string, channels map[string]map[string]any) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(channels))
+	for name, ch := range channels {
+		cp := maps.Clone(ch)
+		if cp == nil {
+			cp = map[string]any{}
+		}
+		if _, hasCommand := cp["command"]; hasCommand && cp["dir"] == nil && dir != "" {
+			cp["dir"] = dir
+		}
+		out[name] = cp
+	}
+	return out
 }
 
 // Handler routes notify effects to configured Channel plugins with redaction and key dedup.

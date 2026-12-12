@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/docker"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/pod"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/sandbox"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -37,15 +38,16 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 	if err := r.Register(executors.Plugin()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := runtimekit.ListExecutors(r), []string{"docker", "docker-sandbox", "worktree"}; !reflect.DeepEqual(got, want) {
+	if got, want := runtimekit.ListExecutors(r), []string{"docker", "docker-sandbox", "pod", "worktree"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("executors = %v", got)
 	}
 	cases := map[string]runtimekit.Caps{
 		"worktree":       {Isolation: "host", RestoreWorkspace: true},
 		"docker":         {Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true},
 		"docker-sandbox": {Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true},
+		"pod":            {Isolation: "container"},
 	}
-	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}}
+	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}, "pod": &pod.Config{}}
 	for typ, want := range cases {
 		e, err := runtimekit.NewExecutor(r, "fx", runtimekit.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
 		if err != nil {

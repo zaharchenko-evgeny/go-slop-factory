@@ -192,11 +192,13 @@ func (m MCPSpec) DecodeBinding(key string, dst any) (bool, error) {
 	return true, nil
 }
 
-// BinToolSpec declares a checksum-pinned downloadable binary tool.
+// BinToolSpec declares a checksum-pinned downloadable binary tool. URLs is keyed by "os/arch" and
+// URL is the fallback for a platform it does not list. There is no URL templating.
 type BinToolSpec struct {
 	Name    string            `yaml:"name" json:"name"`
 	Version string            `yaml:"version" json:"version"`
-	URL     string            `yaml:"url" json:"url"`
+	URL     string            `yaml:"url,omitempty" json:"url,omitempty"`
+	URLs    map[string]string `yaml:"urls,omitempty" json:"urls,omitempty"` // key: "os/arch"
 	Member  string            `yaml:"member,omitempty" json:"member,omitempty"`
 	SHA256  map[string]string `yaml:"sha256,omitempty" json:"sha256,omitempty"` // key: "os/arch"
 }

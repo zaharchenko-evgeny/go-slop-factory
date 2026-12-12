@@ -8,6 +8,7 @@ import {
   DETAIL_HOTKEYS,
   filterTasks,
   flattenTasks,
+  formatAge,
   formatStatusBar,
   formatWidgetLines,
   renderBoardLines,
@@ -100,6 +101,36 @@ test("formatStatusBar and formatWidgetLines show positive cost", () => {
   assert.deepEqual(formatWidgetLines(costed()), ["● paid [local] running · 2 tasks · $0.75", "  build 2"]);
   const zero: Overview = { generated_at: "now", factories: [factory("free", [], { cost_usd: 0 })] };
   assert.equal(formatStatusBar(zero), "factory 1/1 running · 0 tasks");
+});
+
+test("formatAge renders minutes, hours and days", () => {
+  assert.equal(formatAge(0), "<1m");
+  assert.equal(formatAge(59_000), "<1m");
+  assert.equal(formatAge(2 * 60_000), "2m");
+  assert.equal(formatAge(90 * 60_000), "1h 30m");
+  assert.equal(formatAge(50 * 60 * 60_000), "2d 2h");
+});
+
+test("a stale board keeps the last snapshot and names the failed poll", () => {
+  const stale = { ageText: "2m", error: "lookup api.github.com: no such host" };
+  assert.equal(formatStatusBar(overview, undefined, stale), "factory 1/2 running · 3 tasks · 1 overdue · stale 2m");
+  assert.deepEqual(formatWidgetLines(overview, 5, { stale }).slice(-1), ["! stale 2m, retrying: lookup api.github.com: no such host"]);
+  assert.equal(formatStatusBar(undefined, undefined, stale), "factory: poll failed 2m ago, retrying", "no snapshot yet, so the bar says why");
+});
+
+test("a stopped factory keeps its last known task count", () => {
+  const stopped: Overview = {
+    generated_at: "now",
+    factories: [factory("slop", [], { status: { surface: "local", deployed: false, running: false, active_runs: 0 } })],
+  };
+  assert.deepEqual(formatWidgetLines(stopped), ["○ slop [local] stopped · 0 tasks"]);
+  const deployed = { ...stopped.factories[0], status: { surface: "local", deployed: true, running: false, active_runs: 0 } };
+  assert.deepEqual(formatWidgetLines({ ...stopped, factories: [deployed] }), ["○ slop [local] deployed · 0 tasks"]);
+  const lastKnown = new Map([["slop", { total: 17, ageText: "3m" }]]);
+  assert.deepEqual(formatWidgetLines(stopped, 5, { lastKnown }), ["○ slop [local] stopped · 17 tasks (last seen 3m ago)"]);
+  assert.deepEqual(formatWidgetLines({ ...stopped, factories: [deployed] }, 5, { lastKnown }), [
+    "○ slop [local] deployed · 17 tasks (last seen 3m ago)",
+  ]);
 });
 
 test("filterTasks matches id, tracker/id, title, stage and assignee ignoring case", () => {

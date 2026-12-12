@@ -12,12 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
-
-var _ runtimekit.ContainerExecutor = (*Executor)(nil)
 
 func validatePull(pull string) error {
 	switch pull {
@@ -124,18 +121,8 @@ func (e *Executor) ensureBaseTemplate(ctx context.Context) (tmpl, pull string, e
 	return baseTag, pull, nil
 }
 
-func (e *Executor) ContainerCheckout() bool { return e.cfg.ContainerCheckout() }
-func (e *Executor) ReusesTask() bool        { return e.cfg.Reuse }
-
 func (e *Executor) taskSandboxName(taskKey string) string {
 	return e.prefix() + "task-" + common.Sanitize(taskKey)
-}
-
-func (e *Executor) targetSandboxName(id core.RunID) string {
-	if entry, ok := e.book.Get(id); ok && e.cfg.ReusesSpec(entry.Spec) {
-		return e.taskSandboxName(entry.Spec.TaskKey)
-	}
-	return e.sandboxName(id)
 }
 
 // authFiles lists cfg.AuthFiles (comma separated host paths), each mounted read-only.
@@ -265,7 +252,7 @@ func (e *Executor) ensureSandbox(ctx context.Context, name string, entry common.
 }
 
 func (e *Executor) execShell(ctx context.Context, ws runtimekit.Workspace, envFile, script string) (Result, error) {
-	name := e.targetSandboxName(ws.RunID)
+	name := e.Target(ws.RunID)
 	args := []string{"exec", name, "sh", "-c"}
 	if envFile != "" {
 		args = append(args, `. "$1" && shift && sh -c "$1"`, "sh", envFile, script)
@@ -297,85 +284,39 @@ func (e *Executor) prepareContainerCheckout(ctx context.Context, created bool, e
 	return nil
 }
 
-func (e *Executor) HeadSHA(ctx context.Context, ws runtimekit.Workspace) (string, error) {
-	script := common.ContainerHeadSHAScript(ws)
-	if script == "" {
-		return "", nil
+// containerExec runs a script in the run's sandbox; withEnv sources the run's env file first.
+func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, script string, withEnv bool) (string, error) {
+	envFile := ""
+	if withEnv {
+		envFile = e.envFileFor(ws)
 	}
-	res, err := e.execShell(ctx, ws, "", script)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.Stdout), nil
+	res, err := e.execShell(ctx, ws, envFile, script)
+	return res.Stdout, err
 }
 
-func (e *Executor) HasUnpushedCommits(ctx context.Context, ws runtimekit.Workspace) (bool, error) {
-	res, err := e.execShell(ctx, ws, "", common.ContainerHasUnpushedScript(ws))
-	if err != nil {
-		return false, fmt.Errorf("check unpushed commits in sandbox: %w", err)
-	}
-	return strings.TrimSpace(res.Stdout) != "0", nil
-}
-
-func (e *Executor) VerifyHygiene(ctx context.Context, ws runtimekit.Workspace) error {
-	detach := false
-	if entry, ok := e.book.Get(ws.RunID); ok {
-		detach = entry.Spec.Detach
-	}
-	if _, err := e.execShell(ctx, ws, "", common.ContainerHygieneScript(ws, detach)); err != nil {
-		return fmt.Errorf("hygiene in sandbox: %w", err)
-	}
-	return nil
-}
-
-func (e *Executor) PushBranch(ctx context.Context, ws runtimekit.Workspace, branch string) (string, error) {
-	if branch == "" {
-		return "", fmt.Errorf("push branch: empty branch")
-	}
-	res, err := e.execShell(ctx, ws, e.envFileFor(ws), common.ContainerPushScript(ws, branch))
-	if err != nil {
-		return "", fmt.Errorf("push %s from sandbox: %w", branch, err)
-	}
-	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-	return strings.TrimSpace(lines[len(lines)-1]), nil
-}
-
-// StopTask stops a reused per-task sandbox without removing its disk state.
-func (e *Executor) StopTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	if _, err := e.sbx(ctx, "stop", e.taskSandboxName(taskKey)); err != nil && !isNoSuch(err) {
-		return fmt.Errorf("stop task sandbox %s: %w", taskKey, err)
-	}
-	return nil
-}
-
-func (e *Executor) ReleaseTask(ctx context.Context, taskKey string) error {
-	if taskKey == "" {
-		return nil
-	}
-	if _, err := e.sbx(ctx, "rm", "-f", e.taskSandboxName(taskKey)); err != nil && !isNoSuch(err) {
+func (e *Executor) stopSandbox(ctx context.Context, name string) error {
+	if _, err := e.sbx(ctx, "stop", name); err != nil && !isNoSuch(err) {
 		return err
 	}
 	return nil
 }
 
-// PruneIdle removes stopped per-task sandboxes of this executor that have been idle longer than
-// reuse_ttl (excluding any taskKey in keepTaskKeys or active in this process), then prunes
-// unreferenced template images if any sandbox was removed.
-func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
-	ttl := e.cfg.ReuseTTLDuration()
-	if ttl <= 0 {
-		return 0, nil
+func (e *Executor) removeSandbox(ctx context.Context, name string) error {
+	if _, err := e.sbx(ctx, "rm", "-f", name); err != nil && !isNoSuch(err) {
+		return err
 	}
+	return nil
+}
+
+// idleSandboxes lists this executor's stopped task sandboxes with the time they were last used.
+func (e *Executor) idleSandboxes(ctx context.Context, skip func(string) bool) ([]common.IdleTarget, error) {
 	res, err := e.sbx(ctx, "ls", "--json")
 	if err != nil {
-		return 0, fmt.Errorf("prune idle sandboxes: list: %w", err)
+		return nil, fmt.Errorf("prune idle sandboxes: list: %w", err)
 	}
 	raw := strings.TrimSpace(res.Stdout)
 	if raw == "" {
-		return 0, nil
+		return nil, nil
 	}
 	var items []struct {
 		Name       string    `json:"name"`
@@ -384,59 +325,68 @@ func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, e
 		CreatedAt  time.Time `json:"created_at"`
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
-		return 0, fmt.Errorf("prune idle sandboxes: parse ls --json: %w", err)
-	}
-	keep := make(map[string]bool, len(keepTaskKeys))
-	for _, k := range keepTaskKeys {
-		if k != "" {
-			keep[strings.ToLower(e.taskSandboxName(k))] = true
-		}
+		return nil, fmt.Errorf("prune idle sandboxes: parse ls --json: %w", err)
 	}
 	taskPrefix := e.prefix() + "task-"
-	now := e.nowTime()
-	pruned := 0
-	var errs []error
+	var idle []common.IdleTarget
 	for _, item := range items {
-		if !strings.HasPrefix(item.Name, taskPrefix) || !strings.EqualFold(item.Status, "stopped") || keep[strings.ToLower(item.Name)] {
+		if !strings.HasPrefix(item.Name, taskPrefix) || !strings.EqualFold(item.Status, "stopped") || skip(item.Name) {
 			continue
 		}
-		ts := item.LastUsedAt
-		if ts.IsZero() {
-			ts = item.CreatedAt
+		since := item.LastUsedAt
+		if since.IsZero() {
+			since = item.CreatedAt
 		}
-		if ts.IsZero() || now.Sub(ts) < ttl || e.activeSandboxNames("")[item.Name] {
-			continue
-		}
-		// Re-check live state right before forced rm so a concurrently restarted sandbox is skipped.
-		ins, err := e.sbx(ctx, "inspect", "--json", item.Name)
-		if err != nil {
-			if !isNoSuch(err) {
-				errs = append(errs, fmt.Errorf("prune idle sandbox %s: inspect: %w", item.Name, err))
-			}
-			continue
-		}
-		var detail struct {
-			State string `json:"state"`
-		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(ins.Stdout)), &detail); err != nil {
-			errs = append(errs, fmt.Errorf("prune idle sandbox %s: parse inspect: %w", item.Name, err))
-			continue
-		}
-		if !strings.EqualFold(detail.State, "stopped") || e.activeSandboxNames("")[item.Name] {
-			continue
-		}
-		if _, err := e.sbx(ctx, "rm", "-f", item.Name); err != nil {
-			if !isNoSuch(err) {
-				errs = append(errs, fmt.Errorf("prune idle sandbox %s: %w", item.Name, err))
-			}
-			continue
-		}
-		pruned++
+		idle = append(idle, common.IdleTarget{Name: item.Name, Since: since})
 	}
+	return idle, nil
+}
+
+// removeIdleSandbox re-checks the live state right before the forced rm so a concurrently restarted sandbox is skipped.
+func (e *Executor) removeIdleSandbox(ctx context.Context, name string) (bool, error) {
+	ins, err := e.sbx(ctx, "inspect", "--json", name)
+	if err != nil {
+		if isNoSuch(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("prune idle sandbox %s: inspect: %w", name, err)
+	}
+	var detail struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(ins.Stdout)), &detail); err != nil {
+		return false, fmt.Errorf("prune idle sandbox %s: parse inspect: %w", name, err)
+	}
+	if !strings.EqualFold(detail.State, "stopped") {
+		return false, nil
+	}
+	if _, err := e.sbx(ctx, "rm", "-f", name); err != nil {
+		if isNoSuch(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("prune idle sandbox %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// PruneIdle prunes idle task sandboxes, then unreferenced template images if any sandbox was removed.
+func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, error) {
+	pruned, err := e.Containers.PruneIdle(ctx, keepTaskKeys)
 	if pruned > 0 {
-		if _, err := e.sbx(ctx, "template", "prune", "--force"); err != nil {
-			errs = append(errs, fmt.Errorf("prune unused sandbox templates: %w", err))
+		if _, terr := e.sbx(ctx, "template", "prune", "--force"); terr != nil {
+			err = errors.Join(err, fmt.Errorf("prune unused sandbox templates: %w", terr))
 		}
 	}
-	return pruned, errors.Join(errs...)
+	return pruned, err
+}
+
+// newContainers wires the shared container-mode logic to sbx.
+func (e *Executor) newContainers() *common.Containers {
+	return &common.Containers{
+		Noun: "sandbox", Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
+		Now:     e.nowTime,
+		OwnName: e.sandboxName, TaskName: e.taskSandboxName,
+		Shell: e.containerExec, StopTarget: e.stopSandbox, DeleteTarget: e.removeSandbox,
+		ListIdle: e.idleSandboxes, DeleteIfIdle: e.removeIdleSandbox,
+	}
 }
