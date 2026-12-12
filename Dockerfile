@@ -5,7 +5,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/factory ./cmd/factory
+# The release workflow passes the tag, so the image reports the version it was published as.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/zaharchenko-evgeny/go-slop-factory/internal/cli.Version=${VERSION}" -o /out/factory ./cmd/factory
 
 FROM alpine:3.23
 # sh, git and ca-certificates serve the loop and the agent pods' init container (cp); kubectl serves the pod executor.

@@ -32,6 +32,9 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err != nil {
 		return err
 	}
+	if err := a.checkEngineVersion(def); err != nil {
+		return err
+	}
 	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
@@ -129,6 +132,9 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 		if err != nil {
 			return err
 		}
+		if err := a.checkEngineVersion(def); err != nil {
+			return err
+		}
 		surf, surfName, err := a.resolveSurface(def, surfaceOverride)
 		if err != nil {
 			return err
@@ -158,6 +164,9 @@ func isRemote(surf core.Surface) bool {
 func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, explicitFg, jsonOut bool) (lifecycleResult, error) {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
+		return lifecycleResult{}, err
+	}
+	if err := a.checkEngineVersion(def); err != nil {
 		return lifecycleResult{}, err
 	}
 	surf, surfName, err := a.resolveSurface(def, surfaceOverride)

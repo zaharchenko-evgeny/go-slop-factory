@@ -12,6 +12,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 const (
@@ -95,8 +96,8 @@ func decodeConfig(name string, sc core.SurfaceConfig) (Config, orchestratorkit.C
 	if !dnsLabel.MatchString(c.Namespace) || len(c.Namespace) > 63 {
 		return fail("namespace %q is not a valid DNS label", c.Namespace)
 	}
-	if strings.TrimSpace(c.Image) == "" || strings.ContainsAny(c.Image, " \t\n") {
-		return fail("image is required: the orchestrator image, for example ghcr.io/org/factory:v1")
+	if strings.ContainsAny(c.Image, " \t\n") {
+		return fail("invalid image %q", c.Image)
 	}
 	if strings.ContainsAny(c.Context, " \t\n") {
 		return fail("invalid context %q", c.Context)
@@ -143,6 +144,21 @@ func decodeConfig(name string, sc core.SurfaceConfig) (Config, orchestratorkit.C
 		}
 	}
 	return c, rt, nil
+}
+
+// orchestratorImage is the configured image, else the release image of the pinned engine.
+func (s *Surface) orchestratorImage(def core.Definition) (string, error) {
+	if s.cfg.Image != "" {
+		return s.cfg.Image, nil
+	}
+	eng, err := runtimekit.EngineOf(def.Factory)
+	if err != nil {
+		return "", fmt.Errorf("surface %q: engine: %w", s.name, err)
+	}
+	if img := eng.Image(); img != "" {
+		return img, nil
+	}
+	return "", fmt.Errorf("surface %q: image is required: set image, or engine.version with engine.repo to default to ghcr.io/<owner>/factory:<version>", s.name)
 }
 
 func withListenAddr(extra map[string]any, addr string) map[string]any {

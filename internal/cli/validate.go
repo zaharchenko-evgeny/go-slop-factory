@@ -91,6 +91,10 @@ func (a *App) cmdValidate(dir, surfaceOverride string, args []string, jsonOut bo
 	}
 	rep := ValidateReport{OK: true, Errors: []ValidateFinding{}, Surfaces: []SurfaceReport{}}
 	def, cw, errs := a.checkDefinition(dir)
+	if verr := a.checkEngineVersion(def); verr != nil {
+		errs = append(errs, ValidateFinding{Check: "version", Message: verr.Error(),
+			Fix: "install the pinned engine, change engine.version, or set FACTORY_ALLOW_VERSION_MISMATCH=1"})
+	}
 	rep.Factory, rep.Errors, rep.OK = def.Factory.Name, append(rep.Errors, errs...), len(errs) == 0
 	if cw != nil {
 		for _, name := range surfaceNames(def, *surface, *all) {

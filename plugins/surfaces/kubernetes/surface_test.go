@@ -555,11 +555,25 @@ func TestRemoveDeletesByLabelAndPurgeTakesTheClaims(t *testing.T) {
 
 func TestNewRejectsBadBlocks(t *testing.T) {
 	reg := core.NewRegistry()
-	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type, Config: map[string]any{"executor": "a"}}, reg); err == nil || !strings.Contains(err.Error(), "image is required") {
-		t.Fatalf("err = %v", err)
-	}
 	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type}, nil); err == nil {
 		t.Fatal("a registry is required")
+	}
+	if _, err := kubernetes.New("c", core.SurfaceConfig{Type: kubernetes.Type}, reg); err == nil || !strings.Contains(err.Error(), "executor is required") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEngineDefaultsTheOrchestratorImage(t *testing.T) {
+	factory := strings.Replace(factoryYAML, "    image: factory:dev\n", "", 1)
+	factory = strings.Replace(factory, "surfaces:", "engine: {version: \"0.2.0\", repo: \"octo/repo\"}\nsurfaces:", 1)
+	s, def := newSurfaceFrom(t, factory, &fakeKube{reply: cluster("")}, nil)
+	if _, err := s.Validate(def); err != nil {
+		t.Fatalf("engine must default the image: %v", err)
+	}
+
+	none, noneDef := newSurfaceFrom(t, strings.Replace(factoryYAML, "    image: factory:dev\n", "", 1), &fakeKube{reply: cluster("")}, nil)
+	if _, err := none.Validate(noneDef); err == nil || !strings.Contains(err.Error(), "image is required") {
+		t.Fatalf("a surface without image or engine must fail: %v", err)
 	}
 }
 
