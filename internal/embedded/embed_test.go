@@ -249,6 +249,52 @@ func TestInitTemplateScaffoldsAirStartupScript(t *testing.T) {
 	}
 }
 
+// TestAirStartupScriptParsesEnginePin runs the pin parser of the Air startup script on every form
+// runtimekit.EngineSpec accepts, plus an inline comment, a nested `engine:` section and no pin.
+func TestAirStartupScriptParsesEnginePin(t *testing.T) {
+	raw, err := assets.ReadFile(airStartupAsset)
+	if err != nil {
+		t.Fatalf("read startup script: %v", err)
+	}
+	const open, closing = "# >>> engine-pin-parser\n", "# <<< engine-pin-parser"
+	start := strings.Index(string(raw), open)
+	end := strings.Index(string(raw), closing)
+	if start < 0 || end < start {
+		t.Fatal("startup script has no engine-pin-parser markers")
+	}
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "pin.awk")
+	if err := os.WriteFile(prog, raw[start+len(open):end], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct{ yaml, want string }{
+		"scalar":            {"name: demo\nengine: 1.2.3\n", "1.2.3"},
+		"scalar comment":    {"engine: 1.2.3 # pinned\n", "1.2.3"},
+		"scalar quoted":     {"engine: \"1.2.3\"\nroles: {}\n", "1.2.3"},
+		"block":             {"engine:\n  version: 1.2.3\n  repo: acme/gsf\nnetwork:\n  mode: allowlist\n", "1.2.3 acme/gsf"},
+		"block quoted":      {"engine:\n  version: \"1.2.3\"\n  repo: \"acme/gsf\"\n", "1.2.3 acme/gsf"},
+		"flow":              {"engine: {version: 1.2.3, repo: acme/gsf}\n", "1.2.3 acme/gsf"},
+		"flow version only": {"engine: {version: \"1.2.3\"}\n", "1.2.3"},
+		"nested engine":     {"environments:\n  engine:\n    tracker: issues\n", ""},
+		"no pin":            {"name: demo\nsurface: local\n", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pin := filepath.Join(dir, "factory.yaml")
+			if err := os.WriteFile(pin, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("awk", "-f", prog, pin).Output()
+			if err != nil {
+				t.Fatalf("awk: %v", err)
+			}
+			if got := strings.Join(strings.Fields(string(out)), " "); got != tc.want {
+				t.Fatalf("pin = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInitTemplateRefusesOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := InitTemplate("minimal", dir, "first", "", ""); err != nil {

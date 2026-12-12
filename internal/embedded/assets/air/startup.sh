@@ -21,23 +21,46 @@ TEAM=$(cd "$TEAM" && pwd)
 rm -f "$HOME/factory-team"
 ln -s "$TEAM" "$HOME/factory-team"
 
-# The pin is `engine: <version>` or `engine: {version, repo}`. sh has no YAML parser, so read the
-# two keys by their place in the block.
-read -r ENGINE ENGINE_REPO <<EOF
-$(awk '
-	/^engine:[[:space:]]*$/ { block = 1; next }
-	block && /^[^[:space:]#]/ { block = 0 }
-	block && $1 == "version:" { version = $2 }
-	block && $1 == "repo:" { repo = $2 }
-	/^engine:[[:space:]]*[^[:space:]#]/ { version = $0; sub(/^engine:[[:space:]]*/, "", version) }
-	END {
-		gsub(/["\047]/, "", version)
-		gsub(/["\047]/, "", repo)
-		print version " " repo
+# The pin is `engine: <version>` or `engine: {version, repo}`, in block or flow form. The script
+# runs before a factory binary exists, so a small awk program reads it; the markers let
+# internal/embedded run this exact program on each form.
+ENGINE_PIN=$(awk '
+# >>> engine-pin-parser
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function bare(s) { gsub(/["\047]/, "", s); return trim(s) }
+function pair(part,   key, i) {
+	i = index(part, ":")
+	if (i == 0) return
+	key = trim(substr(part, 1, i - 1))
+	if (key == "version") version = bare(substr(part, i + 1))
+	else if (key == "repo") repo = bare(substr(part, i + 1))
+}
+{
+	line = $0
+	sub(/[ \t]#.*/, "", line)
+	sub(/[ \t]+$/, "", line)
+	if (line ~ /^[ \t]*$/ || line ~ /^[ \t]*#/) next
+	if (block) {
+		if (line ~ /^[ \t]/) { pair(trim(line)); next }
+		block = 0
 	}
+	if (line ~ /^[ \t]/) next
+	if (line !~ /^engine[ \t]*:/) next
+	rest = trim(substr(line, index(line, ":") + 1))
+	if (rest == "") { block = 1; next }
+	if (substr(rest, 1, 1) == "{") {
+		gsub(/[{}]/, "", rest)
+		n = split(rest, parts, ",")
+		for (i = 1; i <= n; i++) pair(parts[i])
+		next
+	}
+	version = bare(rest)
+}
+END { printf "%s %s\n", bare(version), bare(repo) }
+# <<< engine-pin-parser
 ' "$TEAM/factory.yaml")
-EOF
-ENGINE_REPO=${ENGINE_REPO:-}
+ENGINE=${ENGINE_PIN%% *}
+ENGINE_REPO=${ENGINE_PIN#* }
 
 BIN="$HOME/.local/factory-bin"
 TOOLS="$HOME/.local/factory-tools"
