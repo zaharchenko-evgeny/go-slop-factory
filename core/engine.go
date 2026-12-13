@@ -41,6 +41,7 @@ type Engine struct {
 	factProviders  []FactProvider
 	observerSink   Observer
 	runStats       RunStatsProvider
+	stageEntries   StageEntryJournal // entries drive the run.start key on trackers without history
 	readHalt       func(context.Context) (HaltState, error)
 	extensions     map[string]any
 	now            func() time.Time
@@ -56,6 +57,11 @@ type EngineOptions struct {
 	TargetHandlers []TargetEffectHandler
 	FactProviders  []FactProvider
 	Extensions     map[string]Extension
+	// StageEntries reads and records how many stage entries a task has and so which run.start key
+	// every tick builds, a probe included: a probe that keyed a start differently from the durable tick
+	// that ran the node would start that node twice, and an entry a probe never recorded would leave
+	// the next start on the key of the entry before it.
+	StageEntries StageEntryJournal
 }
 
 // NewEngine constructs an immutable Engine from cw, reg, and opts.
@@ -70,6 +76,7 @@ func NewEngine(cw *CompiledWorkflow, reg *Registry, opts EngineOptions) (*Engine
 		targetHandlers: map[string][]TargetEffectHandler{},
 		observerSink:   opts.Observer,
 		runStats:       opts.RunStats,
+		stageEntries:   opts.StageEntries,
 		readHalt:       opts.CheckHalt,
 		extensions:     map[string]any{},
 		now:            opts.Now,

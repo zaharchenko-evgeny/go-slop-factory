@@ -71,14 +71,16 @@ rules:
 
   - id: wake-answered
     on: [comment.by_person]
-    when: '(task.stage == "needs-answers" || task.stage == "blocked") && task.last_human_comment_after_bot'
+    # A closed ticket must not be woken: an agent comment without the factory marker reads as human,
+    # which kept pulling merged tickets back into triage to be triaged again.
+    when: '(task.stage == "needs-answers" || task.stage == "blocked") && task.last_human_comment_after_bot && !task.closed'
     do:
       - label.unset: "factory:notified"
       - stage.set: triage
 
   - id: start-ready
     on: [stage.changed, schedule.tick]
-    when: 'task.stage == "ready" && task.blockers_closed'
+    when: 'task.stage == "ready" && task.blockers_closed && !task.closed'
     do:
       - stage.set: in-dev
 
@@ -124,13 +126,15 @@ rules:
 
   # Keep PR branch up to date with base when behind or conflicting.
   - id: update-behind
-    on: [ci.updated, pr.pushed, schedule.tick]
+    # stage.changed too: a reconcile probe carries stage.changed, and a PR that goes behind or
+    # conflicting sends no push or CI event, so without it nothing ever moves the task.
+    on: [ci.updated, pr.pushed, schedule.tick, stage.changed]
     when: '(task.stage == "pr-checks" || task.stage == "needs-review") && pr != null && pr.behind && !pr.conflicting'
     do:
       - branch.update: {}
 
   - id: resolve-conflict
-    on: [pr.pushed, ci.updated, schedule.tick]
+    on: [pr.pushed, ci.updated, schedule.tick, stage.changed]
     when: '(task.stage == "pr-checks" || task.stage == "needs-review") && pr != null && pr.conflicting'
     do:
       - label.unset: "factory:notified"
@@ -139,7 +143,7 @@ rules:
   # Owner approved the PR (or applied factory:merge) and checks are green -> merge directly.
   - id: merge-approved
     on: [ci.updated, pr.reviewed, pr.pushed, label.added, schedule.tick]
-    when: 'task.stage == "needs-review" && pr != null && (pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
+    when: 'task.stage == "needs-review" && pr != null && !pr.merged && (pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
     do:
       - label.unset: "factory:merge"
       - label.unset: "factory:notified"
@@ -147,7 +151,9 @@ rules:
       - stage.set: done
 
   - id: finish-merged
-    on: [pr.merged]
+    # stage.changed carries a merged PR too: a taskless pr.merged event cannot move its ticket, and a
+    # merge that closes the ticket bumps updated_at, which the tracker polls as stage.changed.
+    on: [pr.merged, stage.changed]
     when: 'pr != null && pr.merged && task.stage != "done"'
     do:
       - label.unset: "factory:notified"
@@ -163,7 +169,7 @@ nodes:
   intake:
     agent: router
     on: [stage.changed, label.added]
-    when: 'task.stage == "triage"'
+    when: 'task.stage == "triage" && !task.closed'
     output: read-only
     outcomes:
       ready-low:

@@ -1,7 +1,6 @@
 package orchestratorkit
 
 import (
-	"context"
 	"fmt"
 	"os"
 
@@ -72,19 +71,4 @@ func (d *driver) parseRunUsage(harness runtimekit.Agent, runID core.RunID, out r
 		}
 	}
 	return parser.ParseUsage(out)
-}
-
-// installTools installs the host tools of a run and returns their bin dirs. A run with a higher
-// isolation runs in an environment that keeps its own tools.
-func (d *driver) installTools(ctx context.Context, caps runtimekit.Caps, envName, roleName string, agent runtimekit.Agent) ([]string, error) {
-	if caps.Isolation != "host" {
-		return nil, nil
-	}
-	d.toolsMu.Lock()
-	defer d.toolsMu.Unlock()
-	bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), runtimekit.ResolveTools(d.def, envName, roleName, agent))
-	if err != nil {
-		return nil, fmt.Errorf("install tools: %w", err)
-	}
-	return bins, nil
 }

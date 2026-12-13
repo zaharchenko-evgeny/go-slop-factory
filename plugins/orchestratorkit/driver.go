@@ -38,6 +38,12 @@ type Journal interface {
 	runtimekit.RunCompletionStore
 }
 
+// stageEntriesOf is j as the engine's stage-entry reader, when the journal records entries.
+func stageEntriesOf(j Journal) core.StageEntryJournal {
+	se, _ := j.(core.StageEntryJournal)
+	return se
+}
+
 // driver holds everything one RunTask call or one daemon needs to move tasks along.
 type driver struct {
 	s        *Runtime
@@ -80,9 +86,10 @@ func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.C
 		return nil, err
 	}
 	d.eng, err = core.NewEngine(cw, s.reg, core.EngineOptions{
-		Observer:  d.obs,
-		RunStats:  stats,
-		CheckHalt: d.readHalt,
+		Observer:     d.obs,
+		RunStats:     stats,
+		CheckHalt:    d.readHalt,
+		StageEntries: stageEntriesOf(d.j),
 	})
 	if err != nil {
 		return nil, err
@@ -211,7 +218,8 @@ func (c runControl) CancelRun(ctx context.Context, eff core.Effect, facts core.F
 	return c.d.cancelRuns(ctx, c.rs, eff, facts)
 }
 
-// processEvent drains a synthetic event (a probe) and its derived domain events.
+// processEvent drains a synthetic event (a probe) and its derived domain events. It needs no
+// stage-entry wiring: the engine reads the count for every tick from the journal it was built with.
 func (d *driver) processEvent(ctx context.Context, ev core.Event, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	opts.Runs = runControl{d: d, rs: rs}
 	return d.eng.ProcessEvent(ctx, ev, nil, opts)

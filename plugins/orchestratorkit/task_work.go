@@ -127,23 +127,30 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 			return runtimekit.Workspace{}, err
 		}
 	}
-	toolDirs, err := d.installTools(ctx, d.ex.Caps(), tw.envName, roleName, agent)
-	if err != nil {
-		return runtimekit.Workspace{}, err
-	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
 	defDir, engineBin, err := d.runPaths(ctx)
 	if err != nil {
 		return runtimekit.Workspace{}, fmt.Errorf("%w: %w", errInfraLaunch, err)
 	}
-	return d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs, DefinitionDir: defDir, EngineBinary: engineBin,
+		DefinitionDir: defDir, EngineBinary: engineBin,
 	})
+	if err != nil {
+		return runtimekit.Workspace{}, err
+	}
+	if d.ex.Caps().Isolation == "host" {
+		bins, err := d.installHostTools(ctx, ws, runtimekit.ResolveTools(d.def, tw.envName, roleName, agent))
+		if err != nil {
+			return runtimekit.Workspace{}, err
+		}
+		ws.Meta["tool_path"] = strings.Join(bins, string(os.PathListSeparator))
+	}
+	return ws, nil
 }
 
 func (tw *taskWorkContext) pushIfRequested(ctx context.Context, ws runtimekit.Workspace, push bool) (bool, string, error) {

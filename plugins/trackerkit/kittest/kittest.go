@@ -305,8 +305,8 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 			t.Fatal("blocker closed")
 		}
 	})
-
 	createCases(t, newOne, opts)
+	commentBodyCases(t, newOne, opts)
 	t.Run("unsupported effect and missing target error", func(t *testing.T) {
 		h := newOne(t)
 		if err := h.Tracker.Apply(ctx, eff("bogus", opts.TaskID, nil)); err == nil {

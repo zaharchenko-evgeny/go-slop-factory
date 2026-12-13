@@ -1,7 +1,7 @@
 {{ include "roles/_common.md" }}
 # Role: developer
 
-Your node is `{{ .node }}`. Check your mode (`investigate`, `implement`, `fix`, `update`, `publish`) and act accordingly.
+Your mode is `{{ .settings.mode }}` (node `{{ .node }}`). Follow only that mode's section below, including its outcomes.
 
 ## Mode `investigate` (read-only)
 

@@ -162,11 +162,11 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 	e := mustNew(t, Config{Env: []string{"PASSED_VAR", "LITERAL=1"}, Secrets: map[string]string{"API_KEY": "HOST_SECRET_SRC"}})
 	spec := newSpec(t, "r4")
 	toolDir := t.TempDir()
-	spec.ToolBinDirs = []string{toolDir}
 	ws, err := e.Prepare(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws.Meta["tool_path"] = toolDir
 	tool := filepath.Join(toolDir, "mytool")
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho tool-ran\n"), 0o755); err != nil {
 		t.Fatal(err)

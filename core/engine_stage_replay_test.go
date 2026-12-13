@@ -26,6 +26,13 @@ func (f *failingRuns) StartRun(ctx context.Context, eff core.Effect, facts core.
 
 func replayEngine(t *testing.T, tr core.Tracker, rules []core.RawRule, nodes map[string]core.NodeSpec) *core.Engine {
 	t.Helper()
+	return replayEngineWith(t, tr, rules, nodes, nil)
+}
+
+// replayEngineWith is replayEngine with the journal whose stage entries every tick keys its run.start
+// from.
+func replayEngineWith(t *testing.T, tr core.Tracker, rules []core.RawRule, nodes map[string]core.NodeSpec, se core.StageEntryJournal) *core.Engine {
+	t.Helper()
 	cw := compile(t, core.Definition{
 		Factory: core.FactoryConfig{Name: "f", Environments: map[string]core.EnvironmentSpec{"main": {Tracker: "t"}}},
 		Workflow: core.WorkflowConfig{
@@ -34,7 +41,7 @@ func replayEngine(t *testing.T, tr core.Tracker, rules []core.RawRule, nodes map
 			Nodes:  nodes,
 		},
 	})
-	eng, err := core.NewEngine(cw, nil, core.EngineOptions{Trackers: map[string]core.Tracker{"t": tr}, Now: testNow})
+	eng, err := core.NewEngine(cw, nil, core.EngineOptions{Trackers: map[string]core.Tracker{"t": tr}, Now: testNow, StageEntries: se})
 	if err != nil {
 		t.Fatal(err)
 	}

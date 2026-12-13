@@ -107,7 +107,7 @@ func Manager(spec runtimekit.WorkspaceSpec) *workspacekit.Manager {
 	return ManagerFor(spec.StateDir, spec.WorkDirRoot)
 }
 
-// Prepare builds the multi-repo workspace and records it. Tool bin dirs travel in Meta["tool_path"].
+// Prepare builds the multi-repo workspace and records it.
 func (b *Book) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	if spec.StateDir == "" {
 		return runtimekit.Workspace{}, fmt.Errorf("workspace spec for run %q has no state dir", spec.RunID)
@@ -115,9 +115,6 @@ func (b *Book) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runt
 	ws, err := Manager(spec).Prepare(ctx, spec)
 	if err != nil {
 		return ws, err
-	}
-	if len(spec.ToolBinDirs) > 0 {
-		ws.Meta["tool_path"] = strings.Join(spec.ToolBinDirs, string(os.PathListSeparator))
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
