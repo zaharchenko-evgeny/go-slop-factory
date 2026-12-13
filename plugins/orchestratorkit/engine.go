@@ -8,22 +8,23 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-// runPaths returns the host paths every run carries into its workspace spec: the definition, which
-// a container mounts read-only at its host path, and for an executor that mounts it, the linux
-// engine binary the container puts first on PATH.
-func (d *driver) runPaths(ctx context.Context) (defDir, engineBin string, err error) {
-	defDir = d.def.Dir
-	m, ok := d.ex.(runtimekit.EngineMountExecutor)
-	if !ok || !m.MountsEngineBinary() {
-		return defDir, "", nil
+// prepare fills the host paths every run carries into its workspace spec, then prepares the
+// workspace: the definition, which a container mounts read-only at its host path, and for an
+// executor that mounts it, the linux engine binary the container puts first on PATH.
+func (d *driver) prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	spec.DefinitionDir = d.def.Dir
+	if m, ok := d.ex.(runtimekit.EngineMountExecutor); ok && m.MountsEngineBinary() {
+		engine, err := runtimekit.EngineOf(d.def.Factory)
+		if err != nil {
+			return runtimekit.Workspace{}, fmt.Errorf("%w: engine: %w", errInfraLaunch, err)
+		}
+		if spec.EngineBinary, err = runtimekit.EnsureEngineBinary(ctx, engine, runtime.GOOS, runtime.GOARCH, runtimekit.EngineCacheDir()); err != nil {
+			return runtimekit.Workspace{}, fmt.Errorf("%w: engine binary: %w", errInfraLaunch, err)
+		}
 	}
-	engine, err := runtimekit.EngineOf(d.def.Factory)
+	ws, err := d.ex.Prepare(ctx, spec)
 	if err != nil {
-		return "", "", err
+		return ws, fmt.Errorf("%w: prepare workspace: %w", errInfraLaunch, err)
 	}
-	engineBin, err = runtimekit.EnsureEngineBinary(ctx, engine, runtime.GOOS, runtime.GOARCH, runtimekit.EngineCacheDir())
-	if err != nil {
-		return "", "", fmt.Errorf("engine binary: %w", err)
-	}
-	return defDir, engineBin, nil
+	return ws, nil
 }

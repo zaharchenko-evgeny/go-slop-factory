@@ -129,16 +129,11 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
-	defDir, engineBin, err := d.runPaths(ctx)
-	if err != nil {
-		return runtimekit.Workspace{}, fmt.Errorf("%w: %w", errInfraLaunch, err)
-	}
-	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		DefinitionDir: defDir, EngineBinary: engineBin,
 	})
 	if err != nil {
 		return runtimekit.Workspace{}, err
