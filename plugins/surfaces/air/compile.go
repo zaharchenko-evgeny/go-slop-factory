@@ -24,13 +24,8 @@ type repository struct {
 	CloneURL  string `json:"cloneUrl"`
 	BrowseURL string `json:"browseUrl"`
 	Provider  string `json:"provider"`
-	Host      string `json:"host,omitempty"`
-}
-
-// additionalRepo is the automation shape: an env-config uses {url, ref} instead.
-type additionalRepo struct {
-	Repository repository `json:"repository"`
-	Branch     string     `json:"branch"`
+	// Compared against Air's serviceHost; never sent, because Air 400s an automation repository with host.
+	Host string `json:"-"`
 }
 
 type agentAndModel struct {
@@ -52,21 +47,20 @@ type webhook struct {
 }
 
 type automation struct {
-	ID                     *string          `json:"id"` // null creates; a real id writes a new snapshot
-	Name                   string           `json:"name"`
-	ProjectID              string           `json:"projectId,omitempty"`
-	Prompt                 string           `json:"prompt"`
-	Repository             repository       `json:"repository"`
-	AdditionalRepositories []additionalRepo `json:"additionalRepositories,omitempty"`
-	Branch                 string           `json:"branch"`
-	Executor               string           `json:"executor"`
-	AgentAndModel          *agentAndModel   `json:"agentAndModel,omitempty"`
-	OutputDescription      string           `json:"outputDescription,omitempty"`
-	Triggers               []Trigger        `json:"triggers"`
-	TriggerVcs             []triggerVcs     `json:"triggerVcs"`
-	EnvironmentConfigID    *string          `json:"environmentConfigId"`
-	MCPConnectors          []string         `json:"mcpConnectors"`
-	OutboundWebhooks       []webhook        `json:"outboundWebhooks"`
+	ID                  *string        `json:"id"` // null creates; a real id writes a new snapshot
+	Name                string         `json:"name"`
+	ProjectID           string         `json:"projectId,omitempty"`
+	Prompt              string         `json:"prompt"`
+	Repository          repository     `json:"repository"`
+	Branch              string         `json:"branch"`
+	Executor            string         `json:"executor"`
+	AgentAndModel       *agentAndModel `json:"agentAndModel,omitempty"`
+	OutputDescription   string         `json:"outputDescription,omitempty"`
+	Triggers            []Trigger      `json:"triggers"`
+	TriggerVcs          []triggerVcs   `json:"triggerVcs"`
+	EnvironmentConfigID *string        `json:"environmentConfigId"`
+	MCPConnectors       []string       `json:"mcpConnectors"`
+	OutboundWebhooks    []webhook      `json:"outboundWebhooks"`
 }
 
 // autoSpec is one desired automation before Air ids are known.
@@ -155,22 +149,16 @@ func parseRepo(raw string) (repository, error) {
 	return repository{FullName: path, CloneURL: browse + ".git", BrowseURL: browse, Provider: vcskit.HostProvider(host), Host: host}, nil
 }
 
-// splitRepos returns the writable repo (else the first) and the others.
-func splitRepos(envName string, env core.EnvironmentSpec) (core.RepoSpec, []core.RepoSpec, error) {
+// primaryRepo is the repo Air checks out: the writable one, else the first. Air clones that one
+// only, so validateAir rejects an environment that declares any other.
+func primaryRepo(envName string, env core.EnvironmentSpec) (core.RepoSpec, error) {
 	if len(env.Repos) == 0 {
-		return core.RepoSpec{}, nil, fmt.Errorf("environment %q: Air needs at least one repo", envName)
+		return core.RepoSpec{}, fmt.Errorf("environment %q: Air needs at least one repo", envName)
 	}
-	primary, ok := env.WriteRepo()
-	if !ok {
-		primary = env.Repos[0]
+	if primary, ok := env.WriteRepo(); ok {
+		return primary, nil
 	}
-	var others []core.RepoSpec
-	for _, r := range env.Repos {
-		if r.Name != primary.Name || r.URL != primary.URL {
-			others = append(others, r)
-		}
-	}
-	return primary, others, nil
+	return env.Repos[0], nil
 }
 
 var networkAccess = map[string]string{"open": "UNRESTRICTED", "allowlist": "RESTRICTED", "none": "DISABLED"}
@@ -179,30 +167,19 @@ var networkAccess = map[string]string{"open": "UNRESTRICTED", "allowlist": "REST
 var envPassthrough = map[string]bool{
 	"predefinedDomainLists": true, "exposedPorts": true, "agentImage": true, "airWorkspaceImageUrl": true,
 	"shallowClone": true, "teamcityBuildConfigurationId": true, "startupScriptTimeoutSeconds": true,
-	"repositoryStartupScripts": true, "externalSecrets": true,
+	"externalSecrets": true,
 }
 
 func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName string) (object, error) {
 	def := cw.Definition
 	env := def.Factory.Environments[envName]
-	primary, others, err := splitRepos(envName, env)
+	primary, err := primaryRepo(envName, env)
 	if err != nil {
 		return nil, err
 	}
 	body := object{"name": def.Factory.Name + "/" + envName, "repositoryUrl": primary.URL}
 	if s.cfg.ProjectID != "" {
 		body["orgProjectId"] = s.cfg.ProjectID
-	}
-	if len(others) > 0 {
-		var add []object
-		for _, r := range others {
-			e := object{"url": r.URL}
-			if r.Branch != "" {
-				e["ref"] = r.Branch
-			}
-			add = append(add, e)
-		}
-		body["additionalRepositories"] = add
 	}
 	var ext struct {
 		VM string `yaml:"vm"`
@@ -247,7 +224,6 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 
 	repos := map[string]struct {
 		primary repository
-		others  []additionalRepo
 		branch  string
 	}{}
 	for _, envName := range slices.Sorted(maps.Keys(fc.Environments)) {
@@ -256,17 +232,13 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			return d, err
 		}
 		d.envs[prefix+envName] = body
-		primary, others, _ := splitRepos(envName, fc.Environments[envName])
+		primary, err := primaryRepo(envName, fc.Environments[envName])
+		if err != nil {
+			return d, err
+		}
 		r := repos[envName]
 		if r.primary, err = parseRepo(primary.URL); err != nil {
 			return d, fmt.Errorf("environment %q: %w", envName, err)
-		}
-		for _, o := range others {
-			or, err := parseRepo(o.URL)
-			if err != nil {
-				return d, fmt.Errorf("environment %q: %w", envName, err)
-			}
-			r.others = append(r.others, additionalRepo{Repository: or, Branch: cmp.Or(o.Branch, "main")})
 		}
 		r.branch = cmp.Or(primary.Branch, "main")
 		repos[envName] = r
@@ -288,8 +260,8 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, s.hasHeartbeat(cw, nodeName), r.primary, r.others),
-					Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: na.executor,
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, s.hasHeartbeat(cw, nodeName)),
+					Repository: r.primary, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {
 				a.req.AgentAndModel = &agentAndModel{ID: rk.ResolveModel(na.spec.Model), Name: node.Agent,
@@ -315,8 +287,8 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		r := repos[envs[0]]
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
-			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name, r.primary, r.others),
-				Repository: r.primary, AdditionalRepositories: r.others, Branch: r.branch, Executor: "AGENT",
+			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
+				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
 				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
 	}

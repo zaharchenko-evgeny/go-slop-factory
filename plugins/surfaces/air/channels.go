@@ -15,8 +15,8 @@ func validateAir(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName stri
 		return errs
 	}
 	for _, envName := range slices.Sorted(maps.Keys(cw.Definition.Factory.Environments)) {
-		if n := len(cw.Definition.Factory.Environments[envName].WriteRepos()); n > 1 {
-			errs = append(errs, fmt.Errorf("environment %q: air surface supports at most 1 writable repo (got %d)", envName, n))
+		if n := len(cw.Definition.Factory.Environments[envName].Repos); n > 1 {
+			errs = append(errs, fmt.Errorf("environment %q: air surface clones only 1 repository (got %d): Air checks the primary repository out and runs no hook in any other", envName, n))
 		}
 	}
 	return errs

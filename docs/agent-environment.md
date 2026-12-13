@@ -111,7 +111,8 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 - `FACTORY_ENV` is added to every Air env-config.
 - Under `allowlist`, the tool and engine download hosts from D4 are added to `allowedDomains`.
 - `factory init` scaffolds `.air/cloud/startup.sh` for Air, and `factory doctor` checks that it exists and is executable.
-- The script downloads the pinned engine, then runs `factory setup --env "$FACTORY_ENV" --root "$HOME/.local/factory-tools" --skills-dir "$HOME/.agents/skills"`.
+- The script downloads the pinned engine, then runs `factory setup --env "$FACTORY_ENV" --root "$HOME/.local/factory-tools" --skills-dir "$HOME/.agents/skills"`, and links the engine and tools into `$HOME/.jbcontext/bin` so a non-interactive agent command finds them.
+- Air clones only the environment's primary repository, so an environment with additional repos is rejected at validate and deploy.
 
 ## Order
 

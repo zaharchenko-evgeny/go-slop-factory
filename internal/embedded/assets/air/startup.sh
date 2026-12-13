@@ -116,3 +116,18 @@ export PATH
 SH
 grep -q 'factory/env.sh' "$HOME/.bashrc" 2>/dev/null || echo '. "$HOME/.config/factory/env.sh"' >>"$HOME/.bashrc"
 . "$ENV_SH"
+
+# Air puts $HOME/.jbcontext/bin on the agent's PATH, which a non-interactive agent command inherits.
+# The loader above only reaches an interactive shell, so link the engine and the tools there too.
+AIR_BIN="$HOME/.jbcontext/bin"
+if [ -d "$HOME/.jbcontext" ]; then
+	mkdir -p "$AIR_BIN"
+	for d in "$BIN" "$TOOLS"/*/*/bin; do
+		if [ ! -d "$d" ]; then continue; fi
+		for f in "$d"/*; do
+			if [ -x "$f" ] && [ ! -d "$f" ]; then ln -sf "$f" "$AIR_BIN/$(basename "$f")"; fi
+		done
+	done
+else
+	echo "startup: no $HOME/.jbcontext on PATH; an agent command must read ~/.config/factory/env.sh" >&2
+fi
