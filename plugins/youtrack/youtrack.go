@@ -410,9 +410,9 @@ func (t *Tracker) replaceTag(ctx context.Context, is ytIssue, name string, dropP
 }
 
 func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
-	id := eff.Target.ID
-	if id == "" {
-		return fmt.Errorf("effect %s has no target id", eff.Kind)
+	id, err := trackerkit.ApplyTarget(eff)
+	if err != nil {
+		return err
 	}
 	switch eff.Kind {
 	case core.EffectStageSet:
@@ -447,9 +447,9 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 	case trackerkit.EffectAssign:
 		return t.setFields(ctx, id, t.customField("Assignee", trackerkit.ArgValue(eff)))
 	case trackerkit.EffectCommentPut:
-		return t.postComment(ctx, id, trackerkit.Str(eff.Args["body"])+"\n\n"+putMark)
+		return t.postComment(ctx, id, trackerkit.CommentBody(eff)+"\n\n"+putMark)
 	case trackerkit.EffectCommentUpsert:
-		return t.upsertComment(ctx, id, trackerkit.Str(eff.Args["slot"]), trackerkit.Str(eff.Args["body"]))
+		return t.upsertComment(ctx, id, trackerkit.Str(eff.Args["slot"]), trackerkit.CommentBody(eff))
 	case trackerkit.EffectIssueCreate:
 		return t.createChildren(ctx, id, eff)
 	case trackerkit.EffectLessonRecord:

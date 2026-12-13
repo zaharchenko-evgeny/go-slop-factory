@@ -18,6 +18,39 @@ func EnvTrackerAdapter(def core.Definition, envName string) string {
 	return def.Factory.Trackers[name].Adapter
 }
 
+// CommentBody returns the comment text of a comment effect: a mapping entry fills body, a scalar
+// effect entry lands in value.
+func CommentBody(eff core.Effect) string {
+	if body := Str(eff.Args["body"]); body != "" {
+		return body
+	}
+	return Str(eff.Args["value"])
+}
+
+// ApplyTarget validates the target and the comment body of a tracker effect and returns the
+// target id, so every adapter refuses an empty comment body the same way.
+func ApplyTarget(eff core.Effect) (string, error) {
+	if eff.Target.ID == "" {
+		return "", fmt.Errorf("effect %s has no target id", eff.Kind)
+	}
+	if err := ValidateCommentBody(eff); err != nil {
+		return "", err
+	}
+	return eff.Target.ID, nil
+}
+
+// ValidateCommentBody refuses a comment effect whose body resolves to nothing. A verdict with
+// no reason must fail at the effect instead of posting a marker-only comment.
+func ValidateCommentBody(eff core.Effect) error {
+	switch eff.Kind {
+	case EffectCommentPut, EffectCommentUpsert:
+		if CommentBody(eff) == "" {
+			return fmt.Errorf("%s: body is empty", eff.Kind)
+		}
+	}
+	return nil
+}
+
 // PollEventKinds returns the standard event kinds emitted by tracker Poll implementations.
 func PollEventKinds() []string {
 	return []string{core.EventStageChanged, EventHumanComment}

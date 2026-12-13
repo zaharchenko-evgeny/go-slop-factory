@@ -170,21 +170,6 @@ func NewTracker(name string, raw map[string]any) (*Tracker, error) {
 func (t *Tracker) Name() string { return t.name }
 func (t *Tracker) Close() error { return t.client.Close() }
 
-type wireTaskFacts struct {
-	core.TaskFacts
-	Body                     string                       `json:"body,omitempty"`
-	State                    string                       `json:"state,omitempty"`
-	Labels                   []string                     `json:"labels,omitempty"`
-	Assignee                 string                       `json:"assignee,omitempty"`
-	Blockers                 []string                     `json:"blockers,omitempty"`
-	Children                 []string                     `json:"children,omitempty"`
-	BlockersClosed           *bool                        `json:"blockers_closed,omitempty"`
-	ChildrenClosed           *bool                        `json:"children_closed,omitempty"`
-	Comments                 []trackerkit.Comment         `json:"comments,omitempty"`
-	LastHumanCommentAfterBot *bool                        `json:"last_human_comment_after_bot,omitempty"`
-	History                  []trackerkit.StageTransition `json:"history,omitempty"`
-}
-
 func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, error) {
 	var raw wireTaskFacts
 	err := t.client.Call(ctx, "tracker.read_task", map[string]any{"ref": ref}, &raw)
@@ -240,6 +225,9 @@ func (t *Tracker) EnsureStages(ctx context.Context, stages []string) error {
 }
 
 func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
+	if err := trackerkit.ValidateCommentBody(eff); err != nil {
+		return err
+	}
 	return t.client.Call(ctx, "tracker.apply", map[string]any{"effect": eff}, nil)
 }
 
