@@ -239,7 +239,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	}, "a", "b")
 
 	root := t.TempDir()
-	bins, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
+	bins, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil), def.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	if err := os.Remove(filepath.Join(def.Dir, "dl", "b")); err != nil {
 		t.Fatal(err)
 	}
-	again, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil))
+	again, err := EnsureTools(context.Background(), root, ResolveTools(def, "", "dev", nil), def.Dir)
 	if err != nil || !slices.Equal(again, bins) {
 		t.Fatalf("repeat run: %q %v", again, err)
 	}
@@ -282,7 +282,7 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	badRoot := t.TempDir()
 	bad := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x", URL: fileURL("a"),
 		SHA256: map[string]string{platform: strings.Repeat("0", 64)}}}}}, "a")
-	if _, err := EnsureTools(context.Background(), badRoot, ResolveTools(bad, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), "mismatch") {
+	if _, err := EnsureTools(context.Background(), badRoot, ResolveTools(bad, "", "dev", nil), def.Dir); err == nil || !strings.Contains(err.Error(), "mismatch") {
 		t.Fatalf("want mismatch, got %v", err)
 	}
 	if markers := readyMarkers(t, badRoot); len(markers) != 0 {
@@ -292,8 +292,35 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	// No url for the running platform.
 	none := withTools(def, map[string]ToolSpec{"a": {Bin: []BinToolSpec{{Name: "x",
 		URLs: map[string]string{"other/arch": fileURL("a")}, SHA256: sums(payloadA)}}}}, "a")
-	if _, err := EnsureTools(context.Background(), t.TempDir(), ResolveTools(none, "", "dev", nil)); err == nil || !strings.Contains(err.Error(), platform) {
+	if _, err := EnsureTools(context.Background(), t.TempDir(), ResolveTools(none, "", "dev", nil), def.Dir); err == nil || !strings.Contains(err.Error(), platform) {
 		t.Fatalf("want missing url for %s, got %v", platform, err)
+	}
+}
+
+func TestScriptToolRunsInTheGivenWorkDir(t *testing.T) {
+	def, work := newDef(t), t.TempDir()
+	write(t, def.Dir, "checks.sh", `pwd -P > "$FACTORY_TOOLS_BIN/pwd"
+	if [ -e failing.txt ]; then echo "checks failed in $(pwd -P)"; exit 1; fi
+	`)
+	// A failing check in the definition checkout must not reach the run's tool install.
+	write(t, def.Dir, "failing.txt", "x")
+	tools := []Tool{{Name: "checks", Spec: ToolSpec{Script: "checks.sh"}, Dir: def.Dir}}
+	bins, err := EnsureTools(context.Background(), t.TempDir(), tools, work)
+	if err != nil {
+		t.Fatalf("a dirty definition checkout must not fail the work dir's checks: %v", err)
+	}
+	real, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, rerr := os.ReadFile(filepath.Join(bins[0], "pwd")); rerr != nil || strings.TrimSpace(string(got)) != real {
+		t.Fatalf("script cwd = %q (%v), want %q", got, rerr, real)
+	}
+
+	// The same failing check inside the work dir fails the install and names the script's reason.
+	write(t, work, "failing.txt", "x")
+	if _, err := EnsureTools(context.Background(), t.TempDir(), tools, work); err == nil || !strings.Contains(err.Error(), "checks failed in "+real) {
+		t.Fatalf("a failing check in the work dir must fail the install, got %v", err)
 	}
 }
 

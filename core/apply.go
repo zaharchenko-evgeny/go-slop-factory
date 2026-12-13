@@ -108,6 +108,15 @@ func (p *applyPass) applyEffect(ctx context.Context, eff Effect) error {
 		e.observeEffect(ctx, obs, start, status, err)
 		return err
 	}
+	// Record the stage entry before the apply, so a crash cannot lose it: the ledger skips a repeat,
+	// and a repeat that does happen only makes the next run.start key more distinct. The engine
+	// records it, not the ledger, because a synthetic tick moves the task too: an entry a probe
+	// dropped would leave the next start of the stage's node on the key of the entry before it.
+	if _, moved := stageMove(eff, p.facts); moved && p.taskRef.ID != "" && p.e.stageEntries != nil {
+		if err := p.e.stageEntries.EnterStage(ctx, p.envName, p.taskRef); err != nil {
+			return fmt.Errorf("record stage entry of %s: %w", p.taskRef, err)
+		}
+	}
 	if err := p.dispatch(ctx, eff); err != nil {
 		status := "error"
 		var pre *PreconditionError

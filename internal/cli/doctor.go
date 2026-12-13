@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 
@@ -61,6 +63,7 @@ func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, args [
 	doctorPrompts(&report, def)
 	doctorAirStartup(&report, def)
 	a.doctorCredentials(&report, def, name)
+	doctorDefinitionTree(&report, def)
 	a.doctorGraph(ctx, &report, cw)
 	return a.emitDoctor(report, jsonOut)
 }
@@ -123,6 +126,21 @@ func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.Co
 			report.Findings = append(report.Findings, finding)
 		}
 	}
+}
+
+// doctorDefinitionTree warns when the definition checkout has uncommitted changes: a run reads the
+// definition from disk, but its workspace and its checks use the committed tree.
+func doctorDefinitionTree(report *DoctorReport, def core.Definition) {
+	out, err := exec.Command("git", "-C", def.Dir, "status", "--porcelain").Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return
+	}
+	report.Findings = append(report.Findings, DoctorFinding{
+		Level:   "warn",
+		Check:   "definition-tree",
+		Message: fmt.Sprintf("definition checkout %s has uncommitted changes", def.Dir),
+		Fix:     "commit or stash them: a run's tools and checks measure the run's workspace, and only factory setup measures this tree",
+	})
 }
 
 // doctorNotifications checks that every notification channel resolves to a registered adapter.

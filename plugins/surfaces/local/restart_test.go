@@ -23,14 +23,20 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// devStartKey is the run.start key the dev node of the fixture's task is decided with.
+// devStartKey is the run.start key the dev node of the fixture's task is decided with. A dry run
+// carries no journal, so it reports the count 0; the daemon reads the task's first stage entry from
+// the journal, so the key it claims ends :1.
 func (f *fixture) devStartKey() string {
 	f.t.Helper()
 	res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{DryRun: true})
 	if err != nil || len(res.Effects) != 1 || res.Effects[0].Kind != core.EffectRunStart {
 		f.t.Fatalf("dry run = %+v, %v", res, err)
 	}
-	return res.Effects[0].Key
+	key := res.Effects[0].Key
+	if !strings.HasSuffix(key, ":0") {
+		f.t.Fatalf("dry run key = %s, want the count 0 a dry run reports", key)
+	}
+	return strings.TrimSuffix(key, ":0") + ":1"
 }
 
 func (f *fixture) journal() Journal {

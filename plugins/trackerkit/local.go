@@ -264,6 +264,9 @@ func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
 }
 
 func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Time) error {
+	if err := ValidateCommentBody(eff); err != nil {
+		return err
+	}
 	switch eff.Kind {
 	case core.EffectStageSet:
 		stage := ArgValue(eff)
@@ -299,9 +302,9 @@ func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Ti
 		}
 		t.Fields[fs.Name] = fs.Value
 	case EffectCommentPut:
-		t.Comments = append(t.Comments, b.botComment(t, Str(eff.Args["body"]), "", now))
+		t.Comments = append(t.Comments, b.botComment(t, CommentBody(eff), "", now))
 	case EffectCommentUpsert:
-		slot, body := Str(eff.Args["slot"]), Str(eff.Args["body"])
+		slot, body := Str(eff.Args["slot"]), CommentBody(eff)
 		for i := range t.Comments {
 			if slot != "" && t.Comments[i].Slot == slot {
 				t.Comments[i].Body = body
