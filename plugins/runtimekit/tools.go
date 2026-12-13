@@ -22,8 +22,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// Tool is a tool bundle resolved from the definition. Dir is the definition directory, which a
-// script tool runs from.
+// Tool is a tool bundle resolved from the definition. Dir is the definition directory, which
+// resolves Script.
 type Tool struct {
 	Name string   `json:"name"`
 	Spec ToolSpec `json:"spec"`
@@ -93,12 +93,12 @@ func toolHash(t Tool) string {
 }
 
 // EnsureTools installs each tool into <root>/<tool>/<tool hash>/ once and returns each tool's bin
-// directory.
+// directory. A script tool runs in workDir, so a run measures its own workspace.
 // shortcut: no cross-process lock, concurrent first runs may duplicate work; add flock if that bites.
-func EnsureTools(ctx context.Context, root string, tools []Tool) ([]string, error) {
+func EnsureTools(ctx context.Context, root string, tools []Tool, workDir string) ([]string, error) {
 	bins := make([]string, 0, len(tools))
 	for _, t := range tools {
-		binDir, err := ensureTool(ctx, root, t)
+		binDir, err := ensureTool(ctx, root, t, workDir)
 		if err != nil {
 			return nil, err
 		}
@@ -107,12 +107,14 @@ func EnsureTools(ctx context.Context, root string, tools []Tool) ([]string, erro
 	return bins, nil
 }
 
-func ensureTool(ctx context.Context, root string, t Tool) (string, error) {
+func ensureTool(ctx context.Context, root string, t Tool, workDir string) (string, error) {
 	if t.Name == "" || t.Name == "." || t.Name == ".." || strings.ContainsAny(t.Name, `/\`) {
 		return "", fmt.Errorf("invalid tool name %q", t.Name)
 	}
 	dir := filepath.Join(root, t.Name, toolHash(t))
 	binDir := filepath.Join(dir, "bin")
+	// The marker outlives the workspace it was written from, so a script tool smokes the first
+	// run's tree only. A tree-dependent gate does not belong in a script tool.
 	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
 		return binDir, nil
 	}
@@ -152,7 +154,7 @@ func ensureTool(ctx context.Context, root string, t Tool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := run(t.Dir, "sh", p); err != nil {
+		if err := run(workDir, "sh", p); err != nil {
 			return "", err
 		}
 	}

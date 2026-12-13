@@ -68,7 +68,6 @@ type WorkspaceSpec struct {
 	SkillsDir       string
 	ConfigDir       string
 	OutDir          string
-	ToolBinDirs     []string
 }
 
 // Workspace is a prepared multi-repo execution directory managed by an Executor.
