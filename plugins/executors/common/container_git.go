@@ -237,10 +237,11 @@ func SetupScriptPath(def string, spec runtimekit.WorkspaceSpec) string {
 	return filepath.Join(def, rel)
 }
 
-// SetupScript runs the environment's setup script at path p in the workspace root, so it sees every
-// checked-out repository.
-func SetupScript(p string) string {
-	return "cd " + shQuote(ContainerWorkspaceRoot) + " && sh " + shQuote(p)
+// SetupScript runs the environment's setup script at path p in the workspace root root, so it sees
+// every checked-out repository. A host checkout roots at the host worktree, and the subshell keeps
+// the agent's own working directory.
+func SetupScript(root, p string) string {
+	return "(cd " + shQuote(root) + " && sh " + shQuote(p) + ")"
 }
 
 // ContainerEnvBakeScript returns a POSIX sh script that clones/checkouts all environment repos
@@ -268,7 +269,7 @@ func ContainerEnvBakeScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 		fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"\n", qdir)
 	}
 	if p := SetupScriptPath(spec.DefinitionDir, spec); p != "" {
-		fmt.Fprintf(&b, "(%s)\n", SetupScript(p))
+		fmt.Fprintf(&b, "%s\n", SetupScript(ContainerWorkspaceRoot, p))
 	}
 	return b.String()
 }

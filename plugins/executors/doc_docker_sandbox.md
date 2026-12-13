@@ -15,9 +15,11 @@ already holds them, and then checks that the agent CLI is on the `PATH` the agen
 installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
 the run by name; a missing agent CLI fails it with the binary, the template and the executor.
 
-After the tools, the sandbox runs the environment's `setup` script from the mounted definition, with
-`/workspace` as its working directory, and only then checks the agent CLI. `setup` is a script path
-relative to the definition; inline shell there is refused at load.
+After the tools, the sandbox runs the environment's `setup` script from the mounted definition, in
+the workspace root as its working directory (`/workspace`, or the host worktree under `checkout:
+host`), and only then checks the agent CLI. The script runs in a subshell, so the agent's own working
+directory is unchanged. `setup` is a script path relative to the definition; inline shell there is
+refused at load.
 
 The sandbox mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
 sandbox user; a tool directory baked into the template at that path is hidden by the mount. The host

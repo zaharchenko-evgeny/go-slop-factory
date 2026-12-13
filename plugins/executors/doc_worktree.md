@@ -19,7 +19,7 @@ The local surface uses it with zero config when `surfaces.<name>.executor` is em
 - The agent sees only an allowlist of host variables: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`, `LANG`, `TZ` and `LC_*`.
 - Order of precedence, lowest first: allowlist, `env`, `secrets`, the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
 - The running `factory` binary is symlinked to `<run config dir>/bin/factory`, and that dir is first on `PATH`. Tool bin dirs from `tools` come next.
-- The environment's `setup` script, a path relative to the definition, runs in the workspace root after the checkout; a failing script fails the run with its output. Inline shell there is refused at load.
+- The environment's `setup` script, a path relative to the definition, runs in the workspace root after the checkout; a failing script fails the run with its output. Inline shell there is refused at load. The script inherits the factory process's environment, not the agent's allowlist.
 
 ## Caveats
 

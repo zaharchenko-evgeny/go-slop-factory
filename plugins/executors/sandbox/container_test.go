@@ -553,10 +553,21 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	for _, c := range sbxCalls {
 		j := strings.Join(c, " ")
 		if c[0] == "create" && strings.Contains(j, "-envbuild-harbor-infra-") && strings.Contains(j, "--template "+baseTag) {
-			if strings.HasSuffix(c[len(c)-1], ":ro") {
+			sawBuilderCreate = true
+			// the bake runs the setup script by its host path, so the builder must mount the
+			// definition; sbx rejects a read-only primary, so the writable temp workspace comes first
+			pmount := ""
+			for i, a := range c {
+				if a == agent && i+1 < len(c) {
+					pmount = c[i+1]
+				}
+			}
+			if strings.HasSuffix(pmount, ":ro") || pmount == "" {
 				t.Fatalf("builder create mounted primary workspace read-only (rejected by sbx): %v", c)
 			}
-			sawBuilderCreate = true
+			if !strings.Contains(j, defDir+":ro") {
+				t.Fatalf("builder create does not mount the definition %s: %v", defDir, c)
+			}
 		}
 		if c[0] == "exec" && strings.Contains(c[1], "-envbuild-harbor-infra-") && strings.Contains(j, "scripts/setup.sh") {
 			sawBakeSetup = true

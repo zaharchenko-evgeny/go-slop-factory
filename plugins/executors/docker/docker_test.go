@@ -638,10 +638,11 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// stub replaces the engine binary, so the install step succeeds or fails without /opt/factory/bin.
+	ws := runtimekit.Workspace{RootDir: common.ContainerWorkspaceRoot}
 	runPrologue := func(t *testing.T, stub string, binary string, args ...string) (string, error) {
 		t.Helper()
 		cmd := runtimekit.AgentCmd{Binary: binary, Args: args, PromptFile: prompt}
-		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, stub)
+		script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, stub)
 		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		return string(out), err
@@ -670,7 +671,7 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := runtimekit.AgentCmd{Binary: "myagent", PromptFile: prompt}
-		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, install)
+		script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, install)
 		script = strings.ReplaceAll(script, common.ContainerToolsRoot, tools)
 		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
@@ -697,4 +698,46 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 			t.Errorf("the shell reached exec: %s", out)
 		}
 	})
+}
+
+// TestHostModeSetupScriptRunsInTheWorkspaceRoot runs the prologue of a host checkout through sh, so
+// the environment's setup script proves it reaches the host worktree and not /workspace, and that a
+// bare cd never moves the agent's cwd.
+func TestHostModeSetupScriptRunsInTheWorkspaceRoot(t *testing.T) {
+	ctx := context.Background()
+	rw := bareRepo(t, t.TempDir(), "rw")
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid1"}, nil }})
+	sp := spec(t, "run-s", core.NetworkPolicy{}, core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
+	sp.Environment.Setup = "scripts/setup.sh"
+	marker := filepath.Join(t.TempDir(), "ran")
+	scriptPath := filepath.Join(sp.DefinitionDir, "scripts", "setup.sh")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte("pwd > '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.RootDir == common.ContainerWorkspaceRoot {
+		t.Fatalf("a host checkout rooted at %q, want the host worktree", ws.RootDir)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "true"}
+	script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, "true")
+	if !strings.Contains(script, "(cd '"+ws.RootDir+"' && sh '"+scriptPath+"')") {
+		t.Fatalf("the setup script does not run in a subshell at %q: %s", ws.RootDir, script)
+	}
+	argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("the prologue failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the setup script did not run: %v", err)
+	}
+	if dir := strings.TrimSpace(string(got)); dir != ws.RootDir {
+		t.Fatalf("the setup script ran in %q, want %q", dir, ws.RootDir)
+	}
 }

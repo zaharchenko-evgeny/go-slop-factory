@@ -203,7 +203,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
-	return append(args, common.WrapPromptPre(cmd, common.EnginePathDir(entry.Spec), e.PreflightScript(entry.Spec, cmd))...)
+	return append(args, common.WrapPromptPre(cmd, common.EnginePathDir(entry.Spec), e.PreflightScript(entry.Spec, ws, cmd))...)
 }
 
 // writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.

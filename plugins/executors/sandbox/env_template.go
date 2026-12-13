@@ -285,9 +285,11 @@ func (e *Executor) buildEnvTemplate(ctx context.Context, baseTag, basePull, envK
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	if builderEnvFile != "" {
-		// sbx requires the primary workspace to be read/write; tmpDir is ephemeral and deleted on return.
-		args = append(args, tmpDir)
+	// sbx requires the primary workspace to be read/write; tmpDir is ephemeral and deleted on return.
+	args = append(args, tmpDir)
+	if common.SetupScriptPath(entry.Spec.DefinitionDir, entry.Spec) != "" {
+		// the bake runs the setup script by its host path, so the builder must see the definition
+		args = append(args, entry.Spec.DefinitionDir+":ro")
 	}
 
 	if _, err := e.sbx(ctx, args...); err != nil {

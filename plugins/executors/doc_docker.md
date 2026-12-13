@@ -18,9 +18,11 @@ executor. In `checkout: host` the install runs as a prologue of the container co
 agent starts inside `docker run`; there a failed install or a missing CLI stops the shell before the
 agent, so the run fails with its message in the log.
 
-After the tools, the container runs the environment's `setup` script from the mounted definition,
-with `/workspace` as its working directory, and only then checks the agent CLI. `setup` is a script
-path relative to the definition; inline shell there is refused at load.
+After the tools, the container runs the environment's `setup` script from the mounted definition, in
+the workspace root as its working directory (`/workspace`, or the host worktree under `checkout:
+host`), and only then checks the agent CLI. The script runs in a subshell, so the agent's own working
+directory is unchanged. `setup` is a script path relative to the definition; inline shell there is
+refused at load.
 
 The target mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
 container user; `/opt/factory` itself belongs to root in an image. A tool directory baked into the

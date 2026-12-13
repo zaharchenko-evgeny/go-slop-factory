@@ -175,7 +175,7 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 	if !ok {
 		return fmt.Errorf("preflight: run %s was not prepared by executor %q", ws.RunID, c.Name)
 	}
-	setup, envSetup, check := c.preflightScripts(entry.Spec, cmd)
+	setup, envSetup, check := c.preflightScripts(entry.Spec, ws, cmd)
 	// a target with no network must already carry the tools: name what it lacks instead of
 	// failing on a download
 	if setup != "" {
@@ -197,8 +197,8 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 // PreflightScript is the shell Preflight would run in a target, for an executor that starts the
 // agent in one shell instead of execing into a running target. Docker's host checkout is that case.
 // Every step exits the shell on failure, so a failed install or a missing CLI never reaches the agent.
-func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) string {
-	setup, envSetup, check := c.preflightScripts(spec, cmd)
+func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) string {
+	setup, envSetup, check := c.preflightScripts(spec, ws, cmd)
 	script := ""
 	for _, step := range []string{setup, envSetup} {
 		if step != "" {
@@ -211,7 +211,7 @@ func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimek
 
 // preflightScripts returns the tool setup script and the environment setup script, both empty when
 // the target cannot run them, and the agent CLI check.
-func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) (setup, envSetup, check string) {
+func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (setup, envSetup, check string) {
 	def := spec.DefinitionDir
 	if c.DefinitionDir != "" {
 		def = c.DefinitionDir
@@ -225,7 +225,7 @@ func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtime
 	} else {
 		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
 		if p := SetupScriptPath(def, spec); p != "" {
-			envSetup = SetupScript(p)
+			envSetup = SetupScript(ws.RootDir, p)
 		}
 	}
 	return setup, envSetup, c.binaryCheckScript(cmd.Binary)
