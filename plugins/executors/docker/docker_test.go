@@ -658,6 +658,30 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 		}
 	})
 
+	t.Run("an agent CLI the run installs runs the agent", func(t *testing.T) {
+		tools := t.TempDir()
+		install := filepath.Join(t.TempDir(), "install.sh")
+		// the stub engine installs one tool the way setup does: <root>/<tool>/<hash>/bin.
+		stub := "#!/bin/sh\nroot=\nwhile [ $# -gt 0 ]; do case \"$1\" in --root) root=$2; shift;; esac; shift; done\n" +
+			"mkdir -p \"$root/mytool/h/bin\"\n" +
+			"printf '#!/bin/sh\\necho agent-ran\\n' > \"$root/mytool/h/bin/myagent\"\n" +
+			"chmod +x \"$root/mytool/h/bin/myagent\"\n"
+		if err := os.WriteFile(install, []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := runtimekit.AgentCmd{Binary: "myagent", PromptFile: prompt}
+		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, install)
+		script = strings.ReplaceAll(script, common.ContainerToolsRoot, tools)
+		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("the agent CLI the run installed did not run: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "agent-ran") {
+			t.Fatalf("the agent did not run: %s", out)
+		}
+	})
+
 	t.Run("a missing agent CLI fails with the binary, the image and the executor", func(t *testing.T) {
 		binary := "factory-test-no-such-agent-cli"
 		out, err := runPrologue(t, "true", binary)

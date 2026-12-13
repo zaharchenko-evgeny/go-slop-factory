@@ -194,11 +194,12 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 // Every step exits the shell on failure, so a failed install or a missing CLI never reaches the agent.
 func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) string {
 	setup, check := c.preflightScripts(spec, cmd)
-	script := ToolsPathPrologue()
+	script := ""
 	if setup != "" {
 		script += setup + " || exit 1; "
 	}
-	return script + check
+	// the glob must follow the install, or a tool the run installs this time is not on PATH
+	return script + ToolsPathPrologue() + check
 }
 
 // preflightScripts returns the setup script, empty when the target cannot run one, and the agent
