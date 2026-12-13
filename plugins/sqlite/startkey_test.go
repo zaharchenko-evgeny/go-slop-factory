@@ -37,3 +37,31 @@ func TestRunsTableWithoutStartKeyIsMigrated(t *testing.T) {
 		t.Fatal("the migrated journal must hold start keys")
 	}
 }
+
+// An older journal has no stage_entries table; opening it creates the table, and the task then
+// continues from its first entry.
+func TestStageEntriesTableIsCreatedOnMigration(t *testing.T) {
+	p := jpath(t)
+	j := openJ(t, p)
+	ctx := context.Background()
+	ref := core.TaskRef{Tracker: "t", ID: "1"}
+	if err := j.EnterStage(ctx, "main", ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`DROP TABLE stage_entries`); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	j = openJ(t, p)
+	defer j.Close()
+	if got, err := j.StageEntries(ctx, "main", ref); err != nil || got != 1 {
+		t.Fatalf("stage entries after migration = %d, %v, want the first entry", got, err)
+	}
+	if err := j.EnterStage(ctx, "main", ref); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := j.StageEntries(ctx, "main", ref); got != 2 {
+		t.Fatalf("stage entries = %d, want 2", got)
+	}
+}
