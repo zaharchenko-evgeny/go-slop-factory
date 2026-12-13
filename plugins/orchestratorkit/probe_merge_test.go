@@ -45,9 +45,10 @@ func TestMergeProbesKeepsEveryKindsStarts(t *testing.T) {
 	}
 }
 
-// A kind that moved the stage ends the pass: the remaining kinds would decide on a stage the task left.
-func TestMergeProbesStopsAfterAStageMove(t *testing.T) {
-	first := decided([]string{"stage.set:issues:1:done"}, "run.start:engine:issues:1:publish:0")
+// A kind that moved the stage ends the pass, and a start an earlier kind decided for the stage the
+// task just left is dropped: launching it would run a node on a stage the task already exited.
+func TestMergeProbesDropsStartsOfTheStageItLeft(t *testing.T) {
+	first := decided([]string{"stage.set:issues:1:done"})
 	first.StageChanged = true
 	var order []string
 	got, err := mergeProbes([]string{core.EventStageChanged, core.EventScheduleTick}, func(kind string) (*core.ProcessResult, error) {
@@ -63,8 +64,29 @@ func TestMergeProbesStopsAfterAStageMove(t *testing.T) {
 	if len(order) != 1 {
 		t.Fatalf("kinds run = %v, want only the first", order)
 	}
-	if len(got.Starts) != 1 || len(got.Tick.Effects) != 1 {
-		t.Fatalf("got %+v, want the first kind's result", got)
+	if len(got.Starts) != 0 {
+		t.Fatalf("starts = %+v, want none: they belong to the stage the task left", got.Starts)
+	}
+	if len(got.Tick.Effects) != 1 {
+		t.Fatalf("effects = %+v, want the moving kind's", got.Tick.Effects)
+	}
+}
+
+// A moving kind keeps its own starts: they belong to the stage the task enters.
+func TestMergeProbesKeepsTheMovingKindsOwnStarts(t *testing.T) {
+	moving := decided([]string{"stage.set:issues:1:publish"}, "run.start:engine:issues:1:publish:1")
+	moving.StageChanged = true
+	got, err := mergeProbes([]string{core.EventStageChanged, core.EventScheduleTick}, func(kind string) (*core.ProcessResult, error) {
+		if kind == core.EventStageChanged {
+			return decided([]string{"pr.mirror_stage:1"}, "run.start:engine:issues:1:review:0"), nil
+		}
+		return moving, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Starts) != 1 || got.Starts[0].Key != "run.start:engine:issues:1:publish:1" {
+		t.Fatalf("starts = %+v, want only the moving kind's", got.Starts)
 	}
 }
 

@@ -166,6 +166,16 @@ func mergeProbes(kinds []string, decide func(kind string) (*core.ProcessResult, 
 		if pr == nil {
 			continue
 		}
+		if pr.StageChanged {
+			// The engine keeps a rule's starts only for the stage the task ends in (core/process.go
+			// clears them when a tick moves the stage). A start an earlier kind decided belongs to the
+			// stage the task just left, so only this kind's own starts may be launched, and the
+			// remaining kinds would decide on a stage the task already left.
+			kept := *pr
+			out = &kept
+			starts = append([]core.Effect(nil), pr.Starts...)
+			break
+		}
 		for _, eff := range pr.Starts {
 			if seen[eff.Key] {
 				continue
@@ -176,9 +186,6 @@ func mergeProbes(kinds []string, decide func(kind string) (*core.ProcessResult, 
 		if !nullResult(pr) {
 			kept := *pr
 			out = &kept
-		}
-		if pr.StageChanged {
-			break
 		}
 	}
 	if out == nil && len(starts) == 0 {
