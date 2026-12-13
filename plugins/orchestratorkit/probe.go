@@ -136,21 +136,57 @@ func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef
 	// first kind is stage.changed, and for any task with a PR the mirror-stage rule already yields an
 	// effect there, so stopping at the first kind that produced something would leave every rule that
 	// listens to schedule.tick (or ci.updated, pr.pushed) unreachable from a reconcile pass.
-	var last *core.ProcessResult
-	for _, ev := range core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount)) {
-		pr, err := d.processEvent(ctx, ev, core.ProcessOpts{}, rs)
+	events := core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount))
+	kinds := make([]string, 0, len(events))
+	byKind := make(map[string]core.Event, len(events))
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
+		byKind[ev.Kind] = ev
+	}
+	return mergeProbes(kinds, func(kind string) (*core.ProcessResult, error) {
+		return d.processEvent(ctx, byKind[kind], core.ProcessOpts{}, rs)
+	})
+}
+
+// mergeProbes runs every probe kind through decide and combines what they decided. The last kind that
+// decided anything supplies the effects: they carry the progress signature the drive compares across
+// probes. Every kind's run starts are kept, because a start is not launched inside the probe — the
+// drive launches whatever the returned result carries — so a start one kind decided would be lost by
+// a later kind that decided an unrelated effect without moving the stage. A kind that moved the stage
+// ends the pass: the remaining kinds would decide on a stage the task already left.
+func mergeProbes(kinds []string, decide func(kind string) (*core.ProcessResult, error)) (*core.ProcessResult, error) {
+	var out *core.ProcessResult
+	var starts []core.Effect
+	seen := make(map[string]bool)
+	for _, kind := range kinds {
+		pr, err := decide(kind)
 		if err != nil {
 			return nil, err
 		}
 		if pr == nil {
 			continue
 		}
+		for _, eff := range pr.Starts {
+			if seen[eff.Key] {
+				continue
+			}
+			seen[eff.Key] = true
+			starts = append(starts, eff)
+		}
 		if !nullResult(pr) {
-			last = pr
+			kept := *pr
+			out = &kept
 		}
 		if pr.StageChanged {
-			return pr, nil // the remaining kinds describe a stage the task already left
+			break
 		}
 	}
-	return last, nil
+	if out == nil && len(starts) == 0 {
+		return nil, nil
+	}
+	if out == nil {
+		out = &core.ProcessResult{}
+	}
+	out.Starts = starts
+	return out, nil
 }
