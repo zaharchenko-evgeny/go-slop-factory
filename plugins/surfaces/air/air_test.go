@@ -519,7 +519,7 @@ func newEnv(t *testing.T) *env {
 	e.def = core.Definition{Dir: t.TempDir(),
 		Factory: runtimekit.Set(core.FactoryConfig{Name: "fx", Trackers: map[string]core.ProviderConfig{"tasks": {Adapter: "github-issues", Config: map[string]any{"path": e.tasks, "label_prefix": "stage:"}}}, Environments: map[string]core.EnvironmentSpec{
 			"main": {Tracker: "tasks", VCS: "code", Config: map[string]any{"vm": "large"},
-				Repos:   []core.RepoSpec{{Name: "docs", URL: "https://github.com/acme/docs.git", Branch: "v2"}, {Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
+				Repos:   []core.RepoSpec{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 				Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"proxy.golang.org", "github.com"}}},
 		}, Config: map[string]any{"vcs": map[string]any{"code": map[string]any{"adapter": "local-git", "base_dir": t.TempDir()}}, notifications.Section: notifications.Config{Channels: map[string]map[string]any{
 			"ops":   {"type": "webhook", "url": "https://hooks/local-only"},
@@ -690,8 +690,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	wantEnv := obj{
 		"name": "fx/main", "orgProjectId": "p1",
 		"serviceHost": "github.com", "organization": "acme", "repositoryName": "app",
-		"additionalRepositories": []any{obj{"url": "https://github.com/acme/docs.git", "ref": "v2"}},
-		"instanceTypeKey":        "large", "networkAccess": "RESTRICTED",
+		"instanceTypeKey": "large", "networkAccess": "RESTRICTED",
 		"allowedDomains": []any{"github.com", "proxy.golang.org"},
 		"variables": []any{
 			obj{"key": "API_KEY", "value": "s3cret", "isSecret": true, "description": "api"},
@@ -719,11 +718,10 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	}
 	wantDev := obj{
 		"projectId": "p1", "branch": "main", "executor": "AGENT", "outputDescription": "A branch with the change",
-		"repository":             obj{"fullName": "acme/app", "cloneUrl": "https://github.com/acme/app.git", "browseUrl": "https://github.com/acme/app", "provider": "github", "host": "github.com"},
-		"additionalRepositories": []any{obj{"repository": obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}, "branch": "v2"}},
-		"agentAndModel":          obj{"id": "model-fast-1", "name": "dev", "isDefault": false, "agentId": "claude", "reasoningEffort": "high"},
-		"mcpConnectors":          []any{"github", "slack"},
-		"outboundWebhooks":       []any{obj{"url": "https://hooks/a"}, obj{"url": "https://hooks/b"}, obj{"url": "https://hooks/c"}},
+		"repository":       obj{"fullName": "acme/app", "cloneUrl": "https://github.com/acme/app.git", "browseUrl": "https://github.com/acme/app", "provider": "github"},
+		"agentAndModel":    obj{"id": "model-fast-1", "name": "dev", "isDefault": false, "agentId": "claude", "reasoningEffort": "high"},
+		"mcpConnectors":    []any{"github", "slack"},
+		"outboundWebhooks": []any{obj{"url": "https://hooks/a"}, obj{"url": "https://hooks/b"}, obj{"url": "https://hooks/c"}},
 		"triggers": []any{
 			obj{"triggerType": "EVENT", "source": "github", "eventType": "issues.labeled", "filters": obj{"label": "stage:"}},
 			obj{"triggerType": "SCHEDULED", "cronExpression": "0 * * * *", "timezone": "Europe/Berlin"},
@@ -795,18 +793,13 @@ func TestPlanAfterApplyIsNoopAndApplyIdempotent(t *testing.T) {
 	}
 }
 
-func TestAutomationAdditionalRepositoriesWrapBranch(t *testing.T) {
+func TestAutomationOmitsRepositoryHost(t *testing.T) {
+	// Air 400s an automation repository that carries host: it must name the env-config's repo only.
 	e := newEnv(t)
-	env := e.def.Factory.Environments["main"]
-	env.Repos = append(env.Repos, core.RepoSpec{Name: "tools", URL: "https://github.com/acme/tools"})
-	e.def.Factory.Environments["main"] = env
 	e.apply()
-
-	docs := obj{"fullName": "acme/docs", "cloneUrl": "https://github.com/acme/docs.git", "browseUrl": "https://github.com/acme/docs", "provider": "github", "host": "github.com"}
-	tools := obj{"fullName": "acme/tools", "cloneUrl": "https://github.com/acme/tools.git", "browseUrl": "https://github.com/acme/tools", "provider": "github", "host": "github.com"}
-	want := []any{obj{"repository": docs, "branch": "v2"}, obj{"repository": tools, "branch": "main"}}
-	if got := e.fake.auto("fx/dev@main")["additionalRepositories"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("additionalRepositories = %#v, want %#v", got, want)
+	repo := e.fake.auto("fx/dev@main")["repository"].(obj)
+	if _, ok := repo["host"]; ok {
+		t.Fatalf("automation repository carries host: %v", repo)
 	}
 }
 
@@ -1691,31 +1684,41 @@ func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
 	}
 }
 
-func TestAirRejectsMultipleWritableRepos(t *testing.T) {
-	e := newEnv(t)
-	env := e.def.Factory.Environments["main"]
-	env.Repos = []core.RepoSpec{
-		{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
-		{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main", Write: true},
-	}
-	e.def.Factory.Environments["main"] = env
+func TestAirRejectsAdditionalRepositories(t *testing.T) {
+	// Air checks the primary repository out and runs the startup hook nowhere else, so a definition
+	// that needs another checkout cannot be deployed.
+	for name, repos := range map[string][]core.RepoSpec{
+		"read-only extra": {
+			{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
+			{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main"},
+		},
+		"two writable": {
+			{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
+			{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main", Write: true},
+		},
+	} {
+		e := newEnv(t)
+		env := e.def.Factory.Environments["main"]
+		env.Repos = repos
+		e.def.Factory.Environments["main"] = env
 
-	cw, err := core.Compile(e.def, e.reg)
-	if err != nil {
-		t.Fatalf("Compile should allow multiple writable repos: %v", err)
-	}
-	errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
-	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "at most 1 writable repo") {
-		t.Fatalf("ValidateAgainstRegistry(air) = %v, want max-1 writable repo error", errs)
-	}
-	if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "at most 1 writable repo") {
-		t.Fatalf("Plan err = %v, want max-1 writable repo error", err)
-	}
+		cw, err := core.Compile(e.def, e.reg)
+		if err != nil {
+			t.Fatalf("%s: Compile should allow several repos: %v", name, err)
+		}
+		errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
+		if len(errs) == 0 || !strings.Contains(errs[0].Error(), "clones only 1 repository") {
+			t.Fatalf("%s: ValidateAgainstRegistry(air) = %v, want the single-repo error", name, errs)
+		}
+		if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "clones only 1 repository") {
+			t.Fatalf("%s: Plan err = %v, want the single-repo error", name, err)
+		}
 
-	// Non-air surface validation must not trigger the air-only writable repo restriction.
-	for _, verr := range core.ValidateAgainstRegistry(cw, e.reg, "local") {
-		if strings.Contains(verr.Error(), "at most 1 writable repo") {
-			t.Fatalf("local surface should not hit air writable repo limit: %v", verr)
+		// Only Air is restricted: local and Kubernetes still check out several repos.
+		for _, verr := range core.ValidateAgainstRegistry(cw, e.reg, "local") {
+			if strings.Contains(verr.Error(), "clones only 1 repository") {
+				t.Fatalf("%s: local surface should not hit the Air repo limit: %v", name, verr)
+			}
 		}
 	}
 }
@@ -1759,54 +1762,8 @@ func TestDefaultsGitExportsVariables(t *testing.T) {
 	}
 }
 
-// A factory whose definition repo is an additional checkout of a project primary repo: the
-// reconcile automation checks the definition repo out and every command names it with -C.
-func TestMultiRepoPromptsLocateTheDefinitionCheckout(t *testing.T) {
-	e := newEnv(t)
-	const defRepo = "offline-eval-factory"
-	e.def.Dir = filepath.Join(t.TempDir(), defRepo)
-	envMain := e.def.Factory.Environments["main"]
-	envMain.Repos = []core.RepoSpec{
-		{Name: "jbeval", URL: "https://github.com/acme/jbeval.git", Branch: "main", Write: true},
-		{Name: defRepo, URL: "https://github.com/acme/" + defRepo + ".git", Branch: "main"},
-	}
-	e.def.Factory.Environments["main"] = envMain
-	devNode := e.def.Workflow.Nodes["dev"]
-	devNode.Settings["ask"] = map[string]any{"enabled": true}
-	e.def.Workflow.Nodes["dev"] = devNode
-	e.apply()
-
-	rec := e.fake.auto("fx/reconcile")
-	if rec == nil {
-		t.Fatalf("automations = %v", e.fake.autoNames())
-	}
-	add, _ := rec["additionalRepositories"].([]any)
-	if len(add) != 1 || add[0].(obj)["repository"].(obj)["fullName"] != "acme/"+defRepo {
-		t.Errorf("reconcile additionalRepositories = %v, want the definition repo", rec["additionalRepositories"])
-	}
-	if got, want := rec["prompt"].(string), "factory -C ../"+defRepo+" --surface air tick --all"; !strings.Contains(got, want) {
-		t.Errorf("reconcile prompt lacks %q:\n%s", want, got)
-	}
-
-	dev := e.fake.auto("fx/dev@main")
-	if dev == nil {
-		t.Fatalf("automations = %v", e.fake.autoNames())
-	}
-	prompt := dev["prompt"].(string)
-	for _, want := range []string{
-		"factory -C ../" + defRepo + " --surface air begin --task <task id> --node dev --env main",
-		"../" + defRepo + "/roles/dev/role.md",
-		"factory -C ../" + defRepo + " --surface air ask",
-		"factory -C ../" + defRepo + " --surface air outcome <outcome> --apply --task <task id> --node dev",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("dev prompt lacks %q:\n%s", want, prompt)
-		}
-	}
-}
-
 // A definition repo that is the primary checkout keeps the plain, cwd-relative prompt.
-func TestMultiRepoPrimaryDefinitionKeepsPlainPrompt(t *testing.T) {
+func TestPrimaryDefinitionKeepsPlainPrompt(t *testing.T) {
 	e := newEnv(t)
 	e.def.Dir = filepath.Join(t.TempDir(), "app")
 	e.apply()

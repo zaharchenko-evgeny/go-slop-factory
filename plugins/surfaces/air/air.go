@@ -562,7 +562,7 @@ func (s *Surface) runNow(ctx context.Context, def core.Definition, envName strin
 		if str(a, "name") != name {
 			continue
 		}
-		primary, _, err := splitRepos(envName, def.Factory.Environments[envName])
+		primary, err := primaryRepo(envName, def.Factory.Environments[envName])
 		if err != nil {
 			return err
 		}
