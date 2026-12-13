@@ -12,7 +12,8 @@ import (
 )
 
 // cmdSetup installs the tools a run needs under --root, and its skills when --skills-dir is set.
-// It runs inside an agent run, so a remote surface never forwards it.
+// It runs inside an agent run, so a remote surface never forwards it. A script tool runs in the
+// definition dir here, because setup has no workspace; a run installs its tools in its workspace.
 func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
@@ -48,7 +49,7 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 	if *skillsDir != "" && *roleName == "" {
 		return errors.New("setup: --skills-dir needs --role")
 	}
-	if _, err := runtimekit.EnsureTools(ctx, *root, runtimekit.ResolveTools(def, *envName, *roleName, agent)); err != nil {
+	if _, err := runtimekit.EnsureTools(ctx, *root, runtimekit.ResolveTools(def, *envName, *roleName, agent), def.Dir); err != nil {
 		return fmt.Errorf("setup: install tools: %w", err)
 	}
 	if *skillsDir != "" {

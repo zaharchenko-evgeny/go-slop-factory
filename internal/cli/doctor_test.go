@@ -159,3 +159,23 @@ func TestDoctorRejectsUnknownProvidedBy(t *testing.T) {
 		t.Errorf("doctor did not name the bad provided_by value:\n%s", out)
 	}
 }
+
+func TestDoctorWarnsAboutADirtyDefinitionCheckout(t *testing.T) {
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true }
+`)
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "init")
+	if out := doctorFindings(t, dir, "local"); strings.Contains(out, "uncommitted changes") {
+		t.Fatalf("doctor warned on a committed definition checkout:\n%s", out)
+	}
+
+	// An uncommitted edit is what a `script` tool used to measure on every run.
+	role := filepath.Join(dir, "roles", "dev", "role.md")
+	if err := os.WriteFile(role, []byte("# Dev role, edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "local"); !strings.Contains(out, "uncommitted changes") {
+		t.Errorf("doctor missed a dirty definition checkout:\n%s", out)
+	}
+}

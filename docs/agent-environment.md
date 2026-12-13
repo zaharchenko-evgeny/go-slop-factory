@@ -55,8 +55,9 @@ The engine and the definition are read-only, so a pull request checkout cannot r
 
 - **Layout.** Each tool installs into `<root>/<tool>/<tool hash>/`, with its own `.ready` marker, and `bin/` goes on `PATH`. The hash covers that tool's spec only. An image can then hold the union of tools while a run checks only its own tools, and both see the same markers.
 - **Platform URLs.** `BinToolSpec` gains `urls` keyed by `os/arch`. `url` stays for single-platform tools, and there is no URL templating.
-- **Installer.** `runtimekit.EnsureHostTools` becomes `EnsureTools`, which takes a root dir and a tool list.
+- **Installer.** `runtimekit.EnsureHostTools` becomes `EnsureTools`, which takes a root dir, a tool list and a work dir. A `script` tool runs in that work dir: a run passes its workspace (`ws.WorkDir`), after `Prepare`, so a dirty definition checkout cannot fail a run, and the tool's bin dirs go on `PATH` from there. `factory setup` passes the definition dir, because it has no workspace.
 - **`factory setup`.** `factory setup --env E [--role R] [--agent A] --root D [--skills-dir S]` calls it. The placement table runs `setup` as an agent command, so a remote surface never forwards it. `--skills-dir` is for Air only.
+- **Loud dirty tree.** `factory doctor` reports a dirty definition checkout as a `warn` finding. A `script` tool is a smoke test with a global `.ready` marker, so it measures the first run's workspace only; a check that must gate every run belongs in the workflow, not in a tool.
 - **Download hosts.** One `runtimekit` function lists the hosts of the tool downloads, for the Air and sandbox allowlists.
 
 ### D5. One preflight before every container agent
