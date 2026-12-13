@@ -132,15 +132,25 @@ func (d *driver) probeStageStart(ctx context.Context, envName string, ref core.T
 }
 
 func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet) (*core.ProcessResult, error) {
-	var pr *core.ProcessResult
+	// Every probed kind decides on its own, so a rule that listens to one kind only still runs. The
+	// first kind is stage.changed, and for any task with a PR the mirror-stage rule already yields an
+	// effect there, so stopping at the first kind that produced something would leave every rule that
+	// listens to schedule.tick (or ci.updated, pr.pushed) unreachable from a reconcile pass.
+	var last *core.ProcessResult
 	for _, ev := range core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount)) {
-		var err error
-		if pr, err = d.processEvent(ctx, ev, core.ProcessOpts{}, rs); err != nil {
+		pr, err := d.processEvent(ctx, ev, core.ProcessOpts{}, rs)
+		if err != nil {
 			return nil, err
 		}
-		if pr.Tick != nil && len(pr.Tick.Effects) > 0 {
-			break
+		if pr == nil {
+			continue
+		}
+		if !nullResult(pr) {
+			last = pr
+		}
+		if pr.StageChanged {
+			return pr, nil // the remaining kinds describe a stage the task already left
 		}
 	}
-	return pr, nil
+	return last, nil
 }
