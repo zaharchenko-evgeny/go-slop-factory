@@ -627,3 +627,50 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 		}
 	}
 }
+
+// TestHostModePrologueStopsBeforeTheAgent runs the prologue docker builds for a host checkout through
+// sh, so a failed install or a missing agent CLI never reaches the agent.
+func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
+	sp := spec(t, "run-p", core.NetworkPolicy{})
+	prompt := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(prompt, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// stub replaces the engine binary, so the install step succeeds or fails without /opt/factory/bin.
+	runPrologue := func(t *testing.T, stub string, binary string, args ...string) (string, error) {
+		t.Helper()
+		cmd := runtimekit.AgentCmd{Binary: binary, Args: args, PromptFile: prompt}
+		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, stub)
+		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		return string(out), err
+	}
+
+	t.Run("a failed install never runs the agent", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		out, err := runPrologue(t, "false", "touch", marker)
+		if err == nil {
+			t.Fatalf("a failed install exited 0: %s", out)
+		}
+		if _, serr := os.Stat(marker); serr == nil {
+			t.Fatalf("the agent ran after a failed install: %s", out)
+		}
+	})
+
+	t.Run("a missing agent CLI fails with the binary, the image and the executor", func(t *testing.T) {
+		binary := "factory-test-no-such-agent-cli"
+		out, err := runPrologue(t, "true", binary)
+		if err == nil {
+			t.Fatalf("a missing agent CLI exited 0: %s", out)
+		}
+		for _, want := range []string{binary, "img", "fx"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q lacks %q", out, want)
+			}
+		}
+		if strings.Contains(out, "not found") {
+			t.Errorf("the shell reached exec: %s", out)
+		}
+	})
+}

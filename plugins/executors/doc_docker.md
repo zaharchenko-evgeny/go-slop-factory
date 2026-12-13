@@ -15,8 +15,8 @@ nothing when the target already holds them, and then checks that the agent CLI i
 agent gets. Every installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a
 missing tool fails the run by name; a missing agent CLI fails it with the binary, the image and the
 executor. In `checkout: host` the install runs as a prologue of the container command, because the
-agent starts inside `docker run`, and a failure fails the run with the message in its log instead of
-failing `Start`.
+agent starts inside `docker run`; there a failed install or a missing CLI stops the shell before the
+agent, so the run fails with the message in its log.
 
 The target mounts a writable per-task directory at `/opt/factory/tools`, so the tools install as the
 container user; `/opt/factory` itself belongs to root in an image. A tool directory baked into the

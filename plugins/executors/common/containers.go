@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -131,6 +133,38 @@ func (c *Containers) Active(exclude core.RunID) map[string]bool {
 	return names
 }
 
+// ContainerToolsRoot is where a container run installs its tools.
+const ContainerToolsRoot = "/opt/factory/tools"
+
+// ToolsDir is the host directory a run's tools live in, mounted at ContainerToolsRoot. It is keyed
+// by task, so a reused target keeps the tools its container was created with, and it sits outside the
+// host tools root so a task key never lands on a tool's own directory.
+func ToolsDir(spec runtimekit.WorkspaceSpec) string {
+	key := spec.TaskKey
+	if key == "" {
+		key = string(spec.RunID)
+	}
+	return filepath.Join(spec.StateDir, "container-tools", Sanitize(key))
+}
+
+// RemoveToolsDir deletes the host tools directory of a target that is gone, so agent CLIs do not
+// pile up per run on disk.
+func RemoveToolsDir(spec runtimekit.WorkspaceSpec) error {
+	if err := os.RemoveAll(ToolsDir(spec)); err != nil {
+		return fmt.Errorf("remove tools dir for task %s: %w", spec.TaskKey, err)
+	}
+	return nil
+}
+
+// EnsureToolsDir creates ToolsDir writable by the user a container runs as, so the preflight can
+// install tools there. A root-owned mount point from the image would refuse a non-root user.
+func EnsureToolsDir(spec runtimekit.WorkspaceSpec) error {
+	if err := os.MkdirAll(ToolsDir(spec), 0o755); err != nil {
+		return fmt.Errorf("create tools dir for task %s: %w", spec.TaskKey, err)
+	}
+	return nil
+}
+
 // Preflight installs the run's tools in the target and checks that the agent CLI is on its PATH,
 // so a missing CLI fails here with the target's image instead of as a shell error at exec time.
 // Call it in Start after the checkout; the pod executor calls it before it applies the
@@ -148,7 +182,7 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 			return fmt.Errorf("install tools in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
 		}
 	}
-	if _, err := c.Shell(ctx, ws, check, false); err != nil {
+	if _, err := c.Shell(ctx, ws, ToolsPathPrologue()+check, false); err != nil {
 		return fmt.Errorf("agent CLI %q is not in %s %q of executor %q: %w", cmd.Binary, c.Noun, c.Image, c.Name, err)
 	}
 	return nil
@@ -156,12 +190,14 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 
 // PreflightScript is the shell Preflight would run in a target, for an executor that starts the
 // agent in one shell instead of execing into a running target. Docker's host checkout is that case.
+// Every step exits the shell on failure, so a failed install or a missing CLI never reaches the agent.
 func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) string {
 	setup, check := c.preflightScripts(spec, cmd)
-	if setup == "" {
-		return check
+	script := ToolsPathPrologue()
+	if setup != "" {
+		script += setup + " || exit 1; "
 	}
-	return setup + "; " + check
+	return script + check
 }
 
 // preflightScripts returns the setup script, empty when the target cannot run one, and the agent
@@ -180,7 +216,7 @@ func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtime
 	} else {
 		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
 	}
-	return setup, binaryCheckScript(cmd.Binary)
+	return setup, c.binaryCheckScript(cmd.Binary)
 }
 
 // setupToolsScript installs the run's tools in the target under ContainerToolsRoot. It is a no-op
@@ -202,9 +238,11 @@ func setupToolsScript(spec runtimekit.WorkspaceSpec, def string, offline bool) s
 	return strings.Join(args, " ")
 }
 
-// binaryCheckScript fails when the agent CLI is not on the PATH the agent itself will get.
-func binaryCheckScript(binary string) string {
-	return ToolsPathPrologue() + "command -v " + shQuote(binary)
+// binaryCheckScript fails the shell when the agent CLI is not on the PATH the agent itself will get,
+// naming the binary, the target's image or template and the executor before it exits.
+func (c *Containers) binaryCheckScript(binary string) string {
+	msg := fmt.Sprintf("agent CLI %s is not in %s %q of executor %q", binary, c.Noun, c.Image, c.Name)
+	return "command -v " + shQuote(binary) + " >/dev/null 2>&1 || { echo " + shQuote(msg) + " >&2; exit 1; }"
 }
 
 func (c *Containers) HeadSHA(ctx context.Context, ws runtimekit.Workspace) (string, error) {

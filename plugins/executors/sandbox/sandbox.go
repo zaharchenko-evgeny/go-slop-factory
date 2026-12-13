@@ -401,6 +401,9 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	e.End(id)
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeSandbox(ctx, targetName))
+		if entry, ok := e.book.Get(id); ok {
+			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec))
+		}
 	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)

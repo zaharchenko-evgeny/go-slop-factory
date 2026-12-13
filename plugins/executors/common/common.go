@@ -331,28 +331,6 @@ func Sanitize(s string) string {
 // EngineBinPath is where docker and docker-sandbox mount spec.EngineBinary, first on the agent's PATH.
 const EngineBinPath = runtimekit.EngineBinDir + "/factory"
 
-// ContainerToolsRoot is where a container run installs its tools.
-const ContainerToolsRoot = "/opt/factory/tools"
-
-// ToolsDir is the host directory a run's tools live in, mounted at ContainerToolsRoot. It is keyed
-// by task, so a reused target keeps the tools its container was created with.
-func ToolsDir(spec runtimekit.WorkspaceSpec) string {
-	key := spec.TaskKey
-	if key == "" {
-		key = string(spec.RunID)
-	}
-	return filepath.Join(spec.StateDir, "tools", Sanitize(key))
-}
-
-// EnsureToolsDir creates ToolsDir writable by the user a container runs as, so the preflight can
-// install tools there. A root-owned mount point from the image would refuse a non-root user.
-func EnsureToolsDir(spec runtimekit.WorkspaceSpec) error {
-	if err := os.MkdirAll(ToolsDir(spec), 0o755); err != nil {
-		return fmt.Errorf("create tools dir for task %s: %w", spec.TaskKey, err)
-	}
-	return nil
-}
-
 // RepoMount is one host path to expose to a container.
 type RepoMount struct {
 	Path     string
@@ -400,12 +378,16 @@ func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
 }
 
 // WrapPromptPre is WrapPrompt with pre, a shell prologue, run in the same shell before the agent.
+// pre puts the installed tools on PATH itself, so pathDir only joins the PATH when pre is empty.
 // Docker's host checkout has no exec channel, so it runs the preflight this way.
 func WrapPromptPre(cmd runtimekit.AgentCmd, pathDir, pre string) []string {
+	prologue := PathPrologue(pathDir)
 	if pre != "" {
-		pre += "; "
+		prologue = pre + "; "
+		if pathDir != "" {
+			prologue += "PATH=" + pathDir + `:"$PATH"; ` + ExportPath
+		}
 	}
-	prologue := pre + PathPrologue(pathDir)
 	if cmd.PromptFile == "" && prologue == "" {
 		return append([]string{cmd.Binary}, cmd.Args...)
 	}

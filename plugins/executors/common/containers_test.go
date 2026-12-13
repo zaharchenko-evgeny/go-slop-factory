@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,9 @@ func TestToolsDirIsWritableAndMountedAtTheToolsRoot(t *testing.T) {
 	if err := os.WriteFile(probe, []byte("x"), 0o755); err != nil {
 		t.Fatalf("the run user cannot write the tools root: %v", err)
 	}
+	if strings.HasPrefix(ToolsDir(spec), filepath.Join(spec.StateDir, "tools")+string(os.PathSeparator)) {
+		t.Errorf("tools dir %s sits in the host tools root, where a task key can hit a tool name", ToolsDir(spec))
+	}
 	for name, mounts := range map[string][]RepoMount{
 		"host checkout":      Mounts(spec, runtimekit.Workspace{OutDir: t.TempDir()}),
 		"container checkout": ContainerMounts(spec, runtimekit.Workspace{}),
@@ -74,5 +78,11 @@ func TestToolsDirIsWritableAndMountedAtTheToolsRoot(t *testing.T) {
 		if !found {
 			t.Errorf("%s does not mount %s writable at %s: %+v", name, ToolsDir(spec), ContainerToolsRoot, mounts)
 		}
+	}
+	if err := RemoveToolsDir(spec); err != nil {
+		t.Fatalf("RemoveToolsDir: %v", err)
+	}
+	if _, err := os.Stat(ToolsDir(spec)); !os.IsNotExist(err) {
+		t.Errorf("tools dir %s survived RemoveToolsDir", ToolsDir(spec))
 	}
 }
