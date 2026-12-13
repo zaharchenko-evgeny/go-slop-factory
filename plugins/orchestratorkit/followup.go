@@ -229,7 +229,7 @@ func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref cor
 	// Release task lock before Submit so Submit applies the outcome immediately instead of queueing.
 	tw.close(ctx)
 	if opts.Outcome != "" && res.State == core.RunStateSucceeded {
-		rep := core.OutcomeReport{Node: ag.nodeName, Outcome: opts.Outcome, Note: opts.OutcomeNote}
+		rep := followupReport(ag.nodeName, opts.Outcome, opts.OutcomeNote, res.Stdout)
 		sub, serr := s.Submit(ctx, def, core.OutcomeDelivery(tw.envName, tw.ref, rep, time.Now().UTC()))
 		if serr != nil {
 			return res, fmt.Errorf("submit followup outcome: %w", serr)
@@ -237,6 +237,20 @@ func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref cor
 		res.Tick, res.Queued = sub.Tick, sub.Queued
 	}
 	return res, nil
+}
+
+// followupReport builds the report for a followup verdict. The agent usually reports the outcome
+// itself without --note, so the agent's final message becomes the note and $run.summary: a
+// verdict must carry its findings instead of posting a marker-only comment.
+func followupReport(node, outcome, note, stdout string) core.OutcomeReport {
+	rep := core.OutcomeReport{Node: node, Outcome: outcome, Note: strings.TrimSpace(note)}
+	if rep.Note == "" {
+		rep.Note = runtimekit.FinalMessage(stdout)
+	}
+	if rep.Note != "" {
+		rep.Data = map[string]any{"summary": rep.Note}
+	}
+	return rep
 }
 
 func (tw *taskWorkContext) finalizeFollowupRun(runID core.RunID, ag resolvedFollowupAgent, cmd runtimekit.AgentCmd, recovery *runtimekit.RunRecovery, capturedSession string, out *runtimekit.RunOutput, requestedOutcome string) string {
