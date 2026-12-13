@@ -84,8 +84,9 @@ func toolImageHash(spec ToolImageSpec) string {
 type ToolImageBuilder struct {
 	run DockerRunner
 
-	mu    sync.Mutex
-	known map[string]bool
+	buildMu sync.Mutex
+	mu      sync.Mutex
+	known   map[string]bool
 }
 
 // NewToolImageBuilder returns a builder that shells out through run.
@@ -118,6 +119,9 @@ func (b *ToolImageBuilder) Build(ctx context.Context, spec ToolImageSpec) (strin
 	if err := validateToolImageSpec(spec); err != nil {
 		return "", err
 	}
+	// one build per tag per process, also when two runs of the same environment start at once
+	b.buildMu.Lock()
+	defer b.buildMu.Unlock()
 	if b.Has(ctx, tag) {
 		return tag, nil
 	}
@@ -182,14 +186,14 @@ func (b *ToolImageBuilder) build(ctx context.Context, spec ToolImageSpec, tag st
 	return nil
 }
 
-// toolDockerfile is the generated Dockerfile: the base, the engine binary the setup step runs, and
-// one RUN that installs the union at ContainerToolsRoot. Nothing from the definition or the engine
-// stays in the image, and no shell comes from YAML.
+// toolDockerfile is the generated Dockerfile: the base and one RUN that installs the union at
+// ContainerToolsRoot. The engine binary and the definition are bind mounts of the build context, so
+// no layer carries either, and no shell comes from YAML.
 func toolDockerfile(spec ToolImageSpec) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "FROM %s\n", spec.Base)
-	fmt.Fprintf(&b, "COPY factory %s\n", EngineBinPath)
-	b.WriteString("RUN --mount=type=bind,source=definition,target=" + imageDefinitionDir)
+	fmt.Fprintf(&b, "RUN --mount=type=bind,source=factory,target=%s", EngineBinPath)
+	b.WriteString(" --mount=type=bind,source=definition,target=" + imageDefinitionDir)
 	for _, name := range sortedKeys(spec.Secrets) {
 		b.WriteString(" --mount=type=secret,id=" + name)
 	}
@@ -198,7 +202,7 @@ func toolDockerfile(spec ToolImageSpec) string {
 		fmt.Fprintf(&b, "export %s=\"$(cat /run/secrets/%s)\"; ", name, name)
 	}
 	fmt.Fprintf(&b, "%s -C %s setup --env %s --root %s", EngineBinPath, imageDefinitionDir, shQuote(spec.Env), ContainerToolsRoot)
-	fmt.Fprintf(&b, " && rm -rf %s && chmod -R a+rwX %s\n", runtimekit.EngineBinDir, ContainerToolsRoot)
+	fmt.Fprintf(&b, " && chmod -R a+rwX %s\n", ContainerToolsRoot)
 	return b.String()
 }
 

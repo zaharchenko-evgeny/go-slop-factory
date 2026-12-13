@@ -753,3 +753,33 @@ func TestRunUsesTheToolImageAndSkipsTheToolsMount(t *testing.T) {
 		t.Fatalf("run hides the image's tools with the host mount %q: %q", mount, run)
 	}
 }
+
+// A Dockerfile base image is built once, also when runs start together, so two builds never race
+// over one tag.
+func TestBaseImageBuildsOnceUnderConcurrentCalls(t *testing.T) {
+	ctx := context.Background()
+	df := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(df, []byte("FROM base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fr := &fakeRunner{}
+	e := newExec(t, Config{Dockerfile: df}, fr)
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = e.baseImage(ctx)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := fr.count("build"); n != 1 {
+		t.Fatalf("builds = %d, want 1", n)
+	}
+}

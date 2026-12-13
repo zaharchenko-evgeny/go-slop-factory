@@ -28,10 +28,11 @@ When the environment declares tools, the run uses an image that already carries 
 `plugins/executors/common` layers `defaults.tools` and `environments.<env>.tools` onto the `image`
 or the built `dockerfile` image and tags it `factory-<factory>-<env>:<hash>`. The hash covers the base
 and the tool specs, so a base or tool change builds a new tag; the image is built once per tag and
-reused from the daemon afterwards. The generated Dockerfile is `FROM` the base, `COPY` of the
-`linux/<arch>` engine binary, and one `RUN` that runs `factory setup --env <env> --root
-/opt/factory/tools` on the definition, then deletes the binary and makes `/opt/factory/tools`
-writable for the run user. The definition never lands in an image layer, no shell comes from YAML,
+reused from the daemon afterwards; a build per tag runs once at a time, so parallel runs of one
+environment build it once. The generated Dockerfile is `FROM` the base and one `RUN` that mounts the
+`linux/<arch>` engine binary and the definition as build-context bind mounts, runs `factory setup
+--env <env> --root /opt/factory/tools` on the definition and makes `/opt/factory/tools` writable for
+the run user. Neither the definition nor the binary lands in an image layer, no shell comes from YAML,
 and secrets an executor `secrets` entry declares become build secrets when the union holds a `script`
 tool. Such a run does not mount the host tools dir, so the image's tools stay visible; the preflight
 still installs the role and agent tools into `/opt/factory/tools` inside the container.

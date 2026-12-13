@@ -69,7 +69,8 @@ and the run-time preflight installs them as before.
 ## Caveats
 
 - The tool image build needs BuildKit, which `docker build` uses by default: it mounts the
-  definition and the build secrets with `RUN --mount` instead of copying them into a layer.
+  definition and the `linux/<arch>` engine binary with `RUN --mount=type=bind` and the build secrets
+  with `RUN --mount=type=secret`, so no layer holds either.
 - `env` and `secrets` are passed as `sbx exec -e NAME=value` arguments, so values show in the host process list.
 - The writable repo is the primary workspace. Sibling repos, the skills dir, the config dir, the definition and the engine binary mount read-only.
 - Sandboxes are named `factory-<factory>-<run>`.

@@ -31,18 +31,16 @@ func (e *Executor) baseImage(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("hash dockerfile %s: %w", df, err)
 	}
 	tag := "factory-" + common.Sanitize(strings.ToLower(e.name)) + ":" + hash
-	e.mu.Lock()
-	built := e.baseTag
-	e.mu.Unlock()
-	if built == tag {
+	// one build of a Dockerfile at a time, so two parallel runs of one executor cannot both build it
+	e.baseMu.Lock()
+	defer e.baseMu.Unlock()
+	if e.baseTag == tag {
 		return tag, nil
 	}
 	if _, err := e.run(ctx, "build", "-t", tag, "-f", df, filepath.Dir(df)); err != nil {
 		return "", err
 	}
-	e.mu.Lock()
 	e.baseTag = tag
-	e.mu.Unlock()
 	return tag, nil
 }
 

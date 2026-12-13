@@ -57,6 +57,7 @@ type Executor struct {
 	mu       sync.Mutex
 	stopped  map[core.RunID]bool
 	execRuns map[core.RunID]*execRun
+	baseMu   sync.Mutex // serialises the Dockerfile build of the base image
 	baseTag  string
 	tools    *common.ToolImageBuilder
 }

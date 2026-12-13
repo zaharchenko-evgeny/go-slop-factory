@@ -130,9 +130,8 @@ func captureContext(t *testing.T) (*fakeDocker, *[]string, *string, *map[string]
 
 func TestToolImageDockerfileIsGolden(t *testing.T) {
 	want := `FROM base:1
-COPY factory /opt/factory/bin/factory
-RUN --mount=type=bind,source=definition,target=/run/factory/definition \
-    /opt/factory/bin/factory -C /run/factory/definition setup --env 'app' --root /opt/factory/tools && rm -rf /opt/factory/bin && chmod -R a+rwX /opt/factory/tools
+RUN --mount=type=bind,source=factory,target=/opt/factory/bin/factory --mount=type=bind,source=definition,target=/run/factory/definition \
+    /opt/factory/bin/factory -C /run/factory/definition setup --env 'app' --root /opt/factory/tools && chmod -R a+rwX /opt/factory/tools
 `
 	f, files, df, _ := captureContext(t)
 	spec := toolImageFixture(t, false)
@@ -149,6 +148,15 @@ RUN --mount=type=bind,source=definition,target=/run/factory/definition \
 	wantFiles := []string{"Dockerfile", "definition/factory.yaml", "factory"}
 	if strings.Join(*files, ",") != strings.Join(wantFiles, ",") {
 		t.Fatalf("build context holds %v, want %v", *files, wantFiles)
+	}
+	// the engine binary reaches the setup step as a bind mount, so no layer of the image holds it
+	for _, forbidden := range []string{"COPY", "ADD", "rm -rf"} {
+		if strings.Contains(*df, forbidden) {
+			t.Fatalf("Dockerfile keeps the engine binary in a layer (%q):\n%s", forbidden, *df)
+		}
+	}
+	if !strings.Contains(*df, "--mount=type=bind,source=factory,target="+EngineBinPath) {
+		t.Fatalf("Dockerfile does not bind-mount the engine binary:\n%s", *df)
 	}
 }
 
@@ -255,6 +263,30 @@ func TestToolImageBuildsOncePerTagAndReusesADaemonTag(t *testing.T) {
 	}
 	if next.builds() != 0 {
 		t.Fatalf("builds = %d, want 0 for an existing tag", next.builds())
+	}
+}
+
+func TestToolImageBuildsOnceUnderConcurrentBuilds(t *testing.T) {
+	f := newFakeDocker()
+	spec := toolImageFixture(t, false)
+	b := NewToolImageBuilder(f.run)
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = b.Build(context.Background(), spec)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.builds() != 1 {
+		t.Fatalf("concurrent builds = %d, want 1", f.builds())
 	}
 }
 
