@@ -84,6 +84,9 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 	if err != nil {
 		return ws, err
 	}
+	if err := e.runEnvSetup(ctx, spec, ws); err != nil {
+		return ws, err
+	}
 	binDir := filepath.Join(ws.ConfigDir, "bin")
 	if ws.ConfigDir == "" {
 		return ws, nil
@@ -104,6 +107,22 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 	}
 	ws.Meta["engine_path"] = binDir
 	return ws, nil
+}
+
+// runEnvSetup runs the environment's setup script in the prepared workspace, after the checkout and
+// before the agent starts.
+func (e *Executor) runEnvSetup(ctx context.Context, spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) error {
+	p := common.SetupScriptPath(spec.DefinitionDir, spec)
+	if p == "" {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "sh", p)
+	cmd.Dir = ws.RootDir
+	cmd.Env = os.Environ()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("environment setup script %s: %w: %s", p, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // buildEnv is the child environment: allowlisted host variables, explicit config, then the

@@ -175,12 +175,17 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 	if !ok {
 		return fmt.Errorf("preflight: run %s was not prepared by executor %q", ws.RunID, c.Name)
 	}
-	setup, check := c.preflightScripts(entry.Spec, cmd)
+	setup, envSetup, check := c.preflightScripts(entry.Spec, cmd)
 	// a target with no network must already carry the tools: name what it lacks instead of
 	// failing on a download
 	if setup != "" {
 		if _, err := c.Shell(ctx, ws, setup, false); err != nil {
 			return fmt.Errorf("install tools in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
+		}
+	}
+	if envSetup != "" {
+		if _, err := c.Shell(ctx, ws, envSetup, false); err != nil {
+			return fmt.Errorf("run the environment setup script in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
 		}
 	}
 	if _, err := c.Shell(ctx, ws, ToolsPathPrologue()+check, false); err != nil {
@@ -193,18 +198,20 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 // agent in one shell instead of execing into a running target. Docker's host checkout is that case.
 // Every step exits the shell on failure, so a failed install or a missing CLI never reaches the agent.
 func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) string {
-	setup, check := c.preflightScripts(spec, cmd)
+	setup, envSetup, check := c.preflightScripts(spec, cmd)
 	script := ""
-	if setup != "" {
-		script += setup + " || exit 1; "
+	for _, step := range []string{setup, envSetup} {
+		if step != "" {
+			script += step + " || exit 1; "
+		}
 	}
 	// the glob must follow the install, or a tool the run installs this time is not on PATH
 	return script + ToolsPathPrologue() + check
 }
 
-// preflightScripts returns the setup script, empty when the target cannot run one, and the agent
-// CLI check.
-func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) (setup, check string) {
+// preflightScripts returns the tool setup script and the environment setup script, both empty when
+// the target cannot run them, and the agent CLI check.
+func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) (setup, envSetup, check string) {
 	def := spec.DefinitionDir
 	if c.DefinitionDir != "" {
 		def = c.DefinitionDir
@@ -217,8 +224,11 @@ func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtime
 		})
 	} else {
 		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
+		if p := SetupScriptPath(def, spec); p != "" {
+			envSetup = SetupScript(p)
+		}
 	}
-	return setup, c.binaryCheckScript(cmd.Binary)
+	return setup, envSetup, c.binaryCheckScript(cmd.Binary)
 }
 
 // setupToolsScript installs the run's tools in the target under ContainerToolsRoot. It is a no-op

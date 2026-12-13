@@ -227,8 +227,24 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 	return b.String()
 }
 
+// SetupScriptPath is the environment's setup script inside a target whose definition sits at def,
+// or empty when the environment declares none.
+func SetupScriptPath(def string, spec runtimekit.WorkspaceSpec) string {
+	rel := strings.TrimSpace(spec.Environment.Setup)
+	if rel == "" || def == "" {
+		return ""
+	}
+	return filepath.Join(def, rel)
+}
+
+// SetupScript runs the environment's setup script at path p in the workspace root, so it sees every
+// checked-out repository.
+func SetupScript(p string) string {
+	return "cd " + shQuote(ContainerWorkspaceRoot) + " && sh " + shQuote(p)
+}
+
 // ContainerEnvBakeScript returns a POSIX sh script that clones/checkouts all environment repos
-// into /workspace and runs Environment.Setup so the resulting sandbox can be saved as a shared template.
+// into /workspace and runs the environment's setup script so the resulting sandbox can be saved as a shared template.
 func ContainerEnvBakeScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
 	var b strings.Builder
 	b.WriteString(askPassPrelude)
@@ -251,8 +267,8 @@ func ContainerEnvBakeScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 		fmt.Fprintf(&b, "_base=%s\n", repoBaseExpr(r, qdir))
 		fmt.Fprintf(&b, "git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"\n", qdir)
 	}
-	if setup := strings.TrimSpace(spec.Environment.Setup); setup != "" {
-		fmt.Fprintf(&b, "(cd %s && sh -ec %s)\n", shQuote(ContainerWorkspaceRoot), shQuote(setup))
+	if p := SetupScriptPath(spec.DefinitionDir, spec); p != "" {
+		fmt.Fprintf(&b, "(%s)\n", SetupScript(p))
 	}
 	return b.String()
 }

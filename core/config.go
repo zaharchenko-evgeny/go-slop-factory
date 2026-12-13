@@ -92,16 +92,18 @@ type NetworkPolicy struct {
 // EnvironmentSpec defines a multi-repository workspace, its tracker scope, tools, and network policy.
 // Every other key of the block (Config) belongs to the plugin that reads it, which decodes it with Decode.
 type EnvironmentSpec struct {
-	Tracker  string            `yaml:"tracker,omitempty" json:"tracker,omitempty"`
-	VCS      string            `yaml:"vcs,omitempty" json:"vcs,omitempty"`
-	Scope    map[string]string `yaml:"scope,omitempty" json:"scope,omitempty"`
-	Repos    []RepoSpec        `yaml:"repos,omitempty" json:"repos,omitempty"`
-	Roles    []string          `yaml:"roles,omitempty" json:"roles,omitempty"` // standalone roles (e.g. mate)
-	Tools    []string          `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Network  NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
-	Setup    string            `yaml:"setup,omitempty" json:"setup,omitempty"`
-	Settings map[string]any    `yaml:"settings,omitempty" json:"settings,omitempty"`
-	Config   map[string]any    `yaml:",inline" json:"config,omitempty"`
+	Tracker string            `yaml:"tracker,omitempty" json:"tracker,omitempty"`
+	VCS     string            `yaml:"vcs,omitempty" json:"vcs,omitempty"`
+	Scope   map[string]string `yaml:"scope,omitempty" json:"scope,omitempty"`
+	Repos   []RepoSpec        `yaml:"repos,omitempty" json:"repos,omitempty"`
+	Roles   []string          `yaml:"roles,omitempty" json:"roles,omitempty"` // standalone roles (e.g. mate)
+	Tools   []string          `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Network NetworkPolicy     `yaml:"network,omitempty" json:"network,omitempty"`
+	// Setup is a script path relative to the definition dir, run after the checkout. Inline shell is
+	// refused at load.
+	Setup    string         `yaml:"setup,omitempty" json:"setup,omitempty"`
+	Settings map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Config   map[string]any `yaml:",inline" json:"config,omitempty"`
 }
 
 // Decode unmarshals e.Config into dst via YAML.
