@@ -28,6 +28,7 @@ var kittests = []string{
 	"plugins/journals/kittest",
 	"plugins/vcs/kittest",
 	"plugins/executors/kittest",
+	"plugins/runtimekit/kittest",
 }
 
 // coreDeps are the only third-party modules core may import.

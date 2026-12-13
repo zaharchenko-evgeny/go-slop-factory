@@ -5,15 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
@@ -22,6 +19,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/markdown"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	agentkittest "github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit/kittest"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
@@ -46,47 +44,20 @@ test -f main.go
 printf '{"outcome":"approve","summary":"lgtm"}' > "$FACTORY_OUT/outcome.json"`
 )
 
+// git, bareRepo and writeYAML are the shared checkout helpers of agentkittest.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
-	}
-	return strings.TrimSpace(string(out))
+	return agentkittest.Git(t, dir, args...)
 }
 
 func bareRepo(t *testing.T, dir, name string) string {
 	t.Helper()
-	seed := filepath.Join(dir, name+"-seed")
-	bare := filepath.Join(dir, name+".git")
-	if err := os.MkdirAll(seed, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	git(t, seed, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte(name+" readme\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, seed, "add", ".")
-	git(t, seed, "commit", "-m", "init")
-	git(t, dir, "clone", "--bare", seed, bare)
-	return bare
+	return agentkittest.BareRepo(t, dir, name)
 }
 
 func writeYAML(t *testing.T, path string, v any) {
 	t.Helper()
-	b, err := yaml.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	agentkittest.WriteYAML(t, path, v)
 }
 
 func newRegistry() (*core.Registry, error) {

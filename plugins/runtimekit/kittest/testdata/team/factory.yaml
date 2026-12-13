@@ -1,0 +1,66 @@
+# A small self-contained team definition: a fake tracker, a git VCS over two bare repos
+# (a writable project and a read-only sibling) and one roleless executable agent.
+name: agentfixture
+surface: kittest
+
+trackers:
+  tasks:
+    adapter: fake
+
+environments:
+  main:
+    tracker: tasks
+    vcs: git
+    repos:
+      - {name: project, url: __PROJECT__, branch: main, write: true}
+      - {name: sibling, url: __SIBLING__, branch: main}
+
+surfaces:
+  kittest:
+    type: kittest
+    executor: host
+    poll_interval: 50ms
+    max_parallel: 2
+
+vcs:
+  git:
+    adapter: local-git
+    base_dir: __VCS_DIR__
+
+# The fake question channel: notifications binds the name, the fixture registers the adapter.
+notifications:
+  channels:
+    questions: {}
+
+defaults:
+  harness: shell
+  settings:
+    branch_pattern: "factory/{ticket}-{slug}"
+    ask:
+      enabled: true
+      channels: [questions, tracker]
+      fallback_outcome: ask
+      wait_timeout: 1s
+      poll_interval: 10ms
+
+# Roleless on purpose: the agent is one script that branches on FACTORY_NODE, so the
+# fixture tests the run lifecycle rather than a particular CLI. The outcome, the optional
+# workspace edit and the edit log all come from the fixture's KITTEST_OUTCOMES directory.
+agents:
+  runner:
+    harness: shell
+    settings:
+      command: |
+        set -e
+        outcome=$(cat "$KITTEST_OUTCOMES/$FACTORY_NODE" 2>/dev/null || echo done)
+        if [ -f "$KITTEST_OUTCOMES/$FACTORY_NODE.edit" ]; then
+          echo "agent edit" >> app.txt
+          { git status --porcelain; echo ---; cat app.txt; } > "$KITTEST_OUTCOMES/$FACTORY_NODE.edit.log"
+        fi
+        printf '{"outcome":"%s","summary":"ran %s","questions":"Question from %s","reason":"Reason from %s"}' \
+          "$outcome" "$FACTORY_NODE" "$FACTORY_NODE" "$FACTORY_NODE" > "$FACTORY_OUT/outcome.json"
+
+executors:
+  host:
+    type: worktree
+    env: [KITTEST_OUTCOMES]
