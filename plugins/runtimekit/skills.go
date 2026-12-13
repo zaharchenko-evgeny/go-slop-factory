@@ -217,13 +217,14 @@ func WriteEmbeddedSkills(destDir string, embeddedFS map[string][]byte) error {
 	return nil
 }
 
-// MaterializeSkills copies the role's skills into destDir/<skill>/ and returns destDir.
+// MaterializeSkills copies the role's skills into destDir/<skill>/ and returns destDir. An empty
+// roleName installs only the defaults and embedded skills.
 // embeddedFS maps "<skill>/<relative file>" to contents; embedded skills come first.
 // cacheDir is where pinned external skills (Source without Path) are expected as <cacheDir>/<skill>.
 func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir string, embeddedFS map[string][]byte) (string, error) {
 	d := Config(def)
 	role, ok := d.Roles[roleName]
-	if !ok {
+	if !ok && roleName != "" {
 		return "", fmt.Errorf("unknown role %q", roleName)
 	}
 	embeddedNames, embedded := embeddedSkillNames(embeddedFS)

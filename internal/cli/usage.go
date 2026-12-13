@@ -49,7 +49,8 @@ Agent & automation commands:
   reconcile [--dry-run]           Alias for tick --all
   mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
   setup --env E --root D [--role R] [--agent A] [--skills-dir S]
-                                  Install the run's tools under D (and its skills with --skills-dir)
+                                  Install the environment's tools under D (or one role's), and the skills
+                                  with --skills-dir (every role of the environment when --role is omitted)
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]

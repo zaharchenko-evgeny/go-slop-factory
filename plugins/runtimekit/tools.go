@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,6 +60,48 @@ func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []
 		}
 		if ok {
 			out = append(out, Tool{Name: n, Spec: spec, Dir: def.Dir})
+		}
+	}
+	return out
+}
+
+// EnvRoles returns the sorted roles that run in envName: the environment's standalone roles and the
+// roles of the agents whose workflow nodes run there. A role the definition does not declare is
+// dropped.
+func EnvRoles(def core.Definition, envName string) []string {
+	d := Config(def)
+	roles := append([]string(nil), def.Factory.Environments[envName].Roles...)
+	for _, name := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
+		node := def.Workflow.Nodes[name]
+		if !slices.Contains(def.Workflow.EffectiveEnvironments(node, def.Factory.Environments), envName) {
+			continue
+		}
+		roles = append(roles, d.Agents[node.Agent].Role)
+	}
+	var out []string
+	for _, role := range dedupe(roles) {
+		if _, ok := d.Roles[role]; ok {
+			out = append(out, role)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// EnvTools returns the ordered, deduped tools a run in envName may install: the defaults, the
+// environment's tools, and the tools of every role that runs there.
+func EnvTools(def core.Definition, envName string) []Tool {
+	out := ResolveTools(def, envName, "", nil)
+	seen := make(map[string]bool, len(out))
+	for _, t := range out {
+		seen[t.Name] = true
+	}
+	for _, role := range EnvRoles(def, envName) {
+		for _, t := range ResolveTools(def, envName, role, nil) {
+			if !seen[t.Name] {
+				seen[t.Name] = true
+				out = append(out, t)
+			}
 		}
 	}
 	return out

@@ -12,6 +12,7 @@ import (
 )
 
 // cmdSetup installs the tools a run needs under --root, and its skills when --skills-dir is set.
+// Without --role it covers the whole environment, which is what the Air startup script asks for.
 // It runs inside an agent run, so a remote surface never forwards it. A script tool runs in the
 // definition dir here, because setup has no workspace; a run installs its tools in its workspace.
 func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
@@ -46,10 +47,17 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 		}
 		agent, _ = runtimekit.LookupAgent(a.Reg, rk.HarnessOf(*agentName))
 	}
-	if *skillsDir != "" && *roleName == "" {
-		return errors.New("setup: --skills-dir needs --role")
+	tools := runtimekit.ResolveTools(def, *envName, *roleName, agent)
+	roles := []string{*roleName}
+	if *roleName == "" {
+		// Air installs the tools and skills of the whole machine in one call, so take every role.
+		tools = runtimekit.EnvTools(def, *envName)
+		roles = runtimekit.EnvRoles(def, *envName)
+		if len(roles) == 0 {
+			roles = []string{""}
+		}
 	}
-	if _, err := runtimekit.EnsureTools(ctx, *root, runtimekit.ResolveTools(def, *envName, *roleName, agent), def.Dir); err != nil {
+	if _, err := runtimekit.EnsureTools(ctx, *root, tools, def.Dir); err != nil {
 		return fmt.Errorf("setup: install tools: %w", err)
 	}
 	if *skillsDir != "" {
@@ -57,8 +65,10 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := runtimekit.MaterializeSkills(def, *roleName, "", *skillsDir, files); err != nil {
-			return fmt.Errorf("setup: materialize skills: %w", err)
+		for _, r := range roles {
+			if _, err := runtimekit.MaterializeSkills(def, r, "", *skillsDir, files); err != nil {
+				return fmt.Errorf("setup: materialize skills: %w", err)
+			}
 		}
 	}
 	return nil

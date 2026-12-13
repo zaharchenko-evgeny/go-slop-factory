@@ -2,7 +2,10 @@ package embedded
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -209,6 +212,120 @@ func TestInitTemplateDefaultsTrackerAndSurface(t *testing.T) {
 	}
 	if def.Factory.Surface != "local" || def.Factory.Trackers["main"].Adapter != "github" {
 		t.Fatalf("defaults = surface %q adapter %q", def.Factory.Surface, def.Factory.Trackers["main"].Adapter)
+	}
+}
+
+func TestInitTemplateScaffoldsAirStartupScript(t *testing.T) {
+	for _, name := range []string{"minimal", "multi-repo"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			written, err := InitTemplate(name, dir, "demo-factory", "youtrack", "air")
+			if err != nil {
+				t.Fatalf("InitTemplate: %v", err)
+			}
+			p := filepath.Join(dir, AirStartupScript)
+			if got := filepath.Join(dir, AirStartupScript); !slices.Contains(written, got) {
+				t.Fatalf("written = %v, want %s", written, got)
+			}
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("startup script: %v", err)
+			}
+			if info.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("startup script mode = %v, want executable", info.Mode().Perm())
+			}
+			if out, err := exec.Command("sh", "-n", p).CombinedOutput(); err != nil {
+				t.Fatalf("sh -n: %v\n%s", err, out)
+			}
+		})
+	}
+
+	local := t.TempDir()
+	if _, err := InitTemplate("minimal", local, "demo", "", "local"); err != nil {
+		t.Fatalf("InitTemplate local: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(local, AirStartupScript)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("local scaffold wrote an Air startup script: %v", err)
+	}
+}
+
+// TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot pins where Air runs the script: the
+// checkout root, not a definition kept in a subdirectory.
+func TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "factory")
+	written, err := InitTemplate("minimal", dir, "demo", "", "air")
+	if err != nil {
+		t.Fatalf("InitTemplate: %v", err)
+	}
+	want := filepath.Join(root, AirStartupScript)
+	if !slices.Contains(written, want) {
+		t.Fatalf("written = %v, want %s", written, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, AirStartupScript)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("init wrote the script into the definition dir instead of the repository root: %v", err)
+	}
+
+	// A relative definition dir must still find the checkout root above it.
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(".git", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written, err = InitTemplate("minimal", "rel", "demo", "", "air")
+	if err != nil {
+		t.Fatalf("InitTemplate with a relative dir: %v", err)
+	}
+	if want := filepath.Join(".air", "cloud", "startup.sh"); !slices.Contains(written, want) {
+		t.Fatalf("written = %v, want %s", written, want)
+	}
+}
+
+// TestAirStartupScriptParsesEnginePin runs the pin parser of the Air startup script on every form
+// runtimekit.EngineSpec accepts, plus an inline comment, a nested `engine:` section and no pin.
+func TestAirStartupScriptParsesEnginePin(t *testing.T) {
+	raw, err := assets.ReadFile(airStartupAsset)
+	if err != nil {
+		t.Fatalf("read startup script: %v", err)
+	}
+	const open, closing = "# >>> engine-pin-parser\n", "# <<< engine-pin-parser"
+	start := strings.Index(string(raw), open)
+	end := strings.Index(string(raw), closing)
+	if start < 0 || end < start {
+		t.Fatal("startup script has no engine-pin-parser markers")
+	}
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "pin.awk")
+	if err := os.WriteFile(prog, raw[start+len(open):end], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct{ yaml, want string }{
+		"scalar":            {"name: demo\nengine: 1.2.3\n", "1.2.3"},
+		"scalar comment":    {"engine: 1.2.3 # pinned\n", "1.2.3"},
+		"scalar quoted":     {"engine: \"1.2.3\"\nroles: {}\n", "1.2.3"},
+		"block":             {"engine:\n  version: 1.2.3\n  repo: acme/gsf\nnetwork:\n  mode: allowlist\n", "1.2.3 acme/gsf"},
+		"block quoted":      {"engine:\n  version: \"1.2.3\"\n  repo: \"acme/gsf\"\n", "1.2.3 acme/gsf"},
+		"flow":              {"engine: {version: 1.2.3, repo: acme/gsf}\n", "1.2.3 acme/gsf"},
+		"flow version only": {"engine: {version: \"1.2.3\"}\n", "1.2.3"},
+		"nested engine":     {"environments:\n  engine:\n    tracker: issues\n", ""},
+		"no pin":            {"name: demo\nsurface: local\n", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pin := filepath.Join(dir, "factory.yaml")
+			if err := os.WriteFile(pin, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("awk", "-f", prog, pin).Output()
+			if err != nil {
+				t.Fatalf("awk: %v", err)
+			}
+			if got := strings.Join(strings.Fields(string(out)), " "); got != tc.want {
+				t.Fatalf("pin = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

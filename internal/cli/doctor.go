@@ -3,13 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -57,6 +60,7 @@ func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, args [
 	a.doctorNotifications(&report, def)
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
+	doctorAirStartup(&report, def, name)
 	a.doctorCredentials(&report, def, name)
 	doctorDefinitionTree(&report, def)
 	a.doctorGraph(ctx, &report, cw)
@@ -179,6 +183,41 @@ func doctorSkills(report *DoctorReport, def core.Definition) {
 			Check:   "skills",
 			Message: skErr.Error(),
 			Fix:     "update the vendored skill files or refresh sha256 in factory.yaml",
+		})
+	}
+}
+
+// doctorAirStartup checks the startup script of the selected Air surface: Air installs the pinned
+// engine and the environment's tools from it. The script lives in the repository root, where Air
+// runs it, which is above a definition kept in a subdirectory.
+func doctorAirStartup(report *DoctorReport, def core.Definition, selected string) {
+	sc, ok := def.Factory.Surfaces[selected]
+	if !ok || sc.Type != "air" {
+		return
+	}
+	p := embedded.AirStartupPath(def.Dir)
+	info, err := os.Stat(p)
+	if err != nil {
+		msg := fmt.Sprintf("surface %s: %s is missing from the repository root", selected, embedded.AirStartupScript)
+		if !errors.Is(err, fs.ErrNotExist) {
+			msg = fmt.Sprintf("surface %s: cannot read %s: %v", selected, embedded.AirStartupScript, err)
+		}
+		report.OK = false
+		report.Findings = append(report.Findings, DoctorFinding{
+			Level:   "error",
+			Check:   "air-startup",
+			Message: msg,
+			Fix:     fmt.Sprintf("add %s (factory init scaffolds it with --surface air)", p),
+		})
+		return
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		report.OK = false
+		report.Findings = append(report.Findings, DoctorFinding{
+			Level:   "error",
+			Check:   "air-startup",
+			Message: fmt.Sprintf("surface %s: %s is not executable", selected, embedded.AirStartupScript),
+			Fix:     "chmod +x " + p,
 		})
 	}
 }

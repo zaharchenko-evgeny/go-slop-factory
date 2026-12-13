@@ -695,6 +695,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		"allowedDomains": []any{"github.com", "proxy.golang.org"},
 		"variables": []any{
 			obj{"key": "API_KEY", "value": "s3cret", "isSecret": true, "description": "api"},
+			obj{"key": "FACTORY_ENV", "value": "main", "isSecret": false},
 			obj{"key": "GOFLAGS", "value": "-mod=mod", "isSecret": false},
 			obj{"key": "LOG_LEVEL", "value": "debug", "isSecret": false},
 		},

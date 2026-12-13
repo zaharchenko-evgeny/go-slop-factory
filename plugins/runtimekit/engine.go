@@ -245,3 +245,14 @@ func EngineOf(fc core.FactoryConfig) (EngineSpec, error) {
 	}
 	return e, nil
 }
+
+// EngineDownloadHosts lists the hosts a run needs to download the pinned engine's release assets:
+// github.com serves the release and redirects the asset to release-assets.githubusercontent.com.
+// Empty when the definition pins no engine.
+func EngineDownloadHosts(def core.Definition) []string {
+	spec, err := EngineOf(def.Factory)
+	if err != nil || spec.Version == "" {
+		return nil
+	}
+	return []string{"github.com", "release-assets.githubusercontent.com"}
+}
