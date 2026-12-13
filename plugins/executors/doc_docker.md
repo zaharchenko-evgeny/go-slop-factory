@@ -18,9 +18,11 @@ executor. In `checkout: host` the install runs as a prologue of the container co
 agent starts inside `docker run`; there a failed install or a missing CLI stops the shell before the
 agent, so the run fails with the message in its log.
 
-The target mounts a writable per-task directory at `/opt/factory/tools`, so the tools install as the
+The target mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
 container user; `/opt/factory` itself belongs to root in an image. A tool directory baked into the
-image at that path is therefore hidden by the mount.
+image at that path is therefore hidden by the mount. The host side of that mount is one directory
+per reused task and one per run otherwise, so tearing a run's container down leaves a reused
+container of the same task untouched.
 
 ## Config options
 

@@ -142,7 +142,7 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
 	}
-	if err := common.EnsureToolsDir(spec); err != nil {
+	if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
 	}
 	if e.cfg.ContainerCheckout() {
@@ -185,7 +185,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "--user", e.uid)
-	for _, m := range common.Mounts(entry.Spec, ws) {
+	for _, m := range common.Mounts(entry.Spec, ws, e.cfg.Config) {
 		args = append(args, mount(m)...)
 	}
 	if len(ws.RepoDirs) > 0 {
@@ -401,7 +401,7 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeContainer(ctx, targetName))
 		if entry, ok := e.book.Get(id); ok {
-			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec))
+			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec, e.cfg.Config))
 		}
 	}
 	if e.cfg.ContainerCheckout() {

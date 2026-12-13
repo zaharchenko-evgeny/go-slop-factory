@@ -340,7 +340,7 @@ type RepoMount struct {
 
 // Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs
 // and the definition, read-only at its host path.
-func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount {
+func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg Config) []RepoMount {
 	names := make([]string, 0, len(ws.RepoDirs))
 	for n := range ws.RepoDirs {
 		names = append(names, n)
@@ -361,7 +361,7 @@ func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount 
 	if spec.EngineBinary != "" {
 		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
 	}
-	out = append(out, RepoMount{Path: ToolsDir(spec), Target: ContainerToolsRoot})
+	out = append(out, RepoMount{Path: ToolsDir(spec, cfg), Target: ContainerToolsRoot})
 	return out
 }
 

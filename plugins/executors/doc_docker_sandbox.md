@@ -15,8 +15,9 @@ already holds them, and then checks that the agent CLI is on the `PATH` the agen
 installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
 the run by name; a missing agent CLI fails it with the binary, the template and the executor.
 
-The sandbox mounts a writable per-task directory at `/opt/factory/tools`, so the tools install as
-the sandbox user; a tool directory baked into the template at that path is hidden by the mount.
+The sandbox mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
+sandbox user; a tool directory baked into the template at that path is hidden by the mount. The host
+side of that mount is one directory per reused task and one per run otherwise.
 
 ## Config options
 

@@ -160,7 +160,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
-		"-v", common.ToolsDir(sp) + ":/opt/factory/tools:rw",
+		"-v", common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
@@ -618,7 +618,7 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 	for _, want := range []string{
 		"-v " + sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
-		"-v " + common.ToolsDir(sp) + ":/opt/factory/tools:rw",
+		"-v " + common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
 		`/opt/factory/tools/*/*/bin`,
 		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
 	} {

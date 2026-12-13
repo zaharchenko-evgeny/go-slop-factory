@@ -51,7 +51,7 @@ func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws
 	if e.uid != "" {
 		args = append(args, "--user", e.uid)
 	}
-	for _, m := range common.ContainerMounts(entry.Spec, ws) {
+	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config) {
 		args = append(args, mount(m)...)
 	}
 	args = append(args, image, "sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done")

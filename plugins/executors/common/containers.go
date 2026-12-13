@@ -136,21 +136,22 @@ func (c *Containers) Active(exclude core.RunID) map[string]bool {
 // ContainerToolsRoot is where a container run installs its tools.
 const ContainerToolsRoot = "/opt/factory/tools"
 
-// ToolsDir is the host directory a run's tools live in, mounted at ContainerToolsRoot. It is keyed
-// by task, so a reused target keeps the tools its container was created with, and it sits outside the
-// host tools root so a task key never lands on a tool's own directory.
-func ToolsDir(spec runtimekit.WorkspaceSpec) string {
-	key := spec.TaskKey
-	if key == "" {
-		key = string(spec.RunID)
+// ToolsDir is the host directory a run's tools live in, mounted at ContainerToolsRoot. A reused
+// target is keyed by task, so its next run finds the markers its target was created with; any other
+// target is keyed by run, so tearing one down leaves a task's other targets alone. It sits outside
+// the host tools root so a key never lands on a tool's own directory.
+func ToolsDir(spec runtimekit.WorkspaceSpec, cfg Config) string {
+	key := string(spec.RunID)
+	if cfg.ReusesSpec(spec) {
+		key = spec.TaskKey
 	}
 	return filepath.Join(spec.StateDir, "container-tools", Sanitize(key))
 }
 
 // RemoveToolsDir deletes the host tools directory of a target that is gone, so agent CLIs do not
 // pile up per run on disk.
-func RemoveToolsDir(spec runtimekit.WorkspaceSpec) error {
-	if err := os.RemoveAll(ToolsDir(spec)); err != nil {
+func RemoveToolsDir(spec runtimekit.WorkspaceSpec, cfg Config) error {
+	if err := os.RemoveAll(ToolsDir(spec, cfg)); err != nil {
 		return fmt.Errorf("remove tools dir for task %s: %w", spec.TaskKey, err)
 	}
 	return nil
@@ -158,8 +159,8 @@ func RemoveToolsDir(spec runtimekit.WorkspaceSpec) error {
 
 // EnsureToolsDir creates ToolsDir writable by the user a container runs as, so the preflight can
 // install tools there. A root-owned mount point from the image would refuse a non-root user.
-func EnsureToolsDir(spec runtimekit.WorkspaceSpec) error {
-	if err := os.MkdirAll(ToolsDir(spec), 0o755); err != nil {
+func EnsureToolsDir(spec runtimekit.WorkspaceSpec, cfg Config) error {
+	if err := os.MkdirAll(ToolsDir(spec, cfg), 0o755); err != nil {
 		return fmt.Errorf("create tools dir for task %s: %w", spec.TaskKey, err)
 	}
 	return nil
