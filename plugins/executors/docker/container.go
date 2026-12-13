@@ -33,7 +33,7 @@ func (e *Executor) taskContainerName(taskKey string) string {
 	return "factory-" + common.Sanitize(e.name) + "-task-" + common.Sanitize(taskKey)
 }
 
-func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws runtimekit.Workspace) []string {
+func (e *Executor) startContainerArgs(name, image string, tools bool, entry common.Entry, ws runtimekit.Workspace) []string {
 	args := []string{"run", "-d",
 		"--name", name,
 		"--label", "factory.name=" + e.name,
@@ -51,14 +51,14 @@ func (e *Executor) startContainerArgs(name, image string, entry common.Entry, ws
 	if e.uid != "" {
 		args = append(args, "--user", e.uid)
 	}
-	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config) {
+	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config, !tools) {
 		args = append(args, mount(m)...)
 	}
 	args = append(args, image, "sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done")
 	return args
 }
 
-func (e *Executor) ensureContainer(ctx context.Context, name, image string, entry common.Entry, ws runtimekit.Workspace) (bool, error) {
+func (e *Executor) ensureContainer(ctx context.Context, name, image string, tools bool, entry common.Entry, ws runtimekit.Workspace) (bool, error) {
 	if e.cfg.ReusesSpec(entry.Spec) {
 		if res, err := e.run(ctx, "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.State}}"); err == nil {
 			state := strings.ToLower(strings.TrimSpace(res.Stdout))
@@ -76,7 +76,7 @@ func (e *Executor) ensureContainer(ctx context.Context, name, image string, entr
 			}
 		}
 	}
-	if _, err := e.run(ctx, e.startContainerArgs(name, image, entry, ws)...); err != nil {
+	if _, err := e.run(ctx, e.startContainerArgs(name, image, tools, entry, ws)...); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -104,7 +104,7 @@ func (e *Executor) dockerExecShell(ctx context.Context, ws runtimekit.Workspace,
 }
 
 func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
-	image, err := e.image(ctx)
+	image, tools, err := e.image(ctx, entry.Spec)
 	if err != nil {
 		return runtimekit.RunHandle{}, err
 	}
@@ -113,7 +113,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 		return runtimekit.RunHandle{}, err
 	}
 	name := e.Target(ws.RunID)
-	created, err := e.ensureContainer(ctx, name, image, entry, ws)
+	created, err := e.ensureContainer(ctx, name, image, tools, entry, ws)
 	if err != nil {
 		return runtimekit.RunHandle{}, err
 	}

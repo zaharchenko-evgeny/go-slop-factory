@@ -232,7 +232,7 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 	if err := os.WriteFile(dfPath, []byte("FROM docker.io/sbx/shell-image:latest\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wantHash, err := hashBuildContext(dfPath)
+	wantHash, err := common.BuildContextHash(dfPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,10 +244,17 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 	templates := []sbxTemplate{
 		{Repository: "docker.io/library/factory-sbx", Tag: "stale1234567", CreatedAt: time.Now().Add(-48 * time.Hour)},
 	}
+	images := map[string]bool{}
 	dockerRunner := func(_ context.Context, args ...string) (Result, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		dockerCalls = append(dockerCalls, append([]string(nil), args...))
+		if len(args) >= 4 && args[0] == "build" && args[1] == "-t" {
+			images[args[2]] = true
+		}
+		if len(args) >= 4 && args[0] == "image" && args[1] == "inspect" && !images[args[len(args)-1]] {
+			return Result{}, errors.New("no such image")
+		}
 		return Result{}, nil
 	}
 	sbxRunner := func(_ context.Context, args ...string) (Result, error) {
@@ -300,7 +307,18 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 	runOnce(ex, "r2")
 
 	// Dockerfile builds + saves + loads once, prunes old tag, and creates with content-addressed tag.
-	if len(dockerCalls) != 2 || dockerCalls[0][0] != "build" || dockerCalls[1][0] != "image" {
+	var builds, saves int
+	for _, c := range dockerCalls {
+		switch c[0] {
+		case "build":
+			builds++
+		case "image":
+			if len(c) > 1 && c[1] == "save" {
+				saves++
+			}
+		}
+	}
+	if builds != 1 || saves != 1 {
 		t.Fatalf("unexpected docker calls: %v", dockerCalls)
 	}
 	loads, createsWithTemplate, rms, prunes := 0, 0, 0, 0
@@ -332,8 +350,19 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex2.docker = dockerRunner
+	before := 0
+	for _, c := range dockerCalls {
+		if c[0] == "build" {
+			before++
+		}
+	}
 	runOnce(ex2, "r3")
-	if len(dockerCalls) != 2 {
+	for _, c := range dockerCalls {
+		if c[0] == "build" {
+			before--
+		}
+	}
+	if before != 0 {
 		t.Fatalf("expected restart with matching template hash to skip docker build, dockerCalls=%v", dockerCalls)
 	}
 }
@@ -416,7 +445,7 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	if err := os.WriteFile(dfPath, []byte("FROM docker.io/sbx/shell-image:latest\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	baseHash, err := hashBuildContext(dfPath)
+	baseHash, err := common.BuildContextHash(dfPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,5 +815,91 @@ func TestSandboxPruneIdleRemovesExpiredStoppedOnly(t *testing.T) {
 	}
 	if p, err := exNoTTL.PruneIdle(ctx, nil); err != nil || p != 0 || templatePruned != 0 {
 		t.Fatalf("PruneIdle without reuse_ttl: pruned=%d err=%v templatePruned=%d, want 0/nil/0", p, err, templatePruned)
+	}
+}
+
+// The sandbox starts from the tool image, loaded with `docker image save` + `sbx template load`,
+// and its own tools mount stays off so the image's tools are visible.
+func TestSandboxTemplateCarriesTheToolImage(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var dockerCalls, sbxCalls [][]string
+	dockerRunner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		dockerCalls = append(dockerCalls, append([]string(nil), args...))
+		mu.Unlock()
+		if len(args) > 1 && args[0] == "image" && args[1] == "inspect" {
+			return Result{}, errors.New("no such image")
+		}
+		return Result{}, nil
+	}
+	sbxRunner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		sbxCalls = append(sbxCalls, append([]string(nil), args...))
+		mu.Unlock()
+		if len(args) > 1 && args[0] == "template" && args[1] == "ls" {
+			return Result{Stdout: "[]"}, nil
+		}
+		return Result{}, nil
+	}
+	ex, err := NewWithRunner("sbx", Config{Config: common.Config{Checkout: "container"}, Template: "docker.io/sbx/shell:1"}, sbxRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.docker = dockerRunner
+
+	engine := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(engine, []byte("ELF"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp := spec(t, "r1", core.NetworkPolicy{})
+	sp.EnvironmentName = "app"
+	sp.EngineBinary = engine
+	sp.Tools = []runtimekit.Tool{{Name: "uv", Spec: runtimekit.ToolSpec{Config: map[string]any{"uv": []any{"ruff==0.1"}}}, Dir: sp.DefinitionDir}}
+	ws, err := ex.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	tag := common.ToolImageTag(common.EnvToolImageSpec(sp, "docker.io/sbx/shell:1", ex.cfg.Config, ex.getenv))
+	if tag == "" {
+		t.Fatal("no tool image tag")
+	}
+	var built, saved bool
+	for _, c := range dockerCalls {
+		if c[0] == "build" && c[2] == tag {
+			built = true
+		}
+		if c[0] == "image" && c[1] == "save" && c[len(c)-1] == tag {
+			saved = true
+		}
+	}
+	if !built || !saved {
+		t.Fatalf("docker calls = %v, want a build and a save of %q", dockerCalls, tag)
+	}
+	created := ""
+	for _, c := range sbxCalls {
+		if c[0] != "create" {
+			continue
+		}
+		for i, a := range c {
+			if a == "--template" {
+				created = c[i+1]
+			}
+		}
+		if c[len(c)-1] == common.ToolsDir(sp, ex.cfg.Config)+":"+common.ContainerToolsRoot {
+			t.Fatalf("create hides the image's tools with the host mount: %q", c)
+		}
+	}
+	if created != tag {
+		t.Fatalf("create template = %q, want %q", created, tag)
 	}
 }

@@ -57,7 +57,8 @@ type Executor struct {
 	mu       sync.Mutex
 	stopped  map[core.RunID]bool
 	execRuns map[core.RunID]*execRun
-	built    bool
+	baseTag  string
+	tools    *common.ToolImageBuilder
 }
 
 var (
@@ -99,6 +100,7 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 		uid:     strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		stopped: map[core.RunID]bool{},
 	}
+	e.tools = common.NewToolImageBuilder(e.dockerRunner)
 	e.Containers = e.newContainers()
 	return e, nil
 }
@@ -114,27 +116,6 @@ func (e *Executor) Caps() runtimekit.Caps {
 
 func (e *Executor) containerName(id core.RunID) string {
 	return "factory-" + common.Sanitize(e.name) + "-" + common.Sanitize(string(id))
-}
-
-// image returns the image to run, building cfg.Dockerfile once when no image is configured.
-func (e *Executor) image(ctx context.Context) (string, error) {
-	if e.cfg.Image != "" {
-		return e.cfg.Image, nil
-	}
-	tag := "factory-" + common.Sanitize(strings.ToLower(e.name)) + ":latest"
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.built {
-		df, err := filepath.Abs(e.cfg.Dockerfile)
-		if err != nil {
-			return "", err
-		}
-		if _, err := e.run(ctx, "build", "-t", tag, "-f", df, filepath.Dir(df)); err != nil {
-			return "", err
-		}
-		e.built = true
-	}
-	return tag, nil
 }
 
 // Prepare builds the workspace (host worktrees or container-local paths). An allowlist cannot be enforced by plain docker, so it is refused.
@@ -169,7 +150,7 @@ func mount(m common.RepoMount) []string {
 }
 
 // runArgs builds the exact `docker run` argument list for a run.
-func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
+func (e *Executor) runArgs(image string, tools bool, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
 	args := []string{"run", "-d",
 		"--name", e.containerName(ws.RunID),
 		"--label", "factory.name=" + e.name,
@@ -185,7 +166,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "--user", e.uid)
-	for _, m := range common.Mounts(entry.Spec, ws, e.cfg.Config) {
+	for _, m := range common.Mounts(entry.Spec, ws, e.cfg.Config, !tools) {
 		args = append(args, mount(m)...)
 	}
 	if len(ws.RepoDirs) > 0 {
@@ -253,7 +234,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		}
 		return h, nil
 	}
-	image, err := e.image(ctx)
+	image, tools, err := e.image(ctx, entry.Spec)
 	if err != nil {
 		releaseRunning()
 		return runtimekit.RunHandle{}, err
@@ -263,7 +244,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRunning()
 		return runtimekit.RunHandle{}, err
 	}
-	res, err := e.run(ctx, e.runArgs(image, entry, ws, cmd, envFile, envFlags)...)
+	res, err := e.run(ctx, e.runArgs(image, tools, entry, ws, cmd, envFile, envFlags)...)
 	if err != nil {
 		releaseRunning()
 		return runtimekit.RunHandle{}, err

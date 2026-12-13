@@ -24,6 +24,18 @@ image at that path is therefore hidden by the mount. The host side of that mount
 per reused task and one per run otherwise, so tearing a run's container down leaves a reused
 container of the same task untouched.
 
+When the environment declares tools, the run uses an image that already carries them: the builder in
+`plugins/executors/common` layers `defaults.tools` and `environments.<env>.tools` onto the `image`
+or the built `dockerfile` image and tags it `factory-<factory>-<env>:<hash>`. The hash covers the base
+and the tool specs, so a base or tool change builds a new tag; the image is built once per tag and
+reused from the daemon afterwards. The generated Dockerfile is `FROM` the base, `COPY` of the
+`linux/<arch>` engine binary, and one `RUN` that runs `factory setup --env <env> --root
+/opt/factory/tools` on the definition, then deletes the binary and makes `/opt/factory/tools`
+writable for the run user. The definition never lands in an image layer, no shell comes from YAML,
+and secrets an executor `secrets` entry declares become build secrets when the union holds a `script`
+tool. Such a run does not mount the host tools dir, so the image's tools stay visible; the preflight
+still installs the role and agent tools into `/opt/factory/tools` inside the container.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
@@ -32,13 +44,13 @@ container of the same task untouched.
 | `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the container (no host mirrors or worktrees). |
 | `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one container per task across runs until the task reaches a final stage. Idle reused containers are stopped once the task drive finishes to release RAM. |
 | `reuse_ttl` | duration | no | none | Requires `reuse: true`. Must be positive (for example `2h`). Removes exited reused task containers idle longer than this Go duration (dropping any unpushed in-container commits on non-leased tasks) during periodic daemon sweeps. |
-| `image` | string | one of `image`, `dockerfile` | | Image to run. Wins over `dockerfile`. |
-| `dockerfile` | string | one of `image`, `dockerfile` | | Dockerfile built once per process as `factory-<factory name>:latest`. The build context is the Dockerfile's directory. |
+| `image` | string | one of `image`, `dockerfile` | | Base image to run. Wins over `dockerfile`. With environment tools the run uses the `factory-<factory>-<env>:<hash>` image layered on top of it. |
+| `dockerfile` | string | one of `image`, `dockerfile` | | Dockerfile built as `factory-<factory name>:<hash of its build context>`, so a changed context builds a new image. The build context is the Dockerfile's directory. With environment tools the run uses the tool image layered on top of it. |
 | `cpus` | int | no | unlimited | Passed as `--cpus`. |
 | `memory` | string | no | unlimited | Passed as `--memory`, for example `4g`. |
 | `timeout` | int (seconds) | no | none | Stops the container (`docker stop -t 5`) after this many seconds. The run fails. |
 | `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. Passed with `-e`. |
-| `secrets` | map NAME to host variable | no | | Written to a 0600 env file `<run config dir>/secrets.env` and passed with `--env-file`, so values stay out of `ps`. |
+| `secrets` | map NAME to host variable | no | | Written to a 0600 env file `<run config dir>/secrets.env` and passed with `--env-file`, so values stay out of `ps`. When the tool union holds a `script` tool, each value also becomes a `docker build` secret, so a build can read it at `/run/secrets/<name>` and no layer stores it. |
 | `network.mode` | string | no | open | `none` adds `--network=none`. `open` uses the Docker default. `allowlist` is refused. |
 | `network.allow` | list of string | no | | Not supported by this executor. |
 
@@ -52,10 +64,15 @@ container of the same task untouched.
 ## Prerequisites
 
 - The `docker` CLI on `PATH` and a running daemon.
-- The image must contain the agent CLI and every tool the role needs, or the preflight installs them: a container run installs the run's tools into `/opt/factory/tools` and checks the agent CLI is on `PATH`. Host `tools` are not installed for container runs.
+- The image must contain the agent CLI, or the preflight installs it. Tools from `defaults.tools` and
+  `environments.<env>.tools` are baked by this executor, so the base image needs the installers they
+  use (`uv`, `npm`) and a `linux/<arch>` engine binary is resolved as above; role and agent tools are
+  installed at run time into `/opt/factory/tools`.
 
 ## Caveats
 
+- The tool image build needs BuildKit, which `docker build` uses by default: it mounts the
+  definition and the build secrets with `RUN --mount` instead of copying them into a layer.
 - The container runs as the host user (`--user uid:gid`).
 - Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
 - The definition and the engine binary mount read-only, so agent edits cannot reach them.

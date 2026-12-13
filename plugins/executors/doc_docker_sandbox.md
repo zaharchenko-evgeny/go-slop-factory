@@ -19,13 +19,22 @@ The sandbox mounts a writable tools directory at `/opt/factory/tools`, so the to
 sandbox user; a tool directory baked into the template at that path is hidden by the mount. The host
 side of that mount is one directory per reused task and one per run otherwise.
 
+When the environment declares tools and a `template` or `dockerfile` names the base, the sandbox
+starts from an image that already carries `defaults.tools` and `environments.<env>.tools`: the
+builder in `plugins/executors/common` layers them onto the base and tags the result
+`factory-<factory>-<env>:<hash>`, which is published with `docker image save` and `sbx template
+load`. The hash covers the base and the tool specs. Such a run does not mount the host tools dir, so
+the image's tools stay visible; the preflight still installs the role and agent tools into
+`/opt/factory/tools` inside the sandbox. Without a base there is nothing to layer the tools onto,
+and the run-time preflight installs them as before.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `docker-sandbox`. |
-| `template` | string | no | agent default | Container image or `sbx template` tag passed as `--template`. Wins over `dockerfile`. |
-| `dockerfile` | string | no | | Dockerfile (for example extending `docker.io/sbx/shell-image:latest`) built with `docker build` + `docker image save` + `sbx template load` into a content-addressed `factory-<name>:<hash>` tag (reused across restarts and pruned when the build context changes). |
+| `template` | string | no | agent default | Container image or `sbx template` tag passed as `--template`. Wins over `dockerfile`. With environment tools it is the base of the tool image, so it must be a docker image reference the daemon can build from (it pulls the reference when the daemon has no such image). |
+| `dockerfile` | string | no | | Dockerfile (for example extending `docker.io/sbx/shell-image:latest`) built with `docker build` + `docker image save` + `sbx template load` into a content-addressed `factory-<name>:<hash>` tag (reused across restarts and pruned when the build context changes). With environment tools the tool image is layered on top of it. |
 | `pull` | string | no | `never` (with `dockerfile`) | Image pull policy passed as `--pull` (`always`, `missing`, `never`). |
 | `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the microVM (no host mirrors or worktrees). |
 | `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one sandbox per task across runs until the task reaches a final stage (applies only to environments with a writable repo; read-only environments tear down after each run). Idle reused sandboxes are stopped once the task drive finishes to release microVM RAM. |
@@ -36,7 +45,7 @@ side of that mount is one directory per reused task and one per run otherwise.
 | `memory` | string | no | sbx default | Passed as `--memory` to `sbx create`. |
 | `timeout` | int (seconds) | no | none | Cancels `sbx exec` and runs `sbx stop` after this many seconds. The run fails. |
 | `env` | list of string | no | | `NAME` copies the host value. `NAME=value` sets a literal value. |
-| `secrets` | map NAME to host variable | no | | Sets `NAME` from the named host variable. An empty host variable name means `NAME`. |
+| `secrets` | map NAME to host variable | no | | Sets `NAME` from the named host variable. An empty host variable name means `NAME`. When the tool union holds a `script` tool, each value also becomes a `docker build` secret of the tool image, so a build can read it at `/run/secrets/<name>` and no layer stores it. |
 | `auth_files` | string | no | | Comma-separated absolute host paths, each mounted read-only. `~` is not expanded. Use it for agent login files. |
 | `network.mode` | string | no | open | `none` denies all hosts. `allowlist` denies all, then allows `network.allow`. |
 | `network.allow` | list of string | no | | Hosts allowed with `sbx policy allow network` in `allowlist` mode. |
@@ -51,11 +60,16 @@ side of that mount is one directory per reused task and one per run otherwise.
 
 ## Prerequisites
 
-- The `sbx` CLI on `PATH`.
-- Host `tools` are not installed for sandbox runs: the sandbox installs the run's tools into `/opt/factory/tools` and checks the agent CLI is on `PATH`.
+- The `sbx` CLI on `PATH`, and the `docker` CLI when a `template` or `dockerfile` names the base.
+- Role and agent tools are installed at run time into `/opt/factory/tools`, and the agent CLI is
+  checked on `PATH`. `defaults.tools` and `environments.<env>.tools` are baked into the tool image
+  when a base is configured, so that base needs the installers they use (`uv`, `npm`) and a
+  `linux/<arch>` engine binary is resolved as above.
 
 ## Caveats
 
+- The tool image build needs BuildKit, which `docker build` uses by default: it mounts the
+  definition and the build secrets with `RUN --mount` instead of copying them into a layer.
 - `env` and `secrets` are passed as `sbx exec -e NAME=value` arguments, so values show in the host process list.
 - The writable repo is the primary workspace. Sibling repos, the skills dir, the config dir, the definition and the engine binary mount read-only.
 - Sandboxes are named `factory-<factory>-<run>`.

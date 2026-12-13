@@ -13,6 +13,7 @@ import (
 // executor that mounts it, the linux engine binary the container puts first on PATH.
 func (d *driver) prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	spec.DefinitionDir = d.def.Dir
+	spec.Tools = runtimekit.ResolveTools(d.def, spec.EnvironmentName, "", nil)
 	if m, ok := d.ex.(runtimekit.EngineMountExecutor); ok && m.MountsEngineBinary() {
 		engine, err := runtimekit.EngineOf(d.def.Factory)
 		if err != nil {
