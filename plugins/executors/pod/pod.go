@@ -150,7 +150,7 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	}
 	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann}
 	// The ConfigMap exists only in the orchestrator's namespace, so a pod elsewhere would never start.
-	if ns := e.getenv("POD_NAMESPACE"); ns != "" && (e.cfg.Namespace == "" || e.cfg.Namespace == ns) {
+	if e.mountsDefinition() {
 		files, err := kubekit.CollectFiles(e.definitionDir)
 		if err != nil {
 			return nil, fmt.Errorf("read definition for agent pods: %w", err)

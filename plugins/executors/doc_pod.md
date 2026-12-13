@@ -99,6 +99,15 @@ executor. Under `network.mode: none` a missing tool fails by name, before any in
 Because setup runs before the policy, an `allowlist` run installs its tools with the pod's default
 egress.
 
+The tools root is an `emptyDir` (volume `factory-tools`) mounted at `/opt/factory/tools`, so a
+non-root agent image can have its tools installed; `/opt/factory` itself may belong to root. A tool
+directory baked into the image at that path is hidden by the volume.
+
+Setup needs both the engine binary and the definition in the pod. Without `factory_image` there is
+no `/opt/factory/bin/factory`, and outside the orchestrator's namespace there is no definition, so
+the run skips the install, logs it once, and still checks the agent CLI: such a pod relies on its
+image carrying the tools.
+
 ## Definition
 
 In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's definition ConfigMap read-only at `/etc/factory/definition`, the path the orchestrator uses, so `FACTORY_DIR` names the same files. The ConfigMap lives in the orchestrator's namespace, so this happens only when the executor's `namespace` is empty (the pod's own namespace) or equals `POD_NAMESPACE`; otherwise, and outside a cluster, the pod mounts nothing and the executor logs once that `FACTORY_DIR` is unavailable in pods.

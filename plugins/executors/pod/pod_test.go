@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -437,5 +438,114 @@ func TestListReturnsRunIDs(t *testing.T) {
 	}
 	if c := k.callStrings(); !strings.Contains(c[len(c)-1], "get pods -l factory.name=fx -o jsonpath=") {
 		t.Fatalf("list call %q", c[len(c)-1])
+	}
+}
+
+// scriptLog answers every script the executor runs in a pod and keeps them, in order.
+type scriptLog struct {
+	mu      sync.Mutex
+	scripts []string
+}
+
+func (l *scriptLog) run(_, script string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.scripts = append(l.scripts, script)
+	return "", nil
+}
+
+func (l *scriptLog) find(sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, s := range l.scripts {
+		if strings.Contains(s, sub) {
+			return i
+		}
+	}
+	return -1
+}
+
+// A pod with no factory_image has no engine binary, and one outside the orchestrator's namespace
+// has no definition. Setup cannot run in either, so the run skips the install, still checks the
+// agent CLI, and reaches the agent instead of failing on a shell error.
+func TestPreflightSkipsSetupWithoutEngineOrDefinition(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		cfg  Config
+		env  func(string) string
+		skip string
+	}{
+		"no engine binary": {Config{}, func(string) string { return "factory" }, "factory_image"},
+		"no definition":    {Config{FactoryImage: "factory:1"}, func(string) string { return "" }, "namespace"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newFakeKube(t)
+			shell := &scriptLog{}
+			k.shellOut = shell.run
+			e := newExec(t, tc.cfg, k)
+			e.getenv = tc.env
+			e.definitionDir = t.TempDir()
+			if err := os.WriteFile(filepath.Join(e.definitionDir, "factory.yaml"), []byte("name: fx\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := e.Prepare(ctx, specFor(t, "r"))
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			cmd := runtimekit.AgentCmd{Binary: "claude"}
+			if _, err := e.Start(ctx, ws, cmd); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if n := shell.find("setup"); n >= 0 {
+				t.Fatalf("a pod with no %s ran setup: %s", tc.skip, shell.scripts[n])
+			}
+			if n := shell.find("command -v 'claude'"); n < 0 {
+				t.Fatalf("the run skipped the agent CLI check too: %q", shell.scripts)
+			}
+		})
+	}
+}
+
+// The install precedes the NetworkPolicy: an allowlist run needs egress to download its tools.
+func TestPreflightRunsBeforeTheNetworkPolicy(t *testing.T) {
+	ctx := context.Background()
+	k := newFakeKube(t)
+	shell := &scriptLog{}
+	k.shellOut = shell.run
+	e := newExec(t, Config{FactoryImage: "factory:1", NetworkEnforced: true,
+		Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, k)
+	e.getenv = func(string) string { return "factory" }
+	e.definitionDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(e.definitionDir, "factory.yaml"), []byte("name: fx\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.Prepare(ctx, specFor(t, "r"))
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "claude"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if n := shell.find("setup"); n < 0 {
+		t.Fatalf("no setup script in the pod: %q", shell.scripts)
+	}
+	policy := -1
+	for i, c := range k.callStrings() {
+		if strings.Contains(c, "apply") {
+			policy = i
+		}
+	}
+	if policy < 0 {
+		t.Fatalf("no policy applied: %q", k.callStrings())
+	}
+	// the scripts run through kubectl exec, so their position in the call log is the order
+	setupCall := -1
+	for i, c := range k.callStrings() {
+		if strings.Contains(c, "setup") {
+			setupCall = i
+		}
+	}
+	if setupCall < 0 || setupCall > policy {
+		t.Fatalf("setup call %d, policy call %d: the install must precede the policy", setupCall, policy)
 	}
 }

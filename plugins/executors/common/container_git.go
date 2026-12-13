@@ -126,6 +126,7 @@ func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []R
 	if spec.EngineBinary != "" {
 		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
 	}
+	out = append(out, RepoMount{Path: ToolsDir(spec), Target: ContainerToolsRoot})
 	return out
 }
 

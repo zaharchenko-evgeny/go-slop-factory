@@ -160,14 +160,28 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
+		"-v", common.ToolsDir(sp) + ":/opt/factory/tools:rw",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
 		"factory/agent:1",
-		"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, "claude", "-p", "--model", "m",
 	}
-	if got := fr.last(); !reflect.DeepEqual(got, want) {
+	got := fr.last()
+	if len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
 		t.Fatalf("docker args differ\n got: %q\nwant: %q", got, want)
+	}
+	// The host checkout has no exec channel before the agent, so the preflight is a prologue.
+	tail := strings.Join(got[len(want):], " ")
+	for _, part := range []string{
+		"/opt/factory/bin/factory", "'setup'", "'--root' '/opt/factory/tools'", "'--offline'",
+		"command -v 'claude'", `/opt/factory/tools/*/*/bin`, `exec "$@" < "$0" ` + cmd.PromptFile + " claude -p --model m",
+	} {
+		if !strings.Contains(tail, part) {
+			t.Errorf("agent command lacks %q in:\n%s", part, tail)
+		}
+	}
+	if !strings.HasPrefix(tail, "sh -c ") {
+		t.Errorf("agent command is not a shell prologue: %s", tail)
 	}
 }
 
@@ -234,8 +248,8 @@ func TestStartOmitsOptionalFlags(t *testing.T) {
 			t.Errorf("unexpected %q in %s", bad, joined)
 		}
 	}
-	if !strings.HasSuffix(joined, " img sh -c true") {
-		t.Errorf("command not appended without prompt wrapper: %s", joined)
+	if !strings.HasSuffix(joined, `exec "$0" "$@" sh -c true`) {
+		t.Errorf("command not appended without a prompt file: %s", joined)
 	}
 }
 
@@ -604,6 +618,7 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 	for _, want := range []string{
 		"-v " + sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
+		"-v " + common.ToolsDir(sp) + ":/opt/factory/tools:rw",
 		`/opt/factory/tools/*/*/bin`,
 		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
 	} {

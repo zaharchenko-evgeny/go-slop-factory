@@ -334,6 +334,25 @@ const EngineBinPath = runtimekit.EngineBinDir + "/factory"
 // ContainerToolsRoot is where a container run installs its tools.
 const ContainerToolsRoot = "/opt/factory/tools"
 
+// ToolsDir is the host directory a run's tools live in, mounted at ContainerToolsRoot. It is keyed
+// by task, so a reused target keeps the tools its container was created with.
+func ToolsDir(spec runtimekit.WorkspaceSpec) string {
+	key := spec.TaskKey
+	if key == "" {
+		key = string(spec.RunID)
+	}
+	return filepath.Join(spec.StateDir, "tools", Sanitize(key))
+}
+
+// EnsureToolsDir creates ToolsDir writable by the user a container runs as, so the preflight can
+// install tools there. A root-owned mount point from the image would refuse a non-root user.
+func EnsureToolsDir(spec runtimekit.WorkspaceSpec) error {
+	if err := os.MkdirAll(ToolsDir(spec), 0o755); err != nil {
+		return fmt.Errorf("create tools dir for task %s: %w", spec.TaskKey, err)
+	}
+	return nil
+}
+
 // RepoMount is one host path to expose to a container.
 type RepoMount struct {
 	Path     string
@@ -364,6 +383,7 @@ func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount 
 	if spec.EngineBinary != "" {
 		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
 	}
+	out = append(out, RepoMount{Path: ToolsDir(spec), Target: ContainerToolsRoot})
 	return out
 }
 
@@ -376,7 +396,16 @@ func MirrorsDir(spec runtimekit.WorkspaceSpec) string {
 // sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>. pathDir, when set, goes first on the
 // container's PATH so the engine mounted there wins over anything the image ships.
 func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
-	prologue := PathPrologue(pathDir)
+	return WrapPromptPre(cmd, pathDir, "")
+}
+
+// WrapPromptPre is WrapPrompt with pre, a shell prologue, run in the same shell before the agent.
+// Docker's host checkout has no exec channel, so it runs the preflight this way.
+func WrapPromptPre(cmd runtimekit.AgentCmd, pathDir, pre string) []string {
+	if pre != "" {
+		pre += "; "
+	}
+	prologue := pre + PathPrologue(pathDir)
 	if cmd.PromptFile == "" && prologue == "" {
 		return append([]string{cmd.Binary}, cmd.Args...)
 	}

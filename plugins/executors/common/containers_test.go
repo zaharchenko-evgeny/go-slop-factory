@@ -2,11 +2,14 @@ package common
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // EvictIdle reads the active set again right before each delete, so a target a run claimed while
@@ -44,5 +47,32 @@ func TestEvictIdleSkipsATargetClaimedDuringInspection(t *testing.T) {
 	}
 	if !slices.Equal(deleted, []string{"r1"}) || !slices.Equal(evicted, []string{"r1"}) {
 		t.Fatalf("deleted = %v, evicted = %v; want r1 only, r2 was claimed during the inspection", deleted, evicted)
+	}
+}
+
+// The preflight installs tools as the user the target runs, so the mount it writes through must be
+// writable by that user: /opt/factory belongs to root inside an image.
+func TestToolsDirIsWritableAndMountedAtTheToolsRoot(t *testing.T) {
+	spec := runtimekit.WorkspaceSpec{StateDir: t.TempDir(), TaskKey: "t1", RunID: "r1"}
+	if err := EnsureToolsDir(spec); err != nil {
+		t.Fatalf("EnsureToolsDir: %v", err)
+	}
+	probe := filepath.Join(ToolsDir(spec), "probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o755); err != nil {
+		t.Fatalf("the run user cannot write the tools root: %v", err)
+	}
+	for name, mounts := range map[string][]RepoMount{
+		"host checkout":      Mounts(spec, runtimekit.Workspace{OutDir: t.TempDir()}),
+		"container checkout": ContainerMounts(spec, runtimekit.Workspace{}),
+	} {
+		var found bool
+		for _, m := range mounts {
+			if m.Path == ToolsDir(spec) && m.Target == ContainerToolsRoot && !m.ReadOnly {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s does not mount %s writable at %s: %+v", name, ToolsDir(spec), ContainerToolsRoot, mounts)
+		}
 	}
 }

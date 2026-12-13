@@ -167,6 +167,9 @@ func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name)
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	if err := common.EnsureToolsDir(spec); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	}
 	if e.cfg.ContainerCheckout() {
 		ws, err := common.ContainerWorkspace(spec)
 		if err != nil {

@@ -10,10 +10,13 @@ into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `
 `FACTORY_LINUX_BIN` overrides it with an explicit host path.
 
 Before every agent run the sandbox installs the run's tools with `factory setup --env <env>
---role <role> --agent <agent> --root /opt/factory/tools`, which does nothing when the template
+--role <role> --agent <agent> --root /opt/factory/tools`, which does nothing when the target
 already holds them, and then checks that the agent CLI is on the `PATH` the agent gets. Every
 installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
 the run by name; a missing agent CLI fails it with the binary, the template and the executor.
+
+The sandbox mounts a writable per-task directory at `/opt/factory/tools`, so the tools install as
+the sandbox user; a tool directory baked into the template at that path is hidden by the mount.
 
 ## Config options
 

@@ -42,6 +42,12 @@ type Containers struct {
 	// DefinitionDir is the definition's path inside the target when it differs from the spec's host
 	// path, which docker and docker-sandbox mount unchanged. The pod executor sets it.
 	DefinitionDir string
+	// SetupAvailable reports whether the target can run `factory setup` for a run. Nil means the
+	// definition path is the only requirement. The pod executor sets it: without factory_image the
+	// pod has no engine binary, and without the ConfigMap it has no definition.
+	SetupAvailable func(spec runtimekit.WorkspaceSpec) bool
+	// Logf reports once that a target runs without tool setup. Nil means quiet.
+	Logf func(format string, args ...any)
 
 	// OwnName is the target of a run that does not reuse a task's target; TaskName is the
 	// target of a task.
@@ -65,6 +71,7 @@ type Containers struct {
 
 	mu     sync.Mutex
 	active map[core.RunID]struct{}
+	skip   sync.Once
 }
 
 var _ runtimekit.ContainerExecutor = (*Containers)(nil)
@@ -133,23 +140,47 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 	if !ok {
 		return fmt.Errorf("preflight: run %s was not prepared by executor %q", ws.RunID, c.Name)
 	}
-	spec := entry.Spec
+	setup, check := c.preflightScripts(entry.Spec, cmd)
+	// a target with no network must already carry the tools: name what it lacks instead of
+	// failing on a download
+	if setup != "" {
+		if _, err := c.Shell(ctx, ws, setup, false); err != nil {
+			return fmt.Errorf("install tools in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
+		}
+	}
+	if _, err := c.Shell(ctx, ws, check, false); err != nil {
+		return fmt.Errorf("agent CLI %q is not in %s %q of executor %q: %w", cmd.Binary, c.Noun, c.Image, c.Name, err)
+	}
+	return nil
+}
+
+// PreflightScript is the shell Preflight would run in a target, for an executor that starts the
+// agent in one shell instead of execing into a running target. Docker's host checkout is that case.
+func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) string {
+	setup, check := c.preflightScripts(spec, cmd)
+	if setup == "" {
+		return check
+	}
+	return setup + "; " + check
+}
+
+// preflightScripts returns the setup script, empty when the target cannot run one, and the agent
+// CLI check.
+func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, cmd runtimekit.AgentCmd) (setup, check string) {
 	def := spec.DefinitionDir
 	if c.DefinitionDir != "" {
 		def = c.DefinitionDir
 	}
-	if def == "" {
-		return fmt.Errorf("preflight %s %q of executor %q: the run has no definition to install tools from", c.Noun, c.Image, c.Name)
+	if def == "" || (c.SetupAvailable != nil && !c.SetupAvailable(spec)) {
+		c.skip.Do(func() {
+			if c.Logf != nil {
+				c.Logf("executor %q: a target has no engine binary or definition, so its tools are not installed; the image must carry them", c.Name)
+			}
+		})
+	} else {
+		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
 	}
-	// a target with no network must already carry the tools: name what it lacks instead of
-	// failing on a download
-	if _, err := c.Shell(ctx, ws, setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none"), false); err != nil {
-		return fmt.Errorf("install tools in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
-	}
-	if _, err := c.Shell(ctx, ws, binaryCheckScript(cmd.Binary), false); err != nil {
-		return fmt.Errorf("agent CLI %q is not in %s %q of executor %q: %w", cmd.Binary, c.Noun, c.Image, c.Name, err)
-	}
-	return nil
+	return setup, binaryCheckScript(cmd.Binary)
 }
 
 // setupToolsScript installs the run's tools in the target under ContainerToolsRoot. It is a no-op

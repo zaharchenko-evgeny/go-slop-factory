@@ -1,6 +1,8 @@
 package pod
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +16,14 @@ func TestPodContainerKittest(t *testing.T) {
 		k := newFakeKube(t)
 		long := false
 		k.isLong = func(string) bool { return long }
-		e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}, NetworkEnforced: true}, k)
+		e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}, NetworkEnforced: true, FactoryImage: "factory:1"}, k)
+		// In the orchestrator pod the definition and the engine binary are both in the pod, so the
+		// preflight can install tools.
+		e.getenv = func(string) string { return "factory" }
+		e.definitionDir = t.TempDir()
+		if err := os.WriteFile(filepath.Join(e.definitionDir, "factory.yaml"), []byte("name: fx\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 		e.now = func() time.Time { return now }
 		return kittest.ContainerHarness{

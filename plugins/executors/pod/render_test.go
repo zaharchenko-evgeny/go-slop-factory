@@ -97,14 +97,14 @@ func TestRenderPassesTemplateThroughAndAddsOwnedFields(t *testing.T) {
 	if cmd := agent["command"].([]any); cmd[0] != "sh" || !strings.Contains(cmd[2].(string), "sleep 3600") || agent["args"] != nil {
 		t.Errorf("command = %v", agent["command"])
 	}
-	if mounts := agent["volumeMounts"].([]any); len(mounts) != 3 {
+	if mounts := agent["volumeMounts"].([]any); len(mounts) != 4 {
 		t.Errorf("mounts = %v", mounts)
 	}
 	if containerNamed(spec, "model")["volumeMounts"] == nil || len(spec["initContainers"].([]any)) != 2 {
 		t.Errorf("sidecar or init containers not kept: %+v", spec)
 	}
 	vols := spec["volumes"].([]any)
-	if len(vols) != 3 {
+	if len(vols) != 4 {
 		t.Errorf("volumes = %v", vols)
 	}
 }
@@ -158,7 +158,7 @@ func TestRenderMountsEmptyDirAtStateDir(t *testing.T) {
 		t.Fatalf("state emptyDir missing: mounted=%v volume=%v", mounted, vol)
 	}
 	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
-	if len(bare["spec"].(map[string]any)["volumes"].([]any)) != 1 {
+	if len(bare["spec"].(map[string]any)["volumes"].([]any)) != 2 {
 		t.Fatal("no StateDir must add no state volume")
 	}
 }
@@ -210,8 +210,8 @@ func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
 		}
 	}
 	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
-	if got := len(bare["spec"].(map[string]any)["volumes"].([]any)); got != 1 {
-		t.Errorf("volumes = %d, want only the workspace", got)
+	if got := len(bare["spec"].(map[string]any)["volumes"].([]any)); got != 2 {
+		t.Errorf("volumes = %d, want only the workspace and the tools root", got)
 	}
 }
 
@@ -235,6 +235,8 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 		"args":               {pod("  {}", "      args: [a]", ""), Config{}, "command and args"},
 		"workspace mount":    {pod("  {}", "      volumeMounts: [{name: data, mountPath: /workspace}]", ""), Config{}, "/workspace"},
 		"definition mount":   {pod("  {}", "      volumeMounts: [{name: data, mountPath: /etc/factory/definition}]", ""), Config{}, "definition volume"},
+		"tools mount":        {pod("  {}", "      volumeMounts: [{name: data, mountPath: /opt/factory/tools}]", ""), Config{}, "executor"},
+		"tools volume":       {pod("  {}", "", "  volumes: [{name: factory-tools, emptyDir: {}}]"), Config{}, "factory-tools"},
 		"definition volume":  {pod("  {}", "", "  volumes: [{name: definition, configMap: {name: x}}]"), Config{}, "definition"},
 		"workspace volume":   {pod("  {}", "", "  volumes: [{name: workspace, emptyDir: {}}]"), Config{}, "workspace"},
 		"factory-state":      {pod("  {}", "", "  volumes: [{name: factory-state, emptyDir: {}}]"), Config{}, "factory-state"},
@@ -268,4 +270,25 @@ func TestMicrovmAcceptsRuntimeClassAndSetsIsolationCap(t *testing.T) {
 	if e.Caps().Isolation != "microvm" {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
+}
+
+// A pod's tools root is an emptyDir: /opt/factory belongs to root in an image, so a non-root agent
+// image could not install its tools there.
+func TestRenderMountsAWritableToolsRoot(t *testing.T) {
+	spec := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})["spec"].(map[string]any)
+	var mount map[string]any
+	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
+		if mm := mt.(map[string]any); mm["mountPath"] == "/opt/factory/tools" {
+			mount = mm
+		}
+	}
+	if mount == nil || mount["name"] != "factory-tools" || mount["readOnly"] == true {
+		t.Fatalf("tools mount = %v", mount)
+	}
+	for _, v := range spec["volumes"].([]any) {
+		if vv := v.(map[string]any); vv["name"] == "factory-tools" && vv["emptyDir"] != nil {
+			return
+		}
+	}
+	t.Fatalf("tools volume is not an emptyDir: %v", spec["volumes"])
 }

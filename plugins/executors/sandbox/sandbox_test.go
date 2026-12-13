@@ -139,7 +139,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 		"-e", "FACTORY_NAME=fx", "-e", "FACTORY_RUN=run-1",
 		"shell",
 		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.OutDir, ws.SkillsDir + ":ro", ws.ConfigDir + ":ro", sp.DefinitionDir + ":ro",
-		mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
+		common.ToolsDir(sp) + ":" + common.ContainerToolsRoot, mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
 	if got := f.find("create"); len(got) != 1 || !reflect.DeepEqual(got[0], wantCreate) {
 		t.Fatalf("create differs\n got: %q\nwant: %q", got, wantCreate)
 	}
