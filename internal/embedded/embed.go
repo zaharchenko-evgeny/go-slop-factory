@@ -21,11 +21,36 @@ var assets embed.FS
 
 const templatesRoot = "assets/templates"
 
-// AirStartupScript is the script Air runs after checkout, relative to the factory root. Air finds
+// AirStartupScript is the script Air runs after checkout, relative to the repository root. Air finds
 // it in the repository, not in an env-config.
 const AirStartupScript = ".air/cloud/startup.sh"
 
 const airStartupAsset = "assets/air/startup.sh"
+
+// AirStartupPath is where Air runs the startup script for a definition in defDir: the root of the
+// git checkout that holds it, since Air runs the script from each repository root. The result keeps
+// defDir's own form, absolute or relative.
+func AirStartupPath(defDir string) string {
+	abs, err := filepath.Abs(defDir)
+	if err != nil {
+		return filepath.Join(defDir, filepath.FromSlash(AirStartupScript))
+	}
+	root := abs
+	for p := abs; ; p = filepath.Dir(p) {
+		if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
+			root = p
+			break
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
+	up, err := filepath.Rel(abs, root)
+	if err != nil {
+		return filepath.Join(root, filepath.FromSlash(AirStartupScript))
+	}
+	return filepath.Join(defDir, up, filepath.FromSlash(AirStartupScript))
+}
 
 // SkillFiles returns every embedded skill file keyed by its path under the skills root,
 // for example "factory-setup/SKILL.md".
@@ -68,8 +93,9 @@ type templateData struct {
 
 // InitTemplate renders the named template (minimal or multi-repo) into destDir. Empty tracker
 // and surface default to "github" and "local". An Air surface also scaffolds the executable
-// .air/cloud/startup.sh. It refuses to overwrite existing files, and it writes nothing unless
-// every target path is free. It returns the written paths.
+// .air/cloud/startup.sh in the repository root that holds destDir. It refuses to overwrite
+// existing files, and it writes nothing unless every target path is free. It returns the paths it
+// wrote.
 func InitTemplate(templateName, destDir, factoryName, tracker, surface string) ([]string, error) {
 	root := path.Join(templatesRoot, templateName)
 	if _, err := fs.Stat(assets, root); err != nil || templateName == "" {
@@ -119,7 +145,7 @@ func InitTemplate(templateName, destDir, factoryName, tracker, surface string) (
 		if err != nil {
 			return nil, fmt.Errorf("read air startup script: %w", err)
 		}
-		outs = append(outs, output{dest: filepath.Join(destDir, filepath.FromSlash(AirStartupScript)), body: raw, perm: 0o755})
+		outs = append(outs, output{dest: AirStartupPath(destDir), body: raw, perm: 0o755})
 	}
 	for _, o := range outs {
 		if _, err := os.Stat(o.dest); err == nil {

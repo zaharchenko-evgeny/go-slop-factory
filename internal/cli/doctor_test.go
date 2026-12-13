@@ -5,13 +5,20 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
 )
 
 // doctorFactory writes a minimal factory definition whose defaults.env holds the credential specs
 // under test, and returns its directory.
 func doctorFactory(t *testing.T, envSpecs string) string {
 	t.Helper()
-	dir := t.TempDir()
+	return doctorFactoryIn(t, t.TempDir(), envSpecs)
+}
+
+// doctorFactoryIn writes the same definition into dir, which may be a subdirectory of a repository.
+func doctorFactoryIn(t *testing.T, dir, envSpecs string) string {
+	t.Helper()
 	tasks := filepath.Join(dir, "tasks")
 	if err := os.MkdirAll(filepath.Join(dir, "roles", "dev"), 0o755); err != nil {
 		t.Fatal(err)
@@ -154,6 +161,11 @@ func TestDoctorChecksAirStartupScript(t *testing.T) {
 	if out := doctorFindings(t, dir, "air"); !strings.Contains(out, "air-startup") || !strings.Contains(out, "is missing") {
 		t.Fatalf("doctor missed the missing Air startup script:\n%s", out)
 	}
+	// Air runs the script only for the surface being deployed, so an unselected Air surface is not
+	// an error: this repository keeps its definition in factory/ and defaults to the local surface.
+	if out := doctorFindings(t, dir, "local"); strings.Contains(out, "air-startup") {
+		t.Fatalf("doctor flagged the startup script of an unselected Air surface:\n%s", out)
+	}
 
 	p := filepath.Join(dir, ".air", "cloud", "startup.sh")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -171,6 +183,30 @@ func TestDoctorChecksAirStartupScript(t *testing.T) {
 	}
 	if out := doctorFindings(t, dir, "air"); strings.Contains(out, "air-startup") {
 		t.Fatalf("doctor flagged an executable Air startup script:\n%s", out)
+	}
+}
+
+// TestDoctorChecksAirStartupScriptAtRepositoryRoot pins where Air looks for the script: the root of
+// the checkout, which is above a definition kept in a subdirectory.
+func TestDoctorChecksAirStartupScriptAtRepositoryRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := doctorFactoryIn(t, filepath.Join(root, "factory"), "")
+	if out := doctorFindings(t, dir, "air"); !strings.Contains(out, "air-startup") {
+		t.Fatalf("doctor missed the missing Air startup script in the repository root:\n%s", out)
+	}
+
+	p := filepath.Join(root, embedded.AirStartupScript)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "air"); strings.Contains(out, "air-startup") {
+		t.Fatalf("doctor did not look for the script in the repository root:\n%s", out)
 	}
 }
 

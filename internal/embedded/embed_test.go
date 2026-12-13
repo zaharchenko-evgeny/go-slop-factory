@@ -249,6 +249,40 @@ func TestInitTemplateScaffoldsAirStartupScript(t *testing.T) {
 	}
 }
 
+// TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot pins where Air runs the script: the
+// checkout root, not a definition kept in a subdirectory.
+func TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "factory")
+	written, err := InitTemplate("minimal", dir, "demo", "", "air")
+	if err != nil {
+		t.Fatalf("InitTemplate: %v", err)
+	}
+	want := filepath.Join(root, AirStartupScript)
+	if !slices.Contains(written, want) {
+		t.Fatalf("written = %v, want %s", written, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, AirStartupScript)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("init wrote the script into the definition dir instead of the repository root: %v", err)
+	}
+
+	// A relative definition dir must still find the checkout root above it.
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(".git", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written, err = InitTemplate("minimal", "rel", "demo", "", "air")
+	if err != nil {
+		t.Fatalf("InitTemplate with a relative dir: %v", err)
+	}
+	if want := filepath.Join(".air", "cloud", "startup.sh"); !slices.Contains(written, want) {
+		t.Fatalf("written = %v, want %s", written, want)
+	}
+}
+
 // TestAirStartupScriptParsesEnginePin runs the pin parser of the Air startup script on every form
 // runtimekit.EngineSpec accepts, plus an inline comment, a nested `engine:` section and no pin.
 func TestAirStartupScriptParsesEnginePin(t *testing.T) {
