@@ -6,11 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -204,5 +206,241 @@ func TestLiveNetworkPolicyBlocksEgressUnderNone(t *testing.T) {
 				t.Fatalf("policy remains after Teardown: %s", left)
 			}
 		})
+	}
+}
+
+// --- capacity: quota waits, eviction of idle task pods, fail-fast on a bad image ---
+
+func kubectlLive(t *testing.T, kctx string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("kubectl", append([]string{"--context", kctx}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("kubectl %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// quotaNamespace creates a fresh namespace holding a ResourceQuota of pods: n (0 means none) and
+// deletes it when the test ends.
+func quotaNamespace(t *testing.T, kctx string, n int) string {
+	t.Helper()
+	ns := fmt.Sprintf("gsf-it-%d", time.Now().UnixNano())
+	kubectlLive(t, kctx, "create", "namespace", ns)
+	t.Cleanup(func() {
+		_ = exec.Command("kubectl", "--context", kctx, "delete", "namespace", ns, "--wait=false", "--grace-period=1").Run()
+	})
+	if n > 0 {
+		kubectlLive(t, kctx, "-n", ns, "create", "quota", "pods", fmt.Sprintf("--hard=pods=%d", n))
+	}
+	// pods are rejected until the namespace's default ServiceAccount exists
+	for i := 0; i < 60; i++ {
+		if exec.Command("kubectl", "--context", kctx, "-n", ns, "get", "sa", "default").Run() == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return ns
+}
+
+type capacityEnv struct {
+	e    *Executor
+	kctx string
+	ns   string
+	mu   sync.Mutex
+	logs []string
+}
+
+func (c *capacityEnv) evictions() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, l := range c.logs {
+		if rest, ok := strings.CutPrefix(l, "evicted idle pod "); ok {
+			out = append(out, strings.Fields(rest)[0])
+		}
+	}
+	return out
+}
+
+func newCapacityEnv(t *testing.T, quota int, cfg Config) *capacityEnv {
+	t.Helper()
+	if os.Getenv("FACTORY_K8S_CONTEXT") == "" {
+		t.Skip("FACTORY_K8S_CONTEXT is not set")
+	}
+	c := &capacityEnv{}
+	c.kctx = os.Getenv("FACTORY_K8S_CONTEXT")
+	c.ns = quotaNamespace(t, c.kctx, quota)
+	cfg.Namespace, cfg.EvictAfterSec = c.ns, 2
+	c.e, _ = liveExecutorWith(t, nil, cfg)
+	c.e.logf = func(f string, a ...any) {
+		c.mu.Lock()
+		c.logs = append(c.logs, fmt.Sprintf(f, a...))
+		c.mu.Unlock()
+	}
+	return c
+}
+
+func (c *capacityEnv) podExists(name string) bool {
+	return exec.Command("kubectl", "--context", c.kctx, "-n", c.ns, "get", "pod", name).Run() == nil
+}
+
+// taskSpec is a reusable task: reuse needs a writable repository.
+func taskSpec(t *testing.T, id, task string) runtimekit.WorkspaceSpec {
+	sp := specFor(t, id, core.RepoSpec{Name: "hello", URL: "https://github.com/octocat/Hello-World.git", Write: true})
+	sp.TaskKey = task
+	return sp
+}
+
+// runTask starts a run of spec with script, collects it and requires success.
+func (c *capacityEnv) runTask(t *testing.T, sp runtimekit.WorkspaceSpec, script string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	ws, err := c.e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script + "; " + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+	if _, err := c.e.Start(ctx, ws, cmd); err != nil {
+		t.Fatalf("start %s: %v", sp.RunID, err)
+	}
+	out, err := c.e.Collect(ctx, ws)
+	if err != nil || out.State != core.RunStateSucceeded {
+		t.Fatalf("collect %s: %+v, %v", sp.RunID, out, err)
+	}
+	if err := c.e.Teardown(ctx, ws.RunID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// idleTask leaves task's pod idle: run, then StopTask.
+func (c *capacityEnv) idleTask(t *testing.T, task, script string) string {
+	t.Helper()
+	c.runTask(t, taskSpec(t, "it-"+task+fmt.Sprint(time.Now().UnixNano()), task), script)
+	if err := c.e.StopTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	pod := c.e.taskPod(task)
+	if !c.podExists(pod) {
+		t.Fatalf("pod %s missing after StopTask", pod)
+	}
+	return pod
+}
+
+func reusing() Config { return Config{Config: common.Config{Reuse: true}} }
+
+func TestLiveQuotaEvictsOldestIdleTaskPod(t *testing.T) {
+	c := newCapacityEnv(t, 2, reusing())
+	podA := c.idleTask(t, "task-a", "true")
+	time.Sleep(2100 * time.Millisecond) // idle stamps have one-second resolution
+	podB := c.idleTask(t, "task-b", "true")
+
+	start := time.Now()
+	c.runTask(t, taskSpec(t, fmt.Sprintf("it-c-%d", time.Now().UnixNano()), "task-c"), "echo from-c")
+	t.Logf("run C succeeded after %s", time.Since(start).Round(time.Second))
+
+	ev := c.evictions()
+	if len(ev) == 0 {
+		t.Fatalf("no idle pod was evicted; logs: %v", c.logs)
+	}
+	if ev[0] != podA || c.podExists(podA) {
+		t.Fatalf("oldest idle pod %s was not evicted first: evictions %v", podA, ev)
+	}
+	t.Logf("evicted %v; %s still exists: %v", ev, podB, c.podExists(podB))
+}
+
+func TestLiveEvictionSparesPodWithUnpushedCommits(t *testing.T) {
+	c := newCapacityEnv(t, 2, reusing())
+	// A is the oldest idle pod and holds a commit that exists nowhere else.
+	podA := c.idleTask(t, "task-a", `cd /workspace/hello && git -c user.name=t -c user.email=t@t commit --allow-empty -qm local-only`)
+	time.Sleep(2100 * time.Millisecond)
+	podB := c.idleTask(t, "task-b", "true")
+
+	c.runTask(t, taskSpec(t, fmt.Sprintf("it-c-%d", time.Now().UnixNano()), "task-c"), "echo from-c")
+
+	if !c.podExists(podA) {
+		t.Fatalf("pod %s with unpushed commits was evicted", podA)
+	}
+	if c.podExists(podB) {
+		t.Fatalf("clean idle pod %s was not evicted", podB)
+	}
+	for _, p := range c.evictions() {
+		if p == podA {
+			t.Fatalf("log says %s was evicted", podA)
+		}
+	}
+}
+
+func TestLiveBadImageFailsFast(t *testing.T) {
+	c := newCapacityEnv(t, 0, Config{Image: "does-not-exist.invalid/nope:1"})
+	c.e.cfg.Image = "does-not-exist.invalid/nope:1"
+	c.e.tmpl, _ = ParseTemplate(nil, c.e.cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	ws, err := c.e.Prepare(ctx, specFor(t, fmt.Sprintf("it-bad-%d", time.Now().UnixNano())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.e.Teardown(context.Background(), ws.RunID) })
+	start := time.Now()
+	_, err = c.e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"})
+	took := time.Since(start)
+	if err == nil {
+		t.Fatal("Start succeeded with an image that does not exist")
+	}
+	t.Logf("failed after %s: %v", took.Round(time.Second), err)
+	if took > 60*time.Second {
+		t.Fatalf("took %s, want under 60s", took)
+	}
+	if !strings.Contains(err.Error(), "ErrImagePull") && !strings.Contains(err.Error(), "ImagePullBackOff") {
+		t.Fatalf("error %q names neither ErrImagePull nor ImagePullBackOff", err)
+	}
+}
+
+func TestLiveRunWaitsForQuotaAndStartsWhenFirstFinishes(t *testing.T) {
+	c := newCapacityEnv(t, 1, Config{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	prep := func(id string) (runtimekit.Workspace, runtimekit.AgentCmd) {
+		ws, err := c.e.Prepare(ctx, specFor(t, fmt.Sprintf("%s-%d", id, time.Now().UnixNano())))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.e.Teardown(context.Background(), ws.RunID) })
+		return ws, runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", "sleep 600"}}
+	}
+	ws1, cmd1 := prep("it-q1")
+	if _, err := c.e.Start(ctx, ws1, cmd1); err != nil {
+		t.Fatal(err)
+	}
+	ws2, _ := prep("it-q2")
+	cmd2 := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", "echo second-ran; " + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws2.OutDir}}
+	done := make(chan error, 1)
+	go func() { _, err := c.e.Start(ctx, ws2, cmd2); done <- err }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("second Start returned while the quota is held: %v", err)
+	case <-time.After(10 * time.Second):
+	}
+	if err := c.e.Stop(ctx, ws1.RunID); err != nil {
+		t.Fatal(err)
+	}
+	released := time.Now()
+	if err := c.e.Teardown(ctx, ws1.RunID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second Start: %v", err)
+		}
+	case <-time.After(2 * time.Minute):
+		t.Fatal("second Start did not return after the first run was torn down")
+	}
+	t.Logf("second run started %s after the first was torn down", time.Since(released).Round(time.Second))
+	out, err := c.e.Collect(ctx, ws2)
+	if err != nil || out.State != core.RunStateSucceeded || !strings.Contains(out.Stdout, "second-ran") {
+		t.Fatalf("second run: %+v, %v", out, err)
 	}
 }
