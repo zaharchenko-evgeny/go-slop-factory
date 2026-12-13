@@ -15,7 +15,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
-// readGate holds the first ReadTask of task id, across every tracker built on it, until release is closed.
+// readGate holds every ReadTask of task id, across every tracker built on it, until release is
+// closed. More than one component reads a task per pass (a drive and the reconcile graph check), so
+// the gate holds them all; letting a second reader through would hide the blocked one.
 type readGate struct {
 	id      string
 	once    sync.Once
@@ -30,15 +32,11 @@ type blockingTracker struct {
 
 func (b *blockingTracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, error) {
 	if g := b.g; ref.ID == g.id {
-		first := false
-		g.once.Do(func() { first = true })
-		if first {
-			close(g.blocked)
-			select {
-			case <-g.release:
-			case <-ctx.Done():
-				return core.TaskFacts{}, ctx.Err()
-			}
+		g.once.Do(func() { close(g.blocked) })
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return core.TaskFacts{}, ctx.Err()
 		}
 	}
 	return b.Tracker.ReadTask(ctx, ref)

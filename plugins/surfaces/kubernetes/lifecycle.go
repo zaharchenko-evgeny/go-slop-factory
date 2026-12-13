@@ -65,12 +65,16 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition) ([]Object,
 	if cur.replicas > 1 {
 		return nil, nil, cur, fmt.Errorf("statefulset %s has %d replicas: the orchestrator is a single writer, scale it to 1 or 0", ResourceName(def.Factory.Name), cur.replicas)
 	}
-	files, err := CollectFiles(def.Dir)
+	files, err := kubekit.CollectFiles(def.Dir)
+	if err != nil {
+		return nil, nil, cur, err
+	}
+	img, err := s.orchestratorImage(def)
 	if err != nil {
 		return nil, nil, cur, err
 	}
 	in := Input{
-		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: s.cfg.Image,
+		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: img,
 		StorageSize: s.cfg.Storage.Size, StorageClass: s.cfg.Storage.Class, Grace: int(s.cfg.grace.Seconds()),
 		EnvFrom: s.cfg.EnvFrom, Replicas: cur.replicas, PollSeconds: int(s.pollInterval().Seconds()),
 		WebhookService: s.cfg.Webhooks.Service, IngressHost: s.cfg.Webhooks.Ingress.Host, Files: files,

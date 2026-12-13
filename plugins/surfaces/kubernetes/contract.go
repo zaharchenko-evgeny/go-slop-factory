@@ -18,6 +18,9 @@ func (s *Surface) Validate(def core.Definition) (*core.CompiledWorkflow, error) 
 	if err := s.checkExecutor(runtimekit.Config(def)); err != nil {
 		return nil, err
 	}
+	if _, err := s.orchestratorImage(def); err != nil {
+		return nil, err
+	}
 	return cw, nil
 }
 

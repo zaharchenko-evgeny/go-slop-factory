@@ -62,6 +62,7 @@ defaults:
     GH_TOKEN:
       required: true
       secret: true
+      provided_by: surface # Air injects jetbrains-air[bot]; never upload the deployer's token
       description: GitHub token used for PRs, reviews, CI status, thread resolution, and merges
   settings:
     branch_pattern: "ez/factory/{ticket}-{slug}"

@@ -148,7 +148,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown node %q", nodeName)
 	}
-	roleName, err := d.checkAgent(meta, node)
+	roleName, agent, err := d.checkAgent(meta, node)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -171,23 +171,19 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			return nil, nil, err
 		}
 	}
-	var toolDirs []string
-	if caps.Isolation == "host" {
-		d.toolsMu.Lock()
-		bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), runtimekit.ResolveTools(d.def, envName, roleName))
-		d.toolsMu.Unlock()
-		if err != nil {
-			return nil, nil, fmt.Errorf("install tools: %w", err)
-		}
-		toolDirs = bins
-	}
 	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
-		ToolBinDirs: toolDirs,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: prepare workspace: %w", errInfraLaunch, err)
+	}
+	if caps.Isolation == "host" {
+		bins, err := d.installHostTools(ctx, ws, runtimekit.ResolveTools(d.def, envName, roleName, agent))
+		if err != nil {
+			return nil, nil, err
+		}
+		ws.Meta["tool_path"] = strings.Join(bins, string(os.PathListSeparator))
 	}
 	var savedCompletion *runtimekit.RunCompletion
 	var savedPub savedAgentCompletion
@@ -237,6 +233,18 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, publication, err
 	}
 	return &out, nil, nil
+}
+
+// agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
+func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Duration {
+	if limits.RunTimeoutMinutes <= 0 {
+		return 0
+	}
+	limit := time.Duration(limits.RunTimeoutMinutes) * time.Minute
+	if askPol.Enabled && askPol.WaitTimeout > 0 {
+		limit += askPol.WaitTimeout
+	}
+	return limit
 }
 
 func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
@@ -352,30 +360,27 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 			return d.checkpoint(context.WithoutCancel(ctx), runID, recovery)
 		}}
 	}
-	runCtx := ctx
-	if mins := d.def.Workflow.Settings.Limits.RunTimeoutMinutes; mins > 0 {
-		limit := time.Duration(mins) * time.Minute
-		if askPol.Enabled && askPol.WaitTimeout > 0 {
-			limit += askPol.WaitTimeout
-		}
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, limit)
-		defer cancel()
-	}
-	if err := runCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return out, recovery, fmt.Errorf("start agent: %w", err)
 	}
-	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
 		return out, recovery, err
 	}
-	preHead := d.preRunHead(runCtx, ws)
-	handle, err := d.ex.Start(runCtx, ws, cmd)
+	preHead := d.preRunHead(ctx, ws)
+	handle, err := d.ex.Start(ctx, ws, cmd)
 	if err != nil {
 		return out, recovery, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
 	}
 	d.s.logf("run %s: start node=%s env=%s task=%s agent=%s", runID, nodeName, envName, meta.Task.ID, meta.Agent)
-	if err := d.checkpointBeforeLaunch(runCtx, runID); err != nil {
+	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
 		return out, recovery, err
+	}
+	// The run limit starts after Start, so a pod that waits for capacity does not consume it.
+	runCtx := ctx
+	if limit := agentRunLimit(d.def.Workflow.Settings.Limits, askPol); limit > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
 	}
 	if err := d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{State: core.RunStateRunning, ExternalID: handle.ExternalID}); err != nil {
 		stopErr := d.ex.Stop(context.WithoutCancel(ctx), runID)

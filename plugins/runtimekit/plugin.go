@@ -9,8 +9,8 @@ import (
 )
 
 // Plugin registers the agent runtime domain: it owns the models, defaults, skills, mcps, tools,
-// roles, agents and executors sections, starts no node run by a human, and checks that nodes and
-// environments name declared agents, roles, skills, MCP servers and tools.
+// roles, agents, executors and engine sections, starts no node run by a human, and checks that
+// nodes and environments name declared agents, roles, skills, MCP servers and tools.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -44,6 +44,7 @@ func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string)
 	}
 	d := Config(cw.Definition)
 	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
+	errs = append(errs, checkEnvVars(d)...)
 	errs = append(errs, checkRoles(d)...)
 	errs = append(errs, checkAgents(d)...)
 	errs = append(errs, checkSurfaceRuntime(cw, reg, surfaceName, d)...)
@@ -87,6 +88,22 @@ func checkRoles(d Declared) []error {
 				errs = append(errs, fmt.Errorf("role %q: unknown tool %q", roleName, t))
 			}
 		}
+	}
+	return errs
+}
+
+func checkEnvVars(d Declared) []error {
+	var errs []error
+	check := func(where string, env map[string]EnvVarSpec) {
+		for _, k := range slices.Sorted(maps.Keys(env)) {
+			if p := env[k].ProvidedBy; p != "" && p != ProvidedBySurface {
+				errs = append(errs, fmt.Errorf("%s env var %q: unknown provided_by %q (want %q)", where, k, p, ProvidedBySurface))
+			}
+		}
+	}
+	check("defaults", d.Defaults.Env)
+	for _, r := range slices.Sorted(maps.Keys(d.Roles)) {
+		check(fmt.Sprintf("role %q", r), d.Roles[r].Env)
 	}
 	return errs
 }

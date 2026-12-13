@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
 type obj = map[string]any
@@ -221,7 +223,7 @@ func TestRenderWebhookServiceAndIngress(t *testing.T) {
 
 func TestRenderDefinitionLimitsAndKeys(t *testing.T) {
 	in := base()
-	in.Files = map[string][]byte{"big.txt": bytes.Repeat([]byte("x"), MaxDefinitionBytes+1)}
+	in.Files = map[string][]byte{"big.txt": bytes.Repeat([]byte("x"), kubekit.MaxDefinitionBytes+1)}
 	if _, err := Render(in); err == nil || !strings.Contains(err.Error(), "ConfigMap limit") {
 		t.Errorf("big definition: %v", err)
 	}

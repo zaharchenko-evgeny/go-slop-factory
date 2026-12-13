@@ -24,6 +24,7 @@ Keys sit under `trackers.<name>`.
 - With no `trackers` at all, the factory uses tracker `local` at `<state>/<factory>/tasks.sqlite` and binds it to every environment without a tracker.
 - The file opens in WAL mode with a 5 second busy timeout.
 - Stage `done` closes the task.
+- `factory task submit --blocked-by R1,R2` writes those refs into the task's `blockers` list, which gates `blockers_closed`.
 
 ## Example
 

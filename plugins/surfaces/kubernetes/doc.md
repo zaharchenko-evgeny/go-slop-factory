@@ -12,7 +12,7 @@ All objects carry `app.kubernetes.io/part-of=<factory>` and `app.kubernetes.io/m
 | Object | Name | Purpose |
 | --- | --- | --- |
 | ServiceAccount, Role, RoleBinding | `factory-<factory>` | Pods, `pods/exec`, `pods/log` and NetworkPolicies in the namespace: what the `pod` executor needs. |
-| ConfigMap | `factory-<factory>-definition` | The definition directory, mounted read-only at `/etc/factory/definition`. |
+| ConfigMap | `factory-<factory>-definition` | The definition directory, mounted read-only at `/etc/factory/definition` in the orchestrator pod and in every agent pod it starts in its own namespace. |
 | StatefulSet | `factory-<factory>` | One pod, `replicas` 0 or 1 only. A volume claim `state` holds `/var/lib/factory`. |
 | Service, Ingress | `factory-<factory>` | Only when `webhooks` is set. |
 | your `manifests` | | Applied as they are, plus the two labels. |
@@ -26,7 +26,7 @@ The pod template carries a hash of the definition as an annotation, so `deploy` 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | yes | | Must be `kubernetes`. |
-| `image` | string | yes | | Orchestrator image: the `factory` binary with `sh`, `git` and `kubectl`. Build it from the `Dockerfile` in this repository. |
+| `image` | string | no | the pinned engine's release image | Orchestrator image: the `factory` binary with `sh`, `git` and `kubectl`. Build it from the `Dockerfile` in this repository, or set `engine.version` in `factory.yaml` to default to `ghcr.io/<engine repo owner>/factory:<engine.version>`; the owner is `engine.repo`'s, `zaharchenko-evgeny` unless set. |
 | `context` | string | no | current kubectl context | kubeconfig context for `deploy`, `start`, `stop`, `status` and `undeploy`. Set it: a wrong current context deploys to the wrong cluster. |
 | `namespace` | string | no | `default` | Namespace of the orchestrator and, by default, of the agent pods. |
 | `storage.size` | quantity | no | `1Gi` | Size of the state PVC (journal, run dirs, logs, a sqlite or markdown tracker). |
@@ -46,7 +46,7 @@ An unknown key fails. `worktree_root` is not read.
 
 | Command | What it does |
 | --- | --- |
-| `deploy [--plan]` | Renders the manifests and shows `kubectl diff --server-side`. Without `--plan` it applies them. A definition above 1 MiB fails: ConfigMaps cannot hold more. |
+| `deploy [--plan]` | Renders the manifests and shows `kubectl diff --server-side`. Without `--plan` it applies them. A definition above 1 MiB fails: ConfigMaps cannot hold more, and so does a symlink that points outside the definition directory: only files inside it are shipped. |
 | `start` | Scales the StatefulSet to 1 and waits for the rollout. The pod ensures the tracker stages, then runs the loop. |
 | `start --foreground` | Runs the loop in this process. Only the orchestrator pod does it (`POD_NAME` must be `factory-<factory>-0`); anywhere else it fails, so a laptop never runs a second driver. |
 | `stop [--now]` | Scales to 0. `--now` also force-deletes the pod. |

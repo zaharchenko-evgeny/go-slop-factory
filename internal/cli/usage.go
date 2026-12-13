@@ -26,7 +26,8 @@ Lifecycle commands:
   registry <list|add|remove>      Manage the local factory registry
   task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
                                   Submit, attach, change stage, inspect, open locally, reply to, reset limits,
-                                  follow up, exec in sandbox, and hand back tasks
+                                  follow up, exec in sandbox, and hand back tasks. Submit takes
+                                  --blocked-by R1,R2 and a --batch whose entries may set key and blocked_by
   task reset-limits <ref> [--env E] [--tracker T] [--reason R]
                                   Reset a task's agent-run, fix-round, and spend counters without deleting run history
   run <task> [--step] [--dry-run] [--env E] [--tracker T]
@@ -47,10 +48,14 @@ Agent & automation commands:
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
   mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
+  setup --env E --root D [--role R] [--agent A] [--skills-dir S]
+                                  Install the run's tools under D (and its skills with --skills-dir)
 
 Setup & observability commands:
   init <name> [--tracker T] [--surface S] [--template minimal|multi-repo]
-  doctor                          Run validate, then check skills, prompts, notifications, env
+  version [--json]                Print this binary's engine version ("dev" for a source build)
+  doctor                          Run validate, then check skills, prompts, notifications, env, and the
+                                  task dependency graph (cycles, dangling blockers, stalled waits)
   skills install --agent A        Install embedded engine skills for an agent harness
   ui [--addr 127.0.0.1:8765] [--all] [--export dir]
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies

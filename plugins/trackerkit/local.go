@@ -118,7 +118,9 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	now := b.Now()
 	t := &Task{
 		ID: id, Title: spec.Title, Body: spec.Body,
-		Labels: append([]string(nil), spec.Labels...), Fields: core.CloneMap(spec.Fields),
+		Labels:    append([]string(nil), spec.Labels...),
+		Fields:    core.CloneMap(spec.Fields),
+		Blockers:  append([]string(nil), spec.BlockedBy...),
 		UpdatedAt: now,
 	}
 	if t.Fields == nil {
@@ -181,6 +183,8 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 		State:                    t.State,
 		Labels:                   append([]string{}, t.Labels...),
 		Assignee:                 t.Assignee,
+		Blockers:                 append([]string{}, t.Blockers...),
+		Children:                 append([]string{}, t.Children...),
 		BlockersClosed:           allClosed(t.Blockers),
 		ChildrenClosed:           allClosed(t.Children),
 		Comments:                 comments,
@@ -260,6 +264,9 @@ func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
 }
 
 func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Time) error {
+	if err := ValidateCommentBody(eff); err != nil {
+		return err
+	}
 	switch eff.Kind {
 	case core.EffectStageSet:
 		stage := ArgValue(eff)
@@ -295,9 +302,9 @@ func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Ti
 		}
 		t.Fields[fs.Name] = fs.Value
 	case EffectCommentPut:
-		t.Comments = append(t.Comments, b.botComment(t, Str(eff.Args["body"]), "", now))
+		t.Comments = append(t.Comments, b.botComment(t, CommentBody(eff), "", now))
 	case EffectCommentUpsert:
-		slot, body := Str(eff.Args["slot"]), Str(eff.Args["body"])
+		slot, body := Str(eff.Args["slot"]), CommentBody(eff)
 		for i := range t.Comments {
 			if slot != "" && t.Comments[i].Slot == slot {
 				t.Comments[i].Body = body

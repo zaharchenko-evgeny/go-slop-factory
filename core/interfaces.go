@@ -25,6 +25,8 @@ type NewTaskSpec struct {
 	Stage  string            `json:"stage,omitempty"`
 	Labels []string          `json:"labels,omitempty"`
 	Fields map[string]string `json:"fields,omitempty"`
+	// BlockedBy lists refs on the same tracker that must close before this task proceeds.
+	BlockedBy []string `json:"blocked_by,omitempty"`
 }
 
 // TaskCreator is implemented by trackers that can create standalone root tasks.
@@ -98,6 +100,13 @@ type RunStatsSurface interface {
 // JournalSurface is optionally implemented by a Surface that declares a default journal plugin.
 type JournalSurface interface {
 	DefaultJournal() string
+}
+
+// EnvSupplyingSurface is optionally implemented by a Surface that reaches agents without a local
+// export: it injects the value of a provided_by env spec itself, and it deploys through the local gh
+// login rather than a GH_TOKEN the deployer exported. A surface without it needs the export.
+type EnvSupplyingSurface interface {
+	SuppliesEnv() bool
 }
 
 // HaltSurface is optionally implemented by a Surface that supports a local kill switch.

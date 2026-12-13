@@ -421,3 +421,15 @@ func (l *loop) pruneIdle(ctx context.Context, now time.Time) {
 		}
 	}()
 }
+
+// installHostTools installs the run's tools into the host tool cache. A script tool runs in the
+// run's workspace, so a dirty definition checkout cannot fail the run.
+func (d *driver) installHostTools(ctx context.Context, ws runtimekit.Workspace, tools []runtimekit.Tool) ([]string, error) {
+	d.toolsMu.Lock()
+	defer d.toolsMu.Unlock()
+	bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools, ws.WorkDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: install tools: %w", errInfraLaunch, err)
+	}
+	return bins, nil
+}

@@ -27,6 +27,9 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 	if err != nil {
 		return err
 	}
+	if err := a.checkEngineVersion(def); err != nil {
+		return err
+	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
 		return err

@@ -104,13 +104,16 @@ func (a *App) cmdTaskStage(ctx context.Context, dir, surfaceOverride string, arg
 			res.Title = after.Title
 			res.URL = after.URL
 		}
+		if res.Queued {
+			res.Stage = wantStage // report the stage asked for: the daemon applies it in event order
+		}
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, res)
 	}
 	status := "applied"
 	if res.Queued {
-		status = "queued"
+		status = "queued: " + queuedNote
 	} else if res.PreviousStage == wantStage {
 		status = "unchanged"
 	}

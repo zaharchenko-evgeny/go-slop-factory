@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/local"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 func TestFollowupTaskResumesSessionPushesAndSubmitsOutcome(t *testing.T) {
@@ -115,7 +116,10 @@ fi
 				"when": `task.stage == "todo"`,
 				"outcomes": map[string]any{
 					"done": map[string]any{"do": []map[string]any{{"stage.set": "review"}}},
-					"ship": map[string]any{"do": []map[string]any{{"stage.set": "done"}}},
+					"ship": map[string]any{"do": []map[string]any{
+						{"stage.set": "done"},
+						{"comment.put": map[string]any{"body": "$run.summary"}},
+					}},
 				},
 			},
 		},
@@ -179,6 +183,21 @@ fi
 	branchLog := git(t, rwBare, "log", "-1", "--format=%s", res.Branch)
 	if branchLog != "followup: sess-1" {
 		t.Fatalf("remote branch HEAD commit = %q, want %q", branchLog, "followup: sess-1")
+	}
+
+	// The verdict reported no --note, so its comment must carry the agent's final message
+	// instead of landing empty (issues:51).
+	tr, err := reg.NewTracker("md", def.Factory.Trackers["md"])
+	if err != nil {
+		t.Fatalf("NewTracker: %v", err)
+	}
+	facts, err := tr.ReadTask(ctx, ref)
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	cs := trackerkit.Comments(facts)
+	if len(cs) != 1 || !strings.Contains(cs[0].Body, "resumed=sess-1") {
+		t.Fatalf("verdict comment must hold the agent's final message, got %+v", cs)
 	}
 
 	// --no-resume forces a fresh session and allows switching to another agent ("extra").
@@ -272,6 +291,7 @@ func (f *fakeContainerExec) StopTask(_ context.Context, taskKey string) error {
 }
 func (f *fakeContainerExec) ReleaseTask(context.Context, string) error        { return nil }
 func (f *fakeContainerExec) PruneIdle(context.Context, []string) (int, error) { return 0, nil }
+func (f *fakeContainerExec) EvictIdle(context.Context) ([]string, error)      { return nil, nil }
 
 func TestExecTaskUsesContainerExecutorRestoreAndPush(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())

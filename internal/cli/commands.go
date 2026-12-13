@@ -86,6 +86,9 @@ func laptopCommands() map[string]command {
 		"plugins": laptopCmd(func(a *App, _ context.Context, c invocation) error {
 			return a.cmdPlugins(c.args, c.json)
 		}),
+		"version": laptopCmd(func(a *App, _ context.Context, c invocation) error {
+			return a.cmdVersion(c.args, c.json)
+		}),
 		"init": laptopCmd(func(a *App, _ context.Context, c invocation) error {
 			return a.cmdInit(c.dir, c.args)
 		}),
@@ -101,8 +104,8 @@ func laptopCommands() map[string]command {
 		"validate": laptopCmd(func(a *App, _ context.Context, c invocation) error {
 			return a.cmdValidate(c.dir, c.surface, c.args, c.json)
 		}),
-		"doctor": laptopCmd(func(a *App, _ context.Context, c invocation) error {
-			return a.cmdDoctor(c.dir, c.surface, c.json)
+		"doctor": laptopCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdDoctor(ctx, c.dir, c.surface, c.args, c.json)
 		}),
 		"deploy": laptopCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdDeploy(ctx, c.dir, c.surface, c.args, c.json)
@@ -229,6 +232,9 @@ func agentCommands() map[string]command {
 		}),
 		"mcp": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdMCP(ctx, c.dir, c.args)
+		}),
+		"setup": agentCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdSetup(ctx, c.dir, c.args)
 		}),
 	}
 }

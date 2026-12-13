@@ -21,7 +21,7 @@ Runs `codex exec --json [--model M] [-c model_reasoning_effort=R] -`. The traili
 
 ## Prerequisites
 
-- The `codex` CLI on the executor `PATH` (host or image).
+- `codex` is a tool of the run: the engine installs it from npm (`@openai/codex`, pinned in Go) unless `factory.yaml` declares a `tools.codex` entry, which replaces the default. On `worktree`, the installed default tool goes first on `PATH` and shadows a `codex` CLI the user installed.
 
 ## Caveats
 

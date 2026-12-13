@@ -69,6 +69,9 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object 
 	var out []object
 	for _, k := range slices.Sorted(maps.Keys(specs)) {
 		spec := specs[k]
+		if spec.ProvidedBy != "" && spec.Value == "" {
+			continue // the surface injects its own value; never replace it with the deployer's
+		}
 		value := cmp.Or(spec.Value, s.getenv(k))
 		if value == "" && spec.Secret {
 			continue // never blank a secret Air already holds
@@ -129,6 +132,10 @@ func (s *Surface) Isolation(core.Definition) (string, error) { return "container
 func (s *Surface) RunsHarness(agent runtimekit.Agent) bool {
 	return agent != nil && !runtimekit.IsLocalOnlyAgent(agent)
 }
+
+// SuppliesEnv reports that Air supplies env values the deployer does not export: it injects
+// provided_by variables itself, and its deploy reads the local gh login.
+func (s *Surface) SuppliesEnv() bool { return true }
 
 // nodeAgent is the Air view of the agent that runs one workflow node.
 type nodeAgent struct {

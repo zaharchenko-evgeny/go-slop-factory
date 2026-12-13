@@ -8,13 +8,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -38,10 +38,7 @@ type client struct {
 // run is authenticated instead of sharing the anonymous API quota. Cached once per process.
 func ghCLIToken() string {
 	ghToken.Do(func() {
-		out, err := exec.Command("gh", "auth", "token").Output()
-		if err == nil {
-			ghTokenValue = strings.TrimSpace(string(out))
-		}
+		ghTokenValue = runtimekit.GHAuthToken()
 	})
 	return ghTokenValue
 }

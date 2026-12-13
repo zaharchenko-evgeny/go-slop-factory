@@ -188,8 +188,10 @@
     "url": "https://github.com/example/repo/issues/42",
     "data": {
       "assignee": "",
+      "blockers": [],
       "blockers_closed": false,
       "body": "Users land on /login after the redirect.",
+      "children": [],
       "children_closed": false,
       "comments": null,
       "history": null,

@@ -22,8 +22,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// Tool is a tool bundle resolved from the definition. Dir is the definition directory, which a
-// script tool runs from.
+// Tool is a tool bundle resolved from the definition. Dir is the definition directory, which
+// resolves Script.
 type Tool struct {
 	Name string   `json:"name"`
 	Spec ToolSpec `json:"spec"`
@@ -35,8 +35,9 @@ type packageToolSpec struct {
 	NPM []string `yaml:"npm" json:"npm"`
 }
 
-// ResolveTools returns the ordered, deduped tools of defaults + environment + role.
-func ResolveTools(def core.Definition, envName, roleName string) []Tool {
+// ResolveTools returns the ordered, deduped tools of defaults + environment + role + the agent's
+// default tool. An entry in tools with the same name replaces a default spec.
+func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []Tool {
 	d := Config(def)
 	var names []string
 	names = append(names, d.Defaults.Tools...)
@@ -46,13 +47,34 @@ func ResolveTools(def core.Definition, envName, roleName string) []Tool {
 	if role, ok := d.Roles[roleName]; ok {
 		names = append(names, role.Tools...)
 	}
+	defaultName, defaultSpec := agentDefaultTool(agent)
+	if defaultName != "" {
+		names = append(names, defaultName)
+	}
 	var out []Tool
 	for _, n := range dedupe(names) {
-		if spec, ok := d.Tools[n]; ok {
+		spec, ok := d.Tools[n]
+		if !ok && n == defaultName {
+			spec, ok = defaultSpec, true
+		}
+		if ok {
 			out = append(out, Tool{Name: n, Spec: spec, Dir: def.Dir})
 		}
 	}
 	return out
+}
+
+// agentDefaultTool returns the tool the agent installs for itself; empty when it provides none.
+func agentDefaultTool(agent Agent) (string, ToolSpec) {
+	tp, ok := agent.(ToolProvider)
+	if !ok || agent == nil {
+		return "", ToolSpec{}
+	}
+	name, spec := tp.DefaultTool()
+	if name == "" {
+		return "", ToolSpec{}
+	}
+	return name, spec
 }
 
 // toolHash returns a deterministic 16-hex-char hash of one tool spec, including any Script content.
@@ -71,12 +93,12 @@ func toolHash(t Tool) string {
 }
 
 // EnsureTools installs each tool into <root>/<tool>/<tool hash>/ once and returns each tool's bin
-// directory.
+// directory. A script tool runs in workDir, so a run measures its own workspace.
 // shortcut: no cross-process lock, concurrent first runs may duplicate work; add flock if that bites.
-func EnsureTools(ctx context.Context, root string, tools []Tool) ([]string, error) {
+func EnsureTools(ctx context.Context, root string, tools []Tool, workDir string) ([]string, error) {
 	bins := make([]string, 0, len(tools))
 	for _, t := range tools {
-		binDir, err := ensureTool(ctx, root, t)
+		binDir, err := ensureTool(ctx, root, t, workDir)
 		if err != nil {
 			return nil, err
 		}
@@ -85,12 +107,14 @@ func EnsureTools(ctx context.Context, root string, tools []Tool) ([]string, erro
 	return bins, nil
 }
 
-func ensureTool(ctx context.Context, root string, t Tool) (string, error) {
+func ensureTool(ctx context.Context, root string, t Tool, workDir string) (string, error) {
 	if t.Name == "" || t.Name == "." || t.Name == ".." || strings.ContainsAny(t.Name, `/\`) {
 		return "", fmt.Errorf("invalid tool name %q", t.Name)
 	}
 	dir := filepath.Join(root, t.Name, toolHash(t))
 	binDir := filepath.Join(dir, "bin")
+	// The marker outlives the workspace it was written from, so a script tool smokes the first
+	// run's tree only. A tree-dependent gate does not belong in a script tool.
 	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
 		return binDir, nil
 	}
@@ -130,7 +154,7 @@ func ensureTool(ctx context.Context, root string, t Tool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := run(t.Dir, "sh", p); err != nil {
+		if err := run(workDir, "sh", p); err != nil {
 			return "", err
 		}
 	}

@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	workspaceVolume = "workspace"
-	factoryBinName  = "factory-bin"
-	stateVolume     = "factory-state"
-	factoryBinDir   = "/opt/factory/bin"
-	labelPrefix     = "factory."
+	workspaceVolume  = "workspace"
+	definitionVolume = "definition"
+	factoryBinName   = "factory-bin"
+	stateVolume      = "factory-state"
+	factoryBinDir    = "/opt/factory/bin"
+	labelPrefix      = "factory."
 
 	labelName = "factory.name"
 	labelRun  = "factory.run"
@@ -50,6 +51,10 @@ type PodInput struct {
 	StateDir    string
 	Labels      map[string]string
 	Annotations map[string]string
+	// DefinitionName mounts that ConfigMap read-only at kubekit.DefinitionDir; empty mounts none.
+	DefinitionName string
+	// DefinitionItems map each ConfigMap key back to its relative path.
+	DefinitionItems []map[string]string
 }
 
 func asObj(v any) obj {
@@ -136,9 +141,12 @@ func (t *Template) validate(c Config) error {
 		if mm["mountPath"] == common.ContainerWorkspaceRoot || mm["name"] == workspaceVolume {
 			return fmt.Errorf("pod_template: the %s volume and mount are owned by the executor", common.ContainerWorkspaceRoot)
 		}
+		if mm["mountPath"] == kubekit.DefinitionDir || mm["name"] == definitionVolume {
+			return fmt.Errorf("pod_template: the definition volume and %s mount are owned by the executor", kubekit.DefinitionDir)
+		}
 	}
 	for _, v := range asList(spec["volumes"]) {
-		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || n == stateVolume || (t.factoryImage != "" && n == factoryBinName) {
+		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || n == stateVolume || n == definitionVolume || (t.factoryImage != "" && n == factoryBinName) {
 			return fmt.Errorf("pod_template: volume %q is owned by the executor", n)
 		}
 	}
@@ -217,6 +225,14 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 	if in.StateDir != "" {
 		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": stateVolume, "emptyDir": obj{}})
 		mounts = append(mounts, obj{"name": stateVolume, "mountPath": in.StateDir})
+	}
+	if in.DefinitionName != "" {
+		cm := obj{"name": in.DefinitionName}
+		if len(in.DefinitionItems) > 0 {
+			cm["items"] = in.DefinitionItems
+		}
+		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": definitionVolume, "configMap": cm})
+		mounts = append(mounts, obj{"name": definitionVolume, "mountPath": kubekit.DefinitionDir, "readOnly": true})
 	}
 	agent["volumeMounts"] = mounts
 	return json.Marshal(pod)

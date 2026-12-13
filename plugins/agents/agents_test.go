@@ -269,3 +269,32 @@ func TestLocalOnlyHarnesses(t *testing.T) {
 		}
 	}
 }
+
+// Every built-in CLI harness is a tool of the run, pinned in Go; command installs nothing.
+func TestDefaultToolPinsTheHarnessCLI(t *testing.T) {
+	for _, h := range []harness{claude, codex, pi, junie} {
+		tp, ok := any(h).(runtimekit.ToolProvider)
+		if !ok {
+			t.Fatalf("%s: harness is not a ToolProvider", h.name)
+		}
+		name, spec := tp.DefaultTool()
+		if name != h.name || name != h.binary {
+			t.Fatalf("%s: tool %q, want %q", h.name, name, h.binary)
+		}
+		var pkgs struct {
+			NPM []string `yaml:"npm"`
+		}
+		if err := spec.Decode(&pkgs); err != nil {
+			t.Fatalf("%s: decode spec: %v", h.name, err)
+		}
+		if len(pkgs.NPM) != 1 || !strings.Contains(pkgs.NPM[0], "@") || strings.HasSuffix(pkgs.NPM[0], "@") {
+			t.Fatalf("%s: npm package must carry a pinned version, got %q", h.name, pkgs.NPM)
+		}
+	}
+	if _, ok := any(command{}).(runtimekit.ToolProvider); ok {
+		t.Fatal("command must not provide a default tool")
+	}
+	if name, _ := shell.DefaultTool(); name != "" {
+		t.Fatalf("shell default tool = %q, want none", name)
+	}
+}

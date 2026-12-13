@@ -96,6 +96,7 @@ func newRegistry() (*core.Registry, error) {
 			return nil, err
 		}
 	}
+	runtimekit.RegisterExecutor(reg, "delayed-start", delayedStartFactory)
 	return reg, nil
 }
 
