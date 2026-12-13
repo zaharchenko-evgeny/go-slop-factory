@@ -94,6 +94,9 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 		}
 	}
 	// the checkout needs the git host, so the policy lands after it and before the agent runs
+	if err := e.Preflight(ctx, ws, cmd); err != nil {
+		return fail(err)
+	}
 	if err := e.applyPolicy(ctx, pod, entry, ws.RunID); err != nil {
 		return fail(err)
 	}

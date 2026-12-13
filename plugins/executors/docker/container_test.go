@@ -85,14 +85,15 @@ func TestDockerContainerCheckoutAndReuse(t *testing.T) {
 			}
 		}
 		return runtimekit.WorkspaceSpec{
-			FactoryName: "demo",
-			RunID:       runID,
-			TaskKey:     "app-T-1",
-			TaskRoot:    taskRoot,
-			Branch:      "ez/T-1",
-			StateDir:    stateDir,
-			OutDir:      outDir,
-			ConfigDir:   cfgDir,
+			FactoryName:   "demo",
+			RunID:         runID,
+			TaskKey:       "app-T-1",
+			TaskRoot:      taskRoot,
+			Branch:        "ez/T-1",
+			StateDir:      stateDir,
+			OutDir:        outDir,
+			ConfigDir:     cfgDir,
+			DefinitionDir: t.TempDir(),
 			Environment: core.EnvironmentSpec{
 				Repos: []core.RepoSpec{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
 			},
@@ -218,6 +219,7 @@ func TestDockerReadOnlyEnvSkipsReuseAndRemovesOnTeardown(t *testing.T) {
 		StateDir:        stateDir,
 		OutDir:          outDir,
 		ConfigDir:       cfgDir,
+		DefinitionDir:   t.TempDir(),
 		Environment: core.EnvironmentSpec{
 			Repos: []core.RepoSpec{
 				{Name: "docs", URL: "https://github.com/JetBrains/jbeval.git", Branch: "main"},
@@ -308,7 +310,8 @@ func TestDockerContainerRestorePreparesOnlyWhenCreated(t *testing.T) {
 		return runtimekit.WorkspaceSpec{
 			FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-9",
 			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
-			Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
+			DefinitionDir: t.TempDir(),
+			Environment:   core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
 		}
 	}
 
@@ -447,7 +450,8 @@ func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
 	for _, want := range []string{
 		"-v " + defDir + ":" + defDir + ":ro",
 		"-v " + bin + ":/opt/factory/bin/factory:ro",
-		`sh -c PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + prompt + " claude",
+		`/opt/factory/tools/*/*/bin`,
+		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + prompt + " claude",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("container checkout calls lack %q in:\n%s", want, got)

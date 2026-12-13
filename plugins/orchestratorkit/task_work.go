@@ -119,7 +119,7 @@ func latestTaskRun(ctx context.Context, rs runtimekit.RunStore, ref core.TaskRef
 	return nil
 }
 
-func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
+func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName, agentName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
 	d := tw.d
 	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
 	for _, p := range []string{outDir, skillsDir, configDir} {
@@ -134,6 +134,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		RoleName: roleName, AgentName: agentName,
 	})
 	if err != nil {
 		return runtimekit.Workspace{}, err
@@ -179,7 +180,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.close(ctx)
 
 	runID := core.RunID("exec-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, "", nil)
+	ws, err := tw.prepareWorkspace(ctx, runID, "", "", nil)
 	if err != nil {
 		return runtimekit.ExecResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}

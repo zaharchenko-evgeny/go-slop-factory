@@ -9,6 +9,12 @@ running one on a Linux host; elsewhere it is the release pinned by `engine.versi
 into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `.sha256`.
 `FACTORY_LINUX_BIN` overrides it with an explicit host path.
 
+Before every agent run the sandbox installs the run's tools with `factory setup --env <env>
+--role <role> --agent <agent> --root /opt/factory/tools`, which does nothing when the template
+already holds them, and then checks that the agent CLI is on the `PATH` the agent gets. Every
+installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
+the run by name; a missing agent CLI fails it with the binary, the template and the executor.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
@@ -42,7 +48,7 @@ into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `
 ## Prerequisites
 
 - The `sbx` CLI on `PATH`.
-- Host `tools` are not installed for sandbox runs.
+- Host `tools` are not installed for sandbox runs: the sandbox installs the run's tools into `/opt/factory/tools` and checks the agent CLI is on `PATH`.
 
 ## Caveats
 

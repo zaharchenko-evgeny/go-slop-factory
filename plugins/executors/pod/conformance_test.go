@@ -14,7 +14,7 @@ func TestPodContainerKittest(t *testing.T) {
 		k := newFakeKube(t)
 		long := false
 		k.isLong = func(string) bool { return long }
-		e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}}, k)
+		e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}, NetworkEnforced: true}, k)
 		now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 		e.now = func() time.Time { return now }
 		return kittest.ContainerHarness{
@@ -30,6 +30,7 @@ func TestPodContainerKittest(t *testing.T) {
 			Creates:    func() int { return k.countCalls("create -f -") },
 			Age:        func(d time.Duration) { now = now.Add(d) },
 			Evictable:  true,
+			Image:      "img",
 		}
 	})
 }

@@ -133,7 +133,7 @@ func (f *fakeSandboxes) run(ctx context.Context, args ...string) (Result, error)
 func TestSandboxContainerKittest(t *testing.T) {
 	kittest.RunContainer(t, func(t *testing.T, reuseTTL string) kittest.ContainerHarness {
 		f := &fakeSandboxes{clock: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), boxes: map[string]*fakeSbx{}, gates: map[string]chan struct{}{}}
-		e, err := NewWithRunner("fx", Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}}, f.run)
+		e, err := NewWithRunner("fx", Config{Template: "tmpl", Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}}, f.run)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,6 +176,7 @@ func TestSandboxContainerKittest(t *testing.T) {
 				f.clock = f.clock.Add(d)
 				f.mu.Unlock()
 			},
+			Image: "tmpl",
 		}
 	})
 }

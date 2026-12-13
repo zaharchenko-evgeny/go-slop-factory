@@ -271,6 +271,10 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
+	if err := e.Preflight(ctx, ws, cmd); err != nil {
+		releaseRun()
+		return runtimekit.RunHandle{}, err
+	}
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
 	args := e.execArgs(ws, cmd, envFile, envFlags, common.EnginePathDir(entry.Spec))

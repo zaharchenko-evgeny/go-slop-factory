@@ -25,6 +25,7 @@ func specFor(t *testing.T, id string, repos ...core.RepoSpec) runtimekit.Workspa
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state, TaskKey: "env-t1",
 		Environment: core.EnvironmentSpec{Repos: repos},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		DefinitionDir: t.TempDir(),
 	}
 }
 

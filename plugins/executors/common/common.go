@@ -331,6 +331,9 @@ func Sanitize(s string) string {
 // EngineBinPath is where docker and docker-sandbox mount spec.EngineBinary, first on the agent's PATH.
 const EngineBinPath = runtimekit.EngineBinDir + "/factory"
 
+// ContainerToolsRoot is where a container run installs its tools.
+const ContainerToolsRoot = "/opt/factory/tools"
+
 // RepoMount is one host path to expose to a container.
 type RepoMount struct {
 	Path     string
@@ -383,13 +386,23 @@ func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
 	return append([]string{"sh", "-c", prologue + `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
 }
 
-// PathPrologue is the shell prefix that puts dir first on PATH, or "" when dir is empty.
+// PathPrologue is the shell prefix that puts dir and every tool the preflight installed first on
+// PATH, or "" when dir is empty.
 func PathPrologue(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	return "PATH=" + dir + `:"$PATH"; export PATH; `
+	return ToolsPathPrologue() + "PATH=" + dir + `:"$PATH"; ` + ExportPath
 }
+
+// ToolsPathPrologue puts every installed tool's bin dir first on PATH. A tool's bin dir carries its
+// spec hash, so the glob collects whichever version is installed.
+func ToolsPathPrologue() string {
+	return `for _d in ` + ContainerToolsRoot + `/*/*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done; `
+}
+
+// ExportPath ends a PATH prologue.
+const ExportPath = "export PATH; "
 
 // EnginePathDir is the directory a container run puts first on PATH, or "" when spec mounts no engine.
 func EnginePathDir(spec runtimekit.WorkspaceSpec) string {

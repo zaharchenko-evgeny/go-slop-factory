@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
@@ -23,11 +24,12 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 	agentName := fs.String("agent", "", "agent name")
 	root := fs.String("root", "", "tool install root")
 	skillsDir := fs.String("skills-dir", "", "skills directory (Air only)")
+	offline := fs.Bool("offline", false, "require the tools instead of installing them (network mode none)")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
 	if *envName == "" || *root == "" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory setup --env ENV --root DIR [--role R] [--agent A] [--skills-dir S]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory setup --env ENV --root DIR [--role R] [--agent A] [--skills-dir S] [--offline]")}
 	}
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
@@ -57,7 +59,11 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 			roles = []string{""}
 		}
 	}
-	if _, err := runtimekit.EnsureTools(ctx, *root, tools, def.Dir); err != nil {
+	if *offline {
+		if missing := runtimekit.MissingTools(*root, tools); len(missing) > 0 {
+			return fmt.Errorf("setup: network mode none and tool %s is missing from this target", strings.Join(missing, ", "))
+		}
+	} else if _, err := runtimekit.EnsureTools(ctx, *root, tools, def.Dir); err != nil {
 		return fmt.Errorf("setup: install tools: %w", err)
 	}
 	if *skillsDir != "" {

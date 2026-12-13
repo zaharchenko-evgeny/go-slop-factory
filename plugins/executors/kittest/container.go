@@ -42,6 +42,8 @@ type ContainerHarness struct {
 	// Evictable reports whether the executor can inspect an idle target's workspace, and so can
 	// evict one. Executors whose idle targets are stopped and unreadable leave it false.
 	Evictable bool
+	// Image is the image or template the executor names in a preflight failure.
+	Image string
 }
 
 // ContainerSpec is a container-checkout spec for one run of a task with a writable repository.
@@ -56,8 +58,10 @@ func ContainerSpec(t *testing.T, factory string, id core.RunID, taskKey string) 
 	}
 	return runtimekit.WorkspaceSpec{
 		FactoryName: factory, RunID: id, TaskKey: taskKey, Branch: "factory/" + taskKey, StateDir: state,
-		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://example.com/app.git", Branch: "main", Write: true}}},
-		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		EnvironmentName: "main",
+		Environment:     core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://example.com/app.git", Branch: "main", Write: true}}},
+		OutDir:          filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		DefinitionDir: t.TempDir(), RoleName: "dev", AgentName: "dev",
 	}
 }
 
@@ -73,6 +77,10 @@ func RunContainer(t *testing.T, newHarness func(t *testing.T, reuseTTL string) C
 	t.Run("PruneIdle does nothing without reuse_ttl", cs.pruneWithoutTTL)
 	t.Run("EvictIdle removes idle task targets oldest first, sparing active ones and unpushed work", cs.evictIdle)
 	t.Run("EvictIdle keeps a target it cannot inspect", cs.evictIdleFailsClosed)
+	t.Run("preflight installs the run's tools before the agent", cs.preflightInstallsTools)
+	t.Run("preflight fails when the agent binary is missing", cs.preflightMissingBinary)
+	t.Run("preflight reports a missing tool when the run has no network", cs.preflightNoNetwork)
+	t.Run("preflight is a no-op when the target already holds the tools", cs.preflightToolsPresent)
 }
 
 type containerSuite struct {

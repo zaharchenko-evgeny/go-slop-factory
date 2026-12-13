@@ -65,8 +65,12 @@ func (e *Executor) deleteIdlePod(ctx context.Context, name string) (bool, error)
 
 // newContainers wires the shared container-mode logic to kubectl.
 func (e *Executor) newContainers() *common.Containers {
+	image := e.cfg.Image
+	if image == "" {
+		image = e.cfg.PodTemplate
+	}
 	return &common.Containers{
-		Noun: "pod", Config: e.cfg.Config, Book: &e.book, Checkout: true,
+		Noun: "pod", Name: e.name, Image: image, DefinitionDir: kubekit.DefinitionDir, Config: e.cfg.Config, Book: &e.book, Checkout: true,
 		Now:     func() time.Time { return e.now() },
 		OwnName: func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
 		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,

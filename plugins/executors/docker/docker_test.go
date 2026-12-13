@@ -89,6 +89,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		DefinitionDir: t.TempDir(),
 	}
 }
 
@@ -158,6 +159,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.OutDir + ":" + ws.OutDir + ":rw",
 		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
+		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
@@ -602,7 +604,8 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 	for _, want := range []string{
 		"-v " + sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
-		`sh -c PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
+		`/opt/factory/tools/*/*/bin`,
+		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker args lack %q in:\n%s", want, got)

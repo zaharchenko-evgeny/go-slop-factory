@@ -125,6 +125,9 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 			return runtimekit.RunHandle{}, fmt.Errorf("checkout in container: %w", err)
 		}
 	}
+	if err := e.Preflight(ctx, ws, cmd); err != nil {
+		return runtimekit.RunHandle{}, err
+	}
 	workDir := cmd.WorkDir
 	if workDir == "" {
 		workDir = ws.WorkDir
@@ -295,8 +298,12 @@ func (e *Executor) removeIdleContainer(ctx context.Context, name string) (bool, 
 
 // newContainers wires the shared container-mode logic to docker.
 func (e *Executor) newContainers() *common.Containers {
+	image := e.cfg.Image
+	if image == "" {
+		image = e.cfg.Dockerfile
+	}
 	return &common.Containers{
-		Noun: "container", Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
+		Noun: "container", Name: e.name, Image: image, Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
 		Now:     func() time.Time { return e.now() },
 		OwnName: e.containerName, TaskName: e.taskContainerName,
 		Shell: e.containerExec, StopTarget: e.stopContainer, DeleteTarget: e.removeContainer,

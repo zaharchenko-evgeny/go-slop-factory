@@ -386,8 +386,12 @@ func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, e
 
 // newContainers wires the shared container-mode logic to sbx.
 func (e *Executor) newContainers() *common.Containers {
+	image := e.cfg.Template
+	if image == "" {
+		image = e.cfg.Dockerfile
+	}
 	return &common.Containers{
-		Noun: "sandbox", Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
+		Noun: "sandbox", Name: e.name, Image: image, Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
 		Now:     e.nowTime,
 		OwnName: e.sandboxName, TaskName: e.taskSandboxName,
 		Shell: e.containerExec, StopTarget: e.stopSandbox, DeleteTarget: e.removeSandbox,

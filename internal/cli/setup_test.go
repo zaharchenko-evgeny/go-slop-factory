@@ -154,3 +154,22 @@ func TestSetupRejectsUnknownNames(t *testing.T) {
 		}
 	}
 }
+
+// --offline names the tool a target without network lacks, and does nothing once the marker exists.
+func TestSetupOfflineNamesAMissingToolAndSkipsAnInstalledOne(t *testing.T) {
+	dir, _ := setupFactory(t)
+	root := t.TempDir()
+	_, _, err := runCLI(t, "-C", dir, "setup", "--env", "main", "--root", root, "--offline")
+	if err == nil || !strings.Contains(err.Error(), "network mode none and tool bin is missing") {
+		t.Fatalf("offline setup with no tool = %v, want the tool's name", err)
+	}
+	if hits := installedHello(t, root); len(hits) != 0 {
+		t.Fatalf("offline setup installed %v", hits)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "setup", "--env", "main", "--root", root); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "setup", "--env", "main", "--root", root, "--offline"); err != nil {
+		t.Fatalf("offline setup with the tool installed: %v", err)
+	}
+}
