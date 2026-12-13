@@ -44,21 +44,12 @@ test -f main.go
 printf '{"outcome":"approve","summary":"lgtm"}' > "$FACTORY_OUT/outcome.json"`
 )
 
-// git, bareRepo and writeYAML are the shared checkout helpers of agentkittest.
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	return agentkittest.Git(t, dir, args...)
-}
-
-func bareRepo(t *testing.T, dir, name string) string {
-	t.Helper()
-	return agentkittest.BareRepo(t, dir, name)
-}
-
-func writeYAML(t *testing.T, path string, v any) {
-	t.Helper()
-	agentkittest.WriteYAML(t, path, v)
-}
+// git, bareRepo and writeYAML are the shared checkout helpers of the runtimekit kittest fixture.
+var (
+	git       = agentkittest.Git
+	bareRepo  = agentkittest.BareRepo
+	writeYAML = agentkittest.WriteYAML
+)
 
 func newRegistry() (*core.Registry, error) {
 	reg := core.NewRegistry()

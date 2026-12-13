@@ -45,7 +45,8 @@ defaults:
 
 # Roleless on purpose: the agent is one script that branches on FACTORY_NODE, so the
 # fixture tests the run lifecycle rather than a particular CLI. The outcome, the optional
-# workspace edit and the edit log all come from the fixture's KITTEST_OUTCOMES directory.
+# workspace edit, the optional leaks and the edit log all come from the fixture's
+# KITTEST_OUTCOMES directory.
 agents:
   runner:
     harness: shell
@@ -57,10 +58,26 @@ agents:
           echo "agent edit" >> app.txt
           { git status --porcelain; echo ---; cat app.txt; } > "$KITTEST_OUTCOMES/$FACTORY_NODE.edit.log"
         fi
+        if [ -f "$KITTEST_OUTCOMES/$FACTORY_NODE.leak" ]; then
+          while read -r leak; do
+            case "$leak" in
+              config:*)
+                kv=${leak#config:}
+                git config --local "${kv%%=*}" "${kv#*=}" ;;
+              tmp:*)
+                echo leaked > "$TMPDIR/${leak#tmp:}" ;;
+              *)
+                mkdir -p "$(dirname "$leak")"
+                echo leaked >> "$leak" ;;
+            esac
+          done < "$KITTEST_OUTCOMES/$FACTORY_NODE.leak"
+        fi
         printf '{"outcome":"%s","summary":"ran %s","questions":"Question from %s","reason":"Reason from %s"}' \
           "$outcome" "$FACTORY_NODE" "$FACTORY_NODE" "$FACTORY_NODE" > "$FACTORY_OUT/outcome.json"
 
+# observed wraps the host executor so the fixture can snapshot the checkout the run works in, which
+# the runtime deletes when the run finishes.
 executors:
   host:
-    type: worktree
+    type: observed
     env: [KITTEST_OUTCOMES]

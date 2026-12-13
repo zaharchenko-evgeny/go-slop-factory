@@ -38,7 +38,7 @@ func TestOutcomeMatrix(t *testing.T) {
 
 func TestRunsLeaveCheckoutsAndTmpDirClean(t *testing.T) {
 	f := New(t)
-	project, team := TakeSnapshot(t, f.Project), TakeSnapshot(t, f.TeamDir)
+	team := TakeSnapshot(t, f.TeamDir)
 
 	f.Report("implement-small", "done-low", true)
 	f.Report("review", "approve", false)
@@ -46,8 +46,9 @@ func TestRunsLeaveCheckoutsAndTmpDirClean(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	if diff := project.Diff(TakeSnapshot(t, f.Project)); len(diff) > 0 {
-		t.Errorf("run changed the project checkout: %v", diff)
+	// The intended edit is the only change in the checkout the run worked in.
+	if diff := f.WorkspaceDiff(); !slices.Equal(diff, []string{"project: modified: app.txt"}) {
+		t.Errorf("run left %v in its checkouts, want only the app.txt edit", diff)
 	}
 	if diff := team.Diff(TakeSnapshot(t, f.TeamDir)); len(diff) > 0 {
 		t.Errorf("run changed the team checkout: %v", diff)
@@ -58,6 +59,37 @@ func TestRunsLeaveCheckoutsAndTmpDirClean(t *testing.T) {
 	// The intended edit happened in the run's workspace, not in the checkout.
 	if log := f.EditLog("implement-small"); !strings.Contains(log, "M app.txt") || !strings.Contains(log, "agent edit") {
 		t.Errorf("run workspace edit log = %q, want a modified app.txt", log)
+	}
+}
+
+// TestRunsLeavingTracesAreReported is the negative case: the fixture names what a run left in its
+// checkout, its git config and its TMPDIR instead of passing the clean-run check.
+func TestRunsLeavingTracesAreReported(t *testing.T) {
+	for _, leak := range []string{".factory/journal.db", ".agents/skills/gen.md", "config:leak.key=1", "tmp:agent-tmp"} {
+		t.Run(leak, func(t *testing.T) {
+			f := New(t)
+			f.Leak("implement-small", leak)
+			f.Report("implement-small", "done-low", true)
+			f.Report("review", "approve", false)
+			if err := f.Run(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			diff := f.WorkspaceDiff()
+			switch {
+			case strings.HasPrefix(leak, "tmp:"):
+				if len(f.EmptyTmp()) == 0 {
+					t.Fatalf("fixture TMPDIR is empty, want the temporary write reported")
+				}
+			case strings.HasPrefix(leak, "config:"):
+				if want := "project: git config: " + strings.TrimPrefix(leak, "config:"); !slices.Contains(diff, want) {
+					t.Fatalf("workspace diff = %v, want %q", diff, want)
+				}
+			default:
+				if want := "project: added: " + leak; !slices.Contains(diff, want) {
+					t.Fatalf("workspace diff = %v, want %q", diff, want)
+				}
+			}
+		})
 	}
 }
 
@@ -154,20 +186,22 @@ func TestAskedQuestionReachesTheFakeChannel(t *testing.T) {
 	}
 }
 
-// TestNoOfflineEvalPath keeps the fixture self-contained: it models those nodes from the ticket
-// text and must never point at another repository's checkout.
-func TestNoOfflineEvalPath(t *testing.T) {
+// TestFixtureNamesNoExternalCheckout keeps the fixture self-contained: it models those nodes from
+// the ticket text and must never point at another repository's checkout. It scans its own sources
+// and testdata too, so the banned words are assembled at run time to keep the check honest.
+func TestFixtureNamesNoExternalCheckout(t *testing.T) {
+	banned := []string{"offline" + "-eval", "offline" + "_eval", "Offline" + " Eval"}
 	err := fs.WalkDir(os.DirFS("."), ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+		if err != nil || d.IsDir() {
 			return err
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		for _, banned := range []string{"offline-eval", "offline_eval", "Offline Eval"} {
-			if strings.Contains(string(raw), banned) && !strings.HasSuffix(path, "_test.go") {
-				t.Errorf("%s names %q", path, banned)
+		for _, b := range banned {
+			if strings.Contains(string(raw), b) {
+				t.Errorf("%s names %q", path, b)
 			}
 		}
 		return nil
