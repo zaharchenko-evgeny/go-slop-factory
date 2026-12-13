@@ -89,6 +89,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		DefinitionDir: t.TempDir(),
 	}
 }
 
@@ -158,14 +159,29 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.OutDir + ":" + ws.OutDir + ":rw",
 		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
+		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
+		"-v", common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),
 		"factory/agent:1",
-		"sh", "-c", `exec "$@" < "$0"`, cmd.PromptFile, "claude", "-p", "--model", "m",
 	}
-	if got := fr.last(); !reflect.DeepEqual(got, want) {
+	got := fr.last()
+	if len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
 		t.Fatalf("docker args differ\n got: %q\nwant: %q", got, want)
+	}
+	// The host checkout has no exec channel before the agent, so the preflight is a prologue.
+	tail := strings.Join(got[len(want):], " ")
+	for _, part := range []string{
+		"/opt/factory/bin/factory", "'setup'", "'--root' '/opt/factory/tools'", "'--offline'",
+		"command -v 'claude'", `/opt/factory/tools/*/*/bin`, `exec "$@" < "$0" ` + cmd.PromptFile + " claude -p --model m",
+	} {
+		if !strings.Contains(tail, part) {
+			t.Errorf("agent command lacks %q in:\n%s", part, tail)
+		}
+	}
+	if !strings.HasPrefix(tail, "sh -c ") {
+		t.Errorf("agent command is not a shell prologue: %s", tail)
 	}
 }
 
@@ -232,8 +248,8 @@ func TestStartOmitsOptionalFlags(t *testing.T) {
 			t.Errorf("unexpected %q in %s", bad, joined)
 		}
 	}
-	if !strings.HasSuffix(joined, " img sh -c true") {
-		t.Errorf("command not appended without prompt wrapper: %s", joined)
+	if !strings.HasSuffix(joined, `exec "$0" "$@" sh -c true`) {
+		t.Errorf("command not appended without a prompt file: %s", joined)
 	}
 }
 
@@ -602,10 +618,83 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 	for _, want := range []string{
 		"-v " + sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
-		`sh -c PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
+		"-v " + common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
+		`/opt/factory/tools/*/*/bin`,
+		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker args lack %q in:\n%s", want, got)
 		}
 	}
+}
+
+// TestHostModePrologueStopsBeforeTheAgent runs the prologue docker builds for a host checkout through
+// sh, so a failed install or a missing agent CLI never reaches the agent.
+func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
+	sp := spec(t, "run-p", core.NetworkPolicy{})
+	prompt := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(prompt, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// stub replaces the engine binary, so the install step succeeds or fails without /opt/factory/bin.
+	runPrologue := func(t *testing.T, stub string, binary string, args ...string) (string, error) {
+		t.Helper()
+		cmd := runtimekit.AgentCmd{Binary: binary, Args: args, PromptFile: prompt}
+		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, stub)
+		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		return string(out), err
+	}
+
+	t.Run("a failed install never runs the agent", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		out, err := runPrologue(t, "false", "touch", marker)
+		if err == nil {
+			t.Fatalf("a failed install exited 0: %s", out)
+		}
+		if _, serr := os.Stat(marker); serr == nil {
+			t.Fatalf("the agent ran after a failed install: %s", out)
+		}
+	})
+
+	t.Run("an agent CLI the run installs runs the agent", func(t *testing.T) {
+		tools := t.TempDir()
+		install := filepath.Join(t.TempDir(), "install.sh")
+		// the stub engine installs one tool the way setup does: <root>/<tool>/<hash>/bin.
+		stub := "#!/bin/sh\nroot=\nwhile [ $# -gt 0 ]; do case \"$1\" in --root) root=$2; shift;; esac; shift; done\n" +
+			"mkdir -p \"$root/mytool/h/bin\"\n" +
+			"printf '#!/bin/sh\\necho agent-ran\\n' > \"$root/mytool/h/bin/myagent\"\n" +
+			"chmod +x \"$root/mytool/h/bin/myagent\"\n"
+		if err := os.WriteFile(install, []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := runtimekit.AgentCmd{Binary: "myagent", PromptFile: prompt}
+		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, install)
+		script = strings.ReplaceAll(script, common.ContainerToolsRoot, tools)
+		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("the agent CLI the run installed did not run: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "agent-ran") {
+			t.Fatalf("the agent did not run: %s", out)
+		}
+	})
+
+	t.Run("a missing agent CLI fails with the binary, the image and the executor", func(t *testing.T) {
+		binary := "factory-test-no-such-agent-cli"
+		out, err := runPrologue(t, "true", binary)
+		if err == nil {
+			t.Fatalf("a missing agent CLI exited 0: %s", out)
+		}
+		for _, want := range []string{binary, "img", "fx"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q lacks %q", out, want)
+			}
+		}
+		if strings.Contains(out, "not found") {
+			t.Errorf("the shell reached exec: %s", out)
+		}
+	})
 }

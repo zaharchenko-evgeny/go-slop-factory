@@ -16,6 +16,7 @@ const (
 	workspaceVolume  = "workspace"
 	definitionVolume = "definition"
 	factoryBinName   = "factory-bin"
+	toolsVolume      = "factory-tools"
 	stateVolume      = "factory-state"
 	factoryBinDir    = "/opt/factory/bin"
 	labelPrefix      = "factory."
@@ -144,9 +145,12 @@ func (t *Template) validate(c Config) error {
 		if mm["mountPath"] == kubekit.DefinitionDir || mm["name"] == definitionVolume {
 			return fmt.Errorf("pod_template: the definition volume and %s mount are owned by the executor", kubekit.DefinitionDir)
 		}
+		if mm["mountPath"] == common.ContainerToolsRoot || mm["name"] == toolsVolume {
+			return fmt.Errorf("pod_template: the tools volume and %s mount are owned by the executor", common.ContainerToolsRoot)
+		}
 	}
 	for _, v := range asList(spec["volumes"]) {
-		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || n == stateVolume || n == definitionVolume || (t.factoryImage != "" && n == factoryBinName) {
+		if n, _ := asObj(v)["name"].(string); n == workspaceVolume || n == stateVolume || n == definitionVolume || n == toolsVolume || (t.factoryImage != "" && n == factoryBinName) {
 			return fmt.Errorf("pod_template: volume %q is owned by the executor", n)
 		}
 	}
@@ -213,6 +217,9 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 		agent["image"] = t.image
 	}
 	mounts := append(asList(agent["volumeMounts"]), obj{"name": workspaceVolume, "mountPath": common.ContainerWorkspaceRoot})
+	// a writable tools root, so a non-root agent image can have its tools installed
+	spec["volumes"] = append(asList(spec["volumes"]), obj{"name": toolsVolume, "emptyDir": obj{}})
+	mounts = append(mounts, obj{"name": toolsVolume, "mountPath": common.ContainerToolsRoot})
 	if t.factoryImage != "" {
 		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": factoryBinName, "emptyDir": obj{}})
 		mounts = append(mounts, obj{"name": factoryBinName, "mountPath": factoryBinDir, "readOnly": true})

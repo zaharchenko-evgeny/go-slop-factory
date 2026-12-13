@@ -173,7 +173,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	}
 	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir, RoleName: roleName, AgentName: node.Agent,
 	})
 	if err != nil {
 		return nil, nil, err

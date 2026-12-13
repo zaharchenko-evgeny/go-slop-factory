@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -70,9 +71,11 @@ func launcher(ws runtimekit.Workspace, workDir string, argv []string, withFactor
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(sourceEnv(ws))
+	b.WriteString(common.ToolsPathPrologue())
 	if withFactoryBin {
-		fmt.Fprintf(&b, "PATH=%s:\"$PATH\"; export PATH\n", shQuote(factoryBinDir))
+		fmt.Fprintf(&b, "PATH=%s:\"$PATH\"; ", shQuote(factoryBinDir))
 	}
+	b.WriteString(common.ExportPath + "\n")
 	fmt.Fprintf(&b, "( cd %s && exec %s ) > %s 2>&1 < /dev/null\n", shQuote(workDir), shJoin(argv), shQuote(logPath(ws)))
 	fmt.Fprintf(&b, "echo $? > %[1]s && mv %[1]s %[2]s\n", shQuote(exitPath(ws)+".tmp"), shQuote(exitPath(ws)))
 	return []byte(b.String())

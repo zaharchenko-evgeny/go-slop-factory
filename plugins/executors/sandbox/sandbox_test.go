@@ -89,9 +89,12 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
 		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		DefinitionDir: t.TempDir(),
 	}
 }
 
+// isAgentExec reports whether sbx args run the agent, not a checkout or preflight script.
+func isAgentExec(args []string) bool { return len(args) > 1 && args[0] == "exec" && args[1] == "-w" }
 func newExec(t *testing.T, cfg Config, f *fakeSBX) *Executor {
 	t.Helper()
 	e, err := NewWithRunner("fx", cfg, f.run)
@@ -135,8 +138,8 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	wantCreate := []string{"create", "--name", "factory-fx-run-1", "--cpus", "4", "--memory", "8g",
 		"-e", "FACTORY_NAME=fx", "-e", "FACTORY_RUN=run-1",
 		"shell",
-		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.OutDir, ws.SkillsDir + ":ro", ws.ConfigDir + ":ro",
-		mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
+		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.OutDir, ws.SkillsDir + ":ro", ws.ConfigDir + ":ro", sp.DefinitionDir + ":ro",
+		common.ToolsDir(sp, e.cfg.Config) + ":" + common.ContainerToolsRoot, mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
 	if got := f.find("create"); len(got) != 1 || !reflect.DeepEqual(got[0], wantCreate) {
 		t.Fatalf("create differs\n got: %q\nwant: %q", got, wantCreate)
 	}
@@ -161,8 +164,14 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	}
 	wantExec := []string{"exec", "-w", ws.RepoDirs["app"], "factory-fx-run-1",
 		"sh", "-c", `e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, "codex", "exec", "-"}
-	if got := f.find("exec"); len(got) != 1 || !reflect.DeepEqual(got[0], wantExec) {
-		t.Fatalf("exec differs\n got: %q\nwant: %q", got, wantExec)
+	agentExecs := [][]string{}
+	for _, c := range f.find("exec") {
+		if isAgentExec(c) {
+			agentExecs = append(agentExecs, c)
+		}
+	}
+	if len(agentExecs) != 1 || !reflect.DeepEqual(agentExecs[0], wantExec) {
+		t.Fatalf("exec differs\n got: %q\nwant: %q", agentExecs, wantExec)
 	}
 }
 
@@ -243,7 +252,7 @@ func TestCollectResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			return Result{Stdout: "out", Stderr: "err"}, nil
 		}
 		return Result{}, nil
@@ -260,7 +269,7 @@ func TestCollectResults(t *testing.T) {
 	}
 	// Non-zero exit of the agent command.
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			return Result{ExitCode: 7}, errors.New("exit status 7")
 		}
 		return Result{}, nil
@@ -275,7 +284,7 @@ func TestCollectResults(t *testing.T) {
 
 	// sbx could not run the command at all.
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			return Result{}, errors.New("sandbox vanished")
 		}
 		return Result{}, nil
@@ -293,7 +302,7 @@ func TestStopCancelsRunningExec(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
 	f.setFn(func(c context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			<-c.Done()
 			return Result{ExitCode: -1}, c.Err()
 		}
@@ -332,7 +341,7 @@ func TestTimeoutStopsSandbox(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
 	f.setFn(func(c context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			<-c.Done()
 			return Result{ExitCode: -1}, c.Err()
 		}
@@ -355,7 +364,7 @@ func TestTimeoutStopsSandbox(t *testing.T) {
 func TestCollectHonoursContext(t *testing.T) {
 	f := &fakeSBX{}
 	f.setFn(func(c context.Context, args []string) (Result, error) {
-		if args[0] == "exec" {
+		if isAgentExec(args) {
 			<-c.Done()
 		}
 		return Result{}, nil

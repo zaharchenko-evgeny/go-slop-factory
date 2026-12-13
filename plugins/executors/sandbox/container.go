@@ -152,7 +152,7 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mounts := common.Mounts(entry.Spec, ws)
+	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config)
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
 		args = append(args, pathSpec(m))
@@ -201,7 +201,7 @@ func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runti
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	for _, m := range common.ContainerMounts(entry.Spec, ws) {
+	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config) {
 		args = append(args, pathSpec(m))
 	}
 	for _, f := range e.authFiles() {
@@ -386,8 +386,12 @@ func (e *Executor) PruneIdle(ctx context.Context, keepTaskKeys []string) (int, e
 
 // newContainers wires the shared container-mode logic to sbx.
 func (e *Executor) newContainers() *common.Containers {
+	image := e.cfg.Template
+	if image == "" {
+		image = e.cfg.Dockerfile
+	}
 	return &common.Containers{
-		Noun: "sandbox", Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
+		Noun: "sandbox", Name: e.name, Image: image, Config: e.cfg.Config, Book: &e.book, Checkout: e.cfg.ContainerCheckout(),
 		Now:     e.nowTime,
 		OwnName: e.sandboxName, TaskName: e.taskSandboxName,
 		Shell: e.containerExec, StopTarget: e.stopSandbox, DeleteTarget: e.removeSandbox,

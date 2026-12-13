@@ -167,6 +167,9 @@ func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name)
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	}
 	if e.cfg.ContainerCheckout() {
 		ws, err := common.ContainerWorkspace(spec)
 		if err != nil {
@@ -268,6 +271,10 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		if created {
 			_, _ = e.sbx(context.WithoutCancel(ctx), "rm", "-f", name)
 		}
+		releaseRun()
+		return runtimekit.RunHandle{}, err
+	}
+	if err := e.Preflight(ctx, ws, cmd); err != nil {
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
@@ -394,6 +401,9 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	e.End(id)
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeSandbox(ctx, targetName))
+		if entry, ok := e.book.Get(id); ok {
+			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec, e.cfg.Config))
+		}
 	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)

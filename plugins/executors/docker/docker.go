@@ -142,6 +142,9 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
 	}
+	if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	}
 	if e.cfg.ContainerCheckout() {
 		ws, err := common.ContainerWorkspace(spec)
 		if err != nil {
@@ -182,7 +185,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "--user", e.uid)
-	for _, m := range common.Mounts(entry.Spec, ws) {
+	for _, m := range common.Mounts(entry.Spec, ws, e.cfg.Config) {
 		args = append(args, mount(m)...)
 	}
 	if len(ws.RepoDirs) > 0 {
@@ -200,7 +203,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
-	return append(args, common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec))...)
+	return append(args, common.WrapPromptPre(cmd, common.EnginePathDir(entry.Spec), e.PreflightScript(entry.Spec, cmd))...)
 }
 
 // writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.
@@ -397,6 +400,9 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	e.mu.Unlock()
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeContainer(ctx, targetName))
+		if entry, ok := e.book.Get(id); ok {
+			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec, e.cfg.Config))
+		}
 	}
 	if e.cfg.ContainerCheckout() {
 		e.book.Forget(id)

@@ -88,6 +88,26 @@ With `network_enforced: true`, a run whose effective network mode (the environme
 - The policy is deleted with the pod at `Teardown`, `ReleaseTask` and `PruneIdle` (`kubectl delete --ignore-not-found`). A reused pod keeps its policy between runs; a run that re-fetches deletes it first and applies it again after. A policy left by a crashed orchestrator carries the label `factory.name=<executor>`.
 - `Caps().NetworkPolicy` is true only with `network_enforced`.
 
+## Tools and the agent CLI
+
+After the checkout and before the `NetworkPolicy`, every run installs its tools with `factory
+setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools` in the pod. The command
+does nothing when the tools are already there, so a reused pod skips it at once. Every installed
+tool's `bin/` goes first on the agent's `PATH`, next to `/opt/factory/bin`. The run then checks
+that the agent CLI is on the same `PATH`: a miss fails with the binary, the image and the
+executor. Under `network.mode: none` a missing tool fails by name, before any install is tried.
+Because setup runs before the policy, an `allowlist` run installs its tools with the pod's default
+egress.
+
+The tools root is an `emptyDir` (volume `factory-tools`) mounted at `/opt/factory/tools`, so a
+non-root agent image can have its tools installed; `/opt/factory` itself may belong to root. A tool
+directory baked into the image at that path is hidden by the volume.
+
+Setup needs both the engine binary and the definition in the pod. Without `factory_image` there is
+no `/opt/factory/bin/factory`, and outside the orchestrator's namespace there is no definition, so
+the run skips the install, logs it once, and still checks the agent CLI: such a pod relies on its
+image carrying the tools.
+
 ## Definition
 
 In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's definition ConfigMap read-only at `/etc/factory/definition`, the path the orchestrator uses, so `FACTORY_DIR` names the same files. The ConfigMap lives in the orchestrator's namespace, so this happens only when the executor's `namespace` is empty (the pod's own namespace) or equals `POD_NAMESPACE`; otherwise, and outside a cluster, the pod mounts nothing and the executor logs once that `FACTORY_DIR` is unavailable in pods.
@@ -106,7 +126,7 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 ## Prerequisites
 
 - `kubectl` on `PATH` with rights to create, delete and exec into pods in the namespace.
-- An image with `sh`, `tar`, `git` and the agent CLI.
+- An image with `sh`, `tar`, `git` and, unless the run installs it, the agent CLI.
 
 ## Caveats
 

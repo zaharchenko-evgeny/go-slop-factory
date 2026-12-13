@@ -9,6 +9,21 @@ running one on a Linux host; elsewhere it is the release pinned by `engine.versi
 into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `.sha256`.
 `FACTORY_LINUX_BIN` overrides it with an explicit host path.
 
+Before every agent run, in both checkout modes, the container installs the run's tools with
+`factory setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools`, which does
+nothing when the target already holds them, and then checks that the agent CLI is on the `PATH` the
+agent gets. Every installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a
+missing tool fails the run by name; a missing agent CLI fails it with the binary, the image and the
+executor. In `checkout: host` the install runs as a prologue of the container command, because the
+agent starts inside `docker run`; there a failed install or a missing CLI stops the shell before the
+agent, so the run fails with the message in its log.
+
+The target mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
+container user; `/opt/factory` itself belongs to root in an image. A tool directory baked into the
+image at that path is therefore hidden by the mount. The host side of that mount is one directory
+per reused task and one per run otherwise, so tearing a run's container down leaves a reused
+container of the same task untouched.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
@@ -37,7 +52,7 @@ into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `
 ## Prerequisites
 
 - The `docker` CLI on `PATH` and a running daemon.
-- The image must contain the agent CLI and every tool the role needs. Host `tools` are not installed for container runs.
+- The image must contain the agent CLI and every tool the role needs, or the preflight installs them: a container run installs the run's tools into `/opt/factory/tools` and checks the agent CLI is on `PATH`. Host `tools` are not installed for container runs.
 
 ## Caveats
 

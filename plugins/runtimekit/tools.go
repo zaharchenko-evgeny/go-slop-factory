@@ -135,6 +135,21 @@ func toolHash(t Tool) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// toolDir is the install dir of one tool under root: <root>/<name>/<tool hash>.
+func toolDir(root string, t Tool) string { return filepath.Join(root, t.Name, toolHash(t)) }
+
+// MissingTools returns the names of the tools with no ready marker under root, so a run with no
+// network can name what its target lacks instead of failing on a download.
+func MissingTools(root string, tools []Tool) []string {
+	var out []string
+	for _, t := range tools {
+		if _, err := os.Stat(filepath.Join(toolDir(root, t), ".ready")); err != nil {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
 // EnsureTools installs each tool into <root>/<tool>/<tool hash>/ once and returns each tool's bin
 // directory. A script tool runs in workDir, so a run measures its own workspace.
 // shortcut: no cross-process lock, concurrent first runs may duplicate work; add flock if that bites.
@@ -154,7 +169,7 @@ func ensureTool(ctx context.Context, root string, t Tool, workDir string) (strin
 	if t.Name == "" || t.Name == "." || t.Name == ".." || strings.ContainsAny(t.Name, `/\`) {
 		return "", fmt.Errorf("invalid tool name %q", t.Name)
 	}
-	dir := filepath.Join(root, t.Name, toolHash(t))
+	dir := toolDir(root, t)
 	binDir := filepath.Join(dir, "bin")
 	// The marker outlives the workspace it was written from, so a script tool smokes the first
 	// run's tree only. A tree-dependent gate does not belong in a script tool.

@@ -194,6 +194,7 @@ func TestDockerContainerKittest(t *testing.T) {
 				f.clock = f.clock.Add(d)
 				f.mu.Unlock()
 			},
+			Image: "img",
 		}
 	})
 }

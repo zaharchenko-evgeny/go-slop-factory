@@ -340,7 +340,7 @@ type RepoMount struct {
 
 // Mounts returns every repo dir (writable :rw, siblings read-only) plus out, skills and config dirs
 // and the definition, read-only at its host path.
-func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount {
+func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg Config) []RepoMount {
 	names := make([]string, 0, len(ws.RepoDirs))
 	for n := range ws.RepoDirs {
 		names = append(names, n)
@@ -361,6 +361,7 @@ func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) []RepoMount 
 	if spec.EngineBinary != "" {
 		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
 	}
+	out = append(out, RepoMount{Path: ToolsDir(spec, cfg), Target: ContainerToolsRoot})
 	return out
 }
 
@@ -373,7 +374,20 @@ func MirrorsDir(spec runtimekit.WorkspaceSpec) string {
 // sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>. pathDir, when set, goes first on the
 // container's PATH so the engine mounted there wins over anything the image ships.
 func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
+	return WrapPromptPre(cmd, pathDir, "")
+}
+
+// WrapPromptPre is WrapPrompt with pre, a shell prologue, run in the same shell before the agent.
+// pre puts the installed tools on PATH itself, so pathDir only joins the PATH when pre is empty.
+// Docker's host checkout has no exec channel, so it runs the preflight this way.
+func WrapPromptPre(cmd runtimekit.AgentCmd, pathDir, pre string) []string {
 	prologue := PathPrologue(pathDir)
+	if pre != "" {
+		prologue = pre + "; "
+		if pathDir != "" {
+			prologue += "PATH=" + pathDir + `:"$PATH"; ` + ExportPath
+		}
+	}
 	if cmd.PromptFile == "" && prologue == "" {
 		return append([]string{cmd.Binary}, cmd.Args...)
 	}
@@ -383,13 +397,23 @@ func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
 	return append([]string{"sh", "-c", prologue + `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
 }
 
-// PathPrologue is the shell prefix that puts dir first on PATH, or "" when dir is empty.
+// PathPrologue is the shell prefix that puts dir and every tool the preflight installed first on
+// PATH, or "" when dir is empty.
 func PathPrologue(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	return "PATH=" + dir + `:"$PATH"; export PATH; `
+	return ToolsPathPrologue() + "PATH=" + dir + `:"$PATH"; ` + ExportPath
 }
+
+// ToolsPathPrologue puts every installed tool's bin dir first on PATH. A tool's bin dir carries its
+// spec hash, so the glob collects whichever version is installed.
+func ToolsPathPrologue() string {
+	return `for _d in ` + ContainerToolsRoot + `/*/*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done; `
+}
+
+// ExportPath ends a PATH prologue.
+const ExportPath = "export PATH; "
 
 // EnginePathDir is the directory a container run puts first on PATH, or "" when spec mounts no engine.
 func EnginePathDir(spec runtimekit.WorkspaceSpec) string {
