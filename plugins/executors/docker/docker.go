@@ -105,6 +105,9 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 
 func (e *Executor) Name() string { return e.name }
 
+// MountsEngineBinary reports that docker mounts the host engine binary read-only at EngineBinDir.
+func (e *Executor) MountsEngineBinary() bool { return true }
+
 func (e *Executor) Caps() runtimekit.Caps {
 	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
 }
@@ -150,7 +153,17 @@ func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (
 	return e.book.Prepare(ctx, spec)
 }
 
-func mount(path, mode string) []string { return []string{"-v", path + ":" + path + ":" + mode} }
+func mount(m common.RepoMount) []string {
+	target := m.Target
+	if target == "" {
+		target = m.Path
+	}
+	mode := "rw"
+	if m.ReadOnly {
+		mode = "ro"
+	}
+	return []string{"-v", m.Path + ":" + target + ":" + mode}
+}
 
 // runArgs builds the exact `docker run` argument list for a run.
 func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) []string {
@@ -169,15 +182,11 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "--memory", e.cfg.Memory)
 	}
 	args = append(args, "--user", e.uid)
-	for _, m := range common.Mounts(ws) {
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
-		args = append(args, mount(m.Path, mode)...)
+	for _, m := range common.Mounts(entry.Spec, ws) {
+		args = append(args, mount(m)...)
 	}
 	if len(ws.RepoDirs) > 0 {
-		args = append(args, mount(common.MirrorsDir(entry.Spec), "rw")...) // git object stores behind the worktrees
+		args = append(args, mount(common.RepoMount{Path: common.MirrorsDir(entry.Spec)})...) // git object stores behind the worktrees
 	}
 	workDir := cmd.WorkDir
 	if workDir == "" {
@@ -191,7 +200,7 @@ func (e *Executor) runArgs(image string, entry common.Entry, ws runtimekit.Works
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
-	return append(args, common.WrapPrompt(cmd)...)
+	return append(args, common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec))...)
 }
 
 // writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.

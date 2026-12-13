@@ -3,6 +3,12 @@
 Runs the agent in a Docker Sandbox microVM through the `sbx` CLI.
 Host worktrees are bind-mounted at their own paths. The agent command runs with `sbx exec` in a `shell` sandbox.
 
+The sandbox gets the definition read-only at its host path and the engine binary read-only at
+`/opt/factory/bin/factory`, with `/opt/factory/bin` first on the agent's `PATH`. The binary is the
+running one on a Linux host; elsewhere it is the release pinned by `engine.version`, downloaded
+into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `.sha256`.
+`FACTORY_LINUX_BIN` overrides it with an explicit host path.
+
 ## Config options
 
 | Key | Type | Required | Default | Description |
@@ -41,7 +47,7 @@ Host worktrees are bind-mounted at their own paths. The agent command runs with 
 ## Caveats
 
 - `env` and `secrets` are passed as `sbx exec -e NAME=value` arguments, so values show in the host process list.
-- The writable repo is the primary workspace. Sibling repos, the skills dir and the config dir mount read-only.
+- The writable repo is the primary workspace. Sibling repos, the skills dir, the config dir, the definition and the engine binary mount read-only.
 - Sandboxes are named `factory-<factory>-<run>`.
 - `EvictIdle` is a no-op: a stopped sandbox cannot be inspected for unpushed commits, so only `reuse_ttl` prunes idle sandboxes.
 

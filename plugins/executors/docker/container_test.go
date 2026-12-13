@@ -391,3 +391,66 @@ func TestDockerPruneIdleRemovesExpiredExitedOnly(t *testing.T) {
 		t.Fatalf("rm args = %v, want [rm factory-dk-task-app-T-old]", rmCalls[0])
 	}
 }
+
+func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var calls [][]string
+	runner := func(_ context.Context, args ...string) (Result, error) {
+		mu.Lock()
+		calls = append(calls, append([]string(nil), args...))
+		mu.Unlock()
+		if args[0] == "run" {
+			return Result{Stdout: "cid-1"}, nil
+		}
+		return Result{}, nil
+	}
+	ex, err := NewWithRunner("dk", Config{Config: common.Config{Checkout: "container"}, Image: "alpine:latest"}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	outDir, cfgDir := filepath.Join(base, "out"), filepath.Join(base, "cfg")
+	for _, p := range []string{outDir, cfgDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defDir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(bin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp := runtimekit.WorkspaceSpec{
+		FactoryName: "demo", RunID: "run-m", Branch: "ez/T-1", StateDir: base,
+		OutDir: outDir, ConfigDir: cfgDir, DefinitionDir: defDir, EngineBinary: bin,
+		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}}},
+	}
+	ws, err := ex.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(cfgDir, "prompt.md")
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "claude", PromptFile: prompt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	all := make([]string, 0, len(calls))
+	for _, c := range calls {
+		all = append(all, strings.Join(c, " "))
+	}
+	mu.Unlock()
+	got := strings.Join(all, "\n")
+	for _, want := range []string{
+		"-v " + defDir + ":" + defDir + ":ro",
+		"-v " + bin + ":/opt/factory/bin/factory:ro",
+		`sh -c PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + prompt + " claude",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("container checkout calls lack %q in:\n%s", want, got)
+		}
+	}
+}

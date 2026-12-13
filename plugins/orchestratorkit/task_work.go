@@ -129,7 +129,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
-	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,

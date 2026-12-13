@@ -77,18 +77,44 @@ func (e *Executor) Caps() runtimekit.Caps {
 	return runtimekit.Caps{Isolation: "host", RestoreWorkspace: true}
 }
 
+// Prepare builds the host worktree and links the running binary into the run's config dir, so the
+// agent calls the same engine build the orchestrator runs.
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
-	return e.book.Prepare(ctx, spec)
+	ws, err := e.book.Prepare(ctx, spec)
+	if err != nil {
+		return ws, err
+	}
+	binDir := filepath.Join(ws.ConfigDir, "bin")
+	if ws.ConfigDir == "" {
+		return ws, nil
+	}
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return ws, fmt.Errorf("engine bin dir: %w", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ws, fmt.Errorf("engine binary: %w", err)
+	}
+	link := filepath.Join(binDir, "factory")
+	if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ws, fmt.Errorf("engine link: %w", err)
+	}
+	if err := os.Symlink(exe, link); err != nil {
+		return ws, fmt.Errorf("engine link: %w", err)
+	}
+	ws.Meta["engine_path"] = binDir
+	return ws, nil
 }
 
 // buildEnv is the child environment: allowlisted host variables, explicit config, then the
-// agent's own env, with the tool bin dirs in front of PATH.
+// agent's own env, with the engine dir first on PATH and the tool bin dirs right after it.
 func (e *Executor) buildEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) map[string]string {
 	env := common.HostEnv(e.env())
 	for k, v := range common.ExplicitEnv(e.cfg, cmd, e.getenv) {
 		env[k] = v
 	}
 	env["PATH"] = common.PrependPath(ws.Meta["tool_path"], env["PATH"])
+	env["PATH"] = common.PrependPath(ws.Meta["engine_path"], env["PATH"])
 	return env
 }
 

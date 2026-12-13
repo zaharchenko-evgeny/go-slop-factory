@@ -171,12 +171,12 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 			return nil, nil, err
 		}
 	}
-	ws, err := d.ex.Prepare(ctx, runtimekit.WorkspaceSpec{
+	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: prepare workspace: %w", errInfraLaunch, err)
+		return nil, nil, err
 	}
 	if caps.Isolation == "host" {
 		bins, err := d.installHostTools(ctx, ws, runtimekit.ResolveTools(d.def, envName, roleName, agent))

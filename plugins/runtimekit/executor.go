@@ -68,6 +68,8 @@ type WorkspaceSpec struct {
 	SkillsDir       string
 	ConfigDir       string
 	OutDir          string
+	DefinitionDir   string // host path of the definition, mounted read-only at the same path
+	EngineBinary    string // host path of a linux/<arch> factory binary for container executors
 }
 
 // Workspace is a prepared multi-repo execution directory managed by an Executor.

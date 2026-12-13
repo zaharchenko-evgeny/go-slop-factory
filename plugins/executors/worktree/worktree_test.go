@@ -181,7 +181,8 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 	if strings.Contains(out.Stdout, "LEAKED_TOKEN") || strings.Contains(out.Stdout, "hunter2") {
 		t.Fatalf("host env leaked:\n%s", out.Stdout)
 	}
-	for _, want := range []string{"PASSED_VAR=yes", "LITERAL=1", "API_KEY=s3cret", "AGENT_VAR=a", "tool-ran", "PATH=" + toolDir + ":"} {
+	engineDir := filepath.Join(ws.ConfigDir, "bin")
+	for _, want := range []string{"PASSED_VAR=yes", "LITERAL=1", "API_KEY=s3cret", "AGENT_VAR=a", "tool-ran", "PATH=" + engineDir + ":" + toolDir + ":"} {
 		if !strings.Contains(out.Stdout, want) {
 			t.Errorf("missing %q in:\n%s", want, out.Stdout)
 		}
@@ -407,5 +408,19 @@ func TestWorktreeCmdWorkDirOverrideAndStopByPIDFile(t *testing.T) {
 	}
 	if err := e.Teardown(ctx, ws.RunID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrepareLinksTheRunningEngine(t *testing.T) {
+	e := mustNew(t, Config{})
+	ws, err := e.Prepare(context.Background(), newSpec(t, "r-engine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ws.ConfigDir, "bin", "factory")
+	if got, err := os.Readlink(link); err != nil {
+		t.Fatalf("engine link: %v", err)
+	} else if exe, _ := os.Executable(); got != exe {
+		t.Fatalf("engine link = %q, want %q", got, exe)
 	}
 }
