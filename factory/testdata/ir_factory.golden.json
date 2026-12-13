@@ -153,7 +153,8 @@
       "On": [
         "ci.updated",
         "pr.reviewed",
-        "schedule.tick"
+        "schedule.tick",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,
@@ -1217,7 +1218,8 @@
       "On": [
         "ci.updated",
         "pr.reviewed",
-        "schedule.tick"
+        "schedule.tick",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,
@@ -1300,7 +1302,8 @@
         "ci.updated",
         "pr.pushed",
         "pr.reviewed",
-        "schedule.tick"
+        "schedule.tick",
+        "stage.changed"
       ],
       "Environments": [],
       "Filters": null,

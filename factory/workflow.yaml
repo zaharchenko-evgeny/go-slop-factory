@@ -103,22 +103,25 @@ rules:
           text: "$task.title"
 
   # Red CI or review findings while waiting on PR checks -> local fix -> local review -> publish.
+  # A reconcile probe carries stage.changed, so these waiting-stage exits also run on it: a PR whose
+  # CI goes green or whose review lands while no push or CI event reaches the daemon would otherwise
+  # sit in its waiting stage forever (issues:25 and issues:31 sat ~8 hours that way).
   - id: pr-checks-fix
-    on: [ci.updated, pr.reviewed, schedule.tick]
+    on: [ci.updated, pr.reviewed, schedule.tick, stage.changed]
     when: 'task.stage == "pr-checks" && pr != null && !pr.conflicting && (pr.ci == "red" || pr.bot_changes_requested_at_head || pr.human_changes_requested_at_head || pr.unresolved_threads > 0)'
     do:
       - stage.set: local-fix
 
   # All checks green + no blocking review findings -> automerge decision node.
   - id: start-automerge
-    on: [ci.updated, pr.reviewed, pr.pushed, schedule.tick]
+    on: [ci.updated, pr.reviewed, pr.pushed, schedule.tick, stage.changed]
     when: 'task.stage == "pr-checks" && pr != null && pr.ci == "green" && !pr.bot_changes_requested_at_head && !pr.human_changes_requested_at_head && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
     do:
       - stage.set: automerge
 
   # Owner review requested changes or CI turned red -> local fix -> local review -> publish.
   - id: needs-review-fix
-    on: [ci.updated, pr.reviewed, schedule.tick]
+    on: [ci.updated, pr.reviewed, schedule.tick, stage.changed]
     when: 'task.stage == "needs-review" && pr != null && !pr.conflicting && (pr.ci == "red" || pr.human_changes_requested_at_head || pr.unresolved_threads > 0)'
     do:
       - label.unset: "factory:notified"
