@@ -92,7 +92,7 @@ func New(t testing.TB) *Fixture {
 	Git(t, f.Project, "config", "--local", "user.email", "fixture@example.invalid")
 
 	f.TeamDir = filepath.Join(root, "team")
-	copyDir(t, filepath.Join("testdata", "team"), f.TeamDir)
+	writeTeam(t, f.TeamDir)
 	f.fillTeam(filepath.Join(f.TeamDir, "factory.yaml"), map[string]string{"__PROJECT__": project, "__SIBLING__": sibling, "__VCS_DIR__": f.VCSDir})
 	Git(t, f.TeamDir, "init", "-b", "main")
 	Git(t, f.TeamDir, "config", "--local", "user.email", "fixture@example.invalid")

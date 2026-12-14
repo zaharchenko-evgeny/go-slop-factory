@@ -3,6 +3,7 @@
 package kittest
 
 import (
+	"embed"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -98,9 +99,15 @@ func (f *Fixture) fillTeam(path string, values map[string]string) {
 	}
 }
 
-func copyDir(tb testing.TB, from, to string) {
+// teamFS carries the sample definition, so the fixture builds from any package directory.
+//
+//go:embed testdata/team
+var teamFS embed.FS
+
+func writeTeam(tb testing.TB, to string) {
 	tb.Helper()
-	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+	const from = "testdata/team"
+	err := fs.WalkDir(teamFS, from, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -112,7 +119,7 @@ func copyDir(tb testing.TB, from, to string) {
 		if d.IsDir() {
 			return os.MkdirAll(dst, 0o755)
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := teamFS.ReadFile(path)
 		if err != nil {
 			return err
 		}
