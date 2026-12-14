@@ -53,74 +53,6 @@ func templateFlags(tmpl, pull string) []string {
 	return out
 }
 
-// ensureBaseTemplate builds cfg.Dockerfile with docker and loads a content-addressed template
-// into sbx when not already present, or returns cfg.Template / "" if none is configured.
-func (e *Executor) ensureBaseTemplate(ctx context.Context) (tmpl, pull string, err error) {
-	if e.cfg.Template != "" {
-		return e.cfg.Template, e.cfg.Pull, nil
-	}
-	if e.cfg.Dockerfile == "" {
-		return "", e.cfg.Pull, nil
-	}
-	e.baseMu.Lock()
-	defer e.baseMu.Unlock()
-
-	df, err := filepath.Abs(e.cfg.Dockerfile)
-	if err != nil {
-		return "", "", err
-	}
-	hash12, err := hashBuildContext(df)
-	if err != nil {
-		return "", "", fmt.Errorf("hash sandbox dockerfile %s: %w", df, err)
-	}
-	baseRepo := "factory-" + common.Sanitize(strings.ToLower(e.name))
-	baseTag := baseRepo + ":" + hash12
-	pull = e.cfg.Pull
-	if pull == "" {
-		pull = "never"
-	}
-
-	e.mu.Lock()
-	built := e.builtTag
-	e.mu.Unlock()
-	if built == baseTag {
-		return baseTag, pull, nil
-	}
-
-	if templates, ok := e.listTemplates(ctx); ok {
-		for _, t := range templates {
-			if repoMatches(t.Repository, baseRepo) && t.Tag == hash12 {
-				e.mu.Lock()
-				e.builtTag = baseTag
-				e.mu.Unlock()
-				return baseTag, pull, nil
-			}
-		}
-	}
-
-	if _, err := e.docker(ctx, "build", "-t", baseTag, "-f", df, filepath.Dir(df)); err != nil {
-		return "", "", fmt.Errorf("build sandbox dockerfile %s: %w", df, err)
-	}
-	tmp, err := os.CreateTemp("", "factory-sbx-template-*.tar")
-	if err != nil {
-		return "", "", fmt.Errorf("create template tar: %w", err)
-	}
-	tarPath := tmp.Name()
-	_ = tmp.Close()
-	defer os.Remove(tarPath)
-	if _, err := e.docker(ctx, "image", "save", "-o", tarPath, baseTag); err != nil {
-		return "", "", fmt.Errorf("save sandbox image %s: %w", baseTag, err)
-	}
-	if _, err := e.sbx(ctx, "template", "load", tarPath); err != nil {
-		return "", "", fmt.Errorf("load sandbox template %s: %w", baseTag, err)
-	}
-	e.mu.Lock()
-	e.builtTag = baseTag
-	e.mu.Unlock()
-	e.pruneOldTemplates(ctx, baseRepo, hash12)
-	return baseTag, pull, nil
-}
-
 func (e *Executor) taskSandboxName(taskKey string) string {
 	return e.prefix() + "task-" + common.Sanitize(taskKey)
 }
@@ -138,7 +70,7 @@ func (e *Executor) authFiles() []string {
 
 // createArgs builds `sbx create`: the writable repo is the primary workspace, everything else
 // is an extra path, read-only unless it must be written (out dir).
-func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl, pull string) []string {
+func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl, pull string, tools bool) []string {
 	args := []string{"create", "--name", e.sandboxName(ws.RunID)}
 	args = append(args, templateFlags(tmpl, pull)...)
 	if e.cfg.CPUs > 0 {
@@ -152,7 +84,7 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config)
+	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config, !tools)
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
 		args = append(args, pathSpec(m))
@@ -187,7 +119,7 @@ func sortPrimary(m []common.RepoMount, primary string) {
 	}
 }
 
-func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runtimekit.Workspace, tmpl, pull string) []string {
+func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runtimekit.Workspace, tmpl, pull string, tools bool) []string {
 	args := []string{"create", "--name", name}
 	args = append(args, templateFlags(tmpl, pull)...)
 	if e.cfg.CPUs > 0 {
@@ -201,7 +133,7 @@ func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runti
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config) {
+	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config, !tools) {
 		args = append(args, pathSpec(m))
 	}
 	for _, f := range e.authFiles() {
@@ -227,7 +159,7 @@ func (e *Executor) ensureSandbox(ctx context.Context, name string, entry common.
 			}
 		}
 	}
-	tmpl, pull, err := e.ensureBaseTemplate(ctx)
+	tmpl, pull, tools, err := e.ensureBaseTemplate(ctx, entry.Spec)
 	if err != nil {
 		return false, err
 	}
@@ -239,9 +171,9 @@ func (e *Executor) ensureSandbox(ctx context.Context, name string, entry common.
 	}
 	var args []string
 	if e.cfg.ContainerCheckout() {
-		args = e.createContainerArgs(name, entry, ws, tmpl, pull)
+		args = e.createContainerArgs(name, entry, ws, tmpl, pull, tools)
 	} else {
-		args = e.createArgs(entry, ws, tmpl, pull)
+		args = e.createArgs(entry, ws, tmpl, pull, tools)
 	}
 	if _, err := e.sbx(ctx, args...); err != nil {
 		return false, err

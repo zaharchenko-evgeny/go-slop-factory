@@ -83,7 +83,9 @@ type Executor struct {
 	baseMu    sync.Mutex
 	mu        sync.Mutex
 	runs      map[core.RunID]*execRun
+	baseTag   string
 	builtTag  string
+	tools     *common.ToolImageBuilder
 	envLocks  map[string]*sync.Mutex
 	builtEnvs map[string]builtEnvTemplate
 }
@@ -150,7 +152,15 @@ func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 		builtEnvs: map[string]builtEnvTemplate{},
 	}
 	e.Containers = e.newContainers()
+	e.tools = common.NewToolImageBuilder(e.dockerRunner)
 	return e, nil
+}
+
+// dockerRunner adapts the executor's docker runner for the tool image builder, which reads stdout
+// only.
+func (e *Executor) dockerRunner(ctx context.Context, args ...string) (string, error) {
+	res, err := e.docker(ctx, args...)
+	return res.Stdout, err
 }
 
 func (e *Executor) Name() string { return e.name }

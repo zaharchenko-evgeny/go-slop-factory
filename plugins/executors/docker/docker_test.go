@@ -299,6 +299,13 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
 	df := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(df, []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := common.BuildContextHash(df)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := newExec(t, Config{Dockerfile: df}, fr)
 	for _, id := range []string{"r1", "r2"} {
 		ws, _ := e.Prepare(ctx, spec(t, id, core.NetworkPolicy{}))
@@ -309,7 +316,7 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	if fr.count("build") != 1 {
 		t.Fatalf("builds = %d", fr.count("build"))
 	}
-	if !contains(fr.last(), "factory-fx:latest") {
+	if !contains(fr.last(), "factory-fx:"+hash) {
 		t.Fatalf("run args = %q", fr.last())
 	}
 }
@@ -772,5 +779,83 @@ func TestContainerExecPassesTheRunEnvFile(t *testing.T) {
 	}
 	if args := strings.Join(fr.last(), " "); strings.Contains(args, "--env-file") {
 		t.Fatalf("withEnv=false still passed an env file: %s", args)
+	}
+}
+
+// The run image is the one that carries the environment's tools, and the host tools dir is not
+// mounted over them.
+func TestRunUsesTheToolImageAndSkipsTheToolsMount(t *testing.T) {
+	ctx := context.Background()
+	var buildArgs []string
+	fr := &fakeRunner{fn: func(args []string) (Result, error) {
+		if len(args) > 1 && args[0] == "image" && args[1] == "inspect" {
+			return Result{}, errors.New("no such image")
+		}
+		if args[0] == "build" {
+			buildArgs = append([]string(nil), args...)
+		}
+		return Result{}, nil
+	}}
+	e := newExec(t, Config{Image: "base:1"}, fr)
+	sp := spec(t, "r", core.NetworkPolicy{})
+	sp.EnvironmentName = "app"
+	engine := filepath.Join(t.TempDir(), "factory")
+	if err := os.WriteFile(engine, []byte("ELF"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp.EngineBinary = engine
+	sp.Tools = []runtimekit.Tool{{Name: "uv", Spec: runtimekit.ToolSpec{Config: map[string]any{"uv": []any{"ruff==0.1"}}}, Dir: sp.DefinitionDir}}
+
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tag := common.ToolImageTag(common.EnvToolImageSpec(sp, "base:1", e.cfg.Config, e.getenv))
+	if tag == "" {
+		t.Fatal("no tool image tag")
+	}
+	if !contains(buildArgs, tag) {
+		t.Fatalf("build args = %v, want the tool tag %q", buildArgs, tag)
+	}
+	run := fr.last()
+	if !contains(run, tag) {
+		t.Fatalf("run args = %q do not use the tool image %q", run, tag)
+	}
+	if mount := common.ToolsDir(sp, e.cfg.Config) + ":" + common.ContainerToolsRoot; contains(run, mount) {
+		t.Fatalf("run hides the image's tools with the host mount %q: %q", mount, run)
+	}
+}
+
+// A Dockerfile base image is built once, also when runs start together, so two builds never race
+// over one tag.
+func TestBaseImageBuildsOnceUnderConcurrentCalls(t *testing.T) {
+	ctx := context.Background()
+	df := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(df, []byte("FROM base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fr := &fakeRunner{}
+	e := newExec(t, Config{Dockerfile: df}, fr)
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = e.baseImage(ctx)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := fr.count("build"); n != 1 {
+		t.Fatalf("builds = %d, want 1", n)
 	}
 }

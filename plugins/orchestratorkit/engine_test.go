@@ -2,8 +2,10 @@ package orchestratorkit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -49,6 +51,41 @@ func TestPrepareCarriesTheDefinitionAndTheEngine(t *testing.T) {
 	}
 	if got.DefinitionDir != dir || got.EngineBinary != bin {
 		t.Fatalf("Prepare got %q, %q; want %q, %q", got.DefinitionDir, got.EngineBinary, dir, bin)
+	}
+}
+
+func TestPrepareBakesTheToolsOfEveryRoleThatRunsInTheEnvironment(t *testing.T) {
+	def := core.Definition{
+		Dir: t.TempDir(),
+		Factory: runtimekit.Set(core.FactoryConfig{
+			Environments: map[string]core.EnvironmentSpec{"app": {Tools: []string{"envtool"}}},
+		}, runtimekit.Declared{
+			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "roletool": {}},
+			Roles:  map[string]runtimekit.RoleSpec{"dev": {Tools: []string{"roletool"}}},
+			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev"}},
+		}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"implement": {Agent: "dev"}}},
+	}
+	var got runtimekit.WorkspaceSpec
+	d := &driver{def: def, ex: fakeExec{got: &got}}
+	if _, err := d.prepare(context.Background(), runtimekit.WorkspaceSpec{EnvironmentName: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	names := func(tools []runtimekit.Tool) []string {
+		var out []string
+		for _, tl := range tools {
+			out = append(out, tl.Name)
+		}
+		return out
+	}
+	// the Dockerfile runs `setup` without --role, so it installs EnvTools; the spec must hold that
+	// same set, or the tag and the build secrets miss the role's tools
+	want := runtimekit.EnvTools(def, "app")
+	if fmt.Sprint(names(got.Tools)) != fmt.Sprint(names(want)) {
+		t.Fatalf("spec.Tools = %v, want the environment union %v", names(got.Tools), names(want))
+	}
+	if !slices.Contains(names(got.Tools), "roletool") {
+		t.Fatalf("spec.Tools = %v, want the role's tool", names(got.Tools))
 	}
 }
 

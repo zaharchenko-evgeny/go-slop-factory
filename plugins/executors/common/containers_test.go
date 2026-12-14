@@ -67,8 +67,8 @@ func TestToolsDirIsWritableAndMountedAtTheToolsRoot(t *testing.T) {
 		t.Errorf("tools dir %s sits in the host tools root, where a task key can hit a tool name", ToolsDir(spec, cfg))
 	}
 	for name, mounts := range map[string][]RepoMount{
-		"host checkout":      Mounts(spec, runtimekit.Workspace{ConfigDir: t.TempDir()}, cfg),
-		"container checkout": ContainerMounts(spec, runtimekit.Workspace{}, cfg),
+		"host checkout":      Mounts(spec, runtimekit.Workspace{ConfigDir: t.TempDir()}, cfg, true),
+		"container checkout": ContainerMounts(spec, runtimekit.Workspace{}, cfg, true),
 	} {
 		var found bool
 		for _, m := range mounts {

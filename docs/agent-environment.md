@@ -81,7 +81,7 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 
 ### D7. Images carry tools only
 
-- **Image contents.** The builder in `plugins/executors/common` turns the executor's base (`image` or `dockerfile`) plus the environment's tool union into an image tagged `factory-<factory>-<env>:<hash>`. The hash covers the base reference or the build context, and the tool specs.
+- **Image contents.** The builder in `plugins/executors/common` turns the executor's base (`image` or `dockerfile`) plus the environment's tool union (`defaults.tools`, `environments.<env>.tools` and the tools of every role that runs in the environment) into an image tagged `factory-<factory>-<env>:<hash>`. The hash covers the base reference or the build context, and the tool specs. The Dockerfile installs that union with `factory setup` and no `--role`, so the tag and the build secrets cover exactly what the image holds.
 - **What stays out.** The image holds no engine binary, definition or warm-up script, because those are mounted or run per run.
 - **Dockerfile.** The builder generates it, and it contains no shell from YAML. It copies a `linux/<arch>` `factory` into the build context only to run `factory setup --root /opt/factory/tools`.
 - **Build secrets.** Secrets that a `script` tool needs are passed as build secrets and never land in a layer.

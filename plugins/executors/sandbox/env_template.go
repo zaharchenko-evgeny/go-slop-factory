@@ -6,11 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -92,73 +89,6 @@ func (e *Executor) pruneOldTemplates(ctx context.Context, repo, keepTag string) 
 		}
 	}
 	_, _ = e.sbx(ctx, "template", "prune", "--force")
-}
-
-func hashBuildContext(dockerfilePath string) (string, error) {
-	ctxDir := filepath.Dir(dockerfilePath)
-	type fileEntry struct {
-		rel  string
-		path string
-		mode fs.FileMode
-	}
-	var entries []fileEntry
-	sawDockerfile := false
-	cleanDF := filepath.Clean(dockerfilePath)
-
-	err := filepath.WalkDir(ctxDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != ctxDir && d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(ctxDir, p)
-		if err != nil {
-			return err
-		}
-		if filepath.Clean(p) == cleanDF {
-			sawDockerfile = true
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		entries = append(entries, fileEntry{rel: filepath.ToSlash(rel), path: p, mode: info.Mode()})
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	if !sawDockerfile {
-		info, err := os.Stat(cleanDF)
-		if err != nil {
-			return "", err
-		}
-		entries = append(entries, fileEntry{rel: "__dockerfile__", path: cleanDF, mode: info.Mode()})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
-
-	h := sha256.New()
-	for _, ent := range entries {
-		fmt.Fprintf(h, "%s\x00%o\x00", ent.rel, ent.mode)
-		f, err := os.Open(ent.path)
-		if err != nil {
-			return "", err
-		}
-		_, copyErr := io.Copy(h, f)
-		_ = f.Close()
-		if copyErr != nil {
-			return "", copyErr
-		}
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:12], nil
 }
 
 // hashEnvSpec hashes an environment's template inputs. The setup script's content stands in for its

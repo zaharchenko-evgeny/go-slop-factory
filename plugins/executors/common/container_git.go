@@ -102,8 +102,8 @@ func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, er
 
 // ContainerMounts returns only the small host metadata mounts needed for container-local checkouts
 // (never mounting host repos or host mirrors), plus the definition at its host path and the engine
-// binary at EngineBinDir/factory, both read-only.
-func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg Config) []RepoMount {
+// binary at EngineBinDir/factory, both read-only. mountTools works as it does for Mounts.
+func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg Config, mountTools bool) []RepoMount {
 	var out []RepoMount
 	seen := map[string]bool{}
 	add := func(p string, ro bool) {
@@ -125,7 +125,9 @@ func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg
 	if spec.EngineBinary != "" {
 		out = append(out, RepoMount{Path: spec.EngineBinary, Target: EngineBinPath, ReadOnly: true})
 	}
-	out = append(out, RepoMount{Path: ToolsDir(spec, cfg), Target: ContainerToolsRoot})
+	if mountTools {
+		out = append(out, RepoMount{Path: ToolsDir(spec, cfg), Target: ContainerToolsRoot})
+	}
 	return out
 }
 

@@ -138,6 +138,16 @@ func toolHash(t Tool) string {
 // toolDir is the install dir of one tool under root: <root>/<name>/<tool hash>.
 func toolDir(root string, t Tool) string { return filepath.Join(root, t.Name, toolHash(t)) }
 
+// ToolsHash returns one hash over the tools' names, specs and script contents, so an image tag that
+// bakes them changes whenever the tools it installs change.
+func ToolsHash(tools []Tool) string {
+	h := sha256.New()
+	for _, t := range tools {
+		fmt.Fprintf(h, "%s=%s\n", t.Name, toolHash(t))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
 // MissingTools returns the names of the tools with no ready marker under root, so a run with no
 // network can name what its target lacks instead of failing on a download.
 func MissingTools(root string, tools []Tool) []string {
