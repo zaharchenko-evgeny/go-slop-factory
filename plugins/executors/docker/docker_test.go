@@ -741,3 +741,40 @@ func TestHostModeSetupScriptRunsInTheWorkspaceRoot(t *testing.T) {
 		t.Fatalf("the setup script ran in %q, want %q", dir, ws.RootDir)
 	}
 }
+
+// A preflight or a push runs inside the container with the run's env file, so a setup script that
+// needs a token sees it. envFilePath used to look for env.list while writeEnv wrote secrets.env, so
+// every exec ran without --env-file even though the agent itself got the secrets.
+func TestContainerExecPassesTheRunEnvFile(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	rw := bareRepo(t, src, "rw")
+	fr := &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid123"}, nil }}
+	t.Setenv("HOST_TOKEN", "tok")
+	e := newExec(t, Config{Image: "factory/agent:1",
+		Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}}, fr)
+	sp := spec(t, "run-env", core.NetworkPolicy{Mode: "none"},
+		core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "claude", Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+	if _, err := e.Start(ctx, ws, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.containerExec(ctx, ws, "true", true); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(fr.last(), " ")
+	want := "--env-file " + filepath.Join(ws.ConfigDir, "secrets.env")
+	if !strings.Contains(args, want) {
+		t.Fatalf("exec without the run's env file\n got: %s\nwant to contain: %s", args, want)
+	}
+	if _, err := e.containerExec(ctx, ws, "true", false); err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.Join(fr.last(), " "); strings.Contains(args, "--env-file") {
+		t.Fatalf("withEnv=false still passed an env file: %s", args)
+	}
+}

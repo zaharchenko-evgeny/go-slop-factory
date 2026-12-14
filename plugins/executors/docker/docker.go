@@ -225,7 +225,7 @@ func (e *Executor) writeEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (e
 			return "", nil, fmt.Errorf("env %s: a docker env-file value cannot span lines", k)
 		}
 	}
-	p := filepath.Join(ws.ConfigDir, "secrets.env")
+	p := filepath.Join(ws.ConfigDir, envFileName)
 	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
 		return "", nil, fmt.Errorf("write docker env-file: %w", err)
 	}
