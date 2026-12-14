@@ -12,6 +12,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `namespace` | string | no | kubeconfig default | Namespace of the pods. Inside a cluster it must be empty or the orchestrator's namespace, or the pods get no definition mount. |
 | `context` | string | no | current context | kubeconfig context. Leave empty in a cluster. |
 | `image` | string | one of `image`, `pod_template` | | Agent image. Overrides the image of the agent container in the template. |
+| `registry` | string | no | | Registry that the `kubernetes` surface's `deploy` pushes per-environment tool images to; see Tool images. Requires `image`, the base they build from. |
 | `pod_template` | string | no | | Path to a v1 `Pod` or `PodTemplate` YAML, relative to the definition directory. |
 | `container` | string | no | `agent` | Name of the agent container in the template. |
 | `isolation` | string | no | `container` | `container`, or `microvm` which needs `spec.runtimeClassName` in the template. |
@@ -111,6 +112,16 @@ Setup needs both the engine binary and the definition in the pod. Without `facto
 no `/opt/factory/bin/factory`, and outside the orchestrator's namespace there is no definition, so
 the run skips the install, logs it once, and still checks the agent CLI: such a pod relies on its
 image carrying the tools.
+
+## Tool images
+
+With `registry` set, on the `kubernetes` surface, `factory deploy` builds and pushes one image per
+environment with tools, `<registry>/factory-<factory>-<env>:<hash>`, and writes an
+environment-to-image map into the definition ConfigMap. A run in such an environment uses that image
+instead of `image`, with no `factory-tools` volume over the tools it carries; the preflight then
+finds every tool installed. A run whose environment has tools but no entry in the map fails with
+`run factory deploy`. On the `local` surface there is no deploy step and no ConfigMap, so the pod
+keeps `image` and installs its tools in the preflight.
 
 ## Definition
 

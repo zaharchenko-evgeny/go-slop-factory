@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -52,6 +53,7 @@ type Surface struct {
 	rt     orchestratorkit.Config
 	reg    *core.Registry
 	kube   kubekit.Runner
+	docker common.DockerRunner // builds and pushes the tool images at deploy
 	getenv func(string) string
 }
 
@@ -81,7 +83,7 @@ func NewWithRunner(name string, sc core.SurfaceConfig, reg *core.Registry, kube 
 	if err != nil {
 		return nil, err
 	}
-	return &Surface{Runtime: run, name: name, cfg: cfg, rt: rt, reg: reg, kube: kube, getenv: getenv}, nil
+	return &Surface{Runtime: run, name: name, cfg: cfg, rt: rt, reg: reg, kube: kube, docker: dockerCLI, getenv: getenv}, nil
 }
 
 func (s *Surface) Name() string { return s.name }

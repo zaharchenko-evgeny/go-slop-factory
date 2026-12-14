@@ -56,6 +56,9 @@ type PodInput struct {
 	DefinitionName string
 	// DefinitionItems map each ConfigMap key back to its relative path.
 	DefinitionItems []map[string]string
+	// ToolImage replaces the agent image with one that carries the tools at common.ContainerToolsRoot,
+	// which then gets no emptyDir that would hide them.
+	ToolImage string
 }
 
 func asObj(v any) obj {
@@ -217,9 +220,13 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 		agent["image"] = t.image
 	}
 	mounts := append(asList(agent["volumeMounts"]), obj{"name": workspaceVolume, "mountPath": common.ContainerWorkspaceRoot})
-	// a writable tools root, so a non-root agent image can have its tools installed
-	spec["volumes"] = append(asList(spec["volumes"]), obj{"name": toolsVolume, "emptyDir": obj{}})
-	mounts = append(mounts, obj{"name": toolsVolume, "mountPath": common.ContainerToolsRoot})
+	if in.ToolImage != "" {
+		agent["image"] = in.ToolImage
+	} else {
+		// a writable tools root, so a non-root agent image can have its tools installed
+		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": toolsVolume, "emptyDir": obj{}})
+		mounts = append(mounts, obj{"name": toolsVolume, "mountPath": common.ContainerToolsRoot})
+	}
 	if t.factoryImage != "" {
 		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": factoryBinName, "emptyDir": obj{}})
 		mounts = append(mounts, obj{"name": factoryBinName, "mountPath": factoryBinDir, "readOnly": true})

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
@@ -23,6 +24,7 @@ type Config struct {
 	Namespace       string `yaml:"namespace,omitempty"`
 	Context         string `yaml:"context,omitempty"`
 	Image           string `yaml:"image,omitempty"`
+	Registry        string `yaml:"registry,omitempty"`
 	PodTemplate     string `yaml:"pod_template,omitempty"`
 	Container       string `yaml:"container,omitempty"`
 	Isolation       string `yaml:"isolation,omitempty"`
@@ -53,6 +55,13 @@ func (c *Config) normalize() error {
 	case "container", "microvm":
 	default:
 		return fmt.Errorf("invalid isolation %q (want container or microvm)", c.Isolation)
+	}
+	c.Registry = strings.TrimSuffix(c.Registry, "/")
+	if strings.ContainsAny(c.Registry, " \t\r\n") {
+		return fmt.Errorf("invalid registry %q", c.Registry)
+	}
+	if c.Registry != "" && c.Image == "" {
+		return fmt.Errorf("registry needs image: factory deploy builds the tool images from it")
 	}
 	if c.Container == "" {
 		c.Container = defaultContainer

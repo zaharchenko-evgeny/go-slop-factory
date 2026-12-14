@@ -57,7 +57,7 @@ func (s *Surface) current(ctx context.Context, def core.Definition) (current, er
 }
 
 // manifests renders the orchestrator objects for def, keeping the replica count the cluster has.
-func (s *Surface) manifests(ctx context.Context, def core.Definition) ([]Object, map[string][]byte, current, error) {
+func (s *Surface) manifests(ctx context.Context, def core.Definition, images map[string]string) ([]Object, map[string][]byte, current, error) {
 	cur, err := s.current(ctx, def)
 	if err != nil {
 		return nil, nil, cur, fmt.Errorf("read current state of %s: %w", ResourceName(def.Factory.Name), err)
@@ -77,7 +77,7 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition) ([]Object,
 		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: img,
 		StorageSize: s.cfg.Storage.Size, StorageClass: s.cfg.Storage.Class, Grace: int(s.cfg.grace.Seconds()),
 		EnvFrom: s.cfg.EnvFrom, Replicas: cur.replicas, PollSeconds: int(s.pollInterval().Seconds()),
-		WebhookService: s.cfg.Webhooks.Service, IngressHost: s.cfg.Webhooks.Ingress.Host, Files: files,
+		WebhookService: s.cfg.Webhooks.Service, IngressHost: s.cfg.Webhooks.Ingress.Host, Files: files, Images: images,
 	}
 	if in.WebhookService {
 		in.WebhookPort = s.webhookPort()
@@ -101,8 +101,9 @@ func (s *Surface) pollInterval() time.Duration {
 // diffStream runs `kubectl diff --server-side`: exit code 1 means a difference, more means failure.
 // buildManifests runs kustomize on one of the manifests dirs and labels every object with the
 // factory's labels, so Remove finds them.
-// Apply server-side applies the orchestrator objects keeping the current replica count, then the
-// manifests dirs. The namespace is created when it is missing. It does not start the factory.
+// Apply publishes the tool images, then server-side applies the orchestrator objects keeping the
+// current replica count, then the manifests dirs. The namespace is created when it is missing. It
+// does not start the factory.
 func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) error {
 	if _, err := s.Validate(def); err != nil {
 		return err
@@ -110,7 +111,11 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	if err := s.refuseInPod(def, "deploy"); err != nil {
 		return err
 	}
-	objs, _, _, err := s.manifests(ctx, def)
+	imgs, err := s.toolImages(ctx, def)
+	if err != nil {
+		return err
+	}
+	objs, _, _, err := s.manifests(ctx, def, imageMap(imgs))
 	if err != nil {
 		return err
 	}
@@ -128,6 +133,10 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 		if _, err := s.kube(ctx, kubekit.Call{Args: s.ctxFlags("create", "namespace", s.cfg.Namespace)}); err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
 			return fmt.Errorf("create namespace %s: %w", s.cfg.Namespace, err)
 		}
+	}
+	// before the ConfigMap names them, so a run never pulls an image that is not pushed
+	if err := s.publishImages(ctx, def, imgs); err != nil {
+		return err
 	}
 	if err := s.apply(ctx, Join(objs)); err != nil {
 		return fmt.Errorf("apply orchestrator: %w", err)

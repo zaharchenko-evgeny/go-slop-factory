@@ -21,6 +21,10 @@ The namespace is created when it is missing and is never deleted.
 The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs stop on SIGTERM first, and the new pod marks them lost and starts them again.
 `deploy` never changes the replica count: a new factory is deployed with 0 replicas, `start` scales it to 1.
 
+## Tool images
+
+When the surface's `pod` executor sets `registry`, `deploy` publishes one image per environment that has tools: the executor's `image` plus the environment's tool union, tagged `factory-<factory>-<env>:<hash>`. `deploy --plan` lists each one as an `Image` item. `deploy` builds it with the local `docker`, pushes it to `<registry>/factory-<factory>-<env>:<hash>`, and only then writes the environment-to-image map into the definition ConfigMap (key `.factory-images.json`), where the executor reads it. An image the deployed ConfigMap already names is neither built nor pushed. The orchestrator never builds images. The build needs a `linux` engine binary (`engine.version` or `FACTORY_LINUX_BIN`) for the host's architecture, and `docker` logged in to the registry.
+
 ## Config options (`surfaces.<name>`)
 
 | Key | Type | Required | Default | Description |

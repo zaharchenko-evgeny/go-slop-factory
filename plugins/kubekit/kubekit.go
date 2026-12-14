@@ -76,8 +76,8 @@ var skipDirs = map[string]bool{".git": true, "node_modules": true}
 
 // CollectFiles reads the definition directory: every regular file, by slash-separated relative path.
 // A ConfigMap mount links each top-level entry to its payload in "..data", so the mount is followed:
-// a link inside the directory may be a nested directory. ".." names and links that leave the
-// directory or dangle are skipped.
+// a link inside the directory may be a nested directory. ".." names, the top-level ImagesKey and
+// links that leave the directory or dangle are skipped.
 func CollectFiles(dir string) (map[string][]byte, error) {
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -94,7 +94,7 @@ func CollectFiles(dir string) (map[string][]byte, error) {
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if strings.HasPrefix(name, "..") || skipDirs[name] {
+			if strings.HasPrefix(name, "..") || skipDirs[name] || (rel == "" && name == ImagesKey) {
 				continue
 			}
 			target, err := filepath.EvalSymlinks(filepath.Join(real, name))

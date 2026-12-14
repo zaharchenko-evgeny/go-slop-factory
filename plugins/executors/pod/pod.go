@@ -149,6 +149,9 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 		return nil, err
 	}
 	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann}
+	if in.ToolImage, err = e.toolImage(entry.Spec); err != nil {
+		return nil, err
+	}
 	// The ConfigMap exists only in the orchestrator's namespace, so a pod elsewhere would never start.
 	if e.mountsDefinition() {
 		files, err := kubekit.CollectFiles(e.definitionDir)

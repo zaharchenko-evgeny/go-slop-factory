@@ -65,6 +65,8 @@ type Input struct {
 
 	// Files is the definition: slash-separated path relative to the definition dir, to content.
 	Files map[string][]byte
+	// Images is the environment-to-image map the pod executor reads from the definition ConfigMap.
+	Images map[string]string
 }
 
 // Object is one rendered manifest.
@@ -134,6 +136,9 @@ func Render(in Input) ([]Object, error) {
 	}
 	data, binary, items, err := kubekit.ConfigMapItems(in.Files)
 	if err != nil {
+		return nil, err
+	}
+	if items, err = kubekit.AddImages(data, items, in.Images); err != nil {
 		return nil, err
 	}
 	view, err := viewOf(in, data, binary, items)

@@ -18,7 +18,11 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err := s.refuseInPod(def, "plan"); err != nil {
 		return core.Plan{}, err
 	}
-	objs, files, cur, err := s.manifests(ctx, def)
+	imgs, err := s.toolImages(ctx, def)
+	if err != nil {
+		return core.Plan{}, err
+	}
+	objs, files, cur, err := s.manifests(ctx, def, imageMap(imgs))
 	if err != nil {
 		return core.Plan{}, err
 	}
@@ -69,27 +73,45 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		}
 		add(action, o.Kind, o.Name, detail)
 	}
+	for _, img := range imgs {
+		action := "create"
+		if img.deployed {
+			action = "noop"
+		}
+		add(action, "Image", img.ref, "tool image of environment "+img.env+", built and pushed by deploy")
+	}
+	dirs, err := s.planManifests(ctx, def, nsExists)
+	if err != nil {
+		return core.Plan{}, err
+	}
+	plan.Items = append(plan.Items, dirs...)
+	if w := s.fileTrackerWarning(def); w != "" {
+		add("noop", "Warning", "file tracker", w)
+	}
+	return plan, nil
+}
+
+// planManifests diffs each manifests dir against the cluster.
+func (s *Surface) planManifests(ctx context.Context, def core.Definition, nsExists bool) ([]core.PlanItem, error) {
+	var items []core.PlanItem
 	for _, dir := range s.cfg.Manifests {
 		built, err := s.buildManifests(ctx, def, dir)
 		if err != nil {
-			return core.Plan{}, err
+			return nil, err
 		}
 		action := "create"
 		if nsExists {
 			if d, err := s.diffStream(ctx, built); err != nil {
-				return core.Plan{}, err
+				return nil, err
 			} else if d {
 				action = "update"
 			} else {
 				action = "noop"
 			}
 		}
-		add(action, "Manifests", dir, "kustomize")
+		items = append(items, core.PlanItem{Action: action, Kind: "Manifests", Name: dir, Detail: "kustomize"})
 	}
-	if w := s.fileTrackerWarning(def); w != "" {
-		add("noop", "Warning", "file tracker", w)
-	}
-	return plan, nil
+	return items, nil
 }
 
 func (s *Surface) fileTrackerWarning(def core.Definition) string {
