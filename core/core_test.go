@@ -43,10 +43,8 @@ tools:
 roles:
   dev:
     skills: [tdd]
-    mcps: [youtrack]
-    tools: [lint]
 agents:
-  dev-cheap: { role: dev, model: cheap }
+  dev-cheap: { role: dev, model: cheap, mcps: [youtrack], tools: [lint] }
 environments:
   jbeval:
     tracker: lme

@@ -54,15 +54,15 @@ func TestPrepareCarriesTheDefinitionAndTheEngine(t *testing.T) {
 	}
 }
 
-func TestPrepareBakesTheToolsOfEveryRoleThatRunsInTheEnvironment(t *testing.T) {
+func TestPrepareBakesTheToolsOfEveryAgentThatRunsInTheEnvironment(t *testing.T) {
 	def := core.Definition{
 		Dir: t.TempDir(),
 		Factory: runtimekit.Set(core.FactoryConfig{
 			Environments: map[string]core.EnvironmentSpec{"app": {Tools: []string{"envtool"}}},
 		}, runtimekit.Declared{
-			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "roletool": {}},
-			Roles:  map[string]runtimekit.RoleSpec{"dev": {Tools: []string{"roletool"}}},
-			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev"}},
+			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "agenttool": {}},
+			Roles:  map[string]runtimekit.RoleSpec{"dev": {}},
+			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev", Tools: []string{"agenttool"}}},
 		}),
 		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"implement": {Agent: "dev"}}},
 	}
@@ -78,14 +78,14 @@ func TestPrepareBakesTheToolsOfEveryRoleThatRunsInTheEnvironment(t *testing.T) {
 		}
 		return out
 	}
-	// the Dockerfile runs `setup` without --role, so it installs EnvTools; the spec must hold that
-	// same set, or the tag and the build secrets miss the role's tools
+	// the Dockerfile runs `setup` without --agent, so it installs EnvTools; the spec must hold that
+	// same set, or the tag and the build secrets miss the agent's tools
 	want := runtimekit.EnvTools(def, "app")
 	if fmt.Sprint(names(got.Tools)) != fmt.Sprint(names(want)) {
 		t.Fatalf("spec.Tools = %v, want the environment union %v", names(got.Tools), names(want))
 	}
-	if !slices.Contains(names(got.Tools), "roletool") {
-		t.Fatalf("spec.Tools = %v, want the role's tool", names(got.Tools))
+	if !slices.Contains(names(got.Tools), "agenttool") {
+		t.Fatalf("spec.Tools = %v, want the agent's tool", names(got.Tools))
 	}
 }
 

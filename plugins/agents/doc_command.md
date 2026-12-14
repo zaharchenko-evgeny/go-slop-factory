@@ -6,10 +6,13 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, MCPs, tools and env. |
+| `role` | string | no | | Optional key in `roles`. Supplies the prompt, skills, and role settings. |
 | `harness` | string | no | surface `harness`, then `defaults.harness` | Set `command`. |
 | `model` | string | no | `defaults.model` | Available as `{model}`. |
 | `reasoning` | string | no | | Available as `{reasoning}`. |
+| `tools` | list | no | | Tool bundle names from `tools`, merged after `defaults.tools` and `environments.<env>.tools`. |
+| `mcps` | list | no | | MCP server names from `mcps`, merged after `defaults.mcps` and `environments.<env>.mcps`. |
+| `env` | map | no | | Agent-scoped environment variables (`EnvVarSpec`), merged after `defaults.env` and `environments.<env>.env`. |
 | `settings` | map | no | | Merged into node settings: `defaults.settings`, environment, role, agent, workflow, node. Later layers win. |
 
 ## Settings
@@ -39,7 +42,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Environment
 
-Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env` and `roles.<name>.env`.
+Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env`, `environments.<env>.env`, and `agents.<name>.env`.
 
 ## Caveats
 

@@ -265,8 +265,15 @@ func (a *App) doctorCredentials(report *DoctorReport, def core.Definition, surfN
 	for k, v := range rk.Defaults.Env {
 		envVars[k] = v
 	}
-	for _, role := range rk.Roles {
-		for k, v := range role.Env {
+	for _, env := range def.Factory.Environments {
+		if ec, err := runtimekit.EnvironmentRuntime(env); err == nil {
+			for k, v := range ec.Env {
+				envVars[k] = v
+			}
+		}
+	}
+	for _, ag := range rk.Agents {
+		for k, v := range ag.Env {
 			envVars[k] = v
 		}
 	}

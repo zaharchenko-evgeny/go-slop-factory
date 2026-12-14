@@ -536,10 +536,10 @@ func newEnv(t *testing.T) *env {
 			"slack": {Bindings: map[string]any{"air": map[string]any{"connector": "slack"}}},
 			"local": {Local: &runtimekit.LocalMCPBinding{Command: "x"}},
 		}, Roles: map[string]runtimekit.RoleSpec{
-			"dev":      {Prompt: "roles/dev/role.md", MCPs: []string{"gh", "local", "slack"}, Env: map[string]runtimekit.EnvVarSpec{"GOFLAGS": {Value: "-mod=mod"}}},
+			"dev":      {Prompt: "roles/dev/role.md"},
 			"reviewer": {},
 		}, Agents: map[string]runtimekit.AgentSpec{
-			"dev":      {Role: "dev", Model: "fast", Harness: "claude", Reasoning: "high"},
+			"dev":      {Role: "dev", Model: "fast", Harness: "claude", Reasoning: "high", MCPs: []string{"gh", "local", "slack"}, Env: map[string]runtimekit.EnvVarSpec{"GOFLAGS": {Value: "-mod=mod"}}},
 			"reviewer": {Role: "reviewer", Harness: "codex"},
 			"human":    {Harness: "human"},
 		}}),

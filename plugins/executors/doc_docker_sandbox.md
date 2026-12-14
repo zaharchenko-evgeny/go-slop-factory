@@ -10,7 +10,7 @@ into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `
 `FACTORY_LINUX_BIN` overrides it with an explicit host path.
 
 Before every agent run the sandbox installs the run's tools with `factory setup --env <env>
---role <role> --agent <agent> --root /opt/factory/tools`, which does nothing when the target
+--agent <agent> --root /opt/factory/tools`, which does nothing when the target
 already holds them, and then checks that the agent CLI is on the `PATH` the agent gets. Every
 installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
 the run by name; a missing agent CLI fails it with the binary, the template and the executor.
@@ -27,7 +27,7 @@ side of that mount is one directory per reused task and one per run otherwise.
 
 When the environment declares tools and a `template` or `dockerfile` names the base, the sandbox
 starts from an image that already carries the environment's tool union (`defaults.tools`,
-`environments.<env>.tools` and the tools of every role that runs in `<env>`): the builder in
+`environments.<env>.tools` and the tools of every agent that runs in `<env>`): the builder in
 `plugins/executors/common` layers them onto the base and tags the result
 `factory-<factory>-<env>:<hash>`, which is published with `docker image save` and `sbx template
 load`. The hash covers the base and the tool specs. Such a run does not mount the host tools dir, so
@@ -61,15 +61,15 @@ and the run-time preflight installs them all as before.
 
 ## Environment
 
-- The sandbox gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- The sandbox gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
 - `FACTORY_NAME` and `FACTORY_RUN` are set on create.
 - `environments.<name>.network` wins over the executor's `network`.
 
 ## Prerequisites
 
 - The `sbx` CLI on `PATH`, and the `docker` CLI when a `template` or `dockerfile` names the base.
-- The environment's tool union (`defaults.tools`, `environments.<env>.tools` and the role tools of
-  every role that runs in the environment) is baked into the tool image when a base is configured,
+- The environment's tool union (`defaults.tools`, `environments.<env>.tools` and the agent tools of
+  every agent that runs in the environment) is baked into the tool image when a base is configured,
   so that base needs the installers those tools use (`uv`, `npm`) and a `linux/<arch>` engine binary
   is resolved as above. Only the agent's default tool is installed at run time into
   `/opt/factory/tools`, and the agent CLI is checked on `PATH`.

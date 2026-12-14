@@ -78,6 +78,9 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 		revision = contentHash
 	}
 
+	if err := Check(def); err != nil {
+		return Resolved{}, err
+	}
 	if _, ok := def.Factory.Environments[in.Environment]; !ok {
 		return Resolved{}, fmt.Errorf("unknown environment %q", in.Environment)
 	}
@@ -124,7 +127,7 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 		Model:            rk.ResolveModel(agentSpec.Model),
 		Harness:          harnessName,
 		Executor:         in.Executor,
-		Tools:            ResolveTools(def, in.Environment, agentSpec.Role, harness),
+		Tools:            ResolveTools(def, in.Environment, agentName, harness),
 		Skills:           dedupe(rk.Defaults.Skills, roleSpec.Skills),
 	}
 	if r.Hash, err = resolveHash(def, r, contentHash, in.ProjectRoot, agentSpec, roleSpec); err != nil {

@@ -96,7 +96,6 @@ roles:
     description: Investigates unclear tasks, implements and fixes, resolves conflicts, and opens/updates PRs with gh CLI using the pr skill
     prompt: roles/developer/role.md
     skills: [go-tdd, merge-risk, pr, resolve-merge-conflicts, diagnosing-bugs, principle-test-behavior-not-implementation, quality-gates, duplication, review-plan, accio]
-    tools: [go-checks]
     settings:
       ask:
         enabled: true
@@ -105,7 +104,6 @@ roles:
     description: Reviews task branch commits against the task and any PR review findings
     prompt: roles/reviewer/role.md
     skills: [code-review, merge-risk, pr, walkthrough, quality-gates, duplication, review-plan, accio]
-    tools: [go-checks]
   approver:
     description: Decides whether a reviewed PR with green checks merges automatically or asks the owner to review
     prompt: roles/approver/role.md
@@ -120,10 +118,12 @@ agents:
     role: developer
     model: deepseek
     reasoning: medium
+    tools: [go-checks]
   reviewer:
     role: reviewer
     model: opus
     reasoning: high
+    tools: [go-checks]
   approver:
     role: approver
     model: opus

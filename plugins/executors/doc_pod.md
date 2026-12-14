@@ -100,7 +100,7 @@ agent container:
   links to `/opt/factory/tools`). Every bin directory `setup.sh` prints (the pinned `factory`
   binary and the environment's tools) goes first on the agent's `PATH`, and the `factory-bin` init
   container is omitted.
-- Without `setup.sh`, the run falls back to `factory setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools`
+- Without `setup.sh`, the run falls back to `factory setup --env <env> --agent <agent> --root /opt/factory/tools`
   using the `factory_image` init container when set. The command does nothing when the tools are
   already there, so a reused pod skips it at once.
 
@@ -133,7 +133,7 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 
 ## Environment
 
-- The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
 - The run's config and skills dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them; the orchestrator's PVC and journal are never mounted in agent pods.
 - The agent runs detached with its output in `<config>/agent.log` and its exit code in `<config>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
 

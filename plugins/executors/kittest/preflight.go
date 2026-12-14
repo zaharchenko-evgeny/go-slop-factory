@@ -73,7 +73,7 @@ func (cs containerSuite) preflightInstallsTools(t *testing.T) {
 	if setup < 0 || check < 0 || setup > check {
 		t.Fatalf("scripts = %q, want a setup script before the binary check", scripts)
 	}
-	for _, want := range []string{"setup", "--env", "main", "--role", "dev", "--agent", "dev", "/opt/factory/tools"} {
+	for _, want := range []string{"setup", "--env", "main", "--agent", "dev", "/opt/factory/tools"} {
 		if !strings.Contains(scripts[setup], want) {
 			t.Errorf("setup script lacks %q: %s", want, scripts[setup])
 		}

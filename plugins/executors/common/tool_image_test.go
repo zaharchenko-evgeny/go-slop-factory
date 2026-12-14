@@ -306,9 +306,9 @@ func TestToolImageDockerfileInstallsExactlyTheSpecTools(t *testing.T) {
 		Factory: runtimekit.Set(core.FactoryConfig{
 			Environments: map[string]core.EnvironmentSpec{"app": {Tools: []string{"envtool"}}},
 		}, runtimekit.Declared{
-			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "roletool": {}},
-			Roles:  map[string]runtimekit.RoleSpec{"dev": {Tools: []string{"roletool"}}},
-			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev"}},
+			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "agenttool": {}},
+			Roles:  map[string]runtimekit.RoleSpec{"dev": {}},
+			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev", Tools: []string{"agenttool"}}},
 		}),
 		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"implement": {Agent: "dev"}}},
 	}
@@ -318,7 +318,7 @@ func TestToolImageDockerfileInstallsExactlyTheSpecTools(t *testing.T) {
 	if _, err := NewToolImageBuilder(f.run).Build(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
-	// `setup` without --role installs the environment union, so that union must be spec.Tools;
+	// `setup` without --agent installs the environment union, so that union must be spec.Tools;
 	// a scoped setup step would bake less than the tag and the build secrets cover
 	for _, flag := range []string{"--role", "--agent"} {
 		if strings.Contains(*df, flag) {
@@ -335,8 +335,8 @@ func TestToolImageDockerfileInstallsExactlyTheSpecTools(t *testing.T) {
 	if installed, baked := names(runtimekit.EnvTools(def, spec.Env)), names(spec.Tools); installed != baked {
 		t.Fatalf("the Dockerfile installs %s, spec.Tools is %s", installed, baked)
 	}
-	if !strings.Contains(names(spec.Tools), "roletool") {
-		t.Fatalf("spec.Tools = %s, want the role's tool", names(spec.Tools))
+	if !strings.Contains(names(spec.Tools), "agenttool") {
+		t.Fatalf("spec.Tools = %s, want the agent's tool", names(spec.Tools))
 	}
 }
 

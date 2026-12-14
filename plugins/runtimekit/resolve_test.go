@@ -181,9 +181,9 @@ func TestResolvedCarriesTheRunInputs(t *testing.T) {
 	root, def := teamDefinition(t, false, Declared{
 		Defaults: DefaultsConfig{Skills: []string{"shared"}, Tools: []string{"basetool"}},
 		Skills:   map[string]SkillSpec{"shared": {Path: "."}, "tdd": {Path: "."}},
-		Tools:    map[string]ToolSpec{"basetool": {Script: "base.sh"}, "envtool": {Script: "env.sh"}, "roletool": {Script: "role.sh"}},
-		Roles:    map[string]RoleSpec{"dev": {Skills: []string{"tdd"}, Tools: []string{"roletool"}}},
-		Agents:   map[string]AgentSpec{"dev": {Role: "dev", Harness: "fake", Model: "big"}},
+		Tools:    map[string]ToolSpec{"basetool": {Script: "base.sh"}, "envtool": {Script: "env.sh"}, "agenttool": {Script: "agent.sh"}},
+		Roles:    map[string]RoleSpec{"dev": {Skills: []string{"tdd"}}},
+		Agents:   map[string]AgentSpec{"dev": {Role: "dev", Harness: "fake", Model: "big", Tools: []string{"agenttool"}}},
 		Models:   map[string]string{"big": "vendor/model-1"},
 	})
 	rev := commitAll(t, root, "team definition")
@@ -210,7 +210,7 @@ func TestResolvedCarriesTheRunInputs(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", want[0], want[1], wantValue)
 		}
 	}
-	if names := toolNames(got.Tools); !slices.Equal(names, []string{"basetool", "envtool", "roletool", "fake"}) {
+	if names := toolNames(got.Tools); !slices.Equal(names, []string{"basetool", "envtool", "agenttool", "fake"}) {
 		t.Fatalf("tools = %v", names)
 	}
 	for _, tool := range got.Tools {

@@ -42,15 +42,15 @@ A notification channel reaches Air only through its `air` binding (`notification
   - A minted token is cached per audience for `extra.token_ttl` on the surface, so one `deploy`, `status` or daemon process mints once per service, not once per request. Every new process mints again.
   - A command that fails or prints nothing fails the call with an error naming the service, both variables and the command's last stderr line (the bridge prints its `login` hint there); no request is sent. The command is killed after 30s.
 - `AIR_API_URL` overrides the API host when `extra.base_url` is empty.
-- `FACTORY_ENV` is set to the environment's name on every env-config, and it overrides any `defaults.env` or role value with that name. The Air startup script reads it.
+- `FACTORY_ENV` is set to the environment's name on every env-config, and it overrides any `defaults.env`, environment, or agent value with that name. The Air startup script reads it.
 - Under `network.mode: allowlist`, `allowedDomains` also allows the download hosts Air needs before the orchestrator exists: the pinned engine's release hosts (`github.com`, `release-assets.githubusercontent.com`) and the tool download hosts of the environment (`runtimekit.ListDownloadHosts` over `runtimekit.EnvTools`).
 - The startup script is `.air/cloud/startup.sh` in the repository root: Air runs it from the root of each checkout, so a definition kept in a subdirectory scaffolds it one level up. `factory init --surface air` scaffolds it, and `factory doctor` reports it for the selected Air surface when it is missing or not executable. Air runs it after checkout; it calls the team's `setup.sh` beside `factory.yaml`, which installs the pinned engine and the environment's tools. No prompt carries a boot step. It links the engine and the tools into `$HOME/.jbcontext/bin`, which the agent's non-interactive PATH already holds, and keeps the interactive loader at `~/.config/factory/env.sh`.
 - Air checks out the environment's primary repository only and runs no startup hook in any other, so an environment with more than one repo fails `validate` and `deploy` ("clones only 1 repository").
 - `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
 - `AIR_EVENT_KIND` also limits the event probed in `run`.
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
-- When `defaults.git` (`name` / `email`) is set in `factory.yaml`, it is exported as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` Air environment variables (unless overridden by `defaults.env` or `roles.<name>.env`). Host git config is never read for Air.
-- A `defaults.env` or `roles.<name>.env` variable with `provided_by: surface` is never uploaded to an env-config unless it also sets `value:`, so Air's own injected variables such as the `jetbrains-air[bot]` `GH_TOKEN` survive a deploy.
+- When `defaults.git` (`name` / `email`) is set in `factory.yaml`, it is exported as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` Air environment variables (unless overridden by `defaults.env`, `environments.<env>.env`, or `agents.<name>.env`). Host git config is never read for Air.
+- A `defaults.env`, `environments.<env>.env`, or `agents.<name>.env` variable with `provided_by: surface` is never uploaded to an env-config unless it also sets `value:`, so Air's own injected variables such as the `jetbrains-air[bot]` `GH_TOKEN` survive a deploy.
 
 ## Caveats
 

@@ -25,8 +25,8 @@ func (d *driver) prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (ru
 	if spec.Resolved != nil {
 		spec.DefinitionDir = spec.Resolved.DefinitionDir
 	}
-	// the tool image installs the environment union with `setup` and no `--role`, so the tag and the
-	// build secrets must cover that same union, role tools included
+	// the tool image installs the environment union with `setup` and no `--agent`, so the tag and the
+	// build secrets must cover that same union, agent tools included
 	spec.Tools = runtimekit.EnvTools(d.def, spec.EnvironmentName)
 	if m, ok := d.ex.(runtimekit.EngineMountExecutor); ok && m.MountsEngineBinary() {
 		engine, err := runtimekit.EngineOf(d.def.Factory)

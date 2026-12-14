@@ -49,7 +49,7 @@ Agent & automation commands:
   reconcile [--dry-run]           Alias for tick --all
   mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
   setup --env E --root D [--role R] [--agent A] [--skills-dir S] [--offline] [--json]
-                                  Install the environment's tools under D (or one role's), and the skills
+                                  Install the environment's tools under D (or one agent's), and the skills
                                   with --skills-dir (every role of the environment when --role is omitted);
                                   print their bin directories (bin_dirs with --json)
 

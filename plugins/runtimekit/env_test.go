@@ -18,23 +18,21 @@ func envDef() core.Definition {
 		}, Declared{
 			Defaults: DefaultsConfig{Tools: []string{"base"}},
 			Tools: map[string]ToolSpec{
-				"base":    {},
-				"envtool": {},
-				"roledev": {},
-				"revtool": {},
-				"mate":    {},
-				"solo":    {},
-				"unused":  {},
+				"base":     {},
+				"envtool":  {},
+				"agentdev": {},
+				"revtool":  {},
+				"unused":   {},
 			},
 			Roles: map[string]RoleSpec{
-				"dev":      {Tools: []string{"roledev"}},
-				"reviewer": {Tools: []string{"revtool"}},
-				"mate":     {Tools: []string{"mate"}},
-				"solo":     {Tools: []string{"solo"}},
+				"dev":      {},
+				"reviewer": {},
+				"mate":     {},
+				"solo":     {},
 			},
 			Agents: map[string]AgentSpec{
-				"dev":      {Role: "dev"},
-				"reviewer": {Role: "reviewer"},
+				"dev":      {Role: "dev", Tools: []string{"agentdev"}},
+				"reviewer": {Role: "reviewer", Tools: []string{"revtool"}},
 				"human":    {Harness: HarnessHuman},
 			},
 		}),
@@ -60,7 +58,7 @@ func TestEnvRolesFollowNodesAndStandaloneRoles(t *testing.T) {
 	}
 }
 
-func TestEnvToolsUnionDefaultsEnvironmentAndRoles(t *testing.T) {
+func TestEnvToolsUnionDefaultsEnvironmentAndAgents(t *testing.T) {
 	def := envDef()
 	names := func(env string) []string {
 		var out []string
@@ -69,11 +67,11 @@ func TestEnvToolsUnionDefaultsEnvironmentAndRoles(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := names("main"), []string{"base", "envtool", "roledev", "mate", "revtool"}; !slices.Equal(got, want) {
+	if got, want := names("main"), []string{"base", "envtool", "agentdev", "revtool"}; !slices.Equal(got, want) {
 		t.Fatalf("tools of main = %v, want %v", got, want)
 	}
-	// "review" runs only in main, and "unused" belongs to no role, so neither comes in.
-	if got, want := names("other"), []string{"base", "roledev"}; !slices.Equal(got, want) {
+	// "review" runs only in main, and "unused" belongs to no agent, so neither comes in.
+	if got, want := names("other"), []string{"base", "agentdev"}; !slices.Equal(got, want) {
 		t.Fatalf("tools of other = %v, want %v", got, want)
 	}
 }

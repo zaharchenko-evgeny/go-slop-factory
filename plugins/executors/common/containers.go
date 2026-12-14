@@ -255,9 +255,6 @@ func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, ws runtimek
 // when every marker exists, and offline makes setup name a missing tool instead of downloading it.
 func setupToolsScript(spec runtimekit.WorkspaceSpec, def string, offline bool) string {
 	args := []string{EngineBinPath, "-C", def, "setup", "--env", spec.EnvironmentName, "--root", ContainerToolsRoot}
-	if spec.RoleName != "" {
-		args = append(args, "--role", spec.RoleName)
-	}
 	if spec.AgentName != "" {
 		args = append(args, "--agent", spec.AgentName)
 	}

@@ -16,7 +16,10 @@ func TestAirAllowlistAddsEngineAndToolHosts(t *testing.T) {
 	rk := runtimekit.Config(e.def)
 	rk.Engine = runtimekit.EngineSpec{Version: "1.2.3"}
 	rk.Tools = map[string]runtimekit.ToolSpec{"down": {Bin: []runtimekit.BinToolSpec{{URL: "https://tools.example/x.tgz"}}}}
-	rk.Roles["dev"] = runtimekit.RoleSpec{Tools: []string{"down"}, Env: map[string]runtimekit.EnvVarSpec{"FACTORY_ENV": {Value: "wrong"}}}
+	ag := rk.Agents["dev"]
+	ag.Tools = []string{"down"}
+	ag.Env = map[string]runtimekit.EnvVarSpec{"FACTORY_ENV": {Value: "wrong"}}
+	rk.Agents["dev"] = ag
 	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
 
 	e.apply()

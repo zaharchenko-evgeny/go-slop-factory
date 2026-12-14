@@ -137,7 +137,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	tools, defDir := runtimekit.ResolveTools(d.def, tw.envName, "", nil), d.def.Dir
 	if resolved != nil {
-		spec.RoleName, spec.AgentName, tools, defDir = resolved.Role, resolved.Agent, resolved.Tools, resolved.DefinitionDir
+		spec.AgentName, tools, defDir = resolved.Agent, resolved.Tools, resolved.DefinitionDir
 	}
 	ws, err := d.prepare(ctx, spec)
 	if err != nil {
@@ -187,7 +187,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.d.stopTaskWorkspace(context.WithoutCancel(ctx), tw.envName, tw.ref.ID)
 	defer tw.d.cleanupRun(context.WithoutCancel(ctx), runID)
 
-	env, err := agentEnv(ctx, tw.d.def.Dir, runtimekit.Config(tw.d.def).Defaults, runtimekit.RoleSpec{})
+	env, err := agentEnv(ctx, tw.d.def, tw.envName, "")
 	if err != nil {
 		return runtimekit.ExecResult{}, err
 	}

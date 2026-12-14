@@ -61,7 +61,7 @@ func ContainerSpec(t *testing.T, factory string, id core.RunID, taskKey string) 
 		EnvironmentName: "main",
 		Environment:     core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://example.com/app.git", Branch: "main", Write: true}}},
 		SkillsDir:       filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
-		DefinitionDir: t.TempDir(), RoleName: "dev", AgentName: "dev",
+		DefinitionDir: t.TempDir(), AgentName: "dev",
 	}
 }
 

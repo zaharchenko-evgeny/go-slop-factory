@@ -140,18 +140,15 @@ func scanSessionFromOutput(stdout string, parse func([]byte) string) string {
 
 func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string) (runtimekit.AgentCmd, error) {
 	rk := runtimekit.Config(tw.d.def)
-	var mcps map[string]runtimekit.LocalMCPBinding
-	if ag.resolved.Role != "" {
-		var err error
-		if mcps, err = runtimekit.ResolveLocalMCPs(tw.d.def, ag.resolved.Role, os.Getenv); err != nil {
-			return runtimekit.AgentCmd{}, fmt.Errorf("resolve mcps: %w", err)
-		}
+	mcps, err := runtimekit.ResolveLocalMCPs(tw.d.def, tw.envName, ag.resolved.Agent, os.Getenv)
+	if err != nil {
+		return runtimekit.AgentCmd{}, fmt.Errorf("resolve mcps: %w", err)
 	}
 	promptFile := filepath.Join(ws.ConfigDir, "prompt.md")
 	if err := os.WriteFile(promptFile, []byte(followupPrompt(tw.facts.Task, tw.branch, prompt, resumeID != "")), 0o644); err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
-	env, err := agentEnv(ctx, tw.d.def.Dir, rk.Defaults, ag.role)
+	env, err := agentEnv(ctx, tw.d.def, tw.envName, ag.resolved.Agent)
 	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}

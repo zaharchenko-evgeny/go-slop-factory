@@ -15,12 +15,12 @@ import (
 func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object {
 	def := cw.Definition
 	rk := runtimekit.Config(def)
-	specs := core.CloneMap(rk.Defaults.Env)
+	specs, _ := runtimekit.EnvSpecs(def, envName, "")
 	if specs == nil {
 		specs = map[string]runtimekit.EnvVarSpec{}
 	}
-	for _, r := range runtimekit.EnvRoles(def, envName) {
-		for k, v := range rk.Roles[r].Env {
+	for _, a := range runtimekit.EnvAgents(def, envName) {
+		for k, v := range rk.Agents[a].Env {
 			specs[k] = v
 		}
 	}
@@ -84,11 +84,19 @@ type mcpBinding struct {
 	Connector string `yaml:"connector"`
 }
 
-// mcpConnectors lists the Air connector slugs of the default and role MCPs.
-func mcpConnectors(def core.Definition, role string) ([]string, error) {
+// mcpConnectors lists the Air connector slugs of the default, environment, and agent MCPs.
+func mcpConnectors(def core.Definition, envName, agentName string) ([]string, error) {
 	rk := runtimekit.Config(def)
+	var envMCPs []string
+	if env, ok := def.Factory.Environments[envName]; ok {
+		ec, err := runtimekit.EnvironmentRuntime(env)
+		if err != nil {
+			return nil, fmt.Errorf("environment %q: %w", envName, err)
+		}
+		envMCPs = ec.MCPs
+	}
 	out := []string{}
-	for _, m := range dedupe(rk.Defaults.MCPs, rk.Roles[role].MCPs) {
+	for _, m := range dedupe(rk.Defaults.MCPs, envMCPs, rk.Agents[agentName].MCPs) {
 		spec, ok := rk.MCPs[m]
 		if !ok {
 			continue
@@ -128,9 +136,9 @@ type nodeAgent struct {
 	connectors []string
 }
 
-// agentOf resolves the agent of a node. It reports false for a node run by a human when human
-// automations are off.
-func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, _ string, node core.NodeSpec) (nodeAgent, bool, error) {
+// agentOf resolves the agent of a node in envName. It reports false for a node run by a human when
+// human automations are off.
+func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, envName string, node core.NodeSpec) (nodeAgent, bool, error) {
 	na := nodeAgent{executor: "AGENT", harness: rk.HarnessOf(node.Agent), spec: rk.Agents[node.Agent]}
 	if rk.IsHuman(node.Agent) {
 		na.executor = "HUMAN"
@@ -139,6 +147,6 @@ func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, _ string,
 		return na, false, nil
 	}
 	var err error
-	na.connectors, err = mcpConnectors(def, na.spec.Role)
+	na.connectors, err = mcpConnectors(def, envName, node.Agent)
 	return na, err == nil, err
 }

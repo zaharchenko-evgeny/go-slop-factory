@@ -164,18 +164,20 @@ func TestMCPResolveAndWrite(t *testing.T) {
 	rk.MCPs = map[string]MCPSpec{
 		"gh":  {Local: &LocalMCPBinding{URL: "https://${HOST}/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}},
 		"fs":  {Local: &LocalMCPBinding{Command: "npx", Args: []string{"srv", "${ROOT}"}, Env: []string{"TOKEN"}}},
+		"env": {Local: &LocalMCPBinding{URL: "https://env.io/mcp"}},
 		"air": {Bindings: map[string]any{"air": map[string]any{"connector": "c"}}},
 	}
 	rk.Defaults.MCPs = []string{"gh", "air"}
-	rk.Roles["dev"] = RoleSpec{MCPs: []string{"fs", "gh"}}
+	rk.Agents = map[string]AgentSpec{"dev": {Role: "dev", MCPs: []string{"fs", "gh"}}}
+	def.Factory.Environments = map[string]core.EnvironmentSpec{"main": {Config: map[string]any{"mcps": []string{"env"}}}}
 	def.Factory = Set(def.Factory, rk)
 	vars := map[string]string{"HOST": "h.io", "TOKEN": "tok", "ROOT": "/r"}
-	got, err := ResolveLocalMCPs(def, "dev", func(k string) string { return vars[k] })
+	got, err := ResolveLocalMCPs(def, "main", "dev", func(k string) string { return vars[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got["gh"].URL != "https://h.io/mcp" || got["gh"].Headers["Authorization"] != "Bearer tok" ||
-		got["fs"].Args[1] != "/r" || got["fs"].Env[0] != "TOKEN=tok" {
+	if len(got) != 3 || got["gh"].URL != "https://h.io/mcp" || got["gh"].Headers["Authorization"] != "Bearer tok" ||
+		got["fs"].Args[1] != "/r" || got["fs"].Env[0] != "TOKEN=tok" || got["env"].URL != "https://env.io/mcp" {
 		t.Fatalf("unexpected %+v", got)
 	}
 	for format, wantType := range map[string]any{MCPFormatStandard: nil, MCPFormatTyped: "stdio"} {
@@ -201,9 +203,9 @@ func TestMCPResolveAndWrite(t *testing.T) {
 	if _, err := WriteHarnessMCPConfig("claude", got, t.TempDir()); err == nil {
 		t.Fatal("want unsupported format error")
 	}
-	rk.Roles["dev"] = RoleSpec{MCPs: []string{"missing"}}
+	rk.Agents["dev"] = AgentSpec{Role: "dev", MCPs: []string{"missing"}}
 	def.Factory = Set(def.Factory, rk)
-	if _, err := ResolveLocalMCPs(def, "dev", nil); err == nil {
+	if _, err := ResolveLocalMCPs(def, "main", "dev", nil); err == nil {
 		t.Fatal("want undefined mcp error")
 	}
 }
@@ -223,10 +225,10 @@ func TestEnsureToolsPerToolDirs(t *testing.T) {
 	write(t, def.Dir, "dl/fallback", string(payloadF))
 	write(t, def.Dir, "setup.sh", "touch \"$FACTORY_TOOLS_BIN/from-script\"\n")
 	fileURL := func(rel string) string { return "file://" + filepath.Join(def.Dir, "dl", rel) }
-	withTools := func(d core.Definition, tools map[string]ToolSpec, roleTools ...string) core.Definition {
+	withTools := func(d core.Definition, tools map[string]ToolSpec, agentTools ...string) core.Definition {
 		rk := Config(d)
 		rk.Tools = tools
-		rk.Roles["dev"] = RoleSpec{Tools: roleTools}
+		rk.Agents = map[string]AgentSpec{"dev": {Role: "dev", Tools: agentTools}}
 		d.Factory = Set(d.Factory, rk)
 		return d
 	}
@@ -443,7 +445,7 @@ func TestResolveToolsUnionsAgentDefaultAndOverride(t *testing.T) {
 	withTools := func(tools map[string]ToolSpec) {
 		rk := Config(def)
 		rk.Defaults.Tools = []string{"base"}
-		rk.Roles["dev"] = RoleSpec{Tools: []string{"mine"}}
+		rk.Agents = map[string]AgentSpec{"dev": {Role: "dev", Tools: []string{"mine"}}}
 		rk.Tools = tools
 		def.Factory = Set(def.Factory, rk)
 	}
@@ -452,7 +454,7 @@ func TestResolveToolsUnionsAgentDefaultAndOverride(t *testing.T) {
 
 	agent := toolAgent{pkg: "@example/cli@1.0.0"}
 	tools := ResolveTools(def, "main", "dev", agent)
-	// defaults, then environment, then role, then the agent's default tool; repeats drop to the first.
+	// defaults, then environment, then agent, then the harness's default tool; repeats drop to the first.
 	if got, want := toolNames(tools), []string{"base", "extra", "mine", "fake"}; !slices.Equal(got, want) {
 		t.Fatalf("union = %v, want %v", got, want)
 	}

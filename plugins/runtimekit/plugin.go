@@ -44,7 +44,7 @@ func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string)
 	}
 	d := Config(cw.Definition)
 	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
-	errs = append(errs, checkEnvVars(d)...)
+	errs = append(errs, checkEnvVars(cw.Definition.Factory.Environments, d)...)
 	errs = append(errs, checkRoles(d)...)
 	errs = append(errs, checkAgents(d)...)
 	errs = append(errs, checkSurfaceRuntime(cw, reg, surfaceName, d)...)
@@ -65,6 +65,13 @@ func checkEnvironments(envs map[string]core.EnvironmentSpec, d Declared) []error
 				errs = append(errs, fmt.Errorf("environment %q: unknown standalone role %q", envName, r))
 			}
 		}
+		if ec, err := EnvironmentRuntime(envs[envName]); err == nil {
+			for _, m := range ec.MCPs {
+				if _, ok := d.MCPs[m]; !ok {
+					errs = append(errs, fmt.Errorf("environment %q: unknown mcp %q", envName, m))
+				}
+			}
+		}
 	}
 	return errs
 }
@@ -78,21 +85,11 @@ func checkRoles(d Declared) []error {
 				errs = append(errs, fmt.Errorf("role %q: unknown skill %q", roleName, sk))
 			}
 		}
-		for _, m := range role.MCPs {
-			if _, ok := d.MCPs[m]; !ok {
-				errs = append(errs, fmt.Errorf("role %q: unknown mcp %q", roleName, m))
-			}
-		}
-		for _, t := range role.Tools {
-			if _, ok := d.Tools[t]; !ok {
-				errs = append(errs, fmt.Errorf("role %q: unknown tool %q", roleName, t))
-			}
-		}
 	}
 	return errs
 }
 
-func checkEnvVars(d Declared) []error {
+func checkEnvVars(envs map[string]core.EnvironmentSpec, d Declared) []error {
 	var errs []error
 	check := func(where string, env map[string]EnvVarSpec) {
 		for _, k := range slices.Sorted(maps.Keys(env)) {
@@ -102,8 +99,13 @@ func checkEnvVars(d Declared) []error {
 		}
 	}
 	check("defaults", d.Defaults.Env)
-	for _, r := range slices.Sorted(maps.Keys(d.Roles)) {
-		check(fmt.Sprintf("role %q", r), d.Roles[r].Env)
+	for _, envName := range slices.Sorted(maps.Keys(envs)) {
+		if ec, err := EnvironmentRuntime(envs[envName]); err == nil {
+			check(fmt.Sprintf("environment %q", envName), ec.Env)
+		}
+	}
+	for _, a := range slices.Sorted(maps.Keys(d.Agents)) {
+		check(fmt.Sprintf("agent %q", a), d.Agents[a].Env)
 	}
 	return errs
 }
@@ -112,6 +114,16 @@ func checkAgents(d Declared) []error {
 	var errs []error
 	for _, agentName := range slices.Sorted(maps.Keys(d.Agents)) {
 		ag := d.Agents[agentName]
+		for _, m := range ag.MCPs {
+			if _, ok := d.MCPs[m]; !ok {
+				errs = append(errs, fmt.Errorf("agent %q: unknown mcp %q", agentName, m))
+			}
+		}
+		for _, t := range ag.Tools {
+			if _, ok := d.Tools[t]; !ok {
+				errs = append(errs, fmt.Errorf("agent %q: unknown tool %q", agentName, t))
+			}
+		}
 		if ag.Harness == HarnessHuman {
 			continue
 		}

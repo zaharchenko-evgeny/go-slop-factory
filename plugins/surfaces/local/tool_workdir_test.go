@@ -14,7 +14,7 @@ import (
 // checksScript fails when its cwd holds failing.txt, so its exit status names the tree it measured.
 const checksScript = "if [ -e failing.txt ]; then echo \"checks failed in $(pwd -P)\"; exit 1; fi\n"
 
-// addChecksTool gives the dev role a script tool of the shape `tools/go-checks.sh`.
+// addChecksTool gives the dev agent a script tool of the shape `tools/go-checks.sh`.
 func addChecksTool(t *testing.T, f *fixture) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(f.def.Dir, "checks.sh"), []byte(checksScript), 0o644); err != nil {
@@ -22,9 +22,9 @@ func addChecksTool(t *testing.T, f *fixture) {
 	}
 	f.setRuntime(func(d *runtimekit.Declared) {
 		d.Tools = map[string]runtimekit.ToolSpec{"checks": {Script: "checks.sh"}}
-		dev := d.Roles["dev"]
+		dev := d.Agents["dev"]
 		dev.Tools = []string{"checks"}
-		d.Roles["dev"] = dev
+		d.Agents["dev"] = dev
 	})
 }
 

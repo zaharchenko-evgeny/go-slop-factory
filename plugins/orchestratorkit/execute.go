@@ -154,7 +154,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	}
 	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, RoleName: resolved.Role, AgentName: resolved.Agent, Resolved: &resolved,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, AgentName: resolved.Agent, Resolved: &resolved,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -215,7 +215,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	rk := runtimekit.Config(d.def)
-	agentSpec, role := rk.Agents[resolved.Agent], rk.Roles[resolved.Role]
+	agentSpec := rk.Agents[resolved.Agent]
 	roleName := resolved.Role
 	harness, _ := runtimekit.LookupAgent(d.s.reg, resolved.Harness)
 	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
@@ -228,16 +228,14 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if prompt, err = d.preparePromptAndSkills(meta, roleName, facts, ws, branch); err != nil {
 		return out, err
 	}
-	if roleName != "" {
-		if mcps, err = runtimekit.ResolveLocalMCPs(d.def, roleName, os.Getenv); err != nil {
-			return out, fmt.Errorf("resolve mcps: %w", err)
-		}
+	if mcps, err = runtimekit.ResolveLocalMCPs(d.def, envName, resolved.Agent, os.Getenv); err != nil {
+		return out, fmt.Errorf("resolve mcps: %w", err)
 	}
 	promptFile := filepath.Join(configDir, "prompt.md")
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return out, err
 	}
-	env, err := agentEnv(ctx, d.def.Dir, rk.Defaults, role)
+	env, err := agentEnv(ctx, d.def, envName, resolved.Agent)
 	if err != nil {
 		return out, err
 	}
@@ -339,29 +337,32 @@ func tail(s string, n int) string {
 	return s
 }
 
-// agentEnv resolves the env declared on defaults and the role (a value, else the host variable)
-// on top of the resolved git identity (defaults.git, then host git env/config, else factory),
-// so commits work under the filtered environment of the executors.
-func agentEnv(ctx context.Context, defDir string, defaults runtimekit.DefaultsConfig, role runtimekit.RoleSpec) (map[string]string, error) {
-	env := runtimekit.GitIdentityEnv(ctx, defDir, defaults.Git)
+// agentEnv resolves the env declared on defaults, the environment, and the agent (a value, else
+// the host variable) on top of the resolved git identity (defaults.git, then host git env/config,
+// else factory), so commits work under the filtered environment of the executors.
+func agentEnv(ctx context.Context, def core.Definition, envName, agentName string) (map[string]string, error) {
+	rk := runtimekit.Config(def)
+	env := runtimekit.GitIdentityEnv(ctx, def.Dir, rk.Defaults.Git)
 	env["GIT_TERMINAL_PROMPT"] = "0"
 	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
 		env["FACTORY_STATE"] = fs
 	}
-	for _, layer := range []map[string]runtimekit.EnvVarSpec{defaults.Env, role.Env} {
-		for name, spec := range layer {
-			v := spec.Value
-			if v == "" {
-				v = os.Getenv(name)
-			}
-			if v == "" {
-				if spec.Required {
-					return nil, fmt.Errorf("required env var %s is not set", name)
-				}
-				continue
-			}
-			env[name] = v
+	specs, err := runtimekit.EnvSpecs(def, envName, agentName)
+	if err != nil {
+		return nil, err
+	}
+	for name, spec := range specs {
+		v := spec.Value
+		if v == "" {
+			v = os.Getenv(name)
 		}
+		if v == "" {
+			if spec.Required {
+				return nil, fmt.Errorf("required env var %s is not set", name)
+			}
+			continue
+		}
+		env[name] = v
 	}
 	return env, nil
 }

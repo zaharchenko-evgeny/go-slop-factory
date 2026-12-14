@@ -247,15 +247,15 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
 	for _, nodeName := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[nodeName]
-		na, ok, err := s.agentOf(def, rk, nodeName, node)
-		if err != nil {
-			return d, err
-		}
-		if !ok {
-			continue
-		}
 		outDesc, _ := node.Settings["output_description"].(string)
 		for _, envName := range nodeEnvs(def, node) {
+			na, ok, err := s.agentOf(def, rk, envName, node)
+			if err != nil {
+				return d, err
+			}
+			if !ok {
+				continue
+			}
 			r := repos[envName]
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,

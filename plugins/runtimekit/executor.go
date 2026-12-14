@@ -70,9 +70,8 @@ type WorkspaceSpec struct {
 	DefinitionDir   string    // host path of the definition, mounted read-only at the same path
 	Resolved        *Resolved // the run's resolved inputs, so no target re-reads the definition
 	EngineBinary    string    // host path of a linux/<arch> factory binary for container executors
-	RoleName        string    // role of the run, so a container target installs its tools
-	AgentName       string    // agent of the run, so a container target installs the agent's own CLI
-	Tools           []Tool    // the environment's tool union (defaults, environment and role tools), which a
+	AgentName       string    // agent of the run, so a container target installs its tools and CLI
+	Tools           []Tool    // the environment's tool union (defaults, environment and agent tools), which a
 	// container image bakes; only the agent's default tool stays in the run-time preflight
 }
 

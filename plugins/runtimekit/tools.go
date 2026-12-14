@@ -36,17 +36,17 @@ type packageToolSpec struct {
 	NPM []string `yaml:"npm" json:"npm"`
 }
 
-// ResolveTools returns the ordered, deduped tools of defaults + environment + role + the agent's
+// ResolveTools returns the ordered, deduped tools of defaults + environment + agent + the harness's
 // default tool. An entry in tools with the same name replaces a default spec.
-func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []Tool {
+func ResolveTools(def core.Definition, envName, agentName string, agent Agent) []Tool {
 	d := Config(def)
 	var names []string
 	names = append(names, d.Defaults.Tools...)
 	if env, ok := def.Factory.Environments[envName]; ok {
 		names = append(names, env.Tools...)
 	}
-	if role, ok := d.Roles[roleName]; ok {
-		names = append(names, role.Tools...)
+	if ag, ok := d.Agents[agentName]; ok {
+		names = append(names, ag.Tools...)
 	}
 	defaultName, defaultSpec := agentDefaultTool(agent)
 	if defaultName != "" {
@@ -62,6 +62,25 @@ func ResolveTools(def core.Definition, envName, roleName string, agent Agent) []
 			out = append(out, Tool{Name: n, Spec: spec, Dir: def.Dir})
 		}
 	}
+	return out
+}
+
+// EnvAgents returns the sorted agents whose workflow nodes run in envName. An agent the definition
+// does not declare is dropped.
+func EnvAgents(def core.Definition, envName string) []string {
+	d := Config(def)
+	var agents []string
+	for _, name := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
+		node := def.Workflow.Nodes[name]
+		if !slices.Contains(def.Workflow.EffectiveEnvironments(node, def.Factory.Environments), envName) {
+			continue
+		}
+		if _, ok := d.Agents[node.Agent]; ok {
+			agents = append(agents, node.Agent)
+		}
+	}
+	out := dedupe(agents)
+	slices.Sort(out)
 	return out
 }
 
@@ -89,15 +108,15 @@ func EnvRoles(def core.Definition, envName string) []string {
 }
 
 // EnvTools returns the ordered, deduped tools a run in envName may install: the defaults, the
-// environment's tools, and the tools of every role that runs there.
+// environment's tools, and the tools of every agent that runs there.
 func EnvTools(def core.Definition, envName string) []Tool {
 	out := ResolveTools(def, envName, "", nil)
 	seen := make(map[string]bool, len(out))
 	for _, t := range out {
 		seen[t.Name] = true
 	}
-	for _, role := range EnvRoles(def, envName) {
-		for _, t := range ResolveTools(def, envName, role, nil) {
+	for _, agentName := range EnvAgents(def, envName) {
+		for _, t := range ResolveTools(def, envName, agentName, nil) {
 			if !seen[t.Name] {
 				seen[t.Name] = true
 				out = append(out, t)

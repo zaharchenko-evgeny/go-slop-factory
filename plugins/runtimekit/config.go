@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -63,6 +64,8 @@ func Check(def core.Definition) error {
 func parse(def core.Definition) (Declared, error) {
 	var d Declared
 	var errs []error
+	movedRoleErrs := checkMovedRoleKeys(def)
+	errs = append(errs, movedRoleErrs...)
 	for _, s := range []struct {
 		key string
 		dst any
@@ -71,8 +74,16 @@ func parse(def core.Definition) (Declared, error) {
 		{SectionTools, &d.Tools}, {SectionRoles, &d.Roles}, {SectionAgents, &d.Agents}, {SectionExecutors, &d.Executors},
 		{SectionEngine, &d.Engine},
 	} {
+		if s.key == SectionRoles && len(movedRoleErrs) > 0 {
+			continue
+		}
 		if _, err := def.Factory.Section(s.key, s.dst); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	for _, envName := range slices.Sorted(maps.Keys(def.Factory.Environments)) {
+		if _, err := EnvironmentRuntime(def.Factory.Environments[envName]); err != nil {
+			errs = append(errs, fmt.Errorf("factory.yaml environments.%s: %w", envName, err))
 		}
 	}
 	for k, ec := range d.Executors {
@@ -80,6 +91,22 @@ func parse(def core.Definition) (Declared, error) {
 		d.Executors[k] = ec
 	}
 	return d, errors.Join(errs...)
+}
+
+func checkMovedRoleKeys(def core.Definition) []error {
+	var raw map[string]map[string]any
+	if ok, err := def.Factory.Section(SectionRoles, &raw); !ok || err != nil {
+		return nil
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		for _, k := range []string{"tools", "mcps", "env"} {
+			if _, ok := raw[name][k]; ok {
+				errs = append(errs, fmt.Errorf("factory.yaml roles.%s.%s: runtime access moved out of roles; move %s to agents.<name>, environments.<name>, or defaults", name, k, k))
+			}
+		}
+	}
+	return errs
 }
 
 // Set returns fc with the agent runtime sections replaced by d, for a definition built in code.
@@ -217,24 +244,79 @@ type ToolSpec struct {
 // Decode unmarshals t.Config into dst via YAML.
 func (t ToolSpec) Decode(dst any) error { return decodeMap(t.Config, dst) }
 
-// RoleSpec defines a role's prompt template, skills, MCPs, tools, and role-scoped env/secrets.
+// RoleSpec defines a role's identity and guidance: description, prompt template, skills, and settings.
+// Runtime access (tools, mcps, env) belongs on agents, environments, or defaults.
 type RoleSpec struct {
-	Description string                `yaml:"description,omitempty" json:"description,omitempty"`
-	Prompt      string                `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Skills      []string              `yaml:"skills,omitempty" json:"skills,omitempty"`
-	MCPs        []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Tools       []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Env         map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
-	Settings    map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Description string         `yaml:"description,omitempty" json:"description,omitempty"`
+	Prompt      string         `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Skills      []string       `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Settings    map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
-// AgentSpec binds a Role to a model alias, harness, and reasoning budget.
+// UnmarshalYAML refuses runtime-access keys that moved off roles onto agents, environments, and defaults.
+func (r *RoleSpec) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			k := value.Content[i].Value
+			if k == "tools" || k == "mcps" || k == "env" {
+				return fmt.Errorf("role field %q moved out of roles; move %s to agents.<name>, environments.<name>, or defaults", k, k)
+			}
+		}
+	}
+	type plain RoleSpec
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*r = RoleSpec(p)
+	return nil
+}
+
+// AgentSpec binds an optional Role to a model alias, harness, reasoning budget, and runtime access.
 type AgentSpec struct {
-	Role      string         `yaml:"role,omitempty" json:"role,omitempty"`
-	Model     string         `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness   string         `yaml:"harness,omitempty" json:"harness,omitempty"` // a registered agent, or HarnessHuman
-	Reasoning string         `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
-	Settings  map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Role      string                `yaml:"role,omitempty" json:"role,omitempty"`
+	Model     string                `yaml:"model,omitempty" json:"model,omitempty"`
+	Harness   string                `yaml:"harness,omitempty" json:"harness,omitempty"` // a registered agent, or HarnessHuman
+	Reasoning string                `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
+	MCPs      []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Tools     []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Env       map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
+	Settings  map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
+}
+
+// EnvRuntimeConfig holds the runtimekit-owned keys of an EnvironmentSpec (`mcps` and `env`).
+type EnvRuntimeConfig struct {
+	MCPs []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Env  map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
+}
+
+// EnvironmentRuntime decodes the runtimekit keys (`mcps`, `env`) of an EnvironmentSpec.
+func EnvironmentRuntime(env core.EnvironmentSpec) (EnvRuntimeConfig, error) {
+	var cfg EnvRuntimeConfig
+	if err := env.Decode(&cfg); err != nil {
+		return EnvRuntimeConfig{}, err
+	}
+	return cfg, nil
+}
+
+// EnvSpecs returns the merged env var specs for a run: defaults, then environment, then agent.
+func EnvSpecs(def core.Definition, envName, agentName string) (map[string]EnvVarSpec, error) {
+	d := Config(def)
+	out := maps.Clone(d.Defaults.Env)
+	if out == nil {
+		out = map[string]EnvVarSpec{}
+	}
+	if env, ok := def.Factory.Environments[envName]; ok {
+		ec, err := EnvironmentRuntime(env)
+		if err != nil {
+			return nil, fmt.Errorf("environment %q: %w", envName, err)
+		}
+		maps.Copy(out, ec.Env)
+	}
+	if ag, ok := d.Agents[agentName]; ok {
+		maps.Copy(out, ag.Env)
+	}
+	return out, nil
 }
 
 // ExecutorConfig configures a named executor. Type picks the executor plugin, which decodes every

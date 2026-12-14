@@ -1757,14 +1757,14 @@ func TestCommitUsesLocalGitConfigOrDefaultsGit(t *testing.T) {
 		}
 	})
 
-	t.Run("role env overrides defaults.git", func(t *testing.T) {
+	t.Run("agent env overrides defaults.git", func(t *testing.T) {
 		got := runCommit(t, func(rk *runtimekit.Declared) {
 			rk.Defaults.Git = runtimekit.GitIdentity{Name: "Factory Bot", Email: "bot@example.com"}
-			role := rk.Roles["dev"]
-			role.Env = map[string]runtimekit.EnvVarSpec{"GIT_AUTHOR_NAME": {Value: "Role Author"}}
-			rk.Roles["dev"] = role
+			ag := rk.Agents["dev"]
+			ag.Env = map[string]runtimekit.EnvVarSpec{"GIT_AUTHOR_NAME": {Value: "Agent Author"}}
+			rk.Agents["dev"] = ag
 		})
-		if want := "Role Author|bot@example.com|Factory Bot|bot@example.com"; got != want {
+		if want := "Agent Author|bot@example.com|Factory Bot|bot@example.com"; got != want {
 			t.Fatalf("commit identity = %q, want %q", got, want)
 		}
 	})

@@ -19,19 +19,32 @@ func expandVars(s string, lookup func(string) string) string {
 	})
 }
 
-// ResolveLocalMCPs merges defaults and role MCP names and resolves their local bindings,
-// expanding ${VAR} in URL, Headers, Args and Env. MCPs without a local binding are skipped.
-func ResolveLocalMCPs(def core.Definition, roleName string, envLookup func(string) string) (map[string]LocalMCPBinding, error) {
+// ResolveLocalMCPs merges defaults, environment, and agent MCP names and resolves their local
+// bindings, expanding ${VAR} in URL, Headers, Args and Env. MCPs without a local binding are skipped.
+func ResolveLocalMCPs(def core.Definition, envName, agentName string, envLookup func(string) string) (map[string]LocalMCPBinding, error) {
 	d := Config(def)
-	role, ok := d.Roles[roleName]
-	if !ok {
-		return nil, fmt.Errorf("unknown role %q", roleName)
+	var agent AgentSpec
+	if agentName != "" {
+		var ok bool
+		if agent, ok = d.Agents[agentName]; !ok {
+			return nil, fmt.Errorf("unknown agent %q", agentName)
+		}
+	}
+	var envMCPs []string
+	if envName != "" {
+		if env, ok := def.Factory.Environments[envName]; ok {
+			ec, err := EnvironmentRuntime(env)
+			if err != nil {
+				return nil, fmt.Errorf("environment %q: %w", envName, err)
+			}
+			envMCPs = ec.MCPs
+		}
 	}
 	if envLookup == nil {
 		envLookup = os.Getenv
 	}
 	out := map[string]LocalMCPBinding{}
-	for _, name := range dedupe(d.Defaults.MCPs, role.MCPs) {
+	for _, name := range dedupe(d.Defaults.MCPs, envMCPs, agent.MCPs) {
 		spec, ok := d.MCPs[name]
 		if !ok {
 			return nil, fmt.Errorf("mcp %q is not defined", name)

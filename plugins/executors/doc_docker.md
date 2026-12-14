@@ -10,7 +10,7 @@ into `$XDG_CACHE_HOME/factory` (or `~/.cache/factory`) and checked against its `
 `FACTORY_LINUX_BIN` overrides it with an explicit host path.
 
 Before every agent run, in both checkout modes, the container installs the run's tools with
-`factory setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools`, which does
+`factory setup --env <env> --agent <agent> --root /opt/factory/tools`, which does
 nothing when the target already holds them, and then checks that the agent CLI is on the `PATH` the
 agent gets. Every installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a
 missing tool fails the run by name; a missing agent CLI fails it with the binary, the image and the
@@ -32,7 +32,7 @@ container of the same task untouched.
 
 When the environment declares tools, the run uses an image that already carries them: the builder in
 `plugins/executors/common` layers the environment's tool union (`defaults.tools`,
-`environments.<env>.tools` and the tools of every role that runs in `<env>`) onto the `image`
+`environments.<env>.tools` and the tools of every agent that runs in `<env>`) onto the `image`
 or the built `dockerfile` image and tags it `factory-<factory>-<env>:<hash>`. The hash covers the base
 and the tool specs, so a base or tool change builds a new tag; the image is built once per tag and
 reused from the daemon afterwards; a build per tag runs once at a time, so parallel runs of one
@@ -66,14 +66,14 @@ still installs the agent's default tool into `/opt/factory/tools` inside the con
 
 ## Environment
 
-- The container gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
+- The container gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
 - `environments.<name>.network` wins over the executor's `network`.
 
 ## Prerequisites
 
 - The `docker` CLI on `PATH` and a running daemon.
 - The image must contain the agent CLI, or the preflight installs it. The environment's tool union —
-  `defaults.tools`, `environments.<env>.tools` and the role tools of every role that runs in the
+  `defaults.tools`, `environments.<env>.tools` and the agent tools of every agent that runs in the
   environment — is baked by this executor, so the base image needs the installers they use (`uv`,
   `npm`) and a `linux/<arch>` engine binary is resolved as above; only the agent's default tool is
   installed at run time into `/opt/factory/tools`.
