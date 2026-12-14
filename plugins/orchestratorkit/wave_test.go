@@ -2,6 +2,7 @@ package orchestratorkit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -119,7 +120,7 @@ func TestNullResultKeepsATickThatCollectedStarts(t *testing.T) {
 	}
 }
 
-func TestClassifyRecoveredRunSkipsActiveAgentProcess(t *testing.T) {
+func TestSettleStaleRunSkipsActiveAgentProcess(t *testing.T) {
 	ctx := context.Background()
 	sd := statekit.NewStateDirAt(t.TempDir(), "fx")
 	runID := core.RunID("followup-20261214T000000-live")
@@ -128,23 +129,16 @@ func TestClassifyRecoveredRunSkipsActiveAgentProcess(t *testing.T) {
 		t.Fatalf("LockAgentProcess: %v", err)
 	}
 	defer lock.Close()
-
-	d := &driver{
-		sd: sd,
-		cw: &core.CompiledWorkflow{Stages: map[string]core.CompiledStage{
-			"local-fix": {Kind: core.StageWorking},
-		}},
+	runs := newMemRuns(nil)
+	if ok, err := runs.ClaimRun(ctx, runtimekit.RunRecord{RunID: runID, TaskID: "59", Node: "fix"}); !ok || err != nil {
+		t.Fatalf("ClaimRun: %v %v", ok, err)
 	}
-	rec := runtimekit.RunRecord{
-		RunID:    runID,
-		Stage:    "local-fix",
-		Node:     "fix",
-		Recovery: &runtimekit.RunRecovery{SessionID: "sess-1", DefinitionHash: ""}, // missing hash like followup
+	d := &driver{sd: sd, j: runs}
+	if err := d.settleStaleRun(ctx, runID); !errors.Is(err, common.ErrAgentProcessActive) {
+		t.Fatalf("settleStaleRun = %v, want ErrAgentProcessActive", err)
 	}
-	facts := core.Facts{Task: core.TaskFacts{ID: "59", Stage: "local-fix"}}
-	resume, err := d.classifyRecoveredRun(ctx, rec, runtimekit.RunMeta{RunID: runID}, facts, nil)
-	if err != nil || resume {
-		t.Fatalf("active agent process: resume=%v err=%v, want false, nil (must not mark lost)", resume, err)
+	if r, _ := runs.GetRun(ctx, runID); !r.Active() {
+		t.Fatalf("a live agent's run must stay active, got %s", r.State)
 	}
 }
 

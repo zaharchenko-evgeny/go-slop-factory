@@ -120,9 +120,9 @@ Key architectural rules (enforced by `internal/archtest`):
   `SkillDirProvider`, `LocalOnlyAgent`, `UsageParser`).
 - **One driver per task & durable recovery:** `Engine` is read-only after `NewEngine`; per-call
   dependencies go in `core.ProcessOpts`. Surfaces lock each task before applying events, disambiguate
-  colliding parallel branches (`vcs.DisambiguateNodeBranch`), settle waves promptly, and checkpoint
-  run completions (`runtimekit.RunCompletion`) via `runtimekit.RunCompletionStore` alongside
-  `core.DeliveryJournal` and `runtimekit.RunStore`.
+  colliding parallel branches (`vcs.DisambiguateNodeBranch`), settle waves promptly, and mark a run
+  that a restart interrupted lost so reconcile starts it again (`core.DeliveryJournal` and
+  `runtimekit.RunStore`).
 
 ### Packages
 
@@ -342,7 +342,7 @@ registers one or more providers, slots, or domains:
 | Surface | `r.RegisterSurface(kind, fn)` | `core.Surface` (optional `core.PlacementSurface`, `core.JournalSurface`, `core.HaltSurface`, `runtimekit.RuntimeSurface`, `runtimekit.ExecutorSurface`) |
 | Executor | `runtimekit.RegisterExecutor(r, kind, fn)` | `runtimekit.Executor` |
 | Agent harness | `runtimekit.RegisterAgent(r, agent)` | `runtimekit.Agent` (optional `runtimekit.LocalOnlyAgent`, `runtimekit.SkillDirProvider`, `runtimekit.UsageParser`) |
-| Journal | `r.RegisterJournal(name, fn)` | `core.DeliveryJournal` (plus `core.StageEntryJournal` for the stage-entry count, and `runtimekit.RunStore` and `runtimekit.RunCompletionStore` for agent-running surfaces) |
+| Journal | `r.RegisterJournal(name, fn)` | `core.DeliveryJournal` (plus `core.StageEntryJournal` for the stage-entry count, and `runtimekit.RunStore` for agent-running surfaces) |
 | Effect handler | `r.RegisterEffectHandler(name, fn)` | `core.EffectHandler` |
 | Notification channel | `notifications.RegisterChannel(r, name, fn)` | `notifications.Channel` |
 | Event source | `core.RegisterEventSource(r, name, fn)` | `core.EventSource` |
@@ -578,7 +578,7 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | Aspect | `local` | `air` |
 | --- | --- | --- |
 | Execution | Local daemon (`start`) or one-shot (`run`) via `runtimekit.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
-| Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore` + `runtimekit.RunCompletionStore`) via `core.Deliveries` (optional: `journal: none` keeps runs in memory and drops the guarantee) | Stateless `none` journal; Air schedules and runs automations directly |
+| Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore`) via `core.Deliveries` (optional: `journal: none` keeps runs in memory and drops the guarantee) | Stateless `none` journal; Air schedules and runs automations directly |
 | Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Compiled trigger plan (`CompiledWorkflow.Triggers`) mapped to Air triggers via `triggerkit.MapperSlot` (node starts native-only; pollable rules bridged via reconcile) |
 | MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
 | Notification bindings | Channel plugins (`slack`, `webhook`) | `notifications.channels.<name>.air` (`slack_channel_id`, `slack_user_id`, `outbound_webhook`) |
@@ -638,7 +638,7 @@ custom CI platform):
    - If your surface runs an event loop locally or in a controller, wrap a durable `core.DeliveryJournal`
      (check `j.Durable()`) with `core.NewDeliveries(j)` and drive every durable event through `Accept` →
      `Process` → `Settle` (and `Recover` on startup). Open a journal that also implements
-     `runtimekit.RunStore` (and `runtimekit.RunCompletionStore` for completion checkpoints) and use
+     `runtimekit.RunStore` and use
      `RunStore.ClaimRun` instead of tracking started runs in memory.
    - Never pass a ledger (`ProcessOpts.Ledger`) for synthetic probes or reconcile ticks; their keys repeat
      across passes.

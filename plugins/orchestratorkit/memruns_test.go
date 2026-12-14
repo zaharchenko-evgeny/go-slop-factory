@@ -35,7 +35,3 @@ func openMemRuns(t *testing.T) kittest.OpenRuns {
 func TestMemRunsPassesRunStoreSuite(t *testing.T) {
 	kittest.RunStoreSuite(t, openMemRuns(t))
 }
-
-func TestMemRunsPassesRunCompletionSuite(t *testing.T) {
-	kittest.RunCompletionSuite(t, openMemRuns(t))
-}

@@ -18,7 +18,7 @@ All objects carry `app.kubernetes.io/part-of=<factory>` and `app.kubernetes.io/m
 | your `manifests` | | Applied as they are, plus the two labels. |
 
 The namespace is created when it is missing and is never deleted.
-The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs checkpoint on SIGTERM first.
+The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs stop on SIGTERM first, and the new pod marks them lost and starts them again.
 `deploy` never changes the replica count: a new factory is deployed with 0 replicas, `start` scales it to 1.
 
 ## Config options (`surfaces.<name>`)
@@ -31,7 +31,7 @@ The pod template carries a hash of the definition as an annotation, so `deploy` 
 | `namespace` | string | no | `default` | Namespace of the orchestrator and, by default, of the agent pods. |
 | `storage.size` | quantity | no | `1Gi` | Size of the state PVC (journal, run dirs, logs, a sqlite or markdown tracker). |
 | `storage.class` | string | no | cluster default | StorageClass of the PVC. |
-| `grace_period` | duration | no | `10m` | `terminationGracePeriodSeconds`: how long the loop has to checkpoint runs after SIGTERM. |
+| `grace_period` | duration | no | `10m` | `terminationGracePeriodSeconds`: how long the loop has to stop runs after SIGTERM. |
 | `env_from` | list of string | no | | Secrets injected with `envFrom`: tracker, VCS and model tokens. The daemon never depends on a laptop shell. |
 | `manifests` | list of string | no | | Kustomize directories in the definition directory, for shared services such as a model server. Applied with `kubectl kustomize`; `undeploy` deletes what carries the factory's labels, so keep them namespaced. |
 | `webhooks.service` | bool | no | `false` | Adds a Service for the webhook event source and sets its `listen_addr` to `0.0.0.0:8080`, unless `extra.listen_addr` sets a port. |

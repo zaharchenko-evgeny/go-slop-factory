@@ -59,7 +59,7 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		detail := ""
 		switch o.Kind {
 		case "ConfigMap":
-			detail = fmt.Sprintf("%d definition file(s), hash %s", len(files), DefinitionHash(files)[:12])
+			detail = fmt.Sprintf("%d definition file(s), hash %s", len(files), DefinitionDigest(files)[:12])
 		case "StatefulSet":
 			img, err := s.orchestratorImage(def)
 			if err != nil {

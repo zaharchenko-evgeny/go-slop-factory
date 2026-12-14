@@ -73,7 +73,7 @@ func activeRunPerTaskAndNode(t *testing.T, open OpenRuns) {
 	if err := j.UpdateRun(ctx, "r1", runtimekit.RunUpdate{State: core.RunStateRunning, ExternalID: "ext-9"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.UpdateRun(ctx, "r1", runtimekit.RunUpdate{Recovery: &runtimekit.RunRecovery{SessionID: "saved-session"}}); err != nil {
+	if err := j.UpdateRun(ctx, "r1", runtimekit.RunUpdate{SessionID: "saved-session", Branch: "b1"}); err != nil {
 		t.Fatal(err)
 	}
 	j = reopen(t, j, p)
@@ -84,7 +84,7 @@ func activeRunPerTaskAndNode(t *testing.T, open OpenRuns) {
 		t.Fatal(err)
 	}
 	got, err := j.GetRun(ctx, "r1")
-	if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.Recovery == nil || got.Recovery.SessionID != "saved-session" || got.Outcome != "done" || got.FinishedAt.IsZero() {
+	if err != nil || got.State != core.RunStateSucceeded || got.ExternalID != "ext-9" || got.SessionID != "saved-session" || got.Branch != "b1" || got.Outcome != "done" || got.FinishedAt.IsZero() {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if ok, _ := j.ClaimRun(ctx, aDup); !ok {

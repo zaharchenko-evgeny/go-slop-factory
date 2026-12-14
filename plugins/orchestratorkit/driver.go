@@ -30,12 +30,11 @@ var errTaskLeased = errors.New("task is leased locally")
 // errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
 var errStarted = errors.New("run.start key already ran")
 
-// Journal is what the runtime needs from its journal plugin: the delivery inbox and ledger,
-// the run store, and durable run completions.
+// Journal is what the runtime needs from its journal plugin: the delivery inbox and ledger, and
+// the run store.
 type Journal interface {
 	core.DeliveryJournal
 	runtimekit.RunStore
-	runtimekit.RunCompletionStore
 }
 
 // stageEntriesOf is j as the engine's stage-entry reader, when the journal records entries.

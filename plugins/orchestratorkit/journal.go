@@ -55,7 +55,7 @@ func (s *Runtime) OpenJournal(sd *statekit.StateDir) (Journal, error) {
 	}
 	if j.Durable() {
 		_ = j.Close()
-		return nil, fmt.Errorf("surface %q: durable journal %q keeps no runs or run completions, which this surface needs; use journal %q", s.name, kind, defaultJournal)
+		return nil, fmt.Errorf("surface %q: durable journal %q keeps no runs, which this surface needs; use journal %q", s.name, kind, defaultJournal)
 	}
 	return newMemRuns(j), nil
 }

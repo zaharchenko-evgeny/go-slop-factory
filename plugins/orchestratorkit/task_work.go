@@ -81,8 +81,8 @@ func (s *Runtime) openTaskWork(ctx context.Context, def core.Definition, ref cor
 	envSpec := d.def.Factory.Environments[envName]
 	_, hasWrite := envSpec.WriteRepo()
 	branch := branchOverride
-	if branch == "" && latest != nil && latest.Recovery != nil && latest.Recovery.Branch != "" {
-		branch = latest.Recovery.Branch
+	if branch == "" && latest != nil && latest.Branch != "" {
+		branch = latest.Branch
 	}
 	if branch == "" && hasWrite {
 		branch = vcs.CanonicalBranch(d.def, envName, facts.Task)

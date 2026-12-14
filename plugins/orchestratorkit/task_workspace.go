@@ -264,7 +264,7 @@ func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws
 	return errors.New("agent finished without reporting an outcome or satisfying stage evidence (outcome.json is missing)")
 }
 
-func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta, out *runtimekit.RunOutput, runErr error) (runtimekit.RunResult, *core.Delivery, core.OutcomeReport) {
+func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta, out *runtimekit.RunOutput, runErr error) (runtimekit.RunResult, *core.Delivery) {
 	bg := context.WithoutCancel(runCtx)
 	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
 	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
@@ -273,12 +273,12 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 	}
 	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
 		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
-		return result, nil, core.OutcomeReport{}
+		return result, nil
 	}
 	if errors.Is(runErr, errInfraLaunch) {
 		result.State, result.Outcome, result.Note = core.RunStateLost, "lost", runErr.Error()
 		d.s.logf("run %s: infrastructure failure (will retry): %v", runID, runErr)
-		return result, nil, core.OutcomeReport{}
+		return result, nil
 	}
 	rep := &core.OutcomeReport{}
 	if runErr != nil {
@@ -301,9 +301,9 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 					Data:        map[string]any{"value": nextStage},
 				},
 			}
-			return result, delivery, *rep
+			return result, delivery
 		}
-		return result, nil, *rep
+		return result, nil
 	}
 	delivery := &core.Delivery{
 		Event: core.Event{
@@ -313,7 +313,7 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 		},
 		Run: d.runFacts(bg, ref, runID, rep),
 	}
-	return result, delivery, *rep
+	return result, delivery
 }
 
 func effectKindsSummary(tr *core.TickResult) string {
@@ -354,13 +354,6 @@ func (l *loop) collectKeepTaskKeys(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("list active runs: %w", err)
 	}
 	for _, r := range activeRuns {
-		add(taskWorkspaceKey(r.Environment, r.TaskID))
-	}
-	completions, err := d.j.ListPendingCompletions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list pending completions: %w", err)
-	}
-	for _, r := range completions {
 		add(taskWorkspaceKey(r.Environment, r.TaskID))
 	}
 	lockedIDs, err := d.sd.ListLockedTaskIDs()

@@ -777,18 +777,6 @@ func (m *memJournal) UpdateRun(context.Context, core.RunID, runtimekit.RunUpdate
 func (m *memJournal) FinishRun(context.Context, core.RunID, core.RunState, string, string) error {
 	return nil
 }
-func (m *memJournal) ClaimRunCompletion(context.Context, core.RunID, runtimekit.RunCompletion) (bool, error) {
-	return true, nil
-}
-func (m *memJournal) UpdateRunCompletion(context.Context, core.RunID, runtimekit.RunCompletion) error {
-	return nil
-}
-func (m *memJournal) ClearRunCompletion(context.Context, core.RunID) error {
-	return nil
-}
-func (m *memJournal) ListPendingCompletions(context.Context) ([]runtimekit.RunRecord, error) {
-	return nil, nil
-}
 func (m *memJournal) GetRun(context.Context, core.RunID) (runtimekit.RunRecord, error) {
 	return runtimekit.RunRecord{}, core.ErrNotFound
 }
@@ -1670,7 +1658,6 @@ func TestBranchEventBindsToTaskOfThatPRBranch(t *testing.T) {
 type Journal interface {
 	core.DeliveryJournal
 	runtimekit.RunStore
-	runtimekit.RunCompletionStore
 }
 
 func fullJournal(j core.DeliveryJournal) Journal {

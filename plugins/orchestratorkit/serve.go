@@ -58,7 +58,7 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 	defer active.Delete(sd.Root())
 
 	s.logf("started %s (surface=%s poll=%s reconcile=%s) — press Esc or Ctrl-C to stop", def.Factory.Name, s.name, interval, reconcileInterval)
-	d.recoverStale(ctx)
+	d.recoverStale(ctx, nil)
 	l := &loop{
 		d:                 d,
 		pollInterval:      interval,

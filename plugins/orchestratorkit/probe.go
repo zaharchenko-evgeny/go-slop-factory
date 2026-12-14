@@ -8,16 +8,14 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// probeQuiescent runs the checks of a quiescent drive on ref's fresh facts: the first delivery, the
-// runs a restart left behind, and the probes for rules that no event reproduces. It returns the
-// task ref the facts name and the probe's result. restored reports runs put back in rs, which the
-// caller drives before it probes again; terminal reports a closed or final task, which has nothing
-// left to probe. The first delivery replays even on a terminal task: it resumes a decision the
+// probeQuiescent runs the checks of a quiescent drive on ref's fresh facts: the first delivery and
+// the probes for rules that no event reproduces. It returns the task ref the facts name and the
+// probe's result; terminal reports a closed or final task, which has nothing left to probe. The first delivery replays even on a terminal task: it resumes a decision the
 // journal already stored, so a tail effect that failed is retried, while no probe or node starts.
-func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery, probeCount int, rs *runSet) (pr *core.ProcessResult, taskRef core.TaskRef, restored, terminal bool, err error) {
+func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery, probeCount int, rs *runSet) (pr *core.ProcessResult, taskRef core.TaskRef, terminal bool, err error) {
 	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
-		return nil, ref, false, false, err
+		return nil, ref, false, err
 	}
 	terminal = facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
@@ -25,31 +23,26 @@ func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.Ta
 		dl := *first
 		dl.Event.Environment, dl.Event.Task = envName, ref
 		if pr, err = d.processDelivery(ctx, dl, core.ProcessOpts{}, rs); err != nil {
-			return nil, ref, false, false, err
-		}
-	}
-	if probeCount == 0 {
-		if restored, err = d.restoreRuns(ctx, rs, envName, ref); err != nil || restored {
-			return pr, ref, restored, false, err
+			return nil, ref, false, err
 		}
 	}
 	if terminal {
-		return pr, ref, false, true, nil
+		return pr, ref, true, nil
 	}
 	// Keep a tick that collected run.start effects: its starts are still owed even when it
 	// applied no other effect.
 	if nullResult(pr) {
 		if pr, err = d.probeTask(ctx, envName, ref, facts.Task.Stage, probeCount, rs); err != nil {
-			return nil, ref, false, false, err
+			return nil, ref, false, err
 		}
 	}
 	if nullResult(pr) {
 		// Self-heal: a due start stays undecided when no event reproduces its filter data.
 		if pr, err = d.probeStageStart(ctx, envName, ref, facts, probeCount, rs, first); err != nil {
-			return nil, ref, false, false, err
+			return nil, ref, false, err
 		}
 	}
-	return pr, ref, false, false, nil
+	return pr, ref, false, nil
 }
 
 // nullResult reports whether pr decided nothing: no effects and no starts.

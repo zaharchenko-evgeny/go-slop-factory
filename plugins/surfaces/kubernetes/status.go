@@ -62,7 +62,7 @@ func (s *Surface) Status(ctx context.Context, def core.Definition) (core.Surface
 	deployed := sts.Spec.Template.Metadata.Annotations[annDefinition]
 	detail := []string{fmt.Sprintf("statefulset=%s replicas=%d ready=%d image=%s", name, replicas, sts.Status.ReadyReplicas, image)}
 	if files, err := kubekit.CollectFiles(def.Dir); err == nil {
-		local := DefinitionHash(files)
+		local := DefinitionDigest(files)
 		state := "current"
 		if local != deployed {
 			state = "stale (local definition differs from the deployed one; run `factory deploy`)"

@@ -2,7 +2,6 @@ package runtimekit
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -24,8 +23,8 @@ type RunRecord struct {
 	StartKey    string // key of the run.start effect that launched the run
 	State       core.RunState
 	ExternalID  string
-	Recovery    *RunRecovery
-	Completion  *RunCompletion
+	SessionID   string // agent session, resumed by `factory task followup`
+	Branch      string // branch the run worked on, reused by later task work
 	StartedAt   time.Time
 	FinishedAt  time.Time // zero while active
 	Outcome     string
@@ -38,31 +37,12 @@ func (r RunRecord) Active() bool {
 	return r.State == core.RunStatePending || r.State == core.RunStateRunning
 }
 
-// RunRecovery is the checkpoint for reopening a run's original workspace.
-type RunRecovery struct {
-	SessionID      string `json:"session_id,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	DefinitionHash string `json:"definition_hash,omitempty"`
-}
-
-// RunCompletion records durable output of a finished run before publication completes.
-// PublishData is opaque to the store: the surface that publishes owns its shape.
-type RunCompletion struct {
-	State           core.RunState   `json:"state"`
-	Outcome         string          `json:"outcome,omitempty"`
-	Note            string          `json:"note,omitempty"`
-	Usage           core.RunUsage   `json:"usage,omitempty"`
-	Delivery        core.Delivery   `json:"delivery"`
-	PublishData     json.RawMessage `json:"publish_data,omitempty"`
-	PublishAttempts int             `json:"publish_attempts,omitempty"`
-	LastPublishErr  string          `json:"last_publish_err,omitempty"`
-}
-
 // RunUpdate is a change to an active run.
 type RunUpdate struct {
 	State      core.RunState
 	ExternalID string
-	Recovery   *RunRecovery
+	SessionID  string
+	Branch     string
 }
 
 // RunCounts counts the runs of one task that were not cancelled.
@@ -86,19 +66,6 @@ type RunStore interface {
 	// ListActiveRuns returns pending and running runs, oldest first.
 	ListActiveRuns(ctx context.Context) ([]RunRecord, error)
 	CountRuns(ctx context.Context, task core.TaskRef) (RunCounts, error)
-}
-
-// RunCompletionStore is optionally implemented by a RunStore that persists finished-run output
-// until its publication completes, so a crash does not lose it.
-type RunCompletionStore interface {
-	// ClaimRunCompletion persists a pending completion if the run is still active and has none.
-	ClaimRunCompletion(ctx context.Context, id core.RunID, c RunCompletion) (bool, error)
-	// UpdateRunCompletion replaces an already-claimed completion for id.
-	UpdateRunCompletion(ctx context.Context, id core.RunID, c RunCompletion) error
-	// ClearRunCompletion deletes any pending completion for id.
-	ClearRunCompletion(ctx context.Context, id core.RunID) error
-	// ListPendingCompletions returns runs that hold an unfinished RunCompletion, oldest first.
-	ListPendingCompletions(ctx context.Context) ([]RunRecord, error)
 }
 
 // UsageRecorder is optionally implemented by a RunStore that persists RunUsage for a finished run.

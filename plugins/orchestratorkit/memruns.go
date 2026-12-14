@@ -24,19 +24,6 @@ var _ Journal = (*memRuns)(nil)
 
 func newMemRuns(j core.DeliveryJournal) *memRuns { return &memRuns{DeliveryJournal: j} }
 
-// copyRun detaches the pointer fields of r from the stored record.
-func copyRun(r runtimekit.RunRecord) runtimekit.RunRecord {
-	if r.Recovery != nil {
-		rec := *r.Recovery
-		r.Recovery = &rec
-	}
-	if r.Completion != nil {
-		c := *r.Completion
-		r.Completion = &c
-	}
-	return r
-}
-
 func (m *memRuns) find(id core.RunID) int {
 	return slices.IndexFunc(m.runs, func(r runtimekit.RunRecord) bool { return r.RunID == id })
 }
@@ -63,7 +50,7 @@ func (m *memRuns) ClaimRun(_ context.Context, rec runtimekit.RunRecord) (bool, e
 			return false, nil
 		}
 	}
-	m.runs = append(m.runs, copyRun(rec))
+	m.runs = append(m.runs, rec)
 	return true, nil
 }
 
@@ -81,14 +68,15 @@ func (m *memRuns) UpdateRun(_ context.Context, id core.RunID, u runtimekit.RunUp
 	if u.ExternalID != "" {
 		r.ExternalID = u.ExternalID
 	}
-	if u.Recovery != nil {
-		rec := *u.Recovery
-		r.Recovery = &rec
+	if u.SessionID != "" {
+		r.SessionID = u.SessionID
+	}
+	if u.Branch != "" {
+		r.Branch = u.Branch
 	}
 	return nil
 }
 
-// FinishRun keeps the completion, like the sqlite journal, until ClearRunCompletion drops it.
 func (m *memRuns) FinishRun(_ context.Context, id core.RunID, st core.RunState, outcome, note string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,7 +96,7 @@ func (m *memRuns) GetRun(_ context.Context, id core.RunID) (runtimekit.RunRecord
 	if i < 0 {
 		return runtimekit.RunRecord{}, core.ErrNotFound
 	}
-	return copyRun(m.runs[i]), nil
+	return m.runs[i], nil
 }
 
 // list returns the stored runs that keep, oldest first.
@@ -118,7 +106,7 @@ func (m *memRuns) list(keep func(runtimekit.RunRecord) bool) []runtimekit.RunRec
 	var out []runtimekit.RunRecord
 	for _, r := range m.runs {
 		if keep(r) {
-			out = append(out, copyRun(r))
+			out = append(out, r)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b runtimekit.RunRecord) int { return a.StartedAt.Compare(b.StartedAt) })
@@ -147,44 +135,4 @@ func (m *memRuns) CountRuns(_ context.Context, task core.TaskRef) (runtimekit.Ru
 		c.Total++
 	}
 	return c, nil
-}
-
-func (m *memRuns) ClaimRunCompletion(_ context.Context, id core.RunID, c runtimekit.RunCompletion) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	i := m.find(id)
-	if i < 0 {
-		return false, core.ErrNotFound
-	}
-	if !m.runs[i].Active() || m.runs[i].Completion != nil {
-		return false, nil
-	}
-	m.runs[i].Completion = &c
-	return true, nil
-}
-
-func (m *memRuns) UpdateRunCompletion(_ context.Context, id core.RunID, c runtimekit.RunCompletion) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	i := m.find(id)
-	if i < 0 || m.runs[i].Completion == nil {
-		return core.ErrNotFound
-	}
-	m.runs[i].Completion = &c
-	return nil
-}
-
-func (m *memRuns) ClearRunCompletion(_ context.Context, id core.RunID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	i := m.find(id)
-	if i < 0 {
-		return core.ErrNotFound
-	}
-	m.runs[i].Completion = nil
-	return nil
-}
-
-func (m *memRuns) ListPendingCompletions(context.Context) ([]runtimekit.RunRecord, error) {
-	return m.list(func(r runtimekit.RunRecord) bool { return r.Completion != nil }), nil
 }

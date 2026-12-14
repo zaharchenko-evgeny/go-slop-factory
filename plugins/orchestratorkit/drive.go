@@ -301,19 +301,13 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		if noAgentProbes > maxIterations {
 			return last, fmt.Errorf("task %s still produced effects after %d iterations (last effects: %s)", ref, maxIterations, effectKindsSummary(last))
 		}
-		pr, taskRef, restored, terminal, err := d.probeQuiescent(ctx, envName, ref, first, probeCount, rs)
+		pr, taskRef, terminal, err := d.probeQuiescent(ctx, envName, ref, first, probeCount, rs)
 		ref = taskRef
 		if err != nil {
 			wt.recordFirst(ctx, nil, false, err)
 			return last, err
 		}
 		probeCount++
-		if restored {
-			launched, startsLeft := handleProcess(pr)
-			wt.recordFirst(ctx, launched, startsLeft, nil)
-			waveLaunched = true
-			continue
-		}
 		if terminal {
 			wt.recordFirst(ctx, nil, false, nil)
 			d.releaseTaskWorkspace(ctx, envName, ref.ID)

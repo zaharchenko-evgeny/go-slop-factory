@@ -180,7 +180,8 @@ func (rs *runSet) cancelRun(id core.RunID) bool {
 func (rs *runSet) Active() int { return len(rs.running) }
 
 // Close cancels every remaining run and waits until all goroutines exit. When the parent context
-// has ended, its cause is preserved so recoverable runs are not tagged as explicitly cancelled.
+// has ended, its cause is preserved so interrupted runs stay active for recoverStale instead of
+// being recorded as cancelled.
 func (rs *runSet) Close() {
 	cause := cmp.Or(context.Cause(rs.parent), rs.parent.Err(), errRunCancelled)
 	for _, ar := range rs.running {

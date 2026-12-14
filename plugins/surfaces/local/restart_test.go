@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -127,107 +125,11 @@ func TestFailedRunIsNotRunAgainByALaterDrive(t *testing.T) {
 	}
 }
 
-func TestRestartResumesSameSessionAndWorkspace(t *testing.T) {
-	f := newFixture(t, devScript)
-	script := filepath.Join(t.TempDir(), "agent.sh")
-	body := `#!/bin/sh
-set -eu
-case "$1" in
-start)
-  echo 'package main' > main.go
-  printf '%s\n' "$2" > session.txt
-  printf '%s\n' "$3" > run.txt
-  printf '%s\n' "$PWD" > "$FACTORY_OUT/ready"
-  while :; do sleep 1; done
-  ;;
-resume)
-  test "$(cat session.txt)" = "$2"
-  test "$(cat run.txt)" = "$3"
-  test "$(cat "$FACTORY_OUT/ready")" = "$PWD"
-  test "$(cat main.go)" = 'package main'
-  git add main.go
-  git commit -q -m 'feat: add main'
-  printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"
-  ;;
-esac
-`
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
-		"binary": script, "args": []any{"start", "{session_id}", "{run_id}"},
-		"resume_args": []any{"resume", "{session_id}", "{run_id}"},
-	}})
-	if err := f.journal().Close(); err != nil {
-		t.Fatal(err)
-	}
-	stop := startDaemon(t, f)
-	var before runtimekit.RunRecord
-	waitFor(t, "agent did not save its session and create an uncommitted file", func() bool {
-		for _, run := range f.runs() {
-			if run.Node == "dev" && run.Recovery != nil && run.Recovery.SessionID != "" {
-				sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-				if _, err := os.Stat(filepath.Join(sd.RunOutDir(string(run.RunID)), "ready")); err == nil {
-					before = run
-					return true
-				}
-			}
-		}
-		return false
-	})
-	stop()
-	suspended := f.runs()
-	if len(suspended) != 1 || !suspended[0].Active() {
-		t.Fatalf("interrupted runs = %+v", suspended)
-	}
-
-	stop = startDaemon(t, f)
-	deadline := time.Now().Add(20 * time.Second)
-	for f.task().Stage == "in-dev" {
-		if time.Now().After(deadline) {
-			stop()
-			t.Fatalf("resume did not complete, stage = %q, runs = %+v", f.task().Stage, f.runs())
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	stop()
-	devCount := 0
-	for _, run := range f.runs() {
-		if run.Node != "dev" {
-			continue
-		}
-		devCount++
-		if run.RunID != before.RunID || run.State != core.RunStateSucceeded || run.Recovery.SessionID != before.Recovery.SessionID {
-			t.Fatalf("resumed run = %+v, original = %+v", run, before)
-		}
-	}
-	if devCount != 1 {
-		t.Fatalf("got %d development runs, want one", devCount)
-	}
-	if got := f.appGit("show", "factory/t-1-add-main:main.go"); got != "package main" {
-		t.Fatalf("published file = %q", got)
-	}
-	if f.pr() == nil {
-		t.Fatal("resumed agent did not open a PR")
-	}
-	transitions := 0
-	for _, transition := range trackerkit.History(f.task()) {
-		if transition.Stage == "in-review" {
-			transitions++
-		}
-	}
-	if transitions != 1 {
-		t.Fatalf("review stage entered %d times, want one", transitions)
-	}
-}
-
-// pausePublication holds the first push until release closes. With fail set it then reports the
-// process as dying after the push; otherwise it pushes with the context it was given.
+// pausePublication holds the first push until release closes, then pushes with the context it was given.
 type pausePublication struct {
 	vcs.VCS
 	pushing chan struct{}
 	release chan struct{}
-	fail    bool
 	once    *atomic.Bool
 }
 
@@ -237,25 +139,15 @@ func (p pausePublication) PushBranch(ctx context.Context, worktree, branch strin
 	}
 	close(p.pushing)
 	<-p.release
-	head, err := p.VCS.PushBranch(ctx, worktree, branch)
-	if err != nil || !p.fail {
-		return head, err
-	}
-	// A later workspace preparation fetches every branch into the shared mirror.
-	cmd := exec.CommandContext(ctx, "git", "fetch", "origin", "+refs/heads/*:refs/remotes/origin/*")
-	cmd.Dir = worktree
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("refresh mirror after push: %s: %w", out, err)
-	}
-	return "", errors.New("process died after the push")
+	return p.VCS.PushBranch(ctx, worktree, branch)
 }
 
 // startPausedDaemon starts the daemon with its first push held. The returned stop cancels the
 // daemon first and releases the push afterwards, so the push finishes under a stopping daemon.
-func startPausedDaemon(t *testing.T, f *fixture, fail bool) (pushing <-chan struct{}, stop func()) {
+func startPausedDaemon(t *testing.T, f *fixture) (pushing <-chan struct{}, stop func()) {
 	t.Helper()
 	original := vcsProvider(f, "git")
-	p := pausePublication{pushing: make(chan struct{}), release: make(chan struct{}), fail: fail, once: &atomic.Bool{}}
+	p := pausePublication{pushing: make(chan struct{}), release: make(chan struct{}), once: &atomic.Bool{}}
 	vcs.RegisterAdapter(f.reg, "pause-publication", func(name string, cfg vcs.Config) (vcs.VCS, error) {
 		inner, err := vcs.NewAdapter(f.reg, name, original)
 		p.VCS = inner
@@ -279,47 +171,6 @@ func startPausedDaemon(t *testing.T, f *fixture, fail bool) (pushing <-chan stru
 	return p.pushing, stop
 }
 
-func TestRestartCompletesPublicationAfterPush(t *testing.T) {
-	f := newFixture(t, devScript)
-	original := vcsProvider(f, "git")
-	script := filepath.Join(t.TempDir(), "agent.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+devScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
-		"binary": script, "args": []any{"{session_id}"},
-		// If recovery starts the agent again, the second git commit fails.
-		"resume_args": []any{"{session_id}"},
-	}})
-	pushing, stop := startPausedDaemon(t, f, true)
-	select {
-	case <-pushing:
-	case <-time.After(25 * time.Second):
-		t.Fatal("first agent did not publish its branch")
-	}
-	stop()
-	runs := f.runs()
-	if len(runs) != 1 || !runs[0].Active() || runs[0].Completion == nil ||
-		!strings.Contains(string(runs[0].Completion.PublishData), `"publish":true`) {
-		t.Fatalf("interrupted publication = %+v", runs)
-	}
-	originalRun := runs[0].RunID
-
-	setVCSProvider(f, "git", original)
-	stop = startDaemon(t, f)
-	waitFor(t, "saved completion did not advance the task", func() bool { return f.task().Stage != "in-dev" })
-	stop()
-	if f.pr() == nil {
-		t.Fatal("recovery skipped opening the PR for the existing branch")
-	}
-	for _, run := range f.runs() {
-		if run.RunID == originalRun && run.State == core.RunStateSucceeded {
-			return
-		}
-	}
-	t.Fatal("the original run did not finish")
-}
-
 type completionFaultJournal struct {
 	Journal
 	fault *atomic.Bool
@@ -340,10 +191,13 @@ func (j completionFaultJournal) FinishRun(ctx context.Context, id core.RunID, st
 	return j.Journal.FinishRun(ctx, id, st, outcome, note)
 }
 
-func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
+// A journal error while a finished run is recorded leaves the run active. The next start finishes it
+// from its accepted run.finished or, when that was never accepted, marks it lost and runs the node again.
+func TestRestartSettlesRunLeftActiveByJournalFailure(t *testing.T) {
 	for _, mode := range []string{"accept", "finish"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newFixture(t, devScript)
+			// A fresh run checks out the branch its lost run already published: nothing is left to commit.
+			f := newFixture(t, strings.Replace(devScript, "git commit -q", "git diff --cached --quiet || git commit -q", 1))
 			// The review start would race the stop below; this test only asserts the recovered dev run.
 			delete(f.def.Workflow.Nodes, "review")
 			ctx := context.Background()
@@ -375,25 +229,20 @@ func TestCompletionRecoveryAfterJournalFailure(t *testing.T) {
 				t.Fatalf("stage %q changed before completion committed", stage)
 			}
 
-			if mode == "finish" {
-				f.def.Factory.Config[triggerkit.SectionWebhooks] = map[string]any{"cancel": map[string]any{}}
-				f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
-					ID: "cancel-checkpointed-run", On: []string{triggerkit.EventWebhook}, When: "true",
-					Do: effects{{"run.cancel": map[string]any{"run_id": string(runID)}}},
-				})
-				cancel := core.Delivery{Event: core.Event{Key: "cancel", Kind: triggerkit.EventWebhook, Task: f.ref()}}
-				if _, err := f.surf.Submit(ctx, f.def, cancel); err != nil {
-					t.Fatalf("submit cancellation for checkpointed run: %v", err)
-				}
-			}
-
 			fail.Store(false)
 			stop := startDaemon(t, f)
-			waitFor(t, "checkpoint did not complete", func() bool { return f.task().Stage == "in-review" })
+			waitFor(t, "the run left active did not complete", func() bool { return f.task().Stage == "in-review" })
 			stop()
 			runs = f.runs()
-			if len(runs) != 1 || runs[0].RunID != runID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
-				t.Fatalf("run records = %+v, want original run %s completed", runs, runID)
+			switch mode {
+			case "finish":
+				if len(runs) != 1 || runs[0].RunID != runID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+					t.Fatalf("run records = %+v, want original run %s finished from its accepted run.finished", runs, runID)
+				}
+			case "accept":
+				if len(runs) != 2 || runs[1].RunID != runID || runs[1].State != core.RunStateLost || runs[0].State != core.RunStateSucceeded {
+					t.Fatalf("run records = %+v, want original run %s lost and a fresh run succeeded", runs, runID)
+				}
 			}
 		})
 	}
@@ -523,64 +372,14 @@ func (v transientPROpen) Apply(ctx context.Context, e core.Effect) error {
 	return v.VCS.Apply(ctx, e)
 }
 
-func TestPublicationResumesAfterBranchPush(t *testing.T) {
-	f := newFixture(t, devScript)
-	delete(f.def.Workflow.Nodes, "review")
-	ctx := context.Background()
-	var fail atomic.Bool
-	fail.Store(true)
-	factory, ok := vcs.LookupAdapter(f.reg, "local-git")
-	if !ok {
-		t.Fatal("local-git is not registered")
-	}
-	vcs.RegisterAdapter(f.reg, "transient-pr-open", func(name string, cfg vcs.Config) (vcs.VCS, error) {
-		adapter, err := factory(name, cfg)
-		return transientPROpen{VCS: adapter, fail: &fail}, err
-	})
-	cfg := vcsProvider(f, "git")
-	cfg.Adapter = "transient-pr-open"
-	setVCSProvider(f, "git", cfg)
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err == nil || !strings.Contains(err.Error(), "injected PR open error") {
-		t.Fatalf("run error = %v, want failed publication", err)
-	}
-	runs := f.runs()
-	if len(runs) != 1 || !runs[0].Active() {
-		t.Fatalf("runs = %+v, want one active claim", runs)
-	}
-	id := runs[0].RunID
-	fail.Store(false)
-	sd, err := statekit.NewStateDir(f.def.Factory.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := f.ref()
-	if _, err := sd.AcquireLease(statekit.Lease{Tracker: ref.Tracker, TaskID: ref.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.surf.RunTask(ctx, f.def, ref, core.RunOpts{Step: true}); err != nil {
-		t.Fatal(err)
-	}
-	if f.pr() != nil || f.task().Stage != "in-dev" {
-		t.Fatal("publication resumed while a human held the task lease")
-	}
-	if released, err := sd.ReleaseLease(ref.Tracker, ref.ID); !released || err != nil {
-		t.Fatalf("release lease: %v, %v", released, err)
-	}
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
-		t.Fatal(err)
-	}
-	runs = f.runs()
-	if len(runs) != 1 || runs[0].RunID != id || runs[0].State != core.RunStateSucceeded || f.task().Stage != "in-review" {
-		t.Fatalf("stage %q and runs %+v, want original successful run %s and review", f.task().Stage, runs, id)
-	}
-}
-
-func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
+// A crash between accepting run.finished and finishing the run leaves both behind: a manual drive
+// finishes the run from the delivery and applies it.
+func TestManualDriveFinishesRunOfAcceptedRunFinished(t *testing.T) {
 	f := newFixture(t, devScript)
 	delete(f.def.Workflow.Nodes, "review")
 	ctx := context.Background()
 	j := f.journal()
-	id := core.RunID("legacy-completion")
+	id := core.RunID("accepted-finish")
 	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: id, Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev",
 		StartKey: f.devStartKey(), State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
@@ -604,69 +403,8 @@ func TestManualDriveRecoversAcceptedLegacyCompletion(t *testing.T) {
 	}
 }
 
-type teardownRecorder struct {
-	runtimekit.Executor
-	torn chan<- core.RunID
-}
-
-func (e teardownRecorder) Teardown(ctx context.Context, id core.RunID) error {
-	err := e.Executor.Teardown(ctx, id)
-	select {
-	case e.torn <- id:
-	default:
-	}
-	return err
-}
-
-// A crash after FinishRun and before the teardown leaves a terminal run with its completion.
-// Startup recovery must still tear the run's execution down and then drop the completion.
-func TestStartupTearsDownTerminalRunLeftByCrash(t *testing.T) {
-	f := newFixture(t, devScript)
-	ctx := context.Background()
-	f.writeTask("T-1", "Finished task", "done")
-	j := f.journal()
-	run := runtimekit.RunRecord{RunID: "crashed", Environment: "main", Tracker: "tasks", TaskID: "T-1", Node: "dev", State: core.RunStateRunning}
-	if ok, err := j.ClaimRun(ctx, run); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	comp := runtimekit.RunCompletion{State: core.RunStateSucceeded, Outcome: "done", Delivery: core.Delivery{Event: core.Event{
-		Key: core.EffectKey(core.EventRunFinished, "crashed"), Kind: core.EventRunFinished, Environment: "main", Task: f.ref()}}}
-	if ok, err := j.ClaimRunCompletion(ctx, "crashed", comp); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	if err := j.FinishRun(ctx, "crashed", core.RunStateSucceeded, "done", ""); err != nil {
-		t.Fatal(err)
-	}
-	j.Close()
-
-	torn := make(chan core.RunID, 8)
-	runtimekit.RegisterExecutor(f.reg, "teardown-recorder", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
-		cfg.Type = "worktree"
-		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
-		return teardownRecorder{Executor: e, torn: torn}, err
-	})
-	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "teardown-recorder"})
-	stop := startDaemon(t, f)
-	defer stop()
-	waitFor(t, "recovery did not tear the terminal run down", func() bool {
-		select {
-		case id := <-torn:
-			return id == "crashed"
-		default:
-			return false
-		}
-	})
-	waitFor(t, "recovery did not clear the completion", func() bool {
-		j := f.journal()
-		defer j.Close()
-		pending, err := j.ListPendingCompletions(ctx)
-		return err == nil && len(pending) == 0
-	})
-}
-
-// A publication that can never succeed must not hold the task's node active forever: after a
-// bounded number of attempts the run fails and its run.finished is delivered with run_state=failed.
-func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
+// A failed publication fails the run: its run.finished is delivered with run_state=failed.
+func TestFailedPublicationFailsTheRun(t *testing.T) {
 	f := newFixture(t, devScript)
 	delete(f.def.Workflow.Nodes, "review")
 	ctx := context.Background()
@@ -685,16 +423,12 @@ func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
 	setVCSProvider(f, "git", cfg)
 	log := f.logSettles()
 
-	for attempt := 0; attempt < 20; attempt++ {
-		if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err == nil {
-			break
-		} else if !strings.Contains(err.Error(), "injected PR open error") {
-			t.Fatalf("attempt %d: %v", attempt, err)
-		}
+	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		t.Fatal(err)
 	}
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].State != core.RunStateFailed || runs[0].Outcome != "failed" {
-		t.Fatalf("runs = %+v, want the run failed after bounded publish attempts", runs)
+	if len(runs) != 1 || runs[0].State != core.RunStateFailed || runs[0].Outcome != "failed" || !strings.Contains(runs[0].Note, "injected PR open error") {
+		t.Fatalf("runs = %+v, want the run failed by its publication", runs)
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
@@ -707,7 +441,7 @@ func TestPermanentPublicationFailureFailsTheRun(t *testing.T) {
 // context, and the run completes without a second daemon.
 func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
 	f := newFixture(t, devScript)
-	pushing, stop := startPausedDaemon(t, f, false)
+	pushing, stop := startPausedDaemon(t, f)
 	select {
 	case <-pushing:
 	case <-time.After(25 * time.Second):
@@ -715,7 +449,7 @@ func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
 	}
 	stop()
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded || runs[0].Completion != nil {
+	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded {
 		t.Fatalf("runs = %+v, want the run finished by the push that began before shutdown", runs)
 	}
 	if f.pr() == nil {
@@ -723,210 +457,94 @@ func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
 	}
 }
 
-// An agent that finishes while the daemon is down has reported its outcome. The restarted daemon
-// collects it; it must not delete it and run the agent again.
-func TestRestartCollectsOutcomeOfAgentThatFinishedWhileDown(t *testing.T) {
-	f := newFixture(t, devScript)
-	// The review start would race the stop below; this test only asserts the recovered dev run.
-	delete(f.def.Workflow.Nodes, "review")
-	script := filepath.Join(t.TempDir(), "agent.sh")
-	body := `#!/bin/sh
-set -eu
-case "$1" in
-start)
-  printf '%s\n' "$PWD" > "$FACTORY_OUT/ready"
-  while :; do sleep 1; done
-  ;;
-resume)
-  echo "the finished agent must not run again" >&2
-  exit 1
-  ;;
-esac
-`
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
-		"binary": script, "args": []any{"start", "{session_id}", "{run_id}"},
-		"resume_args": []any{"resume", "{session_id}", "{run_id}"},
-	}})
-	if err := f.journal().Close(); err != nil {
-		t.Fatal(err)
-	}
-	stop := startDaemon(t, f)
-	var run runtimekit.RunRecord
-	var outDir string
-	waitFor(t, "agent did not save its session", func() bool {
-		for _, r := range f.runs() {
-			if r.Node == "dev" && r.Recovery != nil && r.Recovery.SessionID != "" {
-				sd, _ := statekit.NewStateDir(f.def.Factory.Name)
-				outDir = sd.RunOutDir(string(r.RunID))
-				if _, err := os.Stat(filepath.Join(outDir, "ready")); err == nil {
-					run = r
-					return true
-				}
-			}
-		}
-		return false
-	})
-	stop()
-	// What the agent leaves behind when it finishes after its daemon is gone.
-	work, err := os.ReadFile(filepath.Join(outDir, "ready"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := strings.TrimSpace(string(work))
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"add", "main.go"}, {"commit", "-q", "-m", "feat: add main"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@b", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@b")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(outDir, "outcome.json"), []byte(`{"outcome":"done"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	stop = startDaemon(t, f)
-	waitFor(t, "restart did not complete the run", func() bool { return f.task().Stage != "in-dev" })
-	stop()
-	runs := f.runs()
-	if len(runs) != 1 || runs[0].RunID != run.RunID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
-		t.Fatalf("runs = %+v, want the original run succeeded with its own outcome", runs)
-	}
-}
-
-// crashJournal refuses to record how a run ended while down is set, so a stopped daemon leaves
-// its runs active as a crash would.
-type crashJournal struct {
-	Journal
+// noStopExecutor ignores Stop while down is set, so a stopped daemon leaves its agent running as a
+// crash would.
+type noStopExecutor struct {
+	runtimekit.Executor
 	down *atomic.Bool
 }
 
-var errCrashed = errors.New("injected crash")
-
-func (j crashJournal) ClaimRunCompletion(ctx context.Context, id core.RunID, c runtimekit.RunCompletion) (bool, error) {
-	if j.down.Load() {
-		return false, errCrashed
+func (e noStopExecutor) Stop(ctx context.Context, id core.RunID) error {
+	if e.down.Load() {
+		return nil
 	}
-	return j.Journal.ClaimRunCompletion(ctx, id, c)
+	return e.Executor.Stop(ctx, id)
 }
 
-func (j crashJournal) FinishRun(ctx context.Context, id core.RunID, st core.RunState, outcome, note string) error {
-	if j.down.Load() {
-		return errCrashed
-	}
-	return j.Journal.FinishRun(ctx, id, st, outcome, note)
-}
-
-// A stale run that cannot be resumed, or one that was cancelled, has no use for its orphan:
-// restart stops it and frees the task's node at once, instead of waiting until the orphan exits.
-func TestRestartStopsOrphanOfRunThatCannotResume(t *testing.T) {
-	for _, mode := range []string{"stale", "cancelled"} {
-		t.Run(mode, func(t *testing.T) { restartStopsOrphan(t, mode == "cancelled") })
-	}
-}
-
-func restartStopsOrphan(t *testing.T, cancelled bool) {
+// A restart never stops or marks lost a run whose agent process is still alive. Once the orphan
+// exits, the run is marked lost.
+func TestRestartLeavesLiveOrphanAloneUntilItExits(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 600`}})
 	var down atomic.Bool
 	down.Store(true)
-	f.reg.RegisterJournal("crash", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
-		j, err := f.reg.NewJournal("sqlite", cfg)
-		return crashJournal{Journal: fullJournal(j), down: &down}, err
+	runtimekit.RegisterExecutor(f.reg, "no-stop", func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
+		cfg.Type = "worktree"
+		e, err := runtimekit.NewExecutor(f.reg, name, cfg)
+		return noStopExecutor{Executor: e, down: &down}, err
 	})
-	cfg := f.def.Factory.Surfaces["local"]
-	cfg.Journal = "crash"
-	f.def.Factory.Surfaces["local"] = cfg
-	surf, err := f.reg.NewSurface("local", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.surf = surf
+	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "no-stop"})
 	if err := f.journal().Close(); err != nil {
 		t.Fatal(err)
 	}
 	stop := startDaemon(t, f)
 	waitFor(t, "agent did not start", func() bool {
-		for _, r := range f.runs() {
-			if r.Node == "dev" && r.State == core.RunStateRunning {
-				return true
-			}
-		}
-		return false
+		runs := f.runs()
+		return len(runs) == 1 && runs[0].State == core.RunStateRunning
 	})
 	stop()
 	runs := f.runs()
-	if len(runs) != 1 || !runs[0].Active() || runs[0].Recovery != nil {
-		t.Fatalf("runs = %+v, want one active run without a saved session", runs)
+	if len(runs) != 1 || !runs[0].Active() {
+		t.Fatalf("runs = %+v, want one active run", runs)
 	}
-	// The agent was not stopped, because recording its end failed: it is an orphan now.
+	orphan := runs[0].RunID
 	pid, err := strconv.Atoi(runs[0].ExternalID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
 	down.Store(false)
-	if cancelled {
-		j := f.journal()
-		note := runtimekit.RunCompletion{State: core.RunStateCancelled, Note: "cancelled by run.cancel"}
-		if ok, err := j.ClaimRunCompletion(context.Background(), runs[0].RunID, note); !ok || err != nil {
-			t.Fatal(ok, err)
-		}
-		j.Close()
-	}
 
+	getRun := func() (runtimekit.RunRecord, error) {
+		j := f.journal()
+		defer j.Close()
+		return j.GetRun(context.Background(), orphan)
+	}
 	stop = startDaemon(t, f)
 	defer stop()
-	waitFor(t, "restart waited for the orphan instead of stopping it", func() bool {
-		for _, r := range f.runs() {
-			if r.RunID == runs[0].RunID {
-				return !r.Active()
-			}
-		}
-		return false
+	time.Sleep(500 * time.Millisecond) // about ten passes at the fixture's poll interval
+	if r, err := getRun(); err != nil || !r.Active() {
+		t.Fatalf("run of a live orphan = %+v, %v; want it left active", r, err)
+	}
+	if err := syscall.Kill(-pid, 0); err != nil {
+		t.Fatalf("the live orphan was stopped: %v", err)
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run of the exited orphan was not marked lost", func() bool {
+		r, err := getRun()
+		return err == nil && r.State == core.RunStateLost
 	})
-	waitFor(t, "the orphan is still running", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
 }
 
-func TestFinishedRunLeavesNoPendingCompletion(t *testing.T) {
+// A shutdown leaves the active run to the next start, which marks it lost, removes its workspace and
+// starts the node again from the tracker state. The run's agent session stays saved for a followup.
+func TestRestartMarksInterruptedRunLostAndStartsAFreshRun(t *testing.T) {
 	f := newFixture(t, devScript)
-	ctx := context.Background()
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if f.task().Stage != "done" {
-		t.Fatalf("stage = %q, want done", f.task().Stage)
-	}
-	j := f.journal()
-	defer j.Close()
-	pending, err := j.ListPendingCompletions(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) != 0 {
-		t.Fatalf("pending completions = %+v, want empty", pending)
-	}
-}
-
-func TestShutdownPreservesRecoverableRun(t *testing.T) {
-	f := newFixture(t, devScript)
-	started := filepath.Join(t.TempDir(), "started")
-	script := filepath.Join(t.TempDir(), "agent.sh")
+	dir := t.TempDir()
+	started, workdir := filepath.Join(dir, "started"), filepath.Join(dir, "workdir")
+	script := filepath.Join(dir, "agent.sh")
 	body := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "start" ]; then
+if [ ! -e %[1]q ]; then
   echo "sess-shutdown-1"
-  touch %q
+  printf '%%s' "$PWD" > %[2]q
+  touch %[1]q
   trap 'exit 0' TERM INT
   while :; do sleep 0.05; done
 fi
-printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
-`, started)
+printf '{"outcome":"done","summary":"fresh run"}' > "$FACTORY_OUT/outcome.json"
+`, started, workdir)
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -935,7 +553,6 @@ printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
 		"binary":        script,
 		"session_regex": `^(sess-\S+)$`,
 		"args":          []any{"start"},
-		"resume_args":   []any{"{session_id}"},
 	}})
 
 	stop := startDaemon(t, f)
@@ -944,19 +561,26 @@ printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
 		return err == nil
 	})
 	stop()
-
 	runs := f.runs()
-	if len(runs) != 1 || !runs[0].Active() || runs[0].Recovery == nil || runs[0].Recovery.SessionID != "sess-shutdown-1" {
-		t.Fatalf("runs after shutdown = %+v, want one active recoverable run with sess-shutdown-1", runs)
+	if len(runs) != 1 || !runs[0].Active() || runs[0].SessionID != "sess-shutdown-1" {
+		t.Fatalf("runs after shutdown = %+v, want one active run with session sess-shutdown-1", runs)
 	}
-	originalID := runs[0].RunID
+	interrupted := runs[0].RunID
+	wd, err := os.ReadFile(workdir)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stop = startDaemon(t, f)
-	waitFor(t, "recovered session did not finish task", func() bool { return f.task().Stage == "in-review" })
+	waitFor(t, "a fresh run did not finish the task", func() bool { return f.task().Stage == "in-review" })
 	stop()
 	runs = f.runs()
-	if len(runs) != 1 || runs[0].RunID != originalID || runs[0].State != core.RunStateSucceeded {
-		t.Fatalf("runs after recovery = %+v, want original run %s succeeded", runs, originalID)
+	if len(runs) != 2 || runs[1].RunID != interrupted || runs[1].State != core.RunStateLost ||
+		runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+		t.Fatalf("runs after restart = %+v, want %s lost and a fresh run succeeded", runs, interrupted)
+	}
+	if _, err := os.Stat(string(wd)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace %s of the lost run still exists: %v", wd, err)
 	}
 }
 
