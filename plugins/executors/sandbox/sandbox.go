@@ -177,7 +177,7 @@ func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name)
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
-	if teamSetupScript(spec.DefinitionDir) == "" {
+	if common.TeamSetupPath(spec.DefinitionDir) == "" {
 		if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
 			return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
 		}
@@ -209,7 +209,7 @@ func (e *Executor) writeEnvFile(ws runtimekit.Workspace, cmd runtimekit.AgentCmd
 	var b strings.Builder
 	for _, kv := range common.FormatEnv(vars) {
 		k, v, _ := strings.Cut(kv, "=")
-		fmt.Fprintf(&b, "export %s=%s\n", k, shQuote(v))
+		fmt.Fprintf(&b, "export %s=%s\n", k, common.ShQuote(v))
 	}
 	p := filepath.Join(ws.ConfigDir, "env.sh")
 	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
@@ -276,7 +276,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	setupDirs, err := e.prepareRun(ctx, entry.Spec, ws, cmd, envFile, envFlags)
+	setupDirs, err := e.PrepareTarget(ctx, ws, cmd)
 	if err != nil {
 		releaseRun()
 		return runtimekit.RunHandle{}, err

@@ -232,7 +232,7 @@ func TestTeamSetupOfflineAndFailureCleansUpPod(t *testing.T) {
 }
 
 // Execute the generated teamSetupScript and launcher with a real POSIX /bin/sh to verify quoting,
-// the /opt/factory/tools symlink, setup-path.sh generation, and PATH precedence.
+// the /opt/factory/tools symlink, setup-dirs generation, and PATH precedence.
 func TestTeamSetupScriptExecutesWithRealShellAndSetsLauncherPath(t *testing.T) {
 	root := t.TempDir()
 	defDir := filepath.Join(root, "def")
@@ -255,7 +255,7 @@ set -eu
 test "$FACTORY_ENV" = "main"
 test -z "$FACTORY_SKILLS_DIR"
 test -L "$XDG_CACHE_HOME/factory/tools"
-printf '%s\n%s\n' ` + shQuote(engineBin) + ` ` + shQuote(toolBin) + `
+printf '%s\n%s\n' ` + common.ShQuote(engineBin) + ` ` + common.ShQuote(toolBin) + `
 `,
 	} {
 		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {

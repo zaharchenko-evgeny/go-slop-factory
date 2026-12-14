@@ -37,6 +37,8 @@ type Executor struct {
 
 	mu    sync.Mutex
 	procs map[core.RunID]*proc
+
+	toolsMu sync.Mutex // serializes cold host tool installation
 }
 
 var _ runtimekit.Executor = (*Executor)(nil)
@@ -77,63 +79,28 @@ func (e *Executor) Caps() runtimekit.Caps {
 	return runtimekit.Caps{Isolation: "host", RestoreWorkspace: true}
 }
 
-// Prepare builds the host worktree and links the running binary into the run's config dir, so the
-// agent calls the same engine build the orchestrator runs.
+// Prepare builds the host worktree, then readies the run on the host (prepareHost).
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	ws, err := e.book.Prepare(ctx, spec)
 	if err != nil {
 		return ws, err
 	}
-	if err := e.runEnvSetup(ctx, spec, ws); err != nil {
+	prefix, err := e.prepareHost(ctx, spec, ws)
+	if err != nil {
 		return ws, err
 	}
-	binDir := filepath.Join(ws.ConfigDir, "bin")
-	if ws.ConfigDir == "" {
-		return ws, nil
-	}
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		return ws, fmt.Errorf("engine bin dir: %w", err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return ws, fmt.Errorf("engine binary: %w", err)
-	}
-	link := filepath.Join(binDir, "factory")
-	if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return ws, fmt.Errorf("engine link: %w", err)
-	}
-	if err := os.Symlink(exe, link); err != nil {
-		return ws, fmt.Errorf("engine link: %w", err)
-	}
-	ws.Meta["engine_path"] = binDir
+	ws.Meta[pathMeta] = prefix
 	return ws, nil
 }
 
-// runEnvSetup runs the environment's setup script in the prepared workspace, after the checkout and
-// before the agent starts.
-func (e *Executor) runEnvSetup(ctx context.Context, spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) error {
-	p := common.SetupScriptPath(spec.DefinitionDir, spec)
-	if p == "" {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "sh", p)
-	cmd.Dir = ws.RootDir
-	cmd.Env = os.Environ()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("environment setup script %s: %w: %s", p, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 // buildEnv is the child environment: allowlisted host variables, explicit config, then the
-// agent's own env, with the engine dir first on PATH and the tool bin dirs right after it.
+// agent's own env, with the run's PATH prefix (pathMeta) first on PATH.
 func (e *Executor) buildEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) map[string]string {
 	env := common.HostEnv(e.env())
 	for k, v := range common.ExplicitEnv(e.cfg, cmd, e.getenv) {
 		env[k] = v
 	}
-	env["PATH"] = common.PrependPath(ws.Meta["tool_path"], env["PATH"])
-	env["PATH"] = common.PrependPath(ws.Meta["engine_path"], env["PATH"])
+	env["PATH"] = common.PrependPath(ws.Meta[pathMeta], env["PATH"])
 	return env
 }
 

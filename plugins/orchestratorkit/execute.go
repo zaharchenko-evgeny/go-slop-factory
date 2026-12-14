@@ -159,9 +159,6 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := d.installHostTools(ctx, ws, envName, resolved.DefinitionDir, resolved.Tools); err != nil {
-		return nil, nil, err
-	}
 	out, err := d.executeAgent(ctx, meta, facts, obsEnv, resolved, ws, branch)
 	if err != nil {
 		return &out, nil, err

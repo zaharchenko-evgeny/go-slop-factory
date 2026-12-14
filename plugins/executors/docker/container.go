@@ -114,18 +114,12 @@ func (e *Executor) dockerExecShellEnv(ctx context.Context, ws runtimekit.Workspa
 	return e.run(ctx, args...)
 }
 
-func (e *Executor) preflightContainerRun(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) ([]string, error) {
-	if script := teamSetupPath(entry.Spec.DefinitionDir); script != "" {
-		prologue, err := e.runTeamPreflight(ctx, entry, ws, cmd, envFile, envFlags, script)
-		if err != nil {
-			return nil, err
-		}
-		return common.WrapPromptPre(cmd, "", prologue), nil
-	}
-	if err := e.Preflight(ctx, ws, cmd); err != nil {
+func (e *Executor) preflightContainerRun(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) ([]string, error) {
+	dirs, err := e.PrepareTarget(ctx, ws, cmd)
+	if err != nil {
 		return nil, err
 	}
-	return common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec)), nil
+	return common.WrapPrompt(cmd, append(dirs, common.EnginePathDir(entry.Spec))...), nil
 }
 
 func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -150,7 +144,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 			return runtimekit.RunHandle{}, fmt.Errorf("checkout in container: %w", err)
 		}
 	}
-	agentCmd, err := e.preflightContainerRun(ctx, entry, ws, cmd, envFile, envFlags)
+	agentCmd, err := e.preflightContainerRun(ctx, entry, ws, cmd)
 	if err != nil {
 		if created {
 			_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)

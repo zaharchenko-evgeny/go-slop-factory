@@ -33,7 +33,7 @@ func (e *Executor) ensureBaseTemplate(ctx context.Context, spec runtimekit.Works
 			pull = "never"
 		}
 	}
-	if teamSetupScript(spec.DefinitionDir) != "" {
+	if common.TeamSetupPath(spec.DefinitionDir) != "" {
 		if !fromDockerfile {
 			return base, pull, false, nil
 		}

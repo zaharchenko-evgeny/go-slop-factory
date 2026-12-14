@@ -111,8 +111,8 @@ echo "stderr-line" >&2
 	setupLog := filepath.Join(t.TempDir(), "setup.env")
 	writeExecutable(t, filepath.Join(defDir, runtimekit.TeamSetupScript), `#!/bin/sh
 set -eu
-printf 'env=%s skills=%s offline=%s cache=%s\n' "${FACTORY_ENV:-}" "${FACTORY_SKILLS_DIR:-unset}" "${FACTORY_OFFLINE:-}" "${XDG_CACHE_HOME:-}" > `+shQuote(setupLog)+`
-printf '%s\n%s\n' `+shQuote(engineBin)+` `+shQuote(toolBin)+`
+printf 'env=%s skills=%s offline=%s cache=%s\n' "${FACTORY_ENV:-}" "${FACTORY_SKILLS_DIR:-unset}" "${FACTORY_OFFLINE:-}" "${XDG_CACHE_HOME:-}" > `+common.ShQuote(setupLog)+`
+printf '%s\n%s\n' `+common.ShQuote(engineBin)+` `+common.ShQuote(toolBin)+`
 `)
 
 	var (
@@ -257,7 +257,7 @@ func TestHostCheckoutTeamSetupFailureStopsBeforeAgent(t *testing.T) {
 
 	marker := filepath.Join(t.TempDir(), "agent-ran")
 	cmd := runtimekit.AgentCmd{Binary: "touch", Args: []string{marker}}
-	argv := common.WrapPromptPre(cmd, "", e.hostTeamSetupScript(sp, ws, cmd, filepath.Join(defDir, runtimekit.TeamSetupScript)))
+	argv := e.PrepareTargetArgv(sp, ws, cmd)
 	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 	if err == nil {
 		t.Fatalf("failing setup.sh exited 0: %s", out)
@@ -287,12 +287,12 @@ exit "${AGENT_EXIT:-0}"
 set -eu
 [ "$FACTORY_ENV" = "app" ] || { echo "wrong env: $FACTORY_ENV" >&2; exit 2; }
 [ -z "${FACTORY_SKILLS_DIR:-}" ] || { echo "skills dir must be empty: $FACTORY_SKILLS_DIR" >&2; exit 3; }
-printf '%s\n%s\n' `+shQuote(bin1)+` `+shQuote(bin2)+`
+printf '%s\n%s\n' `+common.ShQuote(bin1)+` `+common.ShQuote(bin2)+`
 `)
 	warmMarker := filepath.Join(t.TempDir(), "warm")
 	writeExecutable(t, filepath.Join(defDir, "scripts", "warm.sh"), `#!/bin/sh
 set -eu
-printf '%s:%s\n' "$(teamtool)" "${API_TOKEN:-}" > `+shQuote(warmMarker)+`
+printf '%s:%s\n' "$(teamtool)" "${API_TOKEN:-}" > `+common.ShQuote(warmMarker)+`
 `)
 
 	var (
@@ -520,9 +520,9 @@ set -eu
 [ "$FACTORY_ENV" = "app" ]
 [ -z "${FACTORY_SKILLS_DIR:-}" ]
 if [ "${FACTORY_NODE:-}" = "dev" ]; then
-  printf '%s\n' `+shQuote(binDev)+`
+  printf '%s\n' `+common.ShQuote(binDev)+`
 else
-  printf '%s\n' `+shQuote(binRev)+`
+  printf '%s\n' `+common.ShQuote(binRev)+`
 fi
 `)
 

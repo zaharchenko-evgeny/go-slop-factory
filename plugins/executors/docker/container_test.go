@@ -447,7 +447,7 @@ func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
 		"-v " + defDir + ":" + defDir + ":ro",
 		"-v " + bin + ":/opt/factory/bin/factory:ro",
 		`/opt/factory/tools/*/*/bin`,
-		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + prompt + " claude",
+		`PATH='/opt/factory/bin':"$PATH"; export PATH; exec "$@" < "$0" ` + prompt + " claude",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("container checkout calls lack %q in:\n%s", want, got)

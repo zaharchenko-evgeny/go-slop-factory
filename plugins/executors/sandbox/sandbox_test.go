@@ -544,7 +544,7 @@ func TestStartMountsDefinitionAndEngine(t *testing.T) {
 	if len(execs) == 0 {
 		t.Fatal("no exec call")
 	}
-	if got := strings.Join(execs[len(execs)-1], " "); !strings.Contains(got, `PATH=/opt/factory/bin:"$PATH"; export PATH;`) {
+	if got := strings.Join(execs[len(execs)-1], " "); !strings.Contains(got, `PATH='/opt/factory/bin':"$PATH"; export PATH;`) {
 		t.Errorf("agent exec does not put the engine first on PATH:\n%s", got)
 	}
 }

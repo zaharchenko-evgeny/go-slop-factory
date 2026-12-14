@@ -147,11 +147,14 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 	e := mustNew(t, Config{Env: []string{"PASSED_VAR", "LITERAL=1"}, Secrets: map[string]string{"API_KEY": "HOST_SECRET_SRC"}})
 	spec := newSpec(t, "r4")
 	toolDir := t.TempDir()
+	spec.DefinitionDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(spec.DefinitionDir, runtimekit.TeamSetupScript), []byte("echo '"+toolDir+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ws, err := e.Prepare(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws.Meta["tool_path"] = toolDir
 	tool := filepath.Join(toolDir, "mytool")
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho tool-ran\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -436,6 +439,39 @@ func TestPrepareFailsWhenTheEnvironmentSetupScriptFails(t *testing.T) {
 	spec.Environment.Setup = "setup.sh"
 	if _, err := mustNew(t, Config{}).Prepare(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "broken-deps") {
 		t.Fatalf("Prepare with a failing setup script = %v, want an error carrying its output", err)
+	}
+}
+
+// The environment setup script runs after team setup with its bin dirs on PATH, and an environment
+// that names setup.sh itself does not run it twice.
+func TestPrepareRunsTheEnvironmentSetupScriptAfterTeamSetup(t *testing.T) {
+	defDir, teamBin := t.TempDir(), t.TempDir()
+	count := filepath.Join(t.TempDir(), "team-runs")
+	if err := os.WriteFile(filepath.Join(teamBin, "teamtool"), []byte("#!/bin/sh\necho team\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	team := "echo run >> '" + count + "'\necho '" + teamBin + "'\n"
+	if err := os.WriteFile(filepath.Join(defDir, runtimekit.TeamSetupScript), []byte(team), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defDir, "warm.sh"), []byte("teamtool > warm-out\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, setup := range []string{"warm.sh", runtimekit.TeamSetupScript} {
+		spec := newSpec(t, "r-team-"+strings.TrimSuffix(setup, ".sh"))
+		spec.DefinitionDir, spec.Environment.Setup = defDir, setup
+		ws, err := mustNew(t, Config{}).Prepare(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("Prepare with setup %s: %v", setup, err)
+		}
+		if setup == "warm.sh" {
+			if b, err := os.ReadFile(filepath.Join(ws.RootDir, "warm-out")); err != nil || strings.TrimSpace(string(b)) != "team" {
+				t.Fatalf("warm.sh did not see the team tool: %q, %v", b, err)
+			}
+		}
+	}
+	if b, _ := os.ReadFile(count); strings.Count(string(b), "run") != 2 {
+		t.Fatalf("setup.sh ran %d times over two runs, want 2", strings.Count(string(b), "run"))
 	}
 }
 

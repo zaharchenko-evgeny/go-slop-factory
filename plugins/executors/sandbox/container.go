@@ -84,7 +84,7 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mountTools := !tools && teamSetupScript(entry.Spec.DefinitionDir) == ""
+	mountTools := !tools && common.TeamSetupPath(entry.Spec.DefinitionDir) == ""
 	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config, mountTools)
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
@@ -137,7 +137,7 @@ func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runti
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mountTools := !tools && teamSetupScript(entry.Spec.DefinitionDir) == ""
+	mountTools := !tools && common.TeamSetupPath(entry.Spec.DefinitionDir) == ""
 	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config, mountTools) {
 		args = append(args, pathSpec(m))
 	}

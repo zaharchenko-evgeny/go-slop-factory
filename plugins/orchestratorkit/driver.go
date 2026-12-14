@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -60,7 +59,6 @@ type driver struct {
 	embedded map[string][]byte
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
-	toolsMu sync.Mutex // serializes cold host tool installation
 }
 
 func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (_ *driver, err error) {

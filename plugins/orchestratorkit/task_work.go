@@ -128,25 +128,17 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
-	spec := runtimekit.WorkspaceSpec{
+	if resolved == nil {
+		// no agent runs here, so the workspace gets the environment's own tools
+		resolved = &runtimekit.Resolved{DefinitionDir: d.def.Dir, Tools: runtimekit.ResolveTools(d.def, tw.envName, "", nil)}
+	}
+	return d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir,
-		Resolved: resolved,
-	}
-	tools, defDir := runtimekit.ResolveTools(d.def, tw.envName, "", nil), d.def.Dir
-	if resolved != nil {
-		spec.AgentName, tools, defDir = resolved.Agent, resolved.Tools, resolved.DefinitionDir
-	}
-	ws, err := d.prepare(ctx, spec)
-	if err != nil {
-		return runtimekit.Workspace{}, err
-	}
-	if err := d.installHostTools(ctx, ws, tw.envName, defDir, tools); err != nil {
-		return runtimekit.Workspace{}, err
-	}
-	return ws, nil
+		AgentName: resolved.Agent, Resolved: resolved,
+	})
 }
 
 func (tw *taskWorkContext) pushIfRequested(ctx context.Context, ws runtimekit.Workspace, push bool) (bool, string, error) {

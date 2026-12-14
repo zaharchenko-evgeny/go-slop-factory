@@ -119,13 +119,13 @@ func (e *Executor) runTeamSetup(ctx context.Context, pod string, spec runtimekit
 	if _, err := e.shell(ctx, pod, teamSetupScript(spec, ws, offline)); err != nil {
 		return fmt.Errorf("run team setup in pod %q of executor %q: %w", e.Containers.Image, e.name, err)
 	}
-	if p := common.SetupScriptPath(kubekit.DefinitionDir, spec); p != "" {
+	if p := common.TeamEnvSetupPath(kubekit.DefinitionDir, spec); p != "" {
 		script := sourceEnv(ws) + common.ToolsPathPrologue() + sourceSetupPath(ws) + common.ExportPath + "\n" + common.SetupScript(ws.RootDir, p)
 		if _, err := e.shell(ctx, pod, script); err != nil {
 			return fmt.Errorf("run the environment setup script in pod %q of executor %q: %w", e.Containers.Image, e.name, err)
 		}
 	}
-	check := common.ToolsPathPrologue() + sourceSetupPath(ws) + common.ExportPath + "\n" + binaryCheckScript(cmd.Binary, e.Containers.Image, e.name)
+	check := common.ToolsPathPrologue() + sourceSetupPath(ws) + common.ExportPath + "\n" + e.BinaryCheckScript(cmd.Binary)
 	if _, err := e.shell(ctx, pod, check); err != nil {
 		return fmt.Errorf("agent CLI %q is not in pod %q of executor %q: %w", cmd.Binary, e.Containers.Image, e.name, err)
 	}

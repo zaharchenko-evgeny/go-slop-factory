@@ -188,10 +188,7 @@ func (e *Executor) runArgs(image string, tools bool, entry common.Entry, ws runt
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
-	if script := teamSetupPath(entry.Spec.DefinitionDir); script != "" {
-		return append(args, common.WrapPromptPre(cmd, "", e.hostTeamSetupScript(entry.Spec, ws, cmd, script))...)
-	}
-	return append(args, common.WrapPromptPre(cmd, common.EnginePathDir(entry.Spec), e.PreflightScript(entry.Spec, ws, cmd))...)
+	return append(args, e.PrepareTargetArgv(entry.Spec, ws, cmd)...)
 }
 
 // writeEnv stores cfg.Secrets, cfg.Env and cmd.Env in a 0600 env-file so they never show up in `ps`.

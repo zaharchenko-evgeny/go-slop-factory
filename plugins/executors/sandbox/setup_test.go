@@ -232,7 +232,7 @@ for a in "$@"; do
 	fi
 done
 echo "factory-from-vm-cache-%s"
-`, shQuote(setupLog), shQuote(toolBinDir), version)
+`, common.ShQuote(setupLog), common.ShQuote(toolBinDir), version)
 	factoryPath := filepath.Join(engineDir, "factory")
 	writeTestFile(t, factoryPath, factoryScript, 0o755)
 	sum := sha256.Sum256([]byte(factoryScript))
@@ -244,7 +244,7 @@ func TestTeamSetupRunsInsideMicroVMAndAppliesPathWithoutHostBinaries(t *testing.
 	ctx := context.Background()
 	hostDecoy := t.TempDir()
 	hostDecoyLog := filepath.Join(hostDecoy, "called")
-	writeTestFile(t, filepath.Join(hostDecoy, "factory"), "#!/bin/sh\necho host >> "+shQuote(hostDecoyLog)+"\nexit 97\n", 0o755)
+	writeTestFile(t, filepath.Join(hostDecoy, "factory"), "#!/bin/sh\necho host >> "+common.ShQuote(hostDecoyLog)+"\nexit 97\n", 0o755)
 	t.Setenv("PATH", hostDecoy+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	vm := newFakeMicroVM(t, hostDecoy)
@@ -260,7 +260,7 @@ func TestTeamSetupRunsInsideMicroVMAndAppliesPathWithoutHostBinaries(t *testing.
 	writeTestFile(t, filepath.Join(defDir, runtimekit.TeamSetupScript), readRealSetupScript(t), 0o755)
 	warmupOut := filepath.Join(t.TempDir(), "warmup.out")
 	writeTestFile(t, filepath.Join(defDir, "scripts", "warmup.sh"),
-		fmt.Sprintf("printf '%%s|%%s\\n' \"$(teamtool)\" \"$SECRET_TOK\" > %s\n", shQuote(warmupOut)), 0o755)
+		fmt.Sprintf("printf '%%s|%%s\\n' \"$(teamtool)\" \"$SECRET_TOK\" > %s\n", common.ShQuote(warmupOut)), 0o755)
 
 	t.Setenv("HOST_SECRET", "top-secret")
 	ex, err := NewWithRunner("sbx", Config{

@@ -623,7 +623,7 @@ func TestRunArgsMountTheDefinitionAndEngine(t *testing.T) {
 		"-v " + sp.EngineBinary + ":/opt/factory/bin/factory:ro",
 		"-v " + common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
 		`/opt/factory/tools/*/*/bin`,
-		`PATH=/opt/factory/bin:"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
+		`PATH='/opt/factory/bin':"$PATH"; export PATH; exec "$@" < "$0" ` + cmd.PromptFile + " claude",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker args lack %q in:\n%s", want, got)

@@ -12,14 +12,10 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
-
 func shJoin(argv []string) string {
 	q := make([]string, len(argv))
 	for i, a := range argv {
-		q[i] = shQuote(a)
+		q[i] = common.ShQuote(a)
 	}
 	return strings.Join(q, " ")
 }
@@ -33,7 +29,7 @@ func runDir(ws runtimekit.Workspace) string {
 }
 
 func envPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "secrets.sh") }
-func setupPath(ws runtimekit.Workspace) string    { return path.Join(runDir(ws), "setup-path.sh") }
+func setupPath(ws runtimekit.Workspace) string    { return path.Join(runDir(ws), "setup-dirs") }
 func launcherPath(ws runtimekit.Workspace) string { return path.Join(runDir(ws), "run.sh") }
 func pidPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.pid") }
 func logPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.log") }
@@ -52,7 +48,7 @@ func envScript(env map[string]string) ([]byte, error) {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		fmt.Fprintf(&b, "export %s=%s\n", k, shQuote(env[k]))
+		fmt.Fprintf(&b, "export %s=%s\n", k, common.ShQuote(env[k]))
 	}
 	return []byte(b.String()), nil
 }
@@ -63,12 +59,12 @@ func validEnvName(s string) bool {
 
 // sourceEnv makes a script read the run's env file when it exists.
 func sourceEnv(ws runtimekit.Workspace) string {
-	return fmt.Sprintf("if [ -f %[1]s ]; then . %[1]s; fi\n", shQuote(envPath(ws)))
+	return fmt.Sprintf("if [ -f %[1]s ]; then . %[1]s; fi\n", common.ShQuote(envPath(ws)))
 }
 
 // sourceSetupPath puts the bin dirs team setup.sh printed first on PATH when present.
 func sourceSetupPath(ws runtimekit.Workspace) string {
-	return fmt.Sprintf("if [ -f %[1]s ]; then . %[1]s; fi\n", shQuote(setupPath(ws)))
+	return fmt.Sprintf("if [ -f %[1]s ]; then _setup_dirs=$(cat %[1]s); %[2]sfi\n", common.ShQuote(setupPath(ws)), common.ApplyBinDirs)
 }
 
 // teamCacheDir returns a writable default XDG_CACHE_HOME inside the pod. Using StateDir keeps
@@ -81,39 +77,24 @@ func teamCacheDir(spec runtimekit.WorkspaceSpec) string {
 }
 
 // teamSetupScript runs the mounted definition's setup.sh inside the existing agent container and
-// writes its printed bin directories to setupPath(ws). Linking $_cache/factory/tools to
-// common.ContainerToolsRoot shares pre-baked tool image markers and the writable tools volume.
+// writes the bin directories it prints to setupPath(ws), which the later shells read. Linking
+// $_cache/factory/tools to common.ContainerToolsRoot shares pre-baked tool image markers and the
+// writable tools volume.
 func teamSetupScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, offline bool) string {
 	var b strings.Builder
 	b.WriteString("#op:team-setup\nset -e\n")
 	b.WriteString(sourceEnv(ws))
-	b.WriteString("_cache=\"${XDG_CACHE_HOME:-}\"\n")
 	if cache := teamCacheDir(spec); cache != "" {
-		fmt.Fprintf(&b, "if [ -z \"$_cache\" ]; then _cache=%s; fi\n", shQuote(cache))
-	} else {
-		b.WriteString("if [ -z \"$_cache\" ]; then _cache=\"${HOME:-/tmp}/.cache\"; fi\n")
+		fmt.Fprintf(&b, "if [ -z \"${XDG_CACHE_HOME:-}\" ]; then XDG_CACHE_HOME=%s; fi\n", common.ShQuote(cache))
 	}
+	b.WriteString(common.CacheHomeFallback + "\n")
+	b.WriteString("_cache=\"${XDG_CACHE_HOME:-$HOME/.cache}\"\n")
 	b.WriteString("mkdir -p \"$_cache/factory\"\n")
-	fmt.Fprintf(&b, "if [ ! -e \"$_cache/factory/tools\" ] && [ ! -L \"$_cache/factory/tools\" ] && [ -d %[1]s ]; then ln -s %[1]s \"$_cache/factory/tools\"; fi\n", shQuote(common.ContainerToolsRoot))
-	b.WriteString("_dirs=$(XDG_CACHE_HOME=\"$_cache\" ")
-	if spec.EnvironmentName != "" {
-		fmt.Fprintf(&b, "FACTORY_ENV=%s ", shQuote(spec.EnvironmentName))
-	}
-	b.WriteString("FACTORY_SKILLS_DIR='' ")
-	if offline {
-		b.WriteString("FACTORY_OFFLINE='1' ")
-	}
-	fmt.Fprintf(&b, "sh %s)\n", shQuote(path.Join(kubekit.DefinitionDir, runtimekit.TeamSetupScript)))
-	fmt.Fprintf(&b, "rm -f %s\n", shQuote(setupPath(ws)))
-	b.WriteString("_prefix=$(printf '%s\\n' \"$_dirs\" | awk 'NF { printf \"%s%s\", sep, $0; sep = \":\" }')\n")
-	fmt.Fprintf(&b, "if [ -n \"$_prefix\" ]; then\n  printf 'PATH=%%s:\"$PATH\"\\nexport PATH\\n' \"$(printf '%%s' \"$_prefix\" | awk '{ gsub(/\\047/, \"\\047\\\"\\047\\\"\\047\"); printf \"\\047%%s\\047\", $0 }')\" > %s\nfi\n", shQuote(setupPath(ws)))
+	fmt.Fprintf(&b, "if [ ! -e \"$_cache/factory/tools\" ] && [ ! -L \"$_cache/factory/tools\" ] && [ -d %[1]s ]; then ln -s %[1]s \"$_cache/factory/tools\"; fi\n", common.ShQuote(common.ContainerToolsRoot))
+	script := path.Join(kubekit.DefinitionDir, runtimekit.TeamSetupScript)
+	fmt.Fprintf(&b, "_setup_dirs=$(XDG_CACHE_HOME=\"$_cache\" %s)\n", common.TeamSetupCommand(script, spec.EnvironmentName, offline))
+	fmt.Fprintf(&b, "printf '%%s\\n' \"$_setup_dirs\" > %s\n", common.ShQuote(setupPath(ws)))
 	return b.String()
-}
-
-// binaryCheckScript fails the shell when binary is not on the PATH the agent will receive.
-func binaryCheckScript(binary, image, executor string) string {
-	msg := fmt.Sprintf("agent CLI %s is not in pod %q of executor %q", binary, image, executor)
-	return "command -v " + shQuote(binary) + " >/dev/null 2>&1 || { echo " + shQuote(msg) + " >&2; exit 1; }"
 }
 
 // launcher is run.sh: it runs the agent with output in agent.log and publishes the exit code
@@ -125,11 +106,11 @@ func launcher(ws runtimekit.Workspace, workDir string, argv []string, withFactor
 	b.WriteString(common.ToolsPathPrologue())
 	b.WriteString(sourceSetupPath(ws))
 	if withFactoryBin {
-		fmt.Fprintf(&b, "PATH=%s:\"$PATH\"; ", shQuote(factoryBinDir))
+		fmt.Fprintf(&b, "PATH=%s:\"$PATH\"; ", common.ShQuote(factoryBinDir))
 	}
 	b.WriteString(common.ExportPath + "\n")
-	fmt.Fprintf(&b, "( cd %s && exec %s ) > %s 2>&1 < /dev/null\n", shQuote(workDir), shJoin(argv), shQuote(logPath(ws)))
-	fmt.Fprintf(&b, "echo $? > %[1]s && mv %[1]s %[2]s\n", shQuote(exitPath(ws)+".tmp"), shQuote(exitPath(ws)))
+	fmt.Fprintf(&b, "( cd %s && exec %s ) > %s 2>&1 < /dev/null\n", common.ShQuote(workDir), shJoin(argv), common.ShQuote(logPath(ws)))
+	fmt.Fprintf(&b, "echo $? > %[1]s && mv %[1]s %[2]s\n", common.ShQuote(exitPath(ws)+".tmp"), common.ShQuote(exitPath(ws)))
 	return []byte(b.String())
 }
 
@@ -142,7 +123,7 @@ if command -v setsid >/dev/null 2>&1; then setsid sh %[2]s </dev/null >/dev/null
 else sh %[2]s </dev/null >/dev/null 2>&1 &
 fi
 echo $! > %[3]s
-`, shQuote(exitPath(ws)), shQuote(launcherPath(ws)), shQuote(pidPath(ws)), shQuote(exitPath(ws)+".tmp"))
+`, common.ShQuote(exitPath(ws)), common.ShQuote(launcherPath(ws)), common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)+".tmp"))
 }
 
 // stopScript terminates the agent's process group and makes sure an exit file exists.
@@ -156,7 +137,7 @@ if [ -n "$pid" ]; then
   kill -KILL -- "-$pid" 2>/dev/null || true
 fi
 if [ ! -f %[2]s ]; then echo 143 > %[3]s && mv %[3]s %[2]s; fi
-`, shQuote(pidPath(ws)), shQuote(exitPath(ws)), shQuote(exitPath(ws)+".tmp"))
+`, common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)), common.ShQuote(exitPath(ws)+".tmp"))
 }
 
 // followScript prints agent.log from byte offset off, then keeps printing what is appended until
@@ -171,7 +152,7 @@ while :; do
   [ "$fin" = 1 ] && exit 0
   sleep 1
 done
-`, shQuote(logPath(ws)), shQuote(exitPath(ws)), off)
+`, common.ShQuote(logPath(ws)), common.ShQuote(exitPath(ws)), off)
 }
 
 // mkdirScript creates the run's directories.
@@ -182,7 +163,7 @@ func mkdirScript(ws runtimekit.Workspace) string {
 	for _, d := range dirs {
 		if d != "" && !seen[d] {
 			seen[d] = true
-			q = append(q, shQuote(d))
+			q = append(q, common.ShQuote(d))
 		}
 	}
 	return fmt.Sprintf("#op:mkdirs\nmkdir -p %s\n", strings.Join(q, " "))

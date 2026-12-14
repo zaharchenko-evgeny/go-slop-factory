@@ -362,51 +362,6 @@ func MirrorsDir(spec runtimekit.WorkspaceSpec) string {
 	return statekit.NewStateDirAt(spec.StateDir, spec.FactoryName).MirrorsDir()
 }
 
-// WrapPrompt builds the command line that feeds promptFile to the agent's stdin without a pipe:
-// sh -c 'exec "$@" < "$0"' <promptFile> <binary> <args...>. pathDir, when set, goes first on the
-// container's PATH so the engine mounted there wins over anything the image ships.
-func WrapPrompt(cmd runtimekit.AgentCmd, pathDir string) []string {
-	return WrapPromptPre(cmd, pathDir, "")
-}
-
-// WrapPromptPre is WrapPrompt with pre, a shell prologue, run in the same shell before the agent.
-// pre puts the installed tools on PATH itself, so pathDir only joins the PATH when pre is empty.
-// Docker's host checkout has no exec channel, so it runs the preflight this way.
-func WrapPromptPre(cmd runtimekit.AgentCmd, pathDir, pre string) []string {
-	prologue := PathPrologue(pathDir)
-	if pre != "" {
-		prologue = pre + "; "
-		if pathDir != "" {
-			prologue += "PATH=" + pathDir + `:"$PATH"; ` + ExportPath
-		}
-	}
-	if cmd.PromptFile == "" && prologue == "" {
-		return append([]string{cmd.Binary}, cmd.Args...)
-	}
-	if cmd.PromptFile == "" {
-		return append([]string{"sh", "-c", prologue + `exec "$0" "$@"`, cmd.Binary}, cmd.Args...)
-	}
-	return append([]string{"sh", "-c", prologue + `exec "$@" < "$0"`, cmd.PromptFile, cmd.Binary}, cmd.Args...)
-}
-
-// PathPrologue is the shell prefix that puts dir and every tool the preflight installed first on
-// PATH, or "" when dir is empty.
-func PathPrologue(dir string) string {
-	if dir == "" {
-		return ""
-	}
-	return ToolsPathPrologue() + "PATH=" + dir + `:"$PATH"; ` + ExportPath
-}
-
-// ToolsPathPrologue puts every installed tool's bin dir first on PATH. A tool's bin dir carries its
-// spec hash, so the glob collects whichever version is installed.
-func ToolsPathPrologue() string {
-	return `for _d in ` + ContainerToolsRoot + `/*/*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done; `
-}
-
-// ExportPath ends a PATH prologue.
-const ExportPath = "export PATH; "
-
 // EnginePathDir is the directory a container run puts first on PATH, or "" when spec mounts no engine.
 func EnginePathDir(spec runtimekit.WorkspaceSpec) string {
 	if spec.EngineBinary == "" {

@@ -1,12 +1,10 @@
 package orchestratorkit
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -384,50 +381,4 @@ func (l *loop) pruneIdle(ctx context.Context, now time.Time) {
 			l.d.s.logf("pruned %d idle task container(s)", pruned)
 		}
 	}()
-}
-
-// installHostTools puts a host run's tool bin dirs on its tool path: first the team setup's, then
-// the run's own tools from the host tool cache. A script tool runs in the run's workspace, so a
-// dirty definition checkout cannot fail the run.
-func (d *driver) installHostTools(ctx context.Context, ws runtimekit.Workspace, envName, defDir string, tools []runtimekit.Tool) error {
-	if d.ex.Caps().Isolation != "host" {
-		return nil
-	}
-	d.toolsMu.Lock()
-	defer d.toolsMu.Unlock()
-	setupBins, err := runTeamSetup(ctx, ws, envName, defDir)
-	if err != nil {
-		return fmt.Errorf("%w: team setup: %w", errInfraLaunch, err)
-	}
-	bins, err := runtimekit.EnsureTools(ctx, d.sd.ToolsDir(), tools, ws.WorkDir)
-	if err != nil {
-		return fmt.Errorf("%w: install tools: %w", errInfraLaunch, err)
-	}
-	ws.Meta["tool_path"] = strings.Join(append(setupBins, bins...), string(os.PathListSeparator))
-	return nil
-}
-
-// runTeamSetup runs the team checkout's setup.sh, when it ships one, and returns the bin dirs it
-// prints. It runs in the team checkout with the run's engine dir ahead of the host PATH, so a
-// definition that pins no engine sets up with this engine and never with a host `factory`.
-func runTeamSetup(ctx context.Context, ws runtimekit.Workspace, envName, defDir string) ([]string, error) {
-	defDir, err := filepath.Abs(defDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve team checkout %q: %w", defDir, err)
-	}
-	script := filepath.Join(defDir, runtimekit.TeamSetupScript)
-	if _, err := os.Stat(script); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	cmd := exec.CommandContext(ctx, "sh", script)
-	cmd.Dir = defDir
-	// Skills are read in place, so the setup materializes none.
-	cmd.Env = append(os.Environ(), "FACTORY_ENV="+envName, "FACTORY_SKILLS_DIR=",
-		"PATH="+common.PrependPath(ws.Meta["engine_path"], os.Getenv("PATH")))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", script, err, strings.TrimSpace(stderr.String()))
-	}
-	return strings.FieldsFunc(stdout.String(), func(r rune) bool { return r == '\n' }), nil
 }

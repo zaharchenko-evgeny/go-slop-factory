@@ -201,7 +201,7 @@ func toolDockerfile(spec ToolImageSpec) string {
 	for _, name := range sortedKeys(spec.Secrets) {
 		fmt.Fprintf(&b, "export %s=\"$(cat /run/secrets/%s)\"; ", name, name)
 	}
-	fmt.Fprintf(&b, "%s -C %s setup --env %s --root %s", EngineBinPath, imageDefinitionDir, shQuote(spec.Env), ContainerToolsRoot)
+	fmt.Fprintf(&b, "%s -C %s setup --env %s --root %s", EngineBinPath, imageDefinitionDir, ShQuote(spec.Env), ContainerToolsRoot)
 	fmt.Fprintf(&b, " && chmod -R a+rwX %s\n", ContainerToolsRoot)
 	return b.String()
 }

@@ -131,10 +131,6 @@ func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg
 	return out
 }
 
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
-
 const askPassPrelude = `set -eu
 export GIT_TERMINAL_PROMPT=0
 _askpass=""
@@ -169,7 +165,7 @@ func writeCloneAndSparse(b *strings.Builder, r core.RepoSpec, qdir, qurl string)
 	if len(r.Sparse) > 0 {
 		qsparse := make([]string, len(r.Sparse))
 		for i, p := range r.Sparse {
-			qsparse[i] = shQuote(p)
+			qsparse[i] = ShQuote(p)
 		}
 		fmt.Fprintf(b, "git -C %s sparse-checkout set --cone %s\n", qdir, strings.Join(qsparse, " "))
 	}
@@ -177,7 +173,7 @@ func writeCloneAndSparse(b *strings.Builder, r core.RepoSpec, qdir, qurl string)
 
 func repoBaseExpr(r core.RepoSpec, qdir string) string {
 	if r.Branch != "" {
-		return shQuote(r.Branch)
+		return ShQuote(r.Branch)
 	}
 	return `$(git -C ` + qdir + ` symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')`
 }
@@ -187,19 +183,19 @@ func repoBaseExpr(r core.RepoSpec, qdir string) string {
 func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
 	var b strings.Builder
 	b.WriteString(askPassPrelude)
-	fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(ContainerWorkspaceRoot))
+	fmt.Fprintf(&b, "mkdir -p %s\n", ShQuote(ContainerWorkspaceRoot))
 	metaDir := ws.ConfigDir
 	if metaDir != "" {
-		fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(metaDir))
+		fmt.Fprintf(&b, "mkdir -p %s\n", ShQuote(metaDir))
 	}
 	for _, r := range spec.Environment.Repos {
 		dir := ws.RepoDirs[r.Name]
-		qdir, qurl := shQuote(dir), shQuote(r.URL)
+		qdir, qurl := ShQuote(dir), ShQuote(r.URL)
 		writeCloneAndSparse(&b, r, qdir, qurl)
 		baseExpr := repoBaseExpr(r, qdir)
 		if r.Write {
 			fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
-			qbr := shQuote(spec.Branch)
+			qbr := ShQuote(spec.Branch)
 			fmt.Fprintf(&b, "_base=%s\n", baseExpr)
 			fmt.Fprintf(&b, "if git -C %s rev-parse --verify --quiet \"refs/remotes/origin/\"%s^{commit} >/dev/null; then _start=\"refs/remotes/origin/\"%s; else _start=\"refs/remotes/origin/$_base\"; fi\n", qdir, qbr, qbr)
 			if spec.Detach {
@@ -208,11 +204,11 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 				fmt.Fprintf(&b, "git -C %s checkout --quiet -B %s \"$_start\"\n", qdir, qbr)
 			}
 			if metaDir != "" {
-				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_write_head_"+r.Name)))
+				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, ShQuote(filepath.Join(metaDir, ".pre_write_head_"+r.Name)))
 			}
 		} else {
 			if r.Branch != "" {
-				refspec := shQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
+				refspec := ShQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
 				fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 origin %s\n", qdir, refspec)
 			} else {
 				fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 --prune origin\n", qdir)
@@ -221,7 +217,7 @@ func ContainerPrepareScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspa
 			fmt.Fprintf(&b, "_want=\"$(git -C %s rev-parse \"refs/remotes/origin/$_base\")\"\n", qdir)
 			fmt.Fprintf(&b, "if [ \"$(git -C %s rev-parse --verify --quiet HEAD || true)\" != \"$_want\" ]; then git -C %s checkout --quiet --detach \"refs/remotes/origin/$_base\"; fi\n", qdir, qdir)
 			if metaDir != "" {
-				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, shQuote(filepath.Join(metaDir, ".pre_ro_"+r.Name)))
+				fmt.Fprintf(&b, "git -C %s rev-parse HEAD > %s\n", qdir, ShQuote(filepath.Join(metaDir, ".pre_ro_"+r.Name)))
 			}
 		}
 	}
@@ -242,7 +238,7 @@ func SetupScriptPath(def string, spec runtimekit.WorkspaceSpec) string {
 // every checked-out repository. A host checkout roots at the host worktree, and the subshell keeps
 // the agent's own working directory.
 func SetupScript(root, p string) string {
-	return "(cd " + shQuote(root) + " && sh " + shQuote(p) + ")"
+	return "(cd " + ShQuote(root) + " && sh " + ShQuote(p) + ")"
 }
 
 // ContainerEnvBakeScript returns a POSIX sh script that clones/checkouts all environment repos
@@ -250,16 +246,16 @@ func SetupScript(root, p string) string {
 func ContainerEnvBakeScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) string {
 	var b strings.Builder
 	b.WriteString(askPassPrelude)
-	fmt.Fprintf(&b, "mkdir -p %s\n", shQuote(ContainerWorkspaceRoot))
+	fmt.Fprintf(&b, "mkdir -p %s\n", ShQuote(ContainerWorkspaceRoot))
 	for _, r := range spec.Environment.Repos {
 		dir := ws.RepoDirs[r.Name]
 		if dir == "" {
 			dir = path.Join(ContainerWorkspaceRoot, r.Name)
 		}
-		qdir, qurl := shQuote(dir), shQuote(r.URL)
+		qdir, qurl := ShQuote(dir), ShQuote(r.URL)
 		writeCloneAndSparse(&b, r, qdir, qurl)
 		if !r.Write && r.Branch != "" {
-			refspec := shQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
+			refspec := ShQuote("+refs/heads/" + r.Branch + ":refs/remotes/origin/" + r.Branch)
 			fmt.Fprintf(&b, "git -C %s fetch --quiet --depth 1 origin %s\n", qdir, refspec)
 		} else if r.Write {
 			fmt.Fprintf(&b, "git -C %s fetch --quiet --prune origin\n", qdir)
@@ -286,19 +282,19 @@ func ContainerHygieneScript(ws runtimekit.Workspace, detach bool) string {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		qdir := shQuote(ws.RepoDirs[n])
-		fmt.Fprintf(&b, "if find %s -maxdepth 3 -name .factory -print -quit | grep -q .; then echo %s >&2; exit 1; fi\n", qdir, shQuote("repo "+n+" contains .factory"))
+		qdir := ShQuote(ws.RepoDirs[n])
+		fmt.Fprintf(&b, "if find %s -maxdepth 3 -name .factory -print -quit | grep -q .; then echo %s >&2; exit 1; fi\n", qdir, ShQuote("repo "+n+" contains .factory"))
 		if ws.ReadOnlySet[n] {
-			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, shQuote("read-only repo "+n+" was modified"))
+			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, ShQuote("read-only repo "+n+" was modified"))
 			if ws.ConfigDir != "" {
-				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_ro_"+n))
-				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, shQuote("read-only repo "+n+" moved HEAD"))
+				qsha := ShQuote(filepath.Join(ws.ConfigDir, ".pre_ro_"+n))
+				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, ShQuote("read-only repo "+n+" moved HEAD"))
 			}
 		} else if detach {
-			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, shQuote("read-only run modified repo "+n))
+			fmt.Fprintf(&b, "if [ -n \"$(git -C %s status --porcelain)\" ]; then echo %s >&2; exit 1; fi\n", qdir, ShQuote("read-only run modified repo "+n))
 			if ws.ConfigDir != "" {
-				qsha := shQuote(filepath.Join(ws.ConfigDir, ".pre_write_head_"+n))
-				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, shQuote("read-only run moved HEAD in "+n))
+				qsha := ShQuote(filepath.Join(ws.ConfigDir, ".pre_write_head_"+n))
+				fmt.Fprintf(&b, "if [ -f %s ] && [ \"$(cat %s)\" != \"$(git -C %s rev-parse HEAD)\" ]; then echo %s >&2; exit 1; fi\n", qsha, qsha, qdir, ShQuote("read-only run moved HEAD in "+n))
 			}
 		}
 	}
@@ -324,14 +320,14 @@ func ContainerHeadSHAScript(ws runtimekit.Workspace) string {
 		if dir == "" {
 			return ""
 		}
-		return fmt.Sprintf("git -C %s rev-parse --verify --quiet HEAD || true\n", shQuote(dir))
+		return fmt.Sprintf("git -C %s rev-parse --verify --quiet HEAD || true\n", ShQuote(dir))
 	}
 	names := slices.Clone(wrs)
 	sort.Strings(names)
 	var b strings.Builder
 	for _, n := range names {
 		dir := writableRepoDir(ws, n)
-		fmt.Fprintf(&b, "printf '%%s=%%s\\n' %s \"$(git -C %s rev-parse --verify --quiet HEAD || true)\"\n", shQuote(n), shQuote(dir))
+		fmt.Fprintf(&b, "printf '%%s=%%s\\n' %s \"$(git -C %s rev-parse --verify --quiet HEAD || true)\"\n", ShQuote(n), ShQuote(dir))
 	}
 	return b.String()
 }
@@ -345,12 +341,12 @@ func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
 		if len(wrs) == 1 {
 			dir = writableRepoDir(ws, wrs[0])
 		}
-		return fmt.Sprintf("set -eu\ngit -C %s rev-list --count HEAD --not --remotes\n", shQuote(dir))
+		return fmt.Sprintf("set -eu\ngit -C %s rev-list --count HEAD --not --remotes\n", ShQuote(dir))
 	}
 	var b strings.Builder
 	b.WriteString("set -eu\n_total=0\n")
 	for _, n := range wrs {
-		qdir := shQuote(writableRepoDir(ws, n))
+		qdir := ShQuote(writableRepoDir(ws, n))
 		fmt.Fprintf(&b, "_n=\"$(git -C %s rev-list --count HEAD --not --remotes)\"\n_total=$((_total + _n))\n", qdir)
 	}
 	b.WriteString("printf '%s\\n' \"$_total\"\n")
@@ -362,20 +358,20 @@ func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
 func ContainerPushScript(ws runtimekit.Workspace, branch string) string {
 	var b strings.Builder
 	b.WriteString(askPassPrelude)
-	qbr := shQuote(branch)
+	qbr := ShQuote(branch)
 	wrs := ws.WritableRepos()
 	if len(wrs) <= 1 {
 		dir := ws.WorkDir
 		if len(wrs) == 1 {
 			dir = writableRepoDir(ws, wrs[0])
 		}
-		qdir := shQuote(dir)
+		qdir := ShQuote(dir)
 		fmt.Fprintf(&b, "git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
 		fmt.Fprintf(&b, "git -C %s rev-parse HEAD\n", qdir)
 		return b.String()
 	}
 	for _, n := range wrs {
-		qdir := shQuote(writableRepoDir(ws, n))
+		qdir := ShQuote(writableRepoDir(ws, n))
 		fmt.Fprintf(&b, "if [ \"$(git -C %s rev-list --count HEAD --not --remotes)\" != \"0\" ]; then\n", qdir)
 		fmt.Fprintf(&b, "  git -C %s push origin HEAD:refs/heads/%s\n", qdir, qbr)
 		fmt.Fprintf(&b, "  git -C %s rev-parse HEAD\n", qdir)

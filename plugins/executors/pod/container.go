@@ -3,8 +3,6 @@ package pod
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -92,11 +90,7 @@ func (e *Executor) mountsDefinition() bool {
 
 // hasTeamSetup reports whether this pod mounts the definition and that definition carries setup.sh.
 func (e *Executor) hasTeamSetup() bool {
-	if !e.mountsDefinition() {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(e.definitionDir, runtimekit.TeamSetupScript))
-	return err == nil && !info.IsDir()
+	return e.mountsDefinition() && common.TeamSetupPath(e.definitionDir) != ""
 }
 
 // idleClean reports whether an idle task pod can be deleted without losing work. An idle pod keeps
