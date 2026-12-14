@@ -2,6 +2,7 @@ package local_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,6 +362,94 @@ func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 	stop()
 	if runs := f.runs(); len(runs) != 0 {
 		t.Fatalf("the daemon drove a delivery that another process had settled: %+v", runs)
+	}
+}
+
+// failFirstHandler fails its first Apply, so a delivery's tail effect is retried after a restart.
+type failFirstHandler struct{ calls *atomic.Int32 }
+
+func (h *failFirstHandler) Name() string    { return "fail-first" }
+func (h *failFirstHandler) Kinds() []string { return []string{"commit-last"} }
+func (h *failFirstHandler) Apply(context.Context, core.Effect) error {
+	if h.calls.Add(1) == 1 {
+		return errors.New("commit-last: first call fails")
+	}
+	return nil
+}
+
+// countingTracker counts the stage moves the engine applies to the task.
+type countingTracker struct {
+	core.Tracker
+	moves *atomic.Int32
+}
+
+func (t *countingTracker) Apply(ctx context.Context, eff core.Effect) error {
+	if eff.Kind == core.EffectStageSet {
+		t.moves.Add(1)
+	}
+	return t.Tracker.Apply(ctx, eff)
+}
+
+// A delivery that moved the task to its final stage and then failed its tail effect stays pending:
+// the restarted daemon replays the accepted decision, so the tail runs again and the move happens
+// once. The closed task starts no node.
+func TestTerminalDeliveryRetriesItsFailedTail(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.reg.RegisterDomain(core.Domain{Name: "test-commit-last", Effects: []core.EffectSpec{{Kind: "commit-last", DefaultTarget: "task", CommitLast: true}}})
+	var calls, moves atomic.Int32
+	f.reg.RegisterEffectHandler("commit-last", func(string, map[string]any) (core.EffectHandler, error) {
+		return &failFirstHandler{calls: &calls}, nil
+	})
+	f.def.Factory.Effects = map[string]core.EffectPluginConfig{"commit-last": {Kinds: []string{"commit-last"}}}
+	f.reg.RegisterTracker("counting", func(name string, pc core.ProviderConfig) (core.Tracker, error) {
+		inner, err := f.reg.NewTracker(name, core.ProviderConfig{Adapter: "markdown", BaseDir: pc.BaseDir, Config: pc.Config})
+		return &countingTracker{Tracker: inner, moves: &moves}, err
+	})
+	f.def.Factory.Trackers["tasks"] = core.ProviderConfig{Adapter: "counting", Config: map[string]any{"path": f.tasksDir}}
+	f.writeTask("T-1", "Add main", "idle")
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"idle": {Wait: "false"}}},
+		Rules: []core.RawRule{{ID: "close", On: []string{core.EventManual}, When: `task.stage == "idle"`,
+			Do: effects{{"stage.set": "done"}, {"commit-last": map[string]any{}}}}},
+		Nodes: map[string]core.NodeSpec{"after": {Agent: "dev", On: []string{core.EventManual}, When: `task.stage == "done"`,
+			Config: map[string]any{"output": "read-only"}}},
+	}
+	ctx := context.Background()
+	if _, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err == nil {
+		t.Fatal("the failing tail effect must fail the submit")
+	}
+	if stage := f.task().Stage; stage != "done" || calls.Load() != 1 || moves.Load() != 1 {
+		t.Fatalf("stage %q, handler calls %d, stage moves %d; want done, 1, 1", stage, calls.Load(), moves.Load())
+	}
+	j := f.journal()
+	defer j.Close()
+	pending := func() bool {
+		t.Helper()
+		list, err := j.PendingEvents(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dl := range list {
+			if dl.Event.Key == "m-1" {
+				return true
+			}
+		}
+		return false
+	}
+	if !pending() {
+		t.Fatal("the failed delivery must stay pending until its tail succeeds")
+	}
+	stop := startDaemon(t, f)
+	waitFor(t, "the restarted daemon did not retry the failed tail", func() bool { return !pending() })
+	stop()
+	if calls.Load() != 2 {
+		t.Fatalf("handler calls = %d, want the retry after the first failure", calls.Load())
+	}
+	if moves.Load() != 1 || f.task().Stage != "done" {
+		t.Fatalf("stage moves %d, stage %q; want the move to happen once", moves.Load(), f.task().Stage)
+	}
+	if runs := f.runs(); len(runs) != 0 {
+		t.Fatalf("a closed task must start no node: %+v", runs)
 	}
 }
 

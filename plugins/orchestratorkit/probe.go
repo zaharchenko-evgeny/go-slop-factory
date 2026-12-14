@@ -12,7 +12,8 @@ import (
 // runs a restart left behind, and the probes for rules that no event reproduces. It returns the
 // task ref the facts name and the probe's result. restored reports runs put back in rs, which the
 // caller drives before it probes again; terminal reports a closed or final task, which has nothing
-// left to probe.
+// left to probe. The first delivery replays even on a terminal task: it resumes a decision the
+// journal already stored, so a tail effect that failed is retried, while no probe or node starts.
 func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery, probeCount int, rs *runSet) (pr *core.ProcessResult, taskRef core.TaskRef, restored, terminal bool, err error) {
 	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
@@ -20,7 +21,7 @@ func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.Ta
 	}
 	terminal = facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
-	if first != nil && probeCount == 0 && !terminal {
+	if first != nil && probeCount == 0 {
 		dl := *first
 		dl.Event.Environment, dl.Event.Task = envName, ref
 		if pr, err = d.processDelivery(ctx, dl, core.ProcessOpts{}, rs); err != nil {
