@@ -549,3 +549,22 @@ func TestPreflightRunsBeforeTheNetworkPolicy(t *testing.T) {
 		t.Fatalf("setup call %d, policy call %d: the install must precede the policy", setupCall, policy)
 	}
 }
+
+// A pod without factory_image has no engine binary, so the tools install stays off; the environment
+// setup script needs only the definition, so it must still run there and fail the run when the pod
+// sees no definition at all.
+func TestSetupScriptNeedsTheDefinitionNotTheEngineBinary(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "factory")
+	c := newExec(t, Config{}, &fakeKube{}).newContainers()
+	var spec runtimekit.WorkspaceSpec
+	if c.SetupAvailable(spec) {
+		t.Error("no factory_image, so the tools install must stay off")
+	}
+	if !c.DefinitionAvailable(spec) {
+		t.Error("the definition is mounted, so the environment setup script must run")
+	}
+	t.Setenv("POD_NAMESPACE", "")
+	if c.DefinitionAvailable(spec) {
+		t.Error("a pod outside the orchestrator's namespace sees no definition, so the setup script cannot run")
+	}
+}

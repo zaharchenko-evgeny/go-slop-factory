@@ -48,6 +48,11 @@ type Containers struct {
 	// definition path is the only requirement. The pod executor sets it: without factory_image the
 	// pod has no engine binary, and without the ConfigMap it has no definition.
 	SetupAvailable func(spec runtimekit.WorkspaceSpec) bool
+	// DefinitionAvailable reports whether the target sees the definition at all, which the
+	// environment setup script needs but the engine binary does not. Nil means the definition path
+	// is the only requirement. The pod executor sets it: a pod outside the orchestrator's namespace
+	// never starts with the definition ConfigMap.
+	DefinitionAvailable func(spec runtimekit.WorkspaceSpec) bool
 	// Logf reports once that a target runs without tool setup. Nil means quiet.
 	Logf func(format string, args ...any)
 
@@ -175,7 +180,10 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 	if !ok {
 		return fmt.Errorf("preflight: run %s was not prepared by executor %q", ws.RunID, c.Name)
 	}
-	setup, envSetup, check := c.preflightScripts(entry.Spec, ws, cmd)
+	setup, envSetup, check, err := c.preflightScripts(entry.Spec, ws, cmd)
+	if err != nil {
+		return fmt.Errorf("preflight %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
+	}
 	// a target with no network must already carry the tools: name what it lacks instead of
 	// failing on a download
 	if setup != "" {
@@ -184,7 +192,9 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 		}
 	}
 	if envSetup != "" {
-		if _, err := c.Shell(ctx, ws, envSetup, false); err != nil {
+		// with the run's secrets: the script installs private modules and indexes, which the same
+		// script in the sandbox template bake and a host checkout already reach
+		if _, err := c.Shell(ctx, ws, envSetup, true); err != nil {
 			return fmt.Errorf("run the environment setup script in %s %q of executor %q: %w", c.Noun, c.Image, c.Name, err)
 		}
 	}
@@ -198,7 +208,10 @@ func (c *Containers) Preflight(ctx context.Context, ws runtimekit.Workspace, cmd
 // agent in one shell instead of execing into a running target. Docker's host checkout is that case.
 // Every step exits the shell on failure, so a failed install or a missing CLI never reaches the agent.
 func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) string {
-	setup, envSetup, check := c.preflightScripts(spec, ws, cmd)
+	setup, envSetup, check, err := c.preflightScripts(spec, ws, cmd)
+	if err != nil {
+		return "echo " + shQuote(err.Error()) + " >&2; exit 1"
+	}
 	script := ""
 	for _, step := range []string{setup, envSetup} {
 		if step != "" {
@@ -209,26 +222,33 @@ func (c *Containers) PreflightScript(spec runtimekit.WorkspaceSpec, ws runtimeki
 	return script + ToolsPathPrologue() + check
 }
 
-// preflightScripts returns the tool setup script and the environment setup script, both empty when
-// the target cannot run them, and the agent CLI check.
-func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (setup, envSetup, check string) {
+// preflightScripts returns the tool setup script, the environment setup script and the agent CLI
+// check. Installing the tools needs the engine binary as well as the definition; the environment
+// setup script needs only the definition, so the two are gated apart. A declared setup script whose
+// definition the target does not mount is an error, never a silent skip.
+func (c *Containers) preflightScripts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (setup, envSetup, check string, err error) {
 	def := spec.DefinitionDir
 	if c.DefinitionDir != "" {
 		def = c.DefinitionDir
 	}
-	if def == "" || (c.SetupAvailable != nil && !c.SetupAvailable(spec)) {
+	if def != "" && (c.SetupAvailable == nil || c.SetupAvailable(spec)) {
+		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
+	} else {
 		c.skip.Do(func() {
 			if c.Logf != nil {
 				c.Logf("executor %q: a target has no engine binary or definition, so its tools are not installed; the image must carry them", c.Name)
 			}
 		})
-	} else {
-		setup = setupToolsScript(spec, def, NetworkMode(spec, c.Config).Mode == "none")
-		if p := SetupScriptPath(def, spec); p != "" {
-			envSetup = SetupScript(ws.RootDir, p)
-		}
 	}
-	return setup, envSetup, c.binaryCheckScript(cmd.Binary)
+	check = c.binaryCheckScript(cmd.Binary)
+	p := SetupScriptPath(def, spec)
+	if p == "" {
+		return setup, "", check, nil
+	}
+	if c.DefinitionAvailable != nil && !c.DefinitionAvailable(spec) {
+		return "", "", "", fmt.Errorf("the environment setup script %q cannot run: this target has no definition mounted", spec.Environment.Setup)
+	}
+	return setup, SetupScript(ws.RootDir, p), check, nil
 }
 
 // setupToolsScript installs the run's tools in the target under ContainerToolsRoot. It is a no-op
