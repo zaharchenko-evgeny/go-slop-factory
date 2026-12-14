@@ -17,7 +17,7 @@ Outcomes: `ready-low`, `ready-high`, `done`, `ask`, `reject`.
 Outcomes: `done`, `ask`, `blocked`.
 
 1. Make the smallest complete change that satisfies every acceptance check and `AGENTS.md` layering rule. Write or update tests first (`go-tdd`, `principle-test-behavior-not-implementation`).
-2. Run `tools/go-checks.sh`, `gofmt -l .`, and any ticket acceptance checks. Never report `done` with failing local checks.
+2. Run `$FACTORY_DIR/tools/go-checks.sh`, `gofmt -l .`, and any ticket acceptance checks. Never report `done` with failing local checks.
 3. Self-review `git diff` against the task; drop unrelated edits and check `merge-risk` / `duplication`.
 4. Commit with prefix `#<ticket> ` and push on `{{ .branch }}` (`git push origin {{ .branch }}`, never open a PR yet). Report `done` with `summary` containing Summary, Evidence (commands + results), and Merge Risk.
 
@@ -29,7 +29,7 @@ Input can come from local Opus review findings (task comments), failing CI check
 
 1. Read the latest local review findings in task comments. If a PR exists, also inspect failing CI (`gh pr checks`) and unresolved review threads (`gh api graphql` on `reviewThreads` to get each `id`, file/line, and comment).
 2. Fix every blocking finding, failing check, and valid review comment locally on `{{ .branch }}`.
-3. Rerun `tools/go-checks.sh` and `gofmt -l .`, commit on `{{ .branch }}`, and push (`git push origin {{ .branch }}`).
+3. Rerun `$FACTORY_DIR/tools/go-checks.sh` and `gofmt -l .`, commit on `{{ .branch }}`, and push (`git push origin {{ .branch }}`).
 4. Report `done` with a structured mapping in `summary`: each finding or `thread_id`, what commit fixed it (or why you dispute it), and what check verified it. If no file changed and no review thread needs a reply, report `blocked`.
 
 ## Mode `update` (branch `{{ .branch }}`)
@@ -37,7 +37,7 @@ Input can come from local Opus review findings (task comments), failing CI check
 Outcomes: `resolved`, `unresolvable`.
 
 1. Merge `origin/main` into `{{ .branch }}` with a merge commit (never rebase or force-push).
-2. Resolve conflicts with `resolve-merge-conflicts` preserving intent on both sides, rerun `tools/go-checks.sh` and `gofmt -l .`, commit and push (`git push origin {{ .branch }}`), and report `resolved` (or `unresolvable` with `reason`).
+2. Resolve conflicts with `resolve-merge-conflicts` preserving intent on both sides, rerun `$FACTORY_DIR/tools/go-checks.sh` and `gofmt -l .`, commit and push (`git push origin {{ .branch }}`), and report `resolved` (or `unresolvable` with `reason`).
 
 ## Mode `publish` (agent-driven PR creation and thread resolution via `gh`)
 
