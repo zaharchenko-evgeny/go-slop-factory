@@ -362,8 +362,8 @@ nodes:
 	}
 	hasBegin, hasReconcile := false, false
 	for _, p := range gotPrompts {
-		if strings.Contains(p, "FACTORY_SURFACE=air FACTORY_NODE=implement FACTORY_TASK=<task id>") && strings.Contains(p, "`factory begin`") &&
-			strings.Contains(p, "`factory outcome <outcome> [flags]`") {
+		if strings.Contains(p, "`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=implement FACTORY_TASK=<task id> factory begin`") &&
+			strings.Contains(p, "FACTORY_STAGE=<launch_stage> factory outcome <outcome> [flags]`") {
 			hasBegin = true
 		}
 		if strings.Contains(p, "--surface air tick --all") {

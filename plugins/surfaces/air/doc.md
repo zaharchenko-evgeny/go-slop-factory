@@ -59,6 +59,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 - An environment `network.mode` without an Air equivalent fails the deploy.
 - A node starts on Air only from an Air trigger: a tracker or VCS mapper's event trigger, the node's own `schedule:` or `webhook:`, an `after:` chain, or the `heartbeat` cron. A kind with none of these fails `validate` and `deploy` ("unsupported"). The reconcile automation does not start nodes: inside an Air session `run.start` is only acknowledged, and Air has no listing of active runs to avoid duplicates. It still applies rules, which have no `run.start`, to the kinds it probes ("bridged").
 - A heartbeat session carries no task. Its prompt tells the agent to list the tasks with `factory tick --node <node> --env <env> --dry-run` and handle each one.
+- A node prompt prefixes every `factory` command with its task's binding (`FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_NODE`, `FACTORY_TASK`, and after `factory begin` `FACTORY_STAGE=<launch_stage>`), never `export`, so the tasks of one heartbeat batch never share one. A task that `factory begin` rejects (exit 10) is left unchanged, and `factory outcome` changes nothing once the task left its launch stage.
 - A person's comment starts a node through the tracker's native event (GitHub `issue_comment.created`), which also fires for bots and pull request comments. The node's `when` must read facts to tell who wrote last (for example `task.last_human_comment_after_bot`).
 
 ## Example

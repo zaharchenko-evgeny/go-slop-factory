@@ -741,7 +741,8 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		}
 	}
 	prompt := dev["prompt"].(string)
-	for _, want := range []string{"FACTORY_SURFACE=air FACTORY_NODE=dev FACTORY_TASK=<task id>", "Run `factory begin`.", "roles/dev/role.md", "`factory outcome <outcome> [flags]`"} {
+	for _, want := range []string{"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> factory begin`", "roles/dev/role.md",
+		"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> FACTORY_STAGE=<launch_stage> factory outcome <outcome> [flags]`"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
