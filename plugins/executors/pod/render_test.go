@@ -215,6 +215,29 @@ func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
 	}
 }
 
+func TestRenderOmitsFactoryBinInitContainerWhenTeamSetupIsStaged(t *testing.T) {
+	items := []map[string]string{
+		{"key": "factory.yaml", "path": "factory.yaml"},
+		{"key": "setup.sh", "path": "setup.sh"},
+	}
+	m := render(t, "", Config{Image: "alpine/git", FactoryImage: "orch:1"},
+		PodInput{Name: "n", StateDir: "/var/lib/factory/fx", DefinitionName: "factory-fx-definition", DefinitionItems: items, TeamSetup: true})
+	spec := m["spec"].(map[string]any)
+	if spec["initContainers"] != nil {
+		t.Fatalf("TeamSetup must omit the factory-bin init container, got %v", spec["initContainers"])
+	}
+	for _, v := range spec["volumes"].([]any) {
+		if name := v.(map[string]any)["name"]; name == factoryBinName {
+			t.Fatalf("TeamSetup must omit the %s volume", factoryBinName)
+		}
+	}
+	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
+		if name := mt.(map[string]any)["name"]; name == factoryBinName {
+			t.Fatalf("TeamSetup must omit the %s mount", factoryBinName)
+		}
+	}
+}
+
 func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 	pod := func(meta, agent, extraSpec string) string {
 		return "kind: Pod\nmetadata:\n" + meta + "\nspec:\n" + extraSpec + "\n  containers:\n    - name: agent\n      image: x\n" + agent + "\n"

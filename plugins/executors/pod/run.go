@@ -64,13 +64,14 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 	if created, err = e.awaitPod(ctx, pod, entry, ws.RunID); err != nil {
 		return fail(err)
 	}
+	teamSetup := e.hasTeamSetup()
 	workDir := cmd.WorkDir
 	if workDir == "" {
 		workDir = ws.WorkDir
 	}
 	files := []memFile{
 		{Path: envPath(ws), Data: env, Mode: 0o600},
-		{Path: launcherPath(ws), Data: launcher(ws, workDir, common.WrapPrompt(cmd, ""), e.cfg.FactoryImage != ""), Mode: 0o755},
+		{Path: launcherPath(ws), Data: launcher(ws, workDir, common.WrapPrompt(cmd, ""), !teamSetup && e.cfg.FactoryImage != ""), Mode: 0o755},
 	}
 	if _, err := e.shell(ctx, pod, mkdirScript(ws)); err != nil {
 		return fail(fmt.Errorf("create run dirs in pod: %w", err))
@@ -90,7 +91,11 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 		}
 	}
 	// the checkout needs the git host, so the policy lands after it and before the agent runs
-	if err := e.Preflight(ctx, ws, cmd); err != nil {
+	if teamSetup {
+		if err := e.runTeamSetup(ctx, pod, entry.Spec, ws, cmd); err != nil {
+			return fail(err)
+		}
+	} else if err := e.Preflight(ctx, ws, cmd); err != nil {
 		return fail(err)
 	}
 	if err := e.applyPolicy(ctx, pod, entry, ws.RunID); err != nil {
@@ -105,6 +110,26 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 	e.runs[ws.RunID] = &runState{ctx: runCtx, cancel: cancel, pod: pod, ws: ws, cmd: cmd, started: now}
 	e.mu.Unlock()
 	return runtimekit.RunHandle{RunID: ws.RunID, ExternalID: pod, StartedAt: now}, nil
+}
+
+// runTeamSetup runs the mounted definition's setup.sh inside the existing agent container, then
+// any declared environment warm-up script, then verifies that the agent CLI is on PATH.
+func (e *Executor) runTeamSetup(ctx context.Context, pod string, spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) error {
+	offline := common.NetworkMode(spec, e.cfg.Config).Mode == "none"
+	if _, err := e.shell(ctx, pod, teamSetupScript(spec, ws, offline)); err != nil {
+		return fmt.Errorf("run team setup in pod %q of executor %q: %w", e.Containers.Image, e.name, err)
+	}
+	if p := common.SetupScriptPath(kubekit.DefinitionDir, spec); p != "" {
+		script := sourceEnv(ws) + common.ToolsPathPrologue() + sourceSetupPath(ws) + common.ExportPath + "\n" + common.SetupScript(ws.RootDir, p)
+		if _, err := e.shell(ctx, pod, script); err != nil {
+			return fmt.Errorf("run the environment setup script in pod %q of executor %q: %w", e.Containers.Image, e.name, err)
+		}
+	}
+	check := common.ToolsPathPrologue() + sourceSetupPath(ws) + common.ExportPath + "\n" + binaryCheckScript(cmd.Binary, e.Containers.Image, e.name)
+	if _, err := e.shell(ctx, pod, check); err != nil {
+		return fmt.Errorf("agent CLI %q is not in pod %q of executor %q: %w", cmd.Binary, e.Containers.Image, e.name, err)
+	}
+	return nil
 }
 
 // copyIn unpacks dirs and files into the pod at their absolute paths.
@@ -184,7 +209,7 @@ func (e *Executor) readExit(ctx context.Context, r *runState) (int, error) {
 	return code, nil
 }
 
-// Collect follows the agent's log until it exits, then brings the out dir back.
+// Collect follows the agent's log until it exits, then settles the run state.
 func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
 	out := runtimekit.RunOutput{RunID: ws.RunID}
 	r := e.getRun(ws.RunID)
@@ -238,7 +263,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	return e.settle(cctx, r, out, stopped, timedOut)
 }
 
-// settle reads the exit code, brings the out dir back and maps the result to a run state.
+// settle reads the exit code and maps the result to a run state.
 func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOutput, stopped, timedOut bool) (runtimekit.RunOutput, error) {
 	ws := r.ws
 	code, err := e.readExit(ctx, r)

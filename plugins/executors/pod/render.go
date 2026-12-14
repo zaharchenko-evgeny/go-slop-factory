@@ -21,9 +21,10 @@ const (
 	factoryBinDir    = "/opt/factory/bin"
 	labelPrefix      = "factory."
 
-	labelName = "factory.name"
-	labelRun  = "factory.run"
-	labelTask = "factory.task"
+	labelName       = "factory.name"
+	labelRun        = "factory.run"
+	labelTask       = "factory.task"
+	annTeamRevision = "factory.team-revision"
 )
 
 // factoryLabels labels an object as part of factory, so that undeploying it removes the object.
@@ -47,7 +48,7 @@ type Template struct {
 // PodInput is what the executor owns in a rendered pod.
 type PodInput struct {
 	Name string
-	// StateDir is the orchestrator's state directory; the run's out, config and skills dirs live
+	// StateDir is the orchestrator's state directory; the run's config and skills dirs live
 	// under it and are created in the pod at the same paths, so an emptyDir is mounted there.
 	StateDir    string
 	Labels      map[string]string
@@ -56,6 +57,9 @@ type PodInput struct {
 	DefinitionName string
 	// DefinitionItems map each ConfigMap key back to its relative path.
 	DefinitionItems []map[string]string
+	// TeamSetup reports that the mounted definition carries setup.sh, which prepares the pinned
+	// factory binary inside the agent container, so the factory-bin init container is omitted.
+	TeamSetup bool
 	// ToolImage replaces the agent image with one that carries the tools at common.ContainerToolsRoot,
 	// which then gets no emptyDir that would hide them.
 	ToolImage string
@@ -227,7 +231,7 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": toolsVolume, "emptyDir": obj{}})
 		mounts = append(mounts, obj{"name": toolsVolume, "mountPath": common.ContainerToolsRoot})
 	}
-	if t.factoryImage != "" {
+	if t.factoryImage != "" && !in.TeamSetup {
 		spec["volumes"] = append(asList(spec["volumes"]), obj{"name": factoryBinName, "emptyDir": obj{}})
 		mounts = append(mounts, obj{"name": factoryBinName, "mountPath": factoryBinDir, "readOnly": true})
 		spec["initContainers"] = append(asList(spec["initContainers"]), obj{

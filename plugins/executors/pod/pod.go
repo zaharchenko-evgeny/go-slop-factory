@@ -144,6 +144,9 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	}
 	labels[labelRun] = labelValue(string(id))
 	ann[labelRun] = string(id)
+	if entry.Spec.Resolved != nil && entry.Spec.Resolved.Revision != "" {
+		ann[annTeamRevision] = entry.Spec.Resolved.Revision
+	}
 	tmpl, err := e.templateFor(entry.Spec)
 	if err != nil {
 		return nil, err
@@ -162,6 +165,7 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 			return nil, fmt.Errorf("definition for agent pods: %w", err)
 		}
 		in.DefinitionName = kubekit.DefinitionName(entry.Spec.FactoryName)
+		_, in.TeamSetup = files[runtimekit.TeamSetupScript]
 	} else {
 		e.noDefinition.Do(func() {
 			log.Printf("pod executor %s: FACTORY_DIR %s is unavailable in pods, which see it only in the orchestrator pod's namespace", e.name, e.definitionDir)

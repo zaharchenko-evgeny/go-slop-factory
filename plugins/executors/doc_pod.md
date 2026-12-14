@@ -16,7 +16,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `pod_template` | string | no | | Path to a v1 `Pod` or `PodTemplate` YAML, relative to the definition directory. |
 | `container` | string | no | `agent` | Name of the agent container in the template. |
 | `isolation` | string | no | `container` | `container`, or `microvm` which needs `spec.runtimeClassName` in the template. |
-| `factory_image` | string | no | `$FACTORY_IMAGE` | Adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. In the `kubernetes` surface's orchestrator pod `$FACTORY_IMAGE` is the orchestrator image, so agent pods get the matching `factory` binary. |
+| `factory_image` | string | no | `$FACTORY_IMAGE` | Legacy fallback when the definition has no `setup.sh`: adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. Omitted when `setup.sh` is staged in the definition. |
 | `queue_timeout` | int (seconds) | no | `3600` | How long `Start` waits for capacity: a create the namespace `ResourceQuota` rejects, or a pod that is Pending, Unschedulable, or held by a scheduling gate. |
 | `evict_after` | int (seconds) | no | `30` | After this long of waiting for capacity, the executor deletes idle reused task pods. |
 | `checkout` | string | no | `container` | Only `container` is supported; `host` is refused. |
@@ -91,27 +91,31 @@ With `network_enforced: true`, a run whose effective network mode (the environme
 
 ## Tools and the agent CLI
 
-After the checkout and before the `NetworkPolicy`, every run installs its tools with `factory
-setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools` in the pod. The command
-does nothing when the tools are already there, so a reused pod skips it at once. Every installed
-tool's `bin/` goes first on the agent's `PATH`, next to `/opt/factory/bin`. The run then checks
-that the agent CLI is on the same `PATH`: a miss fails with the binary, the image and the
-executor. Under `network.mode: none` a missing tool fails by name, before any install is tried.
-Because setup runs before the policy, an `allowlist` run installs its tools with the pod's default
-egress.
+After the checkout and before the `NetworkPolicy`, the run prepares its tools inside the existing
+agent container:
 
-After the tools, the pod runs the environment's `setup` script from the definition ConfigMap, with
-`/workspace` as its working directory, and only then checks the agent CLI. `setup` is a script path
-relative to the definition; inline shell there is refused at load.
+- When the mounted definition includes `setup.sh`, the pod runs `setup.sh` directly in the agent
+  container (with `FACTORY_ENV`, `FACTORY_SKILLS_DIR=""`, `FACTORY_OFFLINE=1` under
+  `network.mode: none`, and a writable cache under the run's state `emptyDir` whose `tools` entry
+  links to `/opt/factory/tools`). Every bin directory `setup.sh` prints (the pinned `factory`
+  binary and the environment's tools) goes first on the agent's `PATH`, and the `factory-bin` init
+  container is omitted.
+- Without `setup.sh`, the run falls back to `factory setup --env <env> --role <role> --agent <agent> --root /opt/factory/tools`
+  using the `factory_image` init container when set. The command does nothing when the tools are
+  already there, so a reused pod skips it at once.
+
+After tool setup, the pod runs the environment's `setup` script from the definition ConfigMap, with
+`/workspace` as its working directory, and only then checks that the agent CLI is on `PATH`: a miss
+fails with the binary, the image and the executor. Because setup runs before the policy, an
+`allowlist` run installs its tools with the pod's default egress.
 
 The tools root is an `emptyDir` (volume `factory-tools`) mounted at `/opt/factory/tools`, so a
 non-root agent image can have its tools installed; `/opt/factory` itself may belong to root. A tool
 directory baked into the image at that path is hidden by the volume.
 
-Setup needs both the engine binary and the definition in the pod. Without `factory_image` there is
-no `/opt/factory/bin/factory`, and outside the orchestrator's namespace there is no definition, so
-the run skips the install, logs it once, and still checks the agent CLI: such a pod relies on its
-image carrying the tools.
+Outside the orchestrator's namespace there is no definition mount (and without `setup.sh` or
+`factory_image` there is no `/opt/factory/bin/factory`), so the run skips the install, logs it
+once, and still checks the agent CLI: such a pod relies on its image carrying the tools.
 
 ## Tool images
 
@@ -130,8 +134,8 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 ## Environment
 
 - The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `roles.<name>.env`).
-- The run's config, skills and out dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them.
-- The agent runs detached with its output in `<out>/agent.log` and its exit code in `<out>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
+- The run's config and skills dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them; the orchestrator's PVC and journal are never mounted in agent pods.
+- The agent runs detached with its output in `<config>/agent.log` and its exit code in `<config>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
 
 ## Idle pods under pressure
 
