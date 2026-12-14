@@ -7,6 +7,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 )
 
 // Run parses global flags and dispatches one subcommand.
@@ -34,6 +35,14 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	resolvedDir, err := resolveFactoryDir(*dir, *factoryName, dirExplicit)
 	if err != nil {
 		return err
+	}
+	// An agent runs inside its project checkout, which may carry a copy of the definition, and
+	// names the trusted one in FACTORY_DIR. It wins over the working directory unless -C or -F
+	// chooses explicitly.
+	if !dirExplicit && *factoryName == "" {
+		if envDir := os.Getenv("FACTORY_DIR"); envDir != "" {
+			resolvedDir = envDir
+		}
 	}
 	name := rest[0]
 	cmd, ok := commands()[name]

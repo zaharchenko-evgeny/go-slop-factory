@@ -85,9 +85,9 @@ func TestResolveFindsTheRootAndTheNestedDefinition(t *testing.T) {
 	}
 }
 
-func TestResolveRefusesADefinitionInsideTheWorkspace(t *testing.T) {
-	workspace := t.TempDir()
-	root := filepath.Join(workspace, "project")
+func TestResolveRefusesADefinitionInsideTheProjectRoot(t *testing.T) {
+	projectRoot := t.TempDir()
+	root := filepath.Join(projectRoot, "run-1", "project")
 	for _, dir := range []string{root, filepath.Join(root, DefinitionSubdir)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -99,7 +99,7 @@ func TestResolveRefusesADefinitionInsideTheWorkspace(t *testing.T) {
 			Agents: map[string]AgentSpec{"dev": {Role: "dev", Harness: "fake"}},
 		}), Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"dev": {Agent: "dev"}}}}
 		_, err := Resolve(t.Context(), def, resolveRegistry(t, stubAgent{name: "fake"}), ResolveInput{
-			Environment: "main", Node: "dev", WorkspaceRoot: workspace,
+			Environment: "main", Node: "dev", ProjectRoot: projectRoot,
 		})
 		if err == nil || !strings.Contains(err.Error(), "project copy") {
 			t.Fatalf("definition %q: want a project-copy error, got %v", dir, err)
@@ -114,7 +114,7 @@ func TestResolveHashIgnoresTheProjectCopyOfTheDefinition(t *testing.T) {
 	})
 	reg := resolveRegistry(t, stubAgent{name: "fake"})
 	workspace := t.TempDir()
-	in := ResolveInput{Environment: "main", Node: "dev", WorkspaceRoot: workspace}
+	in := ResolveInput{Environment: "main", Node: "dev", ProjectRoot: workspace}
 	started, err := Resolve(t.Context(), def, reg, in)
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +146,34 @@ func TestResolveHashIgnoresTheProjectCopyOfTheDefinition(t *testing.T) {
 	rev := commitAll(t, root, "edit the definition")
 	if changed.Revision == rev {
 		t.Fatalf("revision %q was resolved before the commit", rev)
+	}
+}
+
+// TestResolveHashIgnoresACommitOutsideTheDefinition keeps a run in flight when the team repository
+// advances anywhere but its definition; the content hash alone says whether a definition changed.
+func TestResolveHashIgnoresACommitOutsideTheDefinition(t *testing.T) {
+	root, def := teamDefinition(t, true, Declared{
+		Roles:  map[string]RoleSpec{"dev": {}},
+		Agents: map[string]AgentSpec{"dev": {Role: "dev", Harness: "fake"}},
+	})
+	reg := resolveRegistry(t, stubAgent{name: "fake"})
+	in := ResolveInput{Environment: "main", Node: "dev"}
+	started, err := Resolve(t.Context(), def, reg, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write(t, root, "README.md", "team notes\n")
+	commitAll(t, root, "note for the team")
+	after, err := Resolve(t.Context(), def, reg, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision == started.Revision {
+		t.Fatalf("revision %q did not move with the commit", after.Revision)
+	}
+	if after.Hash != started.Hash {
+		t.Fatalf("a commit outside the definition changed the run identity: %s != %s", after.Hash, started.Hash)
 	}
 }
 

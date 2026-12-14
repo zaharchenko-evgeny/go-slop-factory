@@ -24,9 +24,9 @@ type ResolveInput struct {
 	Agent       string // overrides the node's agent; empty uses the node's agent
 	Harness     string // the hosting surface's default harness
 	Executor    string // the executor the run uses, part of the resolved identity
-	// WorkspaceRoot is the run's prepared workspace. A definition inside it is a copy from a
-	// project checkout, never the trusted one.
-	WorkspaceRoot string
+	// ProjectRoot is the root under which this factory keeps its project checkouts and run
+	// workspaces. A definition inside it is a copy from a project checkout, never trusted.
+	ProjectRoot string
 }
 
 // Resolved is one run's inputs, resolved once before any workspace is prepared and stored with
@@ -78,7 +78,7 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 		return Resolved{}, fmt.Errorf("resolve definition %q: no trusted revision: %w", def.Dir, err)
 	}
 	root, subdir := definitionRoot(defDir)
-	if err := refuseProjectCopy(root, in.WorkspaceRoot); err != nil {
+	if err := refuseProjectCopy(root, in.ProjectRoot); err != nil {
 		return Resolved{}, err
 	}
 	contentHash, err := definitionContentHash(defDir)
@@ -140,7 +140,7 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 		Tools:            ResolveTools(def, in.Environment, agentSpec.Role, harness),
 		Skills:           dedupe(rk.Defaults.Skills, roleSpec.Skills),
 	}
-	if r.Hash, err = resolveHash(def, r, in.WorkspaceRoot, agentSpec, roleSpec); err != nil {
+	if r.Hash, err = resolveHash(def, r, in.ProjectRoot, agentSpec, roleSpec); err != nil {
 		return Resolved{}, err
 	}
 	return r, nil
@@ -164,13 +164,13 @@ func isCheckout(dir string) bool {
 	return err == nil
 }
 
-func refuseProjectCopy(root, workspaceRoot string) error {
-	if workspaceRoot == "" {
+func refuseProjectCopy(root, projectRoot string) error {
+	if projectRoot == "" {
 		return nil
 	}
-	ws, err := filepath.Abs(workspaceRoot)
+	ws, err := filepath.Abs(projectRoot)
 	if err != nil {
-		return fmt.Errorf("resolve workspace %q: %w", workspaceRoot, err)
+		return fmt.Errorf("resolve project root %q: %w", projectRoot, err)
 	}
 	rel, err := filepath.Rel(ws, root)
 	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -219,11 +219,13 @@ func gitOut(ctx context.Context, dir string, args ...string) string {
 }
 
 // resolveHash folds the definition identity and everything the run resolved into one value, so a
-// resume can tell a changed definition or configuration from the one the run started with.
-func resolveHash(def core.Definition, r Resolved, workspaceRoot string, agentSpec AgentSpec, roleSpec RoleSpec) (string, error) {
+// resume can tell a changed definition or configuration from the one the run started with. It
+// leaves out the git revision: the content hash already covers a definition edit, and a commit
+// elsewhere in the team repository must not restart a run that is in flight.
+func resolveHash(def core.Definition, r Resolved, projectRoot string, agentSpec AgentSpec, roleSpec RoleSpec) (string, error) {
 	rk := Config(def)
 	data, err := json.Marshal([]any{
-		r.Repository, r.Revision, r.DefinitionDir, r.DefinitionSubdir, r.DefinitionHash, workspaceRoot,
+		r.Repository, r.DefinitionDir, r.DefinitionSubdir, r.DefinitionHash, projectRoot,
 		r.Environment, r.Node, r.Agent, r.Role, r.Model, r.Harness, r.Executor,
 		def.Workflow.Nodes[r.Node], agentSpec, roleSpec, rk.Defaults, rk.Executors[r.Executor],
 		NodeSettings(def, r.Environment, r.Node), r.Tools, r.Skills,

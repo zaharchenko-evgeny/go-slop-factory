@@ -20,7 +20,7 @@ func (d *driver) resolveRun(ctx context.Context, meta runtimekit.RunMeta, recove
 	}
 	return runtimekit.Resolve(ctx, d.def, d.s.reg, runtimekit.ResolveInput{
 		Environment: meta.Environment, Node: meta.Node, Harness: d.s.cfg.Harness,
-		Executor: d.exName, WorkspaceRoot: d.wm.RunRoot(d.def.Factory.Name, meta.RunID),
+		Executor: d.exName, ProjectRoot: d.wm.FactoryRoot(d.def.Factory.Name),
 	})
 }
 

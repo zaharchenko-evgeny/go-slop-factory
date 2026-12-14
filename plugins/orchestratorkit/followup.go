@@ -24,27 +24,35 @@ type resolvedFollowupAgent struct {
 	harness   runtimekit.Agent
 }
 
-func (tw *taskWorkContext) resolveFollowupAgent(ctx context.Context, opts runtimekit.FollowupOpts, runID core.RunID) (resolvedFollowupAgent, error) {
+func (tw *taskWorkContext) resolveFollowupAgent(ctx context.Context, opts runtimekit.FollowupOpts) (resolvedFollowupAgent, error) {
 	d := tw.d
 	rk := runtimekit.Config(d.def)
 	nodeName := opts.Node
-	if nodeName != "" {
-		if _, ok := d.def.Workflow.Nodes[nodeName]; !ok {
-			return resolvedFollowupAgent{}, fmt.Errorf("unknown node %q", nodeName)
+	var resolved runtimekit.Resolved
+	if last := tw.lastResolved(); last != nil && opts.Node == "" && opts.Agent == "" {
+		// A follow-up continues the session its last run started, so it keeps that run's inputs
+		// instead of rereading a trusted definition the run may have moved past.
+		resolved, nodeName = last.WithDefinitionDir(d.def.Dir), last.Node
+	} else {
+		if nodeName != "" {
+			if _, ok := d.def.Workflow.Nodes[nodeName]; !ok {
+				return resolvedFollowupAgent{}, fmt.Errorf("unknown node %q", nodeName)
+			}
+		} else if opts.Agent == "" {
+			nodeName = tw.inferNode()
+			if nodeName == "" {
+				return resolvedFollowupAgent{}, errors.New("could not infer workflow node; pass --node or --agent")
+			}
 		}
-	} else if opts.Agent == "" {
-		nodeName = tw.inferNode()
-		if nodeName == "" {
-			return resolvedFollowupAgent{}, errors.New("could not infer workflow node; pass --node or --agent")
+		var err error
+		resolved, err = runtimekit.Resolve(ctx, d.def, d.s.reg, runtimekit.ResolveInput{
+			Environment: tw.envName, Node: nodeName, Agent: opts.Agent,
+			Harness: d.s.cfg.Harness, Executor: d.exName,
+			ProjectRoot: d.wm.FactoryRoot(d.def.Factory.Name),
+		})
+		if err != nil {
+			return resolvedFollowupAgent{}, err
 		}
-	}
-	resolved, err := runtimekit.Resolve(ctx, d.def, d.s.reg, runtimekit.ResolveInput{
-		Environment: tw.envName, Node: nodeName, Agent: opts.Agent,
-		Harness: d.s.cfg.Harness, Executor: d.exName,
-		WorkspaceRoot: d.wm.RunRoot(d.def.Factory.Name, runID),
-	})
-	if err != nil {
-		return resolvedFollowupAgent{}, err
 	}
 	harness, _ := runtimekit.LookupAgent(d.s.reg, resolved.Harness)
 	if nodeName != "" {
@@ -65,6 +73,15 @@ func (tw *taskWorkContext) resolveFollowupAgent(ctx context.Context, opts runtim
 		nodeName: nodeName, resolved: resolved, agentSpec: rk.Agents[resolved.Agent],
 		role: rk.Roles[resolved.Role], harness: harness,
 	}, nil
+}
+
+// lastResolved is the inputs the task's last run in this environment resolved, which a follow-up
+// that names no node or agent of its own continues.
+func (tw *taskWorkContext) lastResolved() *runtimekit.Resolved {
+	if tw.latest == nil || tw.latest.Environment != tw.envName || tw.latest.Recovery == nil {
+		return nil
+	}
+	return tw.latest.Recovery.Resolved
 }
 
 func (tw *taskWorkContext) inferNode() string {
@@ -195,7 +212,7 @@ func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref cor
 	defer tw.close(ctx)
 
 	runID := core.RunID("followup-" + strings.TrimPrefix(newRunID(), "run-"))
-	ag, err := tw.resolveFollowupAgent(ctx, opts, runID)
+	ag, err := tw.resolveFollowupAgent(ctx, opts)
 	if err != nil {
 		return runtimekit.FollowupResult{}, err
 	}
