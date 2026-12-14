@@ -77,7 +77,7 @@ func asList(v any) []any {
 
 // ParseTemplate validates a v1 Pod or PodTemplate document, or builds a bare pod when raw is empty.
 // It refuses every field the executor owns.
-func ParseTemplate(raw []byte, c Config) (*Template, error) {
+func ParseTemplate(raw []byte, c kubekit.PodConfig) (*Template, error) {
 	t := &Template{container: c.Container, image: c.Image, factoryImage: c.FactoryImage}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		if c.Image == "" {
@@ -119,7 +119,7 @@ func (t *Template) agent() obj {
 	return nil
 }
 
-func (t *Template) validate(c Config) error {
+func (t *Template) validate(c kubekit.PodConfig) error {
 	meta, spec := asObj(t.pod["metadata"]), asObj(t.pod["spec"])
 	if meta["name"] != nil || meta["generateName"] != nil {
 		return errors.New("pod_template: metadata.name is owned by the executor")

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -59,7 +58,7 @@ func agentImage(t *testing.T, raw []byte) string {
 }
 
 func TestPodRunsTheToolImageDeployWroteForItsEnvironment(t *testing.T) {
-	e := newExec(t, Config{Registry: "reg.example/team/"}, newFakeKube(t))
+	e := newExec(t, kubekit.PodConfig{Registry: "reg.example/team/"}, newFakeKube(t))
 	e.getenv = func(string) string { return "factory" }
 	e.definitionDir = definitionWithImages(t, map[string]string{"main": "reg.example/team/factory-fx-main:abc"})
 	entry := common.Entry{Spec: toolSpecFor(t, "main")}
@@ -76,7 +75,7 @@ func TestPodRunsTheToolImageDeployWroteForItsEnvironment(t *testing.T) {
 }
 
 func TestPodWithoutADeployedToolImageAsksForFactoryDeploy(t *testing.T) {
-	e := newExec(t, Config{Registry: "reg.example"}, newFakeKube(t))
+	e := newExec(t, kubekit.PodConfig{Registry: "reg.example"}, newFakeKube(t))
 	e.getenv = func(string) string { return "factory" }
 	e.definitionDir = definitionWithImages(t, map[string]string{"other": "reg.example/factory-fx-other:1"})
 	_, err := e.podManifest("pod-1", common.Entry{Spec: toolSpecFor(t, "main")}, "r1")
@@ -91,7 +90,7 @@ func TestPodOnALocalSurfaceKeepsTheBaseImageAndPreflight(t *testing.T) {
 	k := newFakeKube(t)
 	shell := &scriptLog{}
 	k.shellOut = shell.run
-	e := newExec(t, Config{Registry: "reg.example"}, k)
+	e := newExec(t, kubekit.PodConfig{Registry: "reg.example"}, k)
 	e.getenv = func(string) string { return "" }
 	spec := toolSpecFor(t, "main")
 	entry := common.Entry{Spec: spec}
@@ -118,22 +117,8 @@ func TestPodOnALocalSurfaceKeepsTheBaseImageAndPreflight(t *testing.T) {
 	}
 }
 
-func TestToolImageNeedsARegistryAndTools(t *testing.T) {
-	def := core.Definition{Dir: t.TempDir(), Factory: core.FactoryConfig{Name: "fx",
-		Environments: map[string]core.EnvironmentSpec{"main": {Tools: []string{"gh"}}, "bare": {}}}}
-	def.Factory = runtimekit.Set(def.Factory, runtimekit.Declared{Tools: map[string]runtimekit.ToolSpec{"gh": {Config: map[string]any{"npm": []any{"gh@1"}}}}})
-	e := newExec(t, Config{Registry: "reg.example"}, newFakeKube(t))
-	spec, ref, ok := e.ToolImage(def, "main")
-	if !ok || ref != "reg.example/"+common.ToolImageTag(spec) || spec.Base != "img" {
-		t.Errorf("main = %v %q %+v", ok, ref, spec)
-	}
-	if _, _, ok := e.ToolImage(def, "bare"); ok {
-		t.Error("an environment without tools gets no image")
-	}
-	if _, _, ok := newExec(t, Config{}, newFakeKube(t)).ToolImage(def, "main"); ok {
-		t.Error("no registry, no image")
-	}
-	if _, err := NewWithRunner("fx", Config{Registry: "reg.example", PodTemplate: "t.yaml"}, []byte("kind: Pod\nspec: {containers: [{name: agent, image: x}]}\n"), newFakeKube(t).run); err == nil {
+func TestPodRefusesARegistryWithoutAnImage(t *testing.T) {
+	if _, err := NewWithRunner("fx", kubekit.PodConfig{Registry: "reg.example", PodTemplate: "t.yaml"}, []byte("kind: Pod\nspec: {containers: [{name: agent, image: x}]}\n"), newFakeKube(t).run); err == nil {
 		t.Error("registry without image must be refused")
 	}
 }

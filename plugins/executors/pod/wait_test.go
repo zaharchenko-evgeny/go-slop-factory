@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -51,7 +52,7 @@ func startFor(t *testing.T, e *Executor, ctx context.Context, id, task string) (
 func TestStartClassifiesPodState(t *testing.T) {
 	cases := []struct {
 		name     string
-		cfg      Config
+		cfg      kubekit.PodConfig
 		quota    int
 		statuses []fakeStatus
 		want     []string // substrings the start error must carry
@@ -100,7 +101,7 @@ func TestStartClassifiesPodState(t *testing.T) {
 		},
 		{
 			name:     "a pod that never becomes ready fails at queue_timeout",
-			cfg:      Config{QueueTimeoutSec: 120},
+			cfg:      kubekit.PodConfig{QueueTimeoutSec: 120},
 			statuses: []fakeStatus{{phase: "Pending", sched: "Unschedulable"}},
 			want:     []string{"not ready within 2m0s", "Unschedulable"},
 		},
@@ -153,7 +154,7 @@ func TestStartClassifiesPodState(t *testing.T) {
 func TestStartEvictsIdlePodsWhileWaiting(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: "1h"}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: "1h"}}, k)
 	clock := &stepClock{t: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), step: time.Minute}
 	e.now = clock.now
 	var logs []string
@@ -197,7 +198,7 @@ func TestStartEvictsIdlePodsWhileWaiting(t *testing.T) {
 func TestEvictIdleKeepsPodsWithUnpushedCommits(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true}}, k)
 	k.shellOut = func(_, script string) (string, error) {
 		if strings.Contains(script, "rev-list") {
 			return "2\n", nil
@@ -226,7 +227,7 @@ func TestEvictIdleKeepsPodsWithUnpushedCommits(t *testing.T) {
 func TestEvictIdleKeepsPodsItCannotInspect(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true}}, k)
 	k.shellOut = func(_, script string) (string, error) {
 		if strings.Contains(script, "rev-list") {
 			return "", errors.New("exit status 128: detected dubious ownership")
@@ -256,7 +257,7 @@ func TestQueueWaitDoesNotConsumeTheAgentTimeout(t *testing.T) {
 	k := newFakeKube(t)
 	k.statuses = []fakeStatus{{phase: "Pending"}, {phase: "Pending"}, {phase: "Pending"}, {ready: true}}
 	// timeout: bounds the agent run, not the wait for capacity: Start only waits, Collect runs the agent
-	e := newExec(t, Config{Config: common.Config{TimeoutSec: 1}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{TimeoutSec: 1}}, k)
 	e.retryDelay = 300 * time.Millisecond
 	ws, err := startFor(t, e, ctx, "r1", "t1")
 	if err != nil {

@@ -29,7 +29,7 @@ const Type = "pod"
 type Executor struct {
 	*common.Containers
 	name       string
-	cfg        Config
+	cfg        kubekit.PodConfig
 	tmpl       *Template
 	run        kubekit.Runner
 	book       common.Book
@@ -56,8 +56,8 @@ var (
 
 // NewWithRunner builds a pod executor with a custom kubectl runner. template is the pod_template
 // document; empty means a bare pod from cfg.Image.
-func NewWithRunner(name string, cfg Config, template []byte, run kubekit.Runner) (*Executor, error) {
-	if err := cfg.normalize(); err != nil {
+func NewWithRunner(name string, cfg kubekit.PodConfig, template []byte, run kubekit.Runner) (*Executor, error) {
+	if err := normalize(&cfg); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}
 	tmpl, err := ParseTemplate(template, cfg)
@@ -87,7 +87,7 @@ func (e *Executor) Caps() runtimekit.Caps {
 // Prepare computes the in-pod workspace and refuses a network policy or pod template this
 // executor cannot honour.
 func (e *Executor) Prepare(_ context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
-	if err := e.cfg.checkNetwork(common.NetworkMode(spec, e.cfg.Config)); err != nil {
+	if err := checkNetwork(e.cfg, common.NetworkMode(spec, e.cfg.Config)); err != nil {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
 	}
 	if _, err := e.templateFor(spec); err != nil {

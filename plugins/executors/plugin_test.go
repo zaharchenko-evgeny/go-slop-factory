@@ -13,9 +13,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/docker"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/pod"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/sandbox"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -47,7 +47,7 @@ func TestPluginRegistersAllExecutorTypes(t *testing.T) {
 		"docker-sandbox": {Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true},
 		"pod":            {Isolation: "container"},
 	}
-	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}, "pod": &pod.Config{}}
+	configs := map[string]any{"worktree": &worktree.Config{}, "docker": &docker.Config{}, "docker-sandbox": &sandbox.Config{}, "pod": &kubekit.PodConfig{}}
 	for typ, want := range cases {
 		e, err := runtimekit.NewExecutor(r, "fx", runtimekit.ExecutorConfig{Type: typ, Config: map[string]any{"image": "img"}})
 		if err != nil {

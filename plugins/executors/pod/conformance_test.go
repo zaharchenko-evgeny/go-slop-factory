@@ -8,6 +8,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -16,7 +17,7 @@ func TestPodContainerKittest(t *testing.T) {
 		k := newFakeKube(t)
 		long := false
 		k.isLong = func(string) bool { return long }
-		e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}, NetworkEnforced: true, FactoryImage: "factory:1"}, k)
+		e := newExec(t, kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: reuseTTL}, NetworkEnforced: true, FactoryImage: "factory:1"}, k)
 		// In the orchestrator pod the definition and the engine binary are both in the pod, so the
 		// preflight can install tools.
 		e.getenv = func(string) string { return "factory" }

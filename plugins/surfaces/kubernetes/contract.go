@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -40,10 +41,7 @@ func checkPodContract(surface, name, namespace, defaultType string, ec runtimeki
 	if typ != "pod" {
 		return fmt.Errorf("surface %q: executor %q has type %q; the kubernetes surface runs agents only through a pod executor", surface, name, typ)
 	}
-	var c struct {
-		Namespace string `yaml:"namespace"`
-		Context   string `yaml:"context"`
-	}
+	var c kubekit.PodConfig
 	if err := ec.Decode(&c); err != nil {
 		return fmt.Errorf("surface %q: executor %q: %w", surface, name, err)
 	}

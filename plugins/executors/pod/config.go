@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
@@ -18,24 +16,8 @@ const (
 	defaultEvictAfter = 30
 )
 
-// Config is the pod executor's executors.<name> block.
-type Config struct {
-	common.Config   `yaml:",inline"`
-	Namespace       string `yaml:"namespace,omitempty"`
-	Context         string `yaml:"context,omitempty"`
-	Image           string `yaml:"image,omitempty"`
-	Registry        string `yaml:"registry,omitempty"`
-	PodTemplate     string `yaml:"pod_template,omitempty"`
-	Container       string `yaml:"container,omitempty"`
-	Isolation       string `yaml:"isolation,omitempty"`
-	FactoryImage    string `yaml:"factory_image,omitempty"`
-	QueueTimeoutSec int    `yaml:"queue_timeout,omitempty"`
-	EvictAfterSec   int    `yaml:"evict_after,omitempty"`
-	NetworkEnforced bool   `yaml:"network_enforced,omitempty"`
-}
-
 // normalize fills defaults and refuses what this executor cannot honour.
-func (c *Config) normalize() error {
+func normalize(c *kubekit.PodConfig) error {
 	switch c.Checkout {
 	case "":
 		c.Checkout = "container"
@@ -46,7 +28,7 @@ func (c *Config) normalize() error {
 	if err := c.ValidateCheckout(); err != nil {
 		return err
 	}
-	if err := c.checkNetwork(c.Network); err != nil {
+	if err := checkNetwork(*c, c.Network); err != nil {
 		return err
 	}
 	switch c.Isolation {
@@ -56,12 +38,8 @@ func (c *Config) normalize() error {
 	default:
 		return fmt.Errorf("invalid isolation %q (want container or microvm)", c.Isolation)
 	}
-	c.Registry = strings.TrimSuffix(c.Registry, "/")
-	if strings.ContainsAny(c.Registry, " \t\r\n") {
-		return fmt.Errorf("invalid registry %q", c.Registry)
-	}
-	if c.Registry != "" && c.Image == "" {
-		return fmt.Errorf("registry needs image: factory deploy builds the tool images from it")
+	if err := c.NormalizeRegistry(); err != nil {
+		return err
 	}
 	if c.Container == "" {
 		c.Container = defaultContainer
@@ -82,14 +60,18 @@ func (c *Config) normalize() error {
 }
 
 // queueTimeout bounds how long Start waits for capacity: a rejected create, or a pod without a node.
-func (c Config) queueTimeout() time.Duration { return time.Duration(c.QueueTimeoutSec) * time.Second }
+func queueTimeout(c kubekit.PodConfig) time.Duration {
+	return time.Duration(c.QueueTimeoutSec) * time.Second
+}
 
 // evictAfter is how long Start waits before it evicts idle task pods to make room.
-func (c Config) evictAfter() time.Duration { return time.Duration(c.EvictAfterSec) * time.Second }
+func evictAfter(c kubekit.PodConfig) time.Duration {
+	return time.Duration(c.EvictAfterSec) * time.Second
+}
 
 // New builds a pod executor from its executors.<name> block, reading pod_template from disk.
 func New(name string, cfg runtimekit.ExecutorConfig) (*Executor, error) {
-	var c Config
+	var c kubekit.PodConfig
 	if err := cfg.Decode(&c); err != nil {
 		return nil, fmt.Errorf("executor %q: %w", name, err)
 	}

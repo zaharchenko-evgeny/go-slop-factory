@@ -32,17 +32,16 @@ func (s *Surface) toolImages(ctx context.Context, def core.Definition) ([]toolIm
 	if !ok {
 		return nil, fmt.Errorf("surface %q: unknown executor %q", s.name, s.rt.Executor)
 	}
-	ex, err := runtimekit.NewExecutor(s.reg, def.Factory.Name, ec)
-	if err != nil {
+	var c kubekit.PodConfig
+	if err := ec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("surface %q: executor %q: %w", s.name, s.rt.Executor, err)
 	}
-	pub, ok := ex.(kubekit.ImagePublisher)
-	if !ok {
-		return nil, nil
+	if err := c.NormalizeRegistry(); err != nil {
+		return nil, fmt.Errorf("surface %q: executor %q: %w", s.name, s.rt.Executor, err)
 	}
 	var out []toolImage
 	for _, env := range slices.Sorted(maps.Keys(def.Factory.Environments)) {
-		if spec, ref, ok := pub.ToolImage(def, env); ok {
+		if spec, ref, ok := c.ToolImage(def, env, s.getenv); ok {
 			out = append(out, toolImage{env: env, spec: spec, ref: ref})
 		}
 	}

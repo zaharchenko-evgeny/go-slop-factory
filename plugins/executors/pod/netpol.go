@@ -73,7 +73,7 @@ func parseAllow(entry string) (allowRule, error) {
 }
 
 // checkNetwork validates a network policy for this executor.
-func (c Config) checkNetwork(p core.NetworkPolicy) error {
+func checkNetwork(c kubekit.PodConfig, p core.NetworkPolicy) error {
 	switch p.Mode {
 	case "", "open":
 		return nil

@@ -22,10 +22,10 @@ import (
 // wc, tail, head and git).
 func liveExecutor(t *testing.T, wrap func(kubekit.Runner) kubekit.Runner) (*Executor, string) {
 	t.Helper()
-	return liveExecutorWith(t, wrap, Config{})
+	return liveExecutorWith(t, wrap, kubekit.PodConfig{})
 }
 
-func liveExecutorWith(t *testing.T, wrap func(kubekit.Runner) kubekit.Runner, cfg Config) (*Executor, string) {
+func liveExecutorWith(t *testing.T, wrap func(kubekit.Runner) kubekit.Runner, cfg kubekit.PodConfig) (*Executor, string) {
 	t.Helper()
 	kctx := os.Getenv("FACTORY_K8S_CONTEXT")
 	if kctx == "" {
@@ -174,7 +174,7 @@ func TestLiveNetworkPolicyBlocksEgressUnderNone(t *testing.T) {
 	const probe = "if wget -q -T 5 -O- http://1.1.1.1 >/dev/null 2>&1; then echo NET=up; else echo NET=down; fi; "
 	for _, tc := range []struct{ mode, want string }{{"none", "NET=down"}, {"open", "NET=up"}} {
 		t.Run(tc.mode, func(t *testing.T) {
-			e, kctx := liveExecutorWith(t, nil, Config{NetworkEnforced: true})
+			e, kctx := liveExecutorWith(t, nil, kubekit.PodConfig{NetworkEnforced: true})
 			id := fmt.Sprintf("it-net-%s-%d", tc.mode, time.Now().UnixNano())
 			sp := specFor(t, id)
 			sp.Environment.Network = core.NetworkPolicy{Mode: tc.mode}
@@ -260,7 +260,7 @@ func (c *capacityEnv) evictions() []string {
 	return out
 }
 
-func newCapacityEnv(t *testing.T, quota int, cfg Config) *capacityEnv {
+func newCapacityEnv(t *testing.T, quota int, cfg kubekit.PodConfig) *capacityEnv {
 	t.Helper()
 	if os.Getenv("FACTORY_K8S_CONTEXT") == "" {
 		t.Skip("FACTORY_K8S_CONTEXT is not set")
@@ -325,7 +325,7 @@ func (c *capacityEnv) idleTask(t *testing.T, task, script string) string {
 	return pod
 }
 
-func reusing() Config { return Config{Config: common.Config{Reuse: true}} }
+func reusing() kubekit.PodConfig { return kubekit.PodConfig{Config: common.Config{Reuse: true}} }
 
 func TestLiveQuotaEvictsOldestIdleTaskPod(t *testing.T) {
 	c := newCapacityEnv(t, 2, reusing())
@@ -370,7 +370,7 @@ func TestLiveEvictionSparesPodWithUnpushedCommits(t *testing.T) {
 }
 
 func TestLiveBadImageFailsFast(t *testing.T) {
-	c := newCapacityEnv(t, 0, Config{Image: "does-not-exist.invalid/nope:1"})
+	c := newCapacityEnv(t, 0, kubekit.PodConfig{Image: "does-not-exist.invalid/nope:1"})
 	c.e.cfg.Image = "does-not-exist.invalid/nope:1"
 	c.e.tmpl, _ = ParseTemplate(nil, c.e.cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -396,7 +396,7 @@ func TestLiveBadImageFailsFast(t *testing.T) {
 }
 
 func TestLiveRunWaitsForQuotaAndStartsWhenFirstFinishes(t *testing.T) {
-	c := newCapacityEnv(t, 1, Config{})
+	c := newCapacityEnv(t, 1, kubekit.PodConfig{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	prep := func(id string) (runtimekit.Workspace, runtimekit.AgentCmd) {

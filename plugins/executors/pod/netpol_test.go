@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -76,7 +77,7 @@ func TestAllowlistWithoutDNSEntryHasNoDNS(t *testing.T) {
 }
 
 func netExec(t *testing.T, k *fakeKube, cc common.Config) *Executor {
-	return newExec(t, Config{Config: cc, NetworkEnforced: true}, k)
+	return newExec(t, kubekit.PodConfig{Config: cc, NetworkEnforced: true}, k)
 }
 
 func startNet(t *testing.T, e *Executor, sp runtimekit.WorkspaceSpec) runtimekit.Workspace {
@@ -201,7 +202,7 @@ func TestEnvironmentPodTemplateReplacesExecutorTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := newFakeKube(t)
-	e := newExec(t, Config{Image: "exec-image"}, k)
+	e := newExec(t, kubekit.PodConfig{Image: "exec-image"}, k)
 	e.baseDir = dir
 	sp := specFor(t, "r1")
 	sp.Environment.Config = map[string]any{"pod": map[string]any{"template": "env.yaml"}}
@@ -214,7 +215,7 @@ func TestEnvironmentPodTemplateReplacesExecutorTemplate(t *testing.T) {
 	if got := img("factory-fx-r1"); got != "exec-image" {
 		t.Fatalf("image = %q", got)
 	}
-	e2 := newExec(t, Config{}, k)
+	e2 := newExec(t, kubekit.PodConfig{}, k)
 	e2.baseDir = dir
 	startNet(t, e2, specFor(t, "r2")) // no template and no image anywhere: Prepare would fail
 }
@@ -225,7 +226,7 @@ func TestEnvironmentPodTemplateRefusesOwnedFields(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte(bad), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e := newExec(t, Config{}, newFakeKube(t))
+	e := newExec(t, kubekit.PodConfig{}, newFakeKube(t))
 	e.baseDir = dir
 	sp := specFor(t, "r1")
 	sp.EnvironmentName = "dev"

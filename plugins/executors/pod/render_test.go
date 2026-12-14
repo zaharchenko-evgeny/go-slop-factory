@@ -37,7 +37,7 @@ spec:
       volumeMounts: [{name: workspace, mountPath: /ws, readOnly: true}]
 `
 
-func render(t *testing.T, tmpl string, cfg Config, in PodInput) map[string]any {
+func render(t *testing.T, tmpl string, cfg kubekit.PodConfig, in PodInput) map[string]any {
 	t.Helper()
 	if cfg.Container == "" {
 		cfg.Container = "agent"
@@ -68,7 +68,7 @@ func containerNamed(spec map[string]any, name string) map[string]any {
 
 func TestRenderPassesTemplateThroughAndAddsOwnedFields(t *testing.T) {
 	in := PodInput{Name: "factory-fx-r", Labels: map[string]string{"factory.name": "fx", "factory.run": "r"}, Annotations: map[string]string{"factory.run": "r"}}
-	m := render(t, teamTemplate, Config{FactoryImage: "orch:1", Config: common.Config{Checkout: "container"}}, in)
+	m := render(t, teamTemplate, kubekit.PodConfig{FactoryImage: "orch:1", Config: common.Config{Checkout: "container"}}, in)
 	meta, spec := m["metadata"].(map[string]any), m["spec"].(map[string]any)
 	if m["kind"] != "Pod" || m["apiVersion"] != "v1" || meta["name"] != "factory-fx-r" {
 		t.Fatalf("header: %+v", m)
@@ -111,7 +111,7 @@ func TestRenderPassesTemplateThroughAndAddsOwnedFields(t *testing.T) {
 
 func TestRenderIsPureAndKeepsExplicitServiceAccountToken(t *testing.T) {
 	tmpl := "kind: Pod\nspec:\n  automountServiceAccountToken: true\n  restartPolicy: OnFailure\n  containers:\n    - {name: agent, image: x}\n"
-	tp, err := ParseTemplate([]byte(tmpl), Config{Container: "agent"})
+	tp, err := ParseTemplate([]byte(tmpl), kubekit.PodConfig{Container: "agent"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestRenderIsPureAndKeepsExplicitServiceAccountToken(t *testing.T) {
 
 func TestRenderPodTemplateKindAndConfigImage(t *testing.T) {
 	tmpl := "kind: PodTemplate\ntemplate:\n  metadata: {labels: {a: b}}\n  spec:\n    containers:\n      - {name: main}\n"
-	m := render(t, tmpl, Config{Container: "main", Image: "cfg:1"}, PodInput{Name: "n"})
+	m := render(t, tmpl, kubekit.PodConfig{Container: "main", Image: "cfg:1"}, PodInput{Name: "n"})
 	if c := containerNamed(m["spec"].(map[string]any), "main"); c["image"] != "cfg:1" {
 		t.Fatalf("container = %+v", c)
 	}
@@ -140,7 +140,7 @@ func TestRenderPodTemplateKindAndConfigImage(t *testing.T) {
 }
 
 func TestRenderMountsEmptyDirAtStateDir(t *testing.T) {
-	m := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n", StateDir: "/var/lib/factory/fx"})
+	m := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n", StateDir: "/var/lib/factory/fx"})
 	spec := m["spec"].(map[string]any)
 	var mounted bool
 	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
@@ -157,14 +157,14 @@ func TestRenderMountsEmptyDirAtStateDir(t *testing.T) {
 	if !mounted || !vol {
 		t.Fatalf("state emptyDir missing: mounted=%v volume=%v", mounted, vol)
 	}
-	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
+	bare := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n"})
 	if len(bare["spec"].(map[string]any)["volumes"].([]any)) != 2 {
 		t.Fatal("no StateDir must add no state volume")
 	}
 }
 
 func TestRenderBarePodFromImage(t *testing.T) {
-	m := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
+	m := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n"})
 	c := containerNamed(m["spec"].(map[string]any), "agent")
 	if c == nil || c["image"] != "alpine/git" {
 		t.Fatalf("bare pod = %+v", m)
@@ -176,7 +176,7 @@ func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
 		{"key": "factory.yaml", "path": "factory.yaml"},
 		{"key": "roles--dev.md", "path": "roles/dev.md"},
 	}
-	m := render(t, teamTemplate, Config{Config: common.Config{Checkout: "container"}},
+	m := render(t, teamTemplate, kubekit.PodConfig{Config: common.Config{Checkout: "container"}},
 		PodInput{Name: "n", DefinitionName: "factory-fx-definition", DefinitionItems: items})
 	spec := m["spec"].(map[string]any)
 	var vol map[string]any
@@ -209,7 +209,7 @@ func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
 			t.Error("the definition mount belongs to the agent container only")
 		}
 	}
-	bare := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})
+	bare := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n"})
 	if got := len(bare["spec"].(map[string]any)["volumes"].([]any)); got != 2 {
 		t.Errorf("volumes = %d, want only the workspace and the tools root", got)
 	}
@@ -220,7 +220,7 @@ func TestRenderOmitsFactoryBinInitContainerWhenTeamSetupIsStaged(t *testing.T) {
 		{"key": "factory.yaml", "path": "factory.yaml"},
 		{"key": "setup.sh", "path": "setup.sh"},
 	}
-	m := render(t, "", Config{Image: "alpine/git", FactoryImage: "orch:1"},
+	m := render(t, "", kubekit.PodConfig{Image: "alpine/git", FactoryImage: "orch:1"},
 		PodInput{Name: "n", StateDir: "/var/lib/factory/fx", DefinitionName: "factory-fx-definition", DefinitionItems: items, TeamSetup: true})
 	spec := m["spec"].(map[string]any)
 	if spec["initContainers"] != nil {
@@ -244,33 +244,33 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 	}
 	cases := map[string]struct {
 		tmpl string
-		cfg  Config
+		cfg  kubekit.PodConfig
 		want string
 	}{
-		"name":               {pod("  name: mine", "", ""), Config{}, "metadata.name"},
-		"generateName":       {pod("  generateName: mine-", "", ""), Config{}, "metadata.name"},
-		"factory label":      {pod("  labels: {factory.run: x}", "", ""), Config{}, "reserved"},
-		"part-of label":      {pod("  labels: {app.kubernetes.io/part-of: x}", "", ""), Config{}, "reserved"},
-		"managed-by label":   {pod("  labels: {app.kubernetes.io/managed-by: x}", "", ""), Config{}, "reserved"},
-		"factory annotation": {pod("  annotations: {factory.task: x}", "", ""), Config{}, "reserved"},
-		"namespace":          {pod("  namespace: other", "", ""), Config{Namespace: "mine"}, "namespace"},
-		"command":            {pod("  {}", "      command: [sleep]", ""), Config{}, "command and args"},
-		"args":               {pod("  {}", "      args: [a]", ""), Config{}, "command and args"},
-		"workspace mount":    {pod("  {}", "      volumeMounts: [{name: data, mountPath: /workspace}]", ""), Config{}, "/workspace"},
-		"definition mount":   {pod("  {}", "      volumeMounts: [{name: data, mountPath: /etc/factory/definition}]", ""), Config{}, "definition volume"},
-		"tools mount":        {pod("  {}", "      volumeMounts: [{name: data, mountPath: /opt/factory/tools}]", ""), Config{}, "executor"},
-		"tools volume":       {pod("  {}", "", "  volumes: [{name: factory-tools, emptyDir: {}}]"), Config{}, "factory-tools"},
-		"definition volume":  {pod("  {}", "", "  volumes: [{name: definition, configMap: {name: x}}]"), Config{}, "definition"},
-		"workspace volume":   {pod("  {}", "", "  volumes: [{name: workspace, emptyDir: {}}]"), Config{}, "workspace"},
-		"factory-state":      {pod("  {}", "", "  volumes: [{name: factory-state, emptyDir: {}}]"), Config{}, "factory-state"},
-		"factory-bin":        {pod("  {}", "", "  volumes: [{name: factory-bin, emptyDir: {}}]"), Config{FactoryImage: "o"}, "factory-bin"},
-		"init factory-bin":   {pod("  {}", "", "  initContainers: [{name: factory-bin, image: x}]"), Config{FactoryImage: "o"}, "factory-bin"},
-		"missing container":  {pod("  {}", "", ""), Config{Container: "other"}, "no container named"},
-		"no image":           {"kind: Pod\nspec:\n  containers: [{name: agent}]\n", Config{}, "no image"},
-		"wrong kind":         {"kind: Deployment\nspec: {}\n", Config{}, "not Pod or PodTemplate"},
-		"microvm":            {pod("  {}", "", ""), Config{Isolation: "microvm"}, "runtimeClassName"},
-		"bare no image":      {"", Config{}, "image or pod_template"},
-		"bad yaml":           {"kind: [", Config{}, "parse pod_template"},
+		"name":               {pod("  name: mine", "", ""), kubekit.PodConfig{}, "metadata.name"},
+		"generateName":       {pod("  generateName: mine-", "", ""), kubekit.PodConfig{}, "metadata.name"},
+		"factory label":      {pod("  labels: {factory.run: x}", "", ""), kubekit.PodConfig{}, "reserved"},
+		"part-of label":      {pod("  labels: {app.kubernetes.io/part-of: x}", "", ""), kubekit.PodConfig{}, "reserved"},
+		"managed-by label":   {pod("  labels: {app.kubernetes.io/managed-by: x}", "", ""), kubekit.PodConfig{}, "reserved"},
+		"factory annotation": {pod("  annotations: {factory.task: x}", "", ""), kubekit.PodConfig{}, "reserved"},
+		"namespace":          {pod("  namespace: other", "", ""), kubekit.PodConfig{Namespace: "mine"}, "namespace"},
+		"command":            {pod("  {}", "      command: [sleep]", ""), kubekit.PodConfig{}, "command and args"},
+		"args":               {pod("  {}", "      args: [a]", ""), kubekit.PodConfig{}, "command and args"},
+		"workspace mount":    {pod("  {}", "      volumeMounts: [{name: data, mountPath: /workspace}]", ""), kubekit.PodConfig{}, "/workspace"},
+		"definition mount":   {pod("  {}", "      volumeMounts: [{name: data, mountPath: /etc/factory/definition}]", ""), kubekit.PodConfig{}, "definition volume"},
+		"tools mount":        {pod("  {}", "      volumeMounts: [{name: data, mountPath: /opt/factory/tools}]", ""), kubekit.PodConfig{}, "executor"},
+		"tools volume":       {pod("  {}", "", "  volumes: [{name: factory-tools, emptyDir: {}}]"), kubekit.PodConfig{}, "factory-tools"},
+		"definition volume":  {pod("  {}", "", "  volumes: [{name: definition, configMap: {name: x}}]"), kubekit.PodConfig{}, "definition"},
+		"workspace volume":   {pod("  {}", "", "  volumes: [{name: workspace, emptyDir: {}}]"), kubekit.PodConfig{}, "workspace"},
+		"factory-state":      {pod("  {}", "", "  volumes: [{name: factory-state, emptyDir: {}}]"), kubekit.PodConfig{}, "factory-state"},
+		"factory-bin":        {pod("  {}", "", "  volumes: [{name: factory-bin, emptyDir: {}}]"), kubekit.PodConfig{FactoryImage: "o"}, "factory-bin"},
+		"init factory-bin":   {pod("  {}", "", "  initContainers: [{name: factory-bin, image: x}]"), kubekit.PodConfig{FactoryImage: "o"}, "factory-bin"},
+		"missing container":  {pod("  {}", "", ""), kubekit.PodConfig{Container: "other"}, "no container named"},
+		"no image":           {"kind: Pod\nspec:\n  containers: [{name: agent}]\n", kubekit.PodConfig{}, "no image"},
+		"wrong kind":         {"kind: Deployment\nspec: {}\n", kubekit.PodConfig{}, "not Pod or PodTemplate"},
+		"microvm":            {pod("  {}", "", ""), kubekit.PodConfig{Isolation: "microvm"}, "runtimeClassName"},
+		"bare no image":      {"", kubekit.PodConfig{}, "image or pod_template"},
+		"bad yaml":           {"kind: [", kubekit.PodConfig{}, "parse pod_template"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestParseTemplateRefusesOwnedFields(t *testing.T) {
 
 func TestMicrovmAcceptsRuntimeClassAndSetsIsolationCap(t *testing.T) {
 	tmpl := "kind: Pod\nspec:\n  runtimeClassName: kata\n  containers: [{name: agent, image: x}]\n"
-	e, err := NewWithRunner("fx", Config{Isolation: "microvm"}, []byte(tmpl), nil)
+	e, err := NewWithRunner("fx", kubekit.PodConfig{Isolation: "microvm"}, []byte(tmpl), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestMicrovmAcceptsRuntimeClassAndSetsIsolationCap(t *testing.T) {
 // A pod's tools root is an emptyDir: /opt/factory belongs to root in an image, so a non-root agent
 // image could not install its tools there.
 func TestRenderMountsAWritableToolsRoot(t *testing.T) {
-	spec := render(t, "", Config{Image: "alpine/git"}, PodInput{Name: "n"})["spec"].(map[string]any)
+	spec := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n"})["spec"].(map[string]any)
 	var mount map[string]any
 	for _, mt := range containerNamed(spec, "agent")["volumeMounts"].([]any) {
 		if mm := mt.(map[string]any); mm["mountPath"] == "/opt/factory/tools" {

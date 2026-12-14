@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -70,13 +71,13 @@ func TestLabelValue(t *testing.T) {
 	}
 }
 
-func decode(t *testing.T, src string) Config {
+func decode(t *testing.T, src string) kubekit.PodConfig {
 	t.Helper()
 	var ec runtimekit.ExecutorConfig
 	if err := yaml.Unmarshal([]byte(src), &ec); err != nil {
 		t.Fatal(err)
 	}
-	var c Config
+	var c kubekit.PodConfig
 	if err := ec.Decode(&c); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ evict_after: 10
 		t.Fatalf("decoded %+v", c)
 	}
 	d := decode(t, "type: pod\nimage: img\n")
-	if err := d.normalize(); err != nil {
+	if err := normalize(&d); err != nil {
 		t.Fatal(err)
 	}
 	if d.Checkout != "container" || d.Container != "agent" || d.Isolation != "container" || d.QueueTimeoutSec != 3600 || d.EvictAfterSec != 30 {

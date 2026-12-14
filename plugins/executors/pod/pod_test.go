@@ -30,7 +30,7 @@ func specFor(t *testing.T, id string, repos ...core.RepoSpec) runtimekit.Workspa
 	}
 }
 
-func newExec(t *testing.T, cfg Config, k *fakeKube) *Executor {
+func newExec(t *testing.T, cfg kubekit.PodConfig, k *fakeKube) *Executor {
 	t.Helper()
 	if cfg.Image == "" {
 		cfg.Image = "img"
@@ -54,7 +54,7 @@ func TestPodKittest(t *testing.T) {
 	kittest.Run(t, func(t *testing.T) kittest.Harness {
 		k := newFakeKube(t)
 		k.isLong = func(name string) bool { return strings.Contains(name, "kt-2") || strings.Contains(name, "kt-3") }
-		e := newExec(t, Config{}, k)
+		e := newExec(t, kubekit.PodConfig{}, k)
 		return kittest.Harness{
 			Executor:    e,
 			Spec:        func(id core.RunID) runtimekit.WorkspaceSpec { return specFor(t, string(id)) },
@@ -69,7 +69,7 @@ func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	t.Setenv("HOST_TOKEN", "s3cr3t-value")
-	e := newExec(t, Config{Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}, Env: []string{"PLAIN=1"}}, FactoryImage: "orch:1"}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}, Env: []string{"PLAIN=1"}}, FactoryImage: "orch:1"}, k)
 	sp := specFor(t, "run-1", core.RepoSpec{Name: "app", URL: "https://example.com/app.git", Write: true})
 	if err := os.MkdirAll(sp.ConfigDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestCollectReconnectsAfterDroppedStream(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	k.failFollows = 3
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	ws, err := e.Prepare(ctx, specFor(t, "r"))
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestCollectGivesUpWhenStreamNeverRecovers(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	k.failFollows = 1 << 20
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	ws, _ := e.Prepare(ctx, specFor(t, "r"))
 	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestCollectTimeoutKillsAgent(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	k.isLong = func(string) bool { return true }
-	e := newExec(t, Config{Config: common.Config{TimeoutSec: 1}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{TimeoutSec: 1}}, k)
 	ws, _ := e.Prepare(ctx, specFor(t, "r"))
 	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestCollectReturnsLostWhenPodVanishes(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	k.isLong = func(string) bool { return true }
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	ws, _ := e.Prepare(ctx, specFor(t, "r"))
 	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestCollectReturnsLostWhenPodVanishes(t *testing.T) {
 func TestCollectCallerCancelLeavesAgentRunning(t *testing.T) {
 	k := newFakeKube(t)
 	k.isLong = func(string) bool { return true }
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	ws, _ := e.Prepare(context.Background(), specFor(t, "r"))
 	if _, err := e.Start(context.Background(), ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestStartFailureDeletesCreatedPod(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	k.shellOut = func(string, string) (string, error) { return "", nil }
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	repo := core.RepoSpec{Name: "app", URL: "u", Write: true}
 	ws, _ := e.Prepare(ctx, specFor(t, "r", repo))
 	e.run = func(ctx context.Context, c kubekit.Call) (kubekit.Result, error) {
@@ -252,7 +252,7 @@ func TestReusedPodLifecycle(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	e := newExec(t, Config{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: "1h"}}, k)
+	e := newExec(t, kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true, ReuseTTL: "1h"}}, k)
 	e.now = func() time.Time { return now }
 	repo := core.RepoSpec{Name: "app", URL: "u", Write: true}
 	runOnce := func(id string) {
@@ -302,7 +302,7 @@ func TestReusedPodLifecycle(t *testing.T) {
 func TestContainerExecutorScripts(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	repo := core.RepoSpec{Name: "app", URL: "u", Write: true}
 	ws, _ := e.Prepare(ctx, specFor(t, "r", repo))
 	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
@@ -335,7 +335,7 @@ func TestContainerExecutorScripts(t *testing.T) {
 }
 
 func TestPrepareRefusesNetworkPoliciesWithoutEnforcement(t *testing.T) {
-	e := newExec(t, Config{}, newFakeKube(t))
+	e := newExec(t, kubekit.PodConfig{}, newFakeKube(t))
 	sp := specFor(t, "r")
 	sp.Environment.Network = core.NetworkPolicy{Mode: "none"}
 	if _, err := e.Prepare(context.Background(), sp); err == nil || !strings.Contains(err.Error(), "network_enforced") {
@@ -344,7 +344,7 @@ func TestPrepareRefusesNetworkPoliciesWithoutEnforcement(t *testing.T) {
 	if e.Caps().NetworkPolicy {
 		t.Fatal("Caps.NetworkPolicy without network_enforced")
 	}
-	if !newExec(t, Config{NetworkEnforced: true}, newFakeKube(t)).Caps().NetworkPolicy {
+	if !newExec(t, kubekit.PodConfig{NetworkEnforced: true}, newFakeKube(t)).Caps().NetworkPolicy {
 		t.Fatal("Caps.NetworkPolicy with network_enforced")
 	}
 }
@@ -359,7 +359,7 @@ func TestPodManifestMountsTheDefinitionOnlyInsideTheOrchestrator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := newExec(t, Config{}, newFakeKube(t))
+	e := newExec(t, kubekit.PodConfig{}, newFakeKube(t))
 	e.definitionDir = dir
 	entry := common.Entry{Spec: specFor(t, "r1")}
 
@@ -380,7 +380,7 @@ func TestPodManifestMountsTheDefinitionOnlyInsideTheOrchestrator(t *testing.T) {
 		t.Error("no definition mount in the orchestrator's own namespace")
 	}
 
-	other := newExec(t, Config{Namespace: "elsewhere"}, newFakeKube(t))
+	other := newExec(t, kubekit.PodConfig{Namespace: "elsewhere"}, newFakeKube(t))
 	other.definitionDir, other.getenv = dir, inCluster
 	if volumes, mounts = renderedVolumes(t, other, entry); volumes["definition"] != nil || mounts["definition"] != nil {
 		t.Errorf("definition mount in another namespace: %v %v", volumes, mounts)
@@ -424,7 +424,7 @@ func renderedVolumes(t *testing.T, e *Executor, entry common.Entry) (volumes, mo
 
 func TestListReturnsRunIDs(t *testing.T) {
 	k := newFakeKube(t)
-	e := newExec(t, Config{}, k)
+	e := newExec(t, kubekit.PodConfig{}, k)
 	if _, err := e.Prepare(context.Background(), specFor(t, "a")); err != nil {
 		t.Fatal(err)
 	}
@@ -467,12 +467,12 @@ func (l *scriptLog) find(sub string) int {
 func TestPreflightSkipsSetupWithoutEngineOrDefinition(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
-		cfg  Config
+		cfg  kubekit.PodConfig
 		env  func(string) string
 		skip string
 	}{
-		"no engine binary": {Config{}, func(string) string { return "factory" }, "factory_image"},
-		"no definition":    {Config{FactoryImage: "factory:1"}, func(string) string { return "" }, "namespace"},
+		"no engine binary": {kubekit.PodConfig{}, func(string) string { return "factory" }, "factory_image"},
+		"no definition":    {kubekit.PodConfig{FactoryImage: "factory:1"}, func(string) string { return "" }, "namespace"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := newFakeKube(t)
@@ -508,7 +508,7 @@ func TestPreflightRunsBeforeTheNetworkPolicy(t *testing.T) {
 	k := newFakeKube(t)
 	shell := &scriptLog{}
 	k.shellOut = shell.run
-	e := newExec(t, Config{FactoryImage: "factory:1", NetworkEnforced: true,
+	e := newExec(t, kubekit.PodConfig{FactoryImage: "factory:1", NetworkEnforced: true,
 		Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}}}, k)
 	e.getenv = func(string) string { return "factory" }
 	e.definitionDir = t.TempDir()
@@ -551,7 +551,7 @@ func TestPreflightRunsBeforeTheNetworkPolicy(t *testing.T) {
 // sees no definition at all.
 func TestSetupScriptNeedsTheDefinitionNotTheEngineBinary(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "factory")
-	c := newExec(t, Config{}, &fakeKube{}).newContainers()
+	c := newExec(t, kubekit.PodConfig{}, &fakeKube{}).newContainers()
 	var spec runtimekit.WorkspaceSpec
 	if c.SetupAvailable(spec) {
 		t.Error("no factory_image, so the tools install must stay off")

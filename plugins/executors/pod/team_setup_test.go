@@ -46,7 +46,7 @@ func writeTeamDefinition(t *testing.T, extra map[string]string) string {
 func TestTeamSetupStagesReadOnlyOmitsFactoryBinInitAndExcludesJournal(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	e := newExec(t, Config{FactoryImage: "orch:1"}, k)
+	e := newExec(t, kubekit.PodConfig{FactoryImage: "orch:1"}, k)
 	e.getenv = func(string) string { return "factory" }
 	e.definitionDir = writeTeamDefinition(t, nil)
 
@@ -123,7 +123,7 @@ func TestTeamSetupRunsInAgentContainerBeforePolicyAndEnvSetup(t *testing.T) {
 	k := newFakeKube(t)
 	shell := &scriptLog{}
 	k.shellOut = shell.run
-	e := newExec(t, Config{
+	e := newExec(t, kubekit.PodConfig{
 		FactoryImage: "orch:1", NetworkEnforced: true,
 		Config: common.Config{Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"10.0.0.0/8"}}},
 	}, k)
@@ -203,7 +203,7 @@ func TestTeamSetupOfflineAndFailureCleansUpPod(t *testing.T) {
 		}
 		return "", nil
 	}
-	e := newExec(t, Config{
+	e := newExec(t, kubekit.PodConfig{
 		FactoryImage: "orch:1", NetworkEnforced: true,
 		Config: common.Config{Network: core.NetworkPolicy{Mode: "none"}},
 	}, k)
@@ -330,7 +330,7 @@ func TestTeamSetupNamespacePlacement(t *testing.T) {
 			k := newFakeKube(t)
 			shell := &scriptLog{}
 			k.shellOut = shell.run
-			e := newExec(t, Config{Namespace: tc.cfgNS, FactoryImage: "orch:1"}, k)
+			e := newExec(t, kubekit.PodConfig{Namespace: tc.cfgNS, FactoryImage: "orch:1"}, k)
 			e.getenv = func(key string) string {
 				if key == "POD_NAMESPACE" {
 					return tc.podNS
@@ -374,7 +374,7 @@ func TestReusedPodGivesNextNodeFreshOutcomeEnvAndNoStaleContext(t *testing.T) {
 	k := newFakeKube(t)
 	shell := &scriptLog{}
 	k.shellOut = shell.run
-	e := newExec(t, Config{
+	e := newExec(t, kubekit.PodConfig{
 		FactoryImage: "orch:1",
 		Config:       common.Config{Checkout: "container", Reuse: true},
 	}, k)
@@ -519,7 +519,7 @@ func TestTeamSetupCoordinatesWithToolImages(t *testing.T) {
 	}
 	defDir := writeTeamDefinition(t, map[string]string{kubekit.ImagesKey: data[kubekit.ImagesKey]})
 
-	e := newExec(t, Config{Registry: "reg.example/team", FactoryImage: "orch:1"}, k)
+	e := newExec(t, kubekit.PodConfig{Registry: "reg.example/team", FactoryImage: "orch:1"}, k)
 	e.getenv = func(string) string { return "factory" }
 	e.definitionDir = defDir
 

@@ -27,8 +27,8 @@ func fatalWaiting(reason string) bool {
 // executor evicts one wave of idle task pods to make room. A container state that will never
 // become ready fails at once with its reason and message.
 func (e *Executor) awaitPod(ctx context.Context, pod string, entry common.Entry, id core.RunID) (created bool, err error) {
-	deadline := e.now().Add(e.cfg.queueTimeout())
-	evictAt := e.now().Add(e.cfg.evictAfter())
+	deadline := e.now().Add(queueTimeout(e.cfg))
+	evictAt := e.now().Add(evictAfter(e.cfg))
 	evicted, exists, state := false, false, "not created"
 	for {
 		if !exists {
@@ -61,7 +61,7 @@ func (e *Executor) awaitPod(ctx context.Context, pod string, entry common.Entry,
 			evicted = true
 		}
 		if !now.Before(deadline) {
-			return created, fmt.Errorf("pod %s was not ready within %s (%s)", pod, e.cfg.queueTimeout(), state)
+			return created, fmt.Errorf("pod %s was not ready within %s (%s)", pod, queueTimeout(e.cfg), state)
 		}
 		if err := sleep(ctx, e.retryDelay); err != nil {
 			return created, err
