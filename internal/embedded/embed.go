@@ -27,10 +27,6 @@ const AirStartupScript = ".air/cloud/startup.sh"
 
 const airStartupAsset = "assets/air/startup.sh"
 
-// TeamSetupScript is the one setup entry point of a target, beside factory.yaml: it installs the
-// pinned engine and the environment's tools before any factory exists there.
-const TeamSetupScript = "setup.sh"
-
 const teamSetupAsset = "assets/setup.sh"
 
 // AirStartupPath is where Air runs the startup script for a definition in defDir: the root of the
@@ -98,7 +94,7 @@ type templateData struct {
 }
 
 // InitTemplate renders the named template (minimal or multi-repo) into destDir with the executable
-// TeamSetupScript. Empty tracker and surface default to "github" and "local". An Air surface also
+// runtimekit.TeamSetupScript. Empty tracker and surface default to "github" and "local". An Air surface also
 // scaffolds the executable .air/cloud/startup.sh in the repository root that holds destDir. It refuses to overwrite
 // existing files, and it writes nothing unless every target path is free. It returns the paths it
 // wrote.
@@ -150,7 +146,7 @@ func InitTemplate(templateName, destDir, factoryName, tracker, surface string) (
 	if err != nil {
 		return nil, fmt.Errorf("read team setup script: %w", err)
 	}
-	outs = append(outs, output{dest: filepath.Join(destDir, TeamSetupScript), body: setup, perm: 0o755})
+	outs = append(outs, output{dest: filepath.Join(destDir, runtimekit.TeamSetupScript), body: setup, perm: 0o755})
 	if surface == "air" {
 		raw, err := assets.ReadFile(airStartupAsset)
 		if err != nil {

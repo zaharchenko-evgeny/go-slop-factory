@@ -159,12 +159,8 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if err != nil {
 		return nil, nil, err
 	}
-	if caps.Isolation == "host" {
-		bins, err := d.installHostTools(ctx, ws, resolved.Tools)
-		if err != nil {
-			return nil, nil, err
-		}
-		ws.Meta["tool_path"] = strings.Join(bins, string(os.PathListSeparator))
+	if err := d.installHostTools(ctx, ws, envName, resolved.DefinitionDir, resolved.Tools); err != nil {
+		return nil, nil, err
 	}
 	out, err := d.executeAgent(ctx, meta, facts, obsEnv, resolved, ws, branch)
 	if err != nil {

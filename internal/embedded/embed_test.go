@@ -174,7 +174,7 @@ func TestTemplatesScaffoldAndCompile(t *testing.T) {
 			if len(written) == 0 {
 				t.Fatal("InitTemplate wrote no files")
 			}
-			if info, err := os.Stat(filepath.Join(dir, TeamSetupScript)); err != nil || info.Mode().Perm()&0o111 == 0 {
+			if info, err := os.Stat(filepath.Join(dir, runtimekit.TeamSetupScript)); err != nil || info.Mode().Perm()&0o111 == 0 {
 				t.Fatalf("team setup script = %v, %v, want an executable file", info, err)
 			}
 

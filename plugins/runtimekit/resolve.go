@@ -17,6 +17,10 @@ import (
 // DefinitionSubdir is the directory under a team repository root that holds a nested definition.
 const DefinitionSubdir = "factory"
 
+// TeamSetupScript is the one setup entry point of a target, beside factory.yaml: it installs the
+// pinned engine and the environment's tools before any factory exists there.
+const TeamSetupScript = "setup.sh"
+
 // ResolveInput names the run to resolve and where its definition is trusted.
 type ResolveInput struct {
 	Environment string

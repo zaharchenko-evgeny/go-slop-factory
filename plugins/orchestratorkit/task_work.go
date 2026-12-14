@@ -135,20 +135,16 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir,
 		Resolved: resolved,
 	}
-	tools := runtimekit.ResolveTools(d.def, tw.envName, "", nil)
+	tools, defDir := runtimekit.ResolveTools(d.def, tw.envName, "", nil), d.def.Dir
 	if resolved != nil {
-		spec.RoleName, spec.AgentName, tools = resolved.Role, resolved.Agent, resolved.Tools
+		spec.RoleName, spec.AgentName, tools, defDir = resolved.Role, resolved.Agent, resolved.Tools, resolved.DefinitionDir
 	}
 	ws, err := d.prepare(ctx, spec)
 	if err != nil {
 		return runtimekit.Workspace{}, err
 	}
-	if d.ex.Caps().Isolation == "host" {
-		bins, err := d.installHostTools(ctx, ws, tools)
-		if err != nil {
-			return runtimekit.Workspace{}, err
-		}
-		ws.Meta["tool_path"] = strings.Join(bins, string(os.PathListSeparator))
+	if err := d.installHostTools(ctx, ws, tw.envName, defDir, tools); err != nil {
+		return runtimekit.Workspace{}, err
 	}
 	return ws, nil
 }
