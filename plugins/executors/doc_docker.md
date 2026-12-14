@@ -25,7 +25,8 @@ per reused task and one per run otherwise, so tearing a run's container down lea
 container of the same task untouched.
 
 When the environment declares tools, the run uses an image that already carries them: the builder in
-`plugins/executors/common` layers `defaults.tools` and `environments.<env>.tools` onto the `image`
+`plugins/executors/common` layers the environment's tool union (`defaults.tools`,
+`environments.<env>.tools` and the tools of every role that runs in `<env>`) onto the `image`
 or the built `dockerfile` image and tags it `factory-<factory>-<env>:<hash>`. The hash covers the base
 and the tool specs, so a base or tool change builds a new tag; the image is built once per tag and
 reused from the daemon afterwards; a build per tag runs once at a time, so parallel runs of one
@@ -35,7 +36,7 @@ environment build it once. The generated Dockerfile is `FROM` the base and one `
 the run user. Neither the definition nor the binary lands in an image layer, no shell comes from YAML,
 and secrets an executor `secrets` entry declares become build secrets when the union holds a `script`
 tool. Such a run does not mount the host tools dir, so the image's tools stay visible; the preflight
-still installs the role and agent tools into `/opt/factory/tools` inside the container.
+still installs the agent's default tool into `/opt/factory/tools` inside the container.
 
 ## Config options
 
@@ -65,9 +66,10 @@ still installs the role and agent tools into `/opt/factory/tools` inside the con
 ## Prerequisites
 
 - The `docker` CLI on `PATH` and a running daemon.
-- The image must contain the agent CLI, or the preflight installs it. Tools from `defaults.tools` and
-  `environments.<env>.tools` are baked by this executor, so the base image needs the installers they
-  use (`uv`, `npm`) and a `linux/<arch>` engine binary is resolved as above; role and agent tools are
+- The image must contain the agent CLI, or the preflight installs it. The environment's tool union —
+  `defaults.tools`, `environments.<env>.tools` and the role tools of every role that runs in the
+  environment — is baked by this executor, so the base image needs the installers they use (`uv`,
+  `npm`) and a `linux/<arch>` engine binary is resolved as above; only the agent's default tool is
   installed at run time into `/opt/factory/tools`.
 
 ## Caveats

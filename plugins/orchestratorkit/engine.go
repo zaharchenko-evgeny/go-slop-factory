@@ -13,7 +13,9 @@ import (
 // executor that mounts it, the linux engine binary the container puts first on PATH.
 func (d *driver) prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	spec.DefinitionDir = d.def.Dir
-	spec.Tools = runtimekit.ResolveTools(d.def, spec.EnvironmentName, "", nil)
+	// the tool image installs the environment union with `setup` and no `--role`, so the tag and the
+	// build secrets must cover that same union, role tools included
+	spec.Tools = runtimekit.EnvTools(d.def, spec.EnvironmentName)
 	if m, ok := d.ex.(runtimekit.EngineMountExecutor); ok && m.MountsEngineBinary() {
 		engine, err := runtimekit.EngineOf(d.def.Factory)
 		if err != nil {

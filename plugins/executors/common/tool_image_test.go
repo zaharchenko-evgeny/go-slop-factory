@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -297,6 +298,45 @@ func TestToolImageBuildFailsWithoutAnEngineBinary(t *testing.T) {
 	_, err := NewToolImageBuilder(f.run).Build(context.Background(), spec)
 	if err == nil || !strings.Contains(err.Error(), "FACTORY_LINUX_BIN") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestToolImageDockerfileInstallsExactlyTheSpecTools(t *testing.T) {
+	def := core.Definition{
+		Factory: runtimekit.Set(core.FactoryConfig{
+			Environments: map[string]core.EnvironmentSpec{"app": {Tools: []string{"envtool"}}},
+		}, runtimekit.Declared{
+			Tools:  map[string]runtimekit.ToolSpec{"envtool": {}, "roletool": {}},
+			Roles:  map[string]runtimekit.RoleSpec{"dev": {Tools: []string{"roletool"}}},
+			Agents: map[string]runtimekit.AgentSpec{"dev": {Role: "dev"}},
+		}),
+		Workflow: core.WorkflowConfig{Nodes: map[string]core.NodeSpec{"implement": {Agent: "dev"}}},
+	}
+	spec := toolImageFixture(t, false)
+	spec.Tools = runtimekit.EnvTools(def, spec.Env)
+	f, _, df, _ := captureContext(t)
+	if _, err := NewToolImageBuilder(f.run).Build(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	// `setup` without --role installs the environment union, so that union must be spec.Tools;
+	// a scoped setup step would bake less than the tag and the build secrets cover
+	for _, flag := range []string{"--role", "--agent"} {
+		if strings.Contains(*df, flag) {
+			t.Fatalf("the Dockerfile scopes the setup step (%s):\n%s", flag, *df)
+		}
+	}
+	names := func(tools []runtimekit.Tool) string {
+		var out []string
+		for _, tl := range tools {
+			out = append(out, tl.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	if installed, baked := names(runtimekit.EnvTools(def, spec.Env)), names(spec.Tools); installed != baked {
+		t.Fatalf("the Dockerfile installs %s, spec.Tools is %s", installed, baked)
+	}
+	if !strings.Contains(names(spec.Tools), "roletool") {
+		t.Fatalf("spec.Tools = %s, want the role's tool", names(spec.Tools))
 	}
 }
 

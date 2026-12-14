@@ -20,13 +20,14 @@ sandbox user; a tool directory baked into the template at that path is hidden by
 side of that mount is one directory per reused task and one per run otherwise.
 
 When the environment declares tools and a `template` or `dockerfile` names the base, the sandbox
-starts from an image that already carries `defaults.tools` and `environments.<env>.tools`: the
-builder in `plugins/executors/common` layers them onto the base and tags the result
+starts from an image that already carries the environment's tool union (`defaults.tools`,
+`environments.<env>.tools` and the tools of every role that runs in `<env>`): the builder in
+`plugins/executors/common` layers them onto the base and tags the result
 `factory-<factory>-<env>:<hash>`, which is published with `docker image save` and `sbx template
 load`. The hash covers the base and the tool specs. Such a run does not mount the host tools dir, so
-the image's tools stay visible; the preflight still installs the role and agent tools into
+the image's tools stay visible; the preflight still installs the agent's default tool into
 `/opt/factory/tools` inside the sandbox. Without a base there is nothing to layer the tools onto,
-and the run-time preflight installs them as before.
+and the run-time preflight installs them all as before.
 
 ## Config options
 
@@ -61,10 +62,11 @@ and the run-time preflight installs them as before.
 ## Prerequisites
 
 - The `sbx` CLI on `PATH`, and the `docker` CLI when a `template` or `dockerfile` names the base.
-- Role and agent tools are installed at run time into `/opt/factory/tools`, and the agent CLI is
-  checked on `PATH`. `defaults.tools` and `environments.<env>.tools` are baked into the tool image
-  when a base is configured, so that base needs the installers they use (`uv`, `npm`) and a
-  `linux/<arch>` engine binary is resolved as above.
+- The environment's tool union (`defaults.tools`, `environments.<env>.tools` and the role tools of
+  every role that runs in the environment) is baked into the tool image when a base is configured,
+  so that base needs the installers those tools use (`uv`, `npm`) and a `linux/<arch>` engine binary
+  is resolved as above. Only the agent's default tool is installed at run time into
+  `/opt/factory/tools`, and the agent CLI is checked on `PATH`.
 
 ## Caveats
 
