@@ -19,13 +19,21 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
+// cliTestAsFactory makes this test binary run as the factory CLI, so a release server in a test can
+// serve it as the pinned engine.
+const cliTestAsFactory = "CLI_TEST_AS_FACTORY"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(cliTestAsFactory) != "" {
+		os.Exit(factorycmd.Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// Strip inherited FACTORY_* run variables so running `go test` inside an agent worktree never
 	// applies outcomes as the parent run or leaks FACTORY_NODE/FACTORY_DIR into CLI tests.
 	for _, kv := range os.Environ() {

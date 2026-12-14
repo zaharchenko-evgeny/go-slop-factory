@@ -174,6 +174,9 @@ func TestTemplatesScaffoldAndCompile(t *testing.T) {
 			if len(written) == 0 {
 				t.Fatal("InitTemplate wrote no files")
 			}
+			if info, err := os.Stat(filepath.Join(dir, TeamSetupScript)); err != nil || info.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("team setup script = %v, %v, want an executable file", info, err)
+			}
 
 			def, err := core.LoadDefinition(dir)
 			if err != nil {
@@ -283,18 +286,18 @@ func TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot(t *testing.T) {
 	}
 }
 
-// TestAirStartupScriptParsesEnginePin runs the pin parser of the Air startup script on every form
+// TestTeamSetupScriptParsesEnginePin runs the pin parser of the team setup script on every form
 // runtimekit.EngineSpec accepts, plus an inline comment, a nested `engine:` section and no pin.
-func TestAirStartupScriptParsesEnginePin(t *testing.T) {
-	raw, err := assets.ReadFile(airStartupAsset)
+func TestTeamSetupScriptParsesEnginePin(t *testing.T) {
+	raw, err := assets.ReadFile(teamSetupAsset)
 	if err != nil {
-		t.Fatalf("read startup script: %v", err)
+		t.Fatalf("read setup script: %v", err)
 	}
 	const open, closing = "# >>> engine-pin-parser\n", "# <<< engine-pin-parser"
 	start := strings.Index(string(raw), open)
 	end := strings.Index(string(raw), closing)
 	if start < 0 || end < start {
-		t.Fatal("startup script has no engine-pin-parser markers")
+		t.Fatal("setup script has no engine-pin-parser markers")
 	}
 	dir := t.TempDir()
 	prog := filepath.Join(dir, "pin.awk")
