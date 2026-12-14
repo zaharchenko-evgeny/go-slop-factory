@@ -140,3 +140,12 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 - A `sha256` map for the engine in `factory.yaml`.
 - Agent login, which stays a Secret or `auth_files`.
 - A boot step injected into Air prompts.
+
+## Rollout status (2026-12-14)
+
+- Single team setup entry point (`setup.sh` beside `factory.yaml`) shipped for worktree, Docker, Docker Sandbox, Kubernetes pod, and Air (`.air/cloud/startup.sh` delegates to `setup.sh`).
+- Checked-in skills resolve in place with `sha256` verification; source skills cache outside repositories; no project checkout receives `.factory/`, skills, `outcome.json`, or `run-context.json`.
+- Runtime access (`tools`, `mcps`, `env`) lives on `agents`, `environments`, and `defaults`; roles carry only identity and guidance.
+- Every run exports `FACTORY_*` env vars and reports transitions synchronously via `factory outcome <name> [flags]`.
+- Crash and host-sleep recovery is stateless (dead runs are marked `lost`, workspaces cleaned, and reconcile restarts from tracker state); `journal: none` is supported alongside `journal: sqlite` on `local`.
+- Operator action remaining: publish a tagged engine release (`v*`) to pin `engine:` in `factory/factory.yaml`, and verify `#30` against a local registry on kind via `scripts/k8s-smoke.sh`.
