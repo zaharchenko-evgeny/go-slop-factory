@@ -578,7 +578,7 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | Aspect | `local` | `air` |
 | --- | --- | --- |
 | Execution | Local daemon (`start`) or one-shot (`run`) via `runtimekit.Executor` (`worktree`, `docker`, `docker-sandbox`) | JetBrains Air env-configs (`environments.*`) and automations (`nodes.*`) |
-| Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore` + `runtimekit.RunCompletionStore`) via `core.Deliveries` (refuses journals where `Durable() == false`) | Stateless `none` journal; Air schedules and runs automations directly |
+| Journal & delivery | Durable `sqlite` journal (`core.DeliveryJournal` + `runtimekit.RunStore` + `runtimekit.RunCompletionStore`) via `core.Deliveries` (optional: `journal: none` keeps runs in memory and drops the guarantee) | Stateless `none` journal; Air schedules and runs automations directly |
 | Event sources | Tracker polling + every registered `event.source` (`cron`, `webhook`, `github-vcs`, `exec`) | Compiled trigger plan (`CompiledWorkflow.Triggers`) mapped to Air triggers via `triggerkit.MapperSlot` (node starts native-only; pollable rules bridged via reconcile) |
 | MCP bindings | `mcps.<name>.local` (`command` or `url`) | `mcps.<name>.air.connector` |
 | Notification bindings | Channel plugins (`slack`, `webhook`) | `notifications.channels.<name>.air` (`slack_channel_id`, `slack_user_id`, `outbound_webhook`) |

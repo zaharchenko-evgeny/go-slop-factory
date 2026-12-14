@@ -14,7 +14,7 @@ It applies every standard effect kind.
 | `poll_interval` | duration | no | `30s` | Go duration between daemon passes, for example `1m`. Must be positive. |
 | `reconcile_interval` | duration | no | `poll_interval` | Go duration between full active-task reconcile passes (`ListActive`), for example `5m`. Must be positive. Tracker event polling still runs on every `poll_interval`; pollable/bridged rules (CI, PR state) and trackers whose `Poll` does not emit new tasks re-evaluate on `reconcile_interval`. Repeated synthetic reconcile failures back off exponentially up to `15m` until a durable event arrives or the task succeeds. |
 | `worktree_root` | string | no | `<state>/worktrees` | Where run worktrees are created. |
-| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. A journal that is not durable, such as `none`, fails. |
+| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. `none` keeps nothing on disk: the tracker holds the task state, runs live in memory, and the delivery guarantee does not hold. |
 | `extra` | map | no | | Passed to the journal and to every event source. The `webhook` source reads `listen_addr`. |
 
 `project_id` is not read.

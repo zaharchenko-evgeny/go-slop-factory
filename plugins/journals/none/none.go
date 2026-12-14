@@ -1,5 +1,5 @@
-// Package none is a stateless core.DeliveryJournal: nothing is stored and it is not durable, so
-// it cannot back the local surface. It keeps no runs, so it is not a runtimekit.RunStore.
+// Package none is a stateless core.DeliveryJournal: nothing is stored and it is not durable. It
+// keeps no runs, so it is not a runtimekit.RunStore; the local surface adds in-memory runs.
 package none
 
 import (

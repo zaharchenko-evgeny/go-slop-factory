@@ -19,28 +19,36 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
-func TestJournalThatStoresNothingIsRefused(t *testing.T) {
+func TestJournalNoneDrivesTaskToDoneFromTrackerStateOnly(t *testing.T) {
 	f := newFixture(t, devScript)
 	if err := f.reg.Register(none.Plugin()); err != nil {
 		t.Fatal(err)
 	}
 	cfg := f.def.Factory.Surfaces["local"]
 	cfg.Journal = none.Name
+	f.def.Factory.Surfaces["local"] = cfg
 	surf, err := f.reg.NewSurface("local", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	want := `journal "none" stores nothing across restarts`
-	errs := []error{surf.Apply(ctx, f.def, core.Plan{})}
-	_, err = surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
-	errs = append(errs, err)
-	_, err = surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "k", Kind: core.EventManual, Task: f.ref()}})
-	errs = append(errs, err)
-	for i, err := range errs {
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), `use journal "sqlite"`) {
-			t.Fatalf("call %d: err = %v", i, err)
-		}
+	f.surf = surf
+	if err := surf.Apply(context.Background(), f.def, core.Plan{}); err != nil {
+		t.Fatalf("apply with journal none: %v", err)
+	}
+
+	stop := startDaemon(t, f)
+	waitFor(t, "daemon did not drive the task to done with journal none", func() bool { return f.task().Stage == "done" })
+	stop()
+
+	if pr := f.pr(); pr == nil || !pr.Merged {
+		t.Fatalf("pr = %+v", pr)
+	}
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matches, _ := filepath.Glob(sd.File(statekit.DefaultJournalFile) + "*"); len(matches) != 0 {
+		t.Fatalf("journal none must write no journal file, found %v", matches)
 	}
 }
 
