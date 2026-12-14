@@ -296,7 +296,12 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		return runtimekit.FollowupResult{}, err
 	}
 	capturedSession := cmd.SessionID
-	recovery := &runtimekit.RunRecovery{SessionID: capturedSession, Branch: tw.branch}
+	hash, err := d.recoveryHash(meta)
+	if err != nil {
+		_ = d.j.FinishRun(context.WithoutCancel(ctx), runID, core.RunStateFailed, "failed", err.Error())
+		return runtimekit.FollowupResult{}, err
+	}
+	recovery := &runtimekit.RunRecovery{SessionID: capturedSession, Branch: tw.branch, DefinitionHash: hash}
 	_ = d.checkpoint(ctx, runID, recovery)
 	if cmd.SessionFromLine != nil {
 		cmd.Stdout = &sessionCapture{parse: cmd.SessionFromLine, save: func(id string) error {

@@ -224,6 +224,9 @@ func (d *driver) readPreWriteHead(ws runtimekit.Workspace, hostPreHead string) s
 func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) error {
 	if out.State != core.RunStateSucceeded {
 		msg := tail(out.Stderr+out.Stdout, 600)
+		if isTransientRunOutput(out.Stderr, out.Stdout) {
+			return fmt.Errorf("%w: agent run %s (exit %d): %s", errInfraLaunch, out.State, out.ExitCode, msg)
+		}
 		d.s.logf("run %s: failed node=%s state=%s exit=%d: %s", meta.RunID, meta.Node, out.State, out.ExitCode, msg)
 		return fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, msg)
 	}
@@ -253,6 +256,9 @@ func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws
 				}
 			}
 		}
+	}
+	if isTransientRunOutput(out.Stderr, out.Stdout) {
+		return fmt.Errorf("%w: agent interrupted by transient network/auth error: %s", errInfraLaunch, tail(out.Stderr+out.Stdout, 300))
 	}
 	d.s.logf("run %s: missing outcome node=%s", meta.RunID, meta.Node)
 	return errors.New("agent finished without reporting an outcome or satisfying stage evidence (outcome.json is missing)")

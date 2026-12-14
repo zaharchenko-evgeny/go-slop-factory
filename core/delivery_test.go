@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -421,5 +422,31 @@ func TestDeliveriesRecoverDoesNotReturnConcurrentlySettledKey(t *testing.T) {
 				t.Fatalf("iter %d: Recover returned settled delivery %q", iter, item.Event.Key)
 			}
 		}
+	}
+}
+
+func TestSettleTransientNetworkErrorPreservesRetryBudget(t *testing.T) {
+	ctx := context.Background()
+	j := newMemJournal()
+	q := core.NewDeliveries(j)
+	d := manualDelivery("sleep-dns")
+	if fresh, err := q.Accept(ctx, d); !fresh || err != nil {
+		t.Fatalf("Accept: %v %v", fresh, err)
+	}
+	dnsErr := &net.DNSError{Err: "no such host", Name: "api.github.com"}
+	for i := 0; i <= core.MaxDeliveryAttempts+2; i++ {
+		if i > 0 {
+			if _, err := q.Recover(ctx); err != nil {
+				t.Fatalf("Recover %d: %v", i, err)
+			}
+		}
+		retired, serr := q.Settle(ctx, d.Event.Key, dnsErr)
+		if serr != nil || retired {
+			t.Fatalf("attempt %d: retired=%v serr=%v, want pending without consuming retries", i, retired, serr)
+		}
+	}
+	pending, err := j.PendingEvents(ctx)
+	if err != nil || len(pending) != 1 || pending[0].Event.Key != d.Event.Key {
+		t.Fatalf("pending = %+v (err %v), want sleep-dns still pending", pending, err)
 	}
 }

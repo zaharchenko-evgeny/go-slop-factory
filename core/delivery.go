@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
+	"syscall"
 )
 
 // MaxDeliveryAttempts is how many failed attempts retire a delivery.
@@ -121,8 +123,8 @@ func (q *Deliveries) Process(ctx context.Context, eng *Engine, d Delivery, opts 
 }
 
 // Settle ends one attempt of a claimed delivery and releases it. A nil err completes the delivery;
-// an error records a failed attempt. Cancellation and a halt leave the delivery pending
-// without consuming a retry.
+// an error records a failed attempt. Cancellation, a halt, and transient network errors (such as
+// DNS or connection failures during host sleep) leave the delivery pending without consuming a retry.
 func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired bool, serr error) {
 	if q == nil || q.j == nil {
 		return false, errors.New("deliveries journal is nil")
@@ -146,7 +148,7 @@ func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired
 		}
 		done = true
 		return false, nil
-	case ctx.Err() != nil || errors.Is(err, ErrHalted):
+	case ctx.Err() != nil || errors.Is(err, ErrHalted) || isTransientNetworkError(err):
 		return false, nil
 	}
 	retired, serr = q.j.FailEvent(bg, key, err.Error(), MaxDeliveryAttempts)
@@ -157,6 +159,26 @@ func (q *Deliveries) Settle(ctx context.Context, key string, err error) (retired
 		done = true
 	}
 	return retired, nil
+}
+
+func isTransientNetworkError(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ETIMEDOUT)
 }
 
 // Release drops the claim on key and leaves the delivery pending for Recover.

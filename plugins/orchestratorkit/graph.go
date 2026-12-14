@@ -2,6 +2,7 @@ package orchestratorkit
 
 import (
 	"context"
+	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -33,10 +34,7 @@ func (l *loop) warnGraph(ctx context.Context, envName, trackerName string, tr co
 	if busy {
 		return
 	}
-	waiting := map[string]bool{}
-	for stage := range l.d.def.Workflow.Stages.Waiting {
-		waiting[stage] = true
-	}
+	waiting := blockerWaitingStages(l.d.def.Workflow.Stages.Waiting)
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
@@ -54,4 +52,16 @@ func (l *loop) warnGraph(ctx context.Context, envName, trackerName string, tr co
 			l.d.s.logf("graph %s/%s: %s task %s: %s", envName, trackerName, p.Kind, p.Task, p.Detail)
 		}
 	}()
+}
+
+// blockerWaitingStages selects only waiting stages gated on task.blockers_closed so stages waiting
+// on human review or CI checks are not flagged as blocker-stalled.
+func blockerWaitingStages(stages map[string]core.WaitingStageSpec) map[string]bool {
+	waiting := map[string]bool{}
+	for stage, spec := range stages {
+		if strings.Contains(spec.Wait, "blockers_closed") {
+			waiting[stage] = true
+		}
+	}
+	return waiting
 }

@@ -23,13 +23,18 @@ import (
 // cmdOutcome writes FACTORY_OUT in orchestrated mode or submits a verified transition to the
 // surface when --apply (or --task + --node without FACTORY_OUT) is given.
 func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
-	o, err := parseOutcomeFlags(a, dir, args)
+	o, cw, err := parseOutcomeFlags(a, dir, args)
 	if err != nil {
 		return err
 	}
 	noteText, err := readMaybeFile(o.note)
 	if err != nil {
 		return err
+	}
+	if noteText != "" && cw != nil && o.nodeName != "" {
+		if _, ok := o.data["summary"]; !ok && outcomeExpectsField(cw, o.nodeName, o.outcome, "summary") {
+			o.data["summary"] = noteText
+		}
 	}
 	rep := core.OutcomeReport{
 		Node:        o.nodeName,
@@ -40,9 +45,14 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if len(o.data) > 0 {
 		rep.Data = o.data
 	}
+	if cw != nil && rep.Node != "" {
+		if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
+			return &ExitError{Code: 2, Err: err}
+		}
+	}
 
 	shouldApply := o.applyNow || (o.outDir == "" && o.taskArg != "")
-	if o.outDir != "" {
+	if o.outDir != "" && !o.applyNow {
 		if err := runtimekit.WriteOutcome(o.outDir, rep); err != nil {
 			return err
 		}
@@ -61,6 +71,24 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 		return errors.New("--apply requires --task ID and --node NODE")
 	}
 	return a.applyOutcome(ctx, dir, surfaceOverride, o, rep, jsonOut)
+}
+
+func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field string) bool {
+	desc, err := core.DescribeNode(cw, nodeName)
+	if err != nil {
+		return false
+	}
+	for _, o := range desc.Outcomes {
+		if o.Name != outcome {
+			continue
+		}
+		for _, in := range o.Inputs {
+			if in.Field == field {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // outcomeOpts holds the core flags and dynamically generated payload fields of `factory outcome`.
@@ -125,7 +153,7 @@ func peekFlag(args []string, name string) string {
 	return ""
 }
 
-func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, error) {
+func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.CompiledWorkflow, error) {
 	o := &outcomeOpts{data: map[string]any{}}
 	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
@@ -149,25 +177,25 @@ func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, error) 
 	byField := registerInputFlags(fs, inputs, o.data)
 
 	if err := parseFlagsFlexible(fs, args); err != nil {
-		return nil, &ExitError{Code: 2, Err: err}
+		return nil, nil, &ExitError{Code: 2, Err: err}
 	}
 	if fs.NArg() < 1 {
-		return nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--note ...] [--apply --task ID --node N]")}
+		return nil, nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--note ...] [--apply --task ID --node N]")}
 	}
 	o.outcome = fs.Arg(0)
 	for _, raw := range o.fields {
 		k, v, ok := strings.Cut(raw, "=")
 		if !ok || strings.TrimSpace(k) == "" {
-			return nil, &ExitError{Code: 2, Err: fmt.Errorf("invalid --field %q: want key=value", raw)}
+			return nil, nil, &ExitError{Code: 2, Err: fmt.Errorf("invalid --field %q: want key=value", raw)}
 		}
 		k = strings.TrimSpace(k)
 		parsed, err := parseOutcomeValue(byField[k].Type, v, false)
 		if err != nil {
-			return nil, &ExitError{Code: 2, Err: fmt.Errorf("--field %s: %w", k, err)}
+			return nil, nil, &ExitError{Code: 2, Err: fmt.Errorf("--field %s: %w", k, err)}
 		}
 		o.data[k] = parsed
 	}
-	return o, nil
+	return o, cw, nil
 }
 
 func registerInputFlags(fs *flag.FlagSet, inputs []core.InputSpec, data map[string]any) map[string]core.InputSpec {

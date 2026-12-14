@@ -116,6 +116,50 @@ func ValidateOutcome(cw *CompiledWorkflow, nodeName, outcome string) error {
 	return fmt.Errorf("unknown outcome %q for node %q (valid: %s)", outcome, nodeName, strings.Join(valid, ", "))
 }
 
+// ValidateOutcomeInputs checks that outcome is declared on nodeName and every $run.<field> input
+// consumed by that outcome's effects is present and non-empty.
+func ValidateOutcomeInputs(cw *CompiledWorkflow, nodeName, outcome, note string, data map[string]any) error {
+	if err := ValidateOutcome(cw, nodeName, outcome); err != nil {
+		return err
+	}
+	desc, err := DescribeNode(cw, nodeName)
+	if err != nil {
+		return err
+	}
+	var inputs []InputSpec
+	for _, o := range desc.Outcomes {
+		if o.Name == outcome {
+			inputs = o.Inputs
+			break
+		}
+	}
+	var missing []string
+	for _, in := range inputs {
+		if outcomeInputPresent(in.Field, note, data) {
+			continue
+		}
+		missing = append(missing, "--"+strings.ReplaceAll(in.Field, "_", "-"))
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("outcome %q for node %q requires %s", outcome, nodeName, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func outcomeInputPresent(field, note string, data map[string]any) bool {
+	if field == "note" && strings.TrimSpace(note) != "" {
+		return true
+	}
+	v, ok := data[field]
+	if !ok || v == nil {
+		return false
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s) != ""
+	}
+	return true
+}
+
 func coreEffectArgs(kind string) map[string]ArgSpec {
 	switch kind {
 	case EffectStageSet:

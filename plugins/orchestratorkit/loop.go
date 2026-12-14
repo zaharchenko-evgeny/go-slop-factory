@@ -380,15 +380,8 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 				dl = nil
 			}
 			started := time.Now()
-			_, deferred, err := l.d.drive(ctx, envName, ref, false, dl)
+			_, err := l.d.drive(ctx, envName, ref, false, dl)
 			l.noteDrive(ctx, key, ref, dl != nil, started, err)
-			if dl != nil {
-				if deferred {
-					l.d.dl.Release(dl.Event.Key) // a due run.start this wave did not launch: retry
-				} else {
-					l.d.settle(ctx, dl.Event.Key, err)
-				}
-			}
 			l.mu.Lock()
 			q := l.queued[key]
 			if len(q) == 0 || ctx.Err() != nil {

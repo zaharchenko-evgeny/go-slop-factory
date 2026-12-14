@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -244,33 +245,12 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 			Stage: r.Stage, Node: r.Node, Agent: r.Agent, Harness: r.Harness, Model: r.Model,
 			Executor: r.Executor, StartKey: r.StartKey, StartedAt: r.StartedAt,
 		}
-		hash, err := d.recoveryHash(meta)
+		resumeRun, err := d.classifyRecoveredRun(ctx, r, meta, facts, finished)
 		if err != nil {
 			return false, err
 		}
-		id := d.identify(r.Node)
-		switch {
-		case finished[runFinishedKey(r.RunID)].Event.Key != "":
-			err = d.recoverRun(ctx, r, finished, "")
-		case facts.Task.Closed || facts.Task.Stage != r.Stage || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal:
-			err = d.cancelRecoveredRun(ctx, r.RunID, "task left the run's launch stage")
-		case !recoverable(r.Recovery):
-			err = d.recoverRun(ctx, r, finished, "agent session was not saved before interruption")
-		case r.Executor != d.exName || !d.ex.Caps().RestoreWorkspace ||
-			r.Agent != id.Agent || r.Model != id.Model || r.Harness != id.Harness || hash != r.Recovery.DefinitionHash:
-			err = d.recoverRun(ctx, r, finished, "run configuration changed before recovery")
-		default:
-			// Only a run that resumes needs its previous agent gone; the cases above end it.
-			if perr := d.previousAgentExited(ctx, r.RunID); perr != nil {
-				if errors.Is(perr, common.ErrAgentProcessActive) {
-					continue
-				}
-				return false, perr
-			}
+		if resumeRun {
 			ready = append(ready, resume{meta, r.Recovery})
-		}
-		if err != nil {
-			return false, err
 		}
 	}
 	launched := false
@@ -283,6 +263,55 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 		}
 	}
 	return launched, nil
+}
+
+func (d *driver) classifyRecoveredRun(ctx context.Context, r runtimekit.RunRecord, meta runtimekit.RunMeta, facts core.Facts, finished map[string]core.Delivery) (bool, error) {
+	if finished[runFinishedKey(r.RunID)].Event.Key != "" {
+		return false, d.recoverRun(ctx, r, finished, "")
+	}
+	if facts.Task.Closed || facts.Task.Stage != r.Stage || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal {
+		return false, d.cancelRecoveredRun(ctx, r.RunID, "task left the run's launch stage")
+	}
+	// Never mark or resume a run whose agent process still holds its lock (e.g. a live CLI followup).
+	if perr := d.previousAgentExited(ctx, r.RunID); perr != nil {
+		if errors.Is(perr, common.ErrAgentProcessActive) {
+			return false, nil
+		}
+		return false, perr
+	}
+	if !recoverable(r.Recovery) {
+		return false, d.recoverRun(ctx, r, finished, "agent session was not saved before interruption")
+	}
+	hash, err := d.recoveryHash(meta)
+	if err != nil {
+		return false, err
+	}
+	id := d.identify(r.Node)
+	if r.Executor != d.exName || !d.ex.Caps().RestoreWorkspace ||
+		r.Agent != id.Agent || r.Model != id.Model || r.Harness != id.Harness || hash != r.Recovery.DefinitionHash {
+		return false, d.recoverRun(ctx, r, finished, "run configuration changed before recovery")
+	}
+	return true, nil
+}
+
+// isTransientRunOutput detects network or token-refresh failures (such as host sleep mid-run) in
+// the tail of an agent's output so the run is marked lost and retried instead of blocking the task.
+func isTransientRunOutput(stderr, stdout string) bool {
+	sample := strings.ToLower(tail(stderr, 2048) + "\n" + tail(stdout, 4096))
+	for _, needle := range []string{
+		"token refresh failed",
+		"no such host",
+		"network is unreachable",
+		"connection reset by peer",
+		"eai_again",
+		"etimedout",
+		"econnrefused",
+	} {
+		if strings.Contains(sample, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *driver) cancelRecoveredRun(ctx context.Context, id core.RunID, note string) error {

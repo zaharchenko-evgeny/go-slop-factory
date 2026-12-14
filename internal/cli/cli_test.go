@@ -25,6 +25,17 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
+func TestMain(m *testing.M) {
+	// Strip inherited FACTORY_* run variables so running `go test` inside an agent worktree never
+	// mutates the parent run's FACTORY_OUT or leaks FACTORY_NODE/FACTORY_DIR into CLI tests.
+	for _, kv := range os.Environ() {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "FACTORY_") {
+			_ = os.Unsetenv(name)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 func runCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 	if os.Getenv("FACTORY_STATE") == "" {
@@ -1113,6 +1124,8 @@ func writeTree(t *testing.T, files map[string]string) string {
 
 // begin works without --task for nodes whose triggers carry no task (schedule, webhook, after:).
 func TestBeginTasklessNodes(t *testing.T) {
+	t.Setenv("FACTORY_OUT", "")
+	t.Setenv("FACTORY_RUN_CONTEXT", filepath.Join(t.TempDir(), "run-context.json"))
 	dir := writeTree(t, map[string]string{
 		"factory.yaml": `
 name: taskless
@@ -1340,5 +1353,65 @@ nodes:
 	}
 	if rep.Data["incident_id"] != "INC-42" || rep.Data["retry_count"] != float64(3) {
 		t.Fatalf("unexpected outcome data: %#v", rep.Data)
+	}
+}
+
+func TestOutcomeValidatesRequiredInputsNoteFallbackAndApplyPreservesOut(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"factory.yaml": `
+name: fx
+trackers:
+  t: { adapter: markdown, path: tasks }
+environments:
+  main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
+roles:
+  dev: { prompt: roles/dev.md }
+agents:
+  bot: { role: dev, harness: shell }
+`,
+		"roles/dev.md": "work\n",
+		"tasks/T-1.md": "---\nid: T-1\ntitle: One\nstage: local-fix\n---\n",
+		"workflow.yaml": `
+stages:
+  work: [local-fix, local-review]
+  final: [done]
+nodes:
+  fix:
+    agent: bot
+    on: [stage.changed]
+    when: 'task.stage == "local-fix"'
+    outcomes:
+      done:
+        do:
+          - comment.upsert: { slot: fix-summary, body: "$run.summary" }
+          - stage.set: local-review
+`,
+	})
+	outDir := t.TempDir()
+	// 1. Missing --summary must fail with exit 2 and write no outcome.json.
+	_, _, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "fix", "--out", outDir)
+	var exitErr *cli.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(err.Error(), "--summary") {
+		t.Fatalf("missing --summary: got err=%v, want exit 2 naming --summary", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "outcome.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("invalid outcome must not write outcome.json, stat=%v", statErr)
+	}
+	// 2. --note populates summary when summary is expected and unset.
+	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "fix", "--out", outDir, "--note", "Fixed it"); err != nil {
+		t.Fatalf("outcome --note fallback: %v (%s)", err, errOut)
+	}
+	rep, err := runtimekit.ReadOutcome(outDir)
+	if err != nil || rep.Data["summary"] != "Fixed it" {
+		t.Fatalf("rep=%+v err=%v, want summary='Fixed it'", rep, err)
+	}
+	// 3. --apply must not overwrite an existing FACTORY_OUT/outcome.json.
+	t.Setenv("FACTORY_OUT", outDir)
+	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "fix", "--summary", "Applied summary"); err != nil {
+		t.Fatalf("outcome --apply: %v (%s)", err, errOut)
+	}
+	repAfter, err := runtimekit.ReadOutcome(outDir)
+	if err != nil || repAfter.Data["summary"] != "Fixed it" {
+		t.Fatalf("--apply clobbered outcome.json: got %+v (err %v)", repAfter, err)
 	}
 }
