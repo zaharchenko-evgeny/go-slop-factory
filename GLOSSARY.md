@@ -97,7 +97,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Conformance Suite (`kittest`).** A test-only behavioral suite (`plugins/trackerkit/kittest`, `plugins/vcs/kittest`, `plugins/executors/kittest`, `plugins/journals/kittest`) verifying adapters through their public interfaces. Non-test code is forbidden from importing `kittest` packages by `internal/archtest`.
 
-**Run stats.** A pluggable read interface, `core.RunStatsProvider`, that supplies accumulated per-task `AgentRuns`, `FixRounds`, and `CostUSD` into `Engine.ReadFacts` for pure cap enforcement in `Decide`. Built-in adapters are `sqlite` (local) and `air` (Air REST API). Set `settings.limits.fix_nodes` to identify which nodes count toward `fix_rounds`. Set `settings.limits.on_exceeded` to run effects when a cap blocks a start. Scripts can report run usage through the optional `usage` object in `outcome.json` with `input_tokens`, `output_tokens`, `cache_tokens`, and `cost_usd`.
+**Run stats.** A pluggable read interface, `core.RunStatsProvider`, that supplies accumulated per-task `AgentRuns`, `FixRounds`, and `CostUSD` into `Engine.ReadFacts` for pure cap enforcement in `Decide`. Built-in adapters are `sqlite` (local) and `air` (Air REST API). Set `settings.limits.fix_nodes` to identify which nodes count toward `fix_rounds`. Set `settings.limits.on_exceeded` to run effects when a cap blocks a start.
 
 **Replay.** Offline re-evaluation (`factory replay`) of recorded `observerkit.DecisionRecord` snapshots from the `decisions` observer against a candidate `workflow.yaml`, diffing old versus new effect keys with zero external calls.
 

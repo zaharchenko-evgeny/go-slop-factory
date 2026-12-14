@@ -366,7 +366,7 @@ func constructExample(t *testing.T, r *core.Registry, label string, def core.Def
 		spec := runtimekit.AgentRunSpec{
 			RunID: "doc-run", Node: name, Model: cmp.Or(rk.Models[ag.Model], ag.Model), Reasoning: ag.Reasoning,
 			PromptText: "doc example", WorkDir: dir, SkillsDir: filepath.Join(dir, "skills"),
-			ConfigDir: filepath.Join(dir, "config"), OutDir: filepath.Join(dir, "out"), Settings: ag.Settings,
+			ConfigDir: filepath.Join(dir, "config"), Settings: ag.Settings,
 		}
 		if _, err := a.BuildCommand(spec); err != nil {
 			fail("agent "+name+" BuildCommand", err)

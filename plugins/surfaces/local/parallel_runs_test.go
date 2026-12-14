@@ -18,7 +18,7 @@ func TestCompletedWaveSettlesBeforeSiblingWaveFinishes(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()
 
-	fastScript := `printf '{"outcome":"done","summary":"fast done"}' > "$FACTORY_OUT/outcome.json"`
+	fastScript := `factory outcome done --note 'fast done'`
 	slowWaitFile := filepath.Join(t.TempDir(), "fast-settled")
 	slowScript := fmt.Sprintf(`set -e
 i=0
@@ -27,7 +27,7 @@ while [ ! -f %q ] && [ $i -lt 300 ]; do
   i=$((i+1))
 done
 test -f %q
-printf '{"outcome":"done","summary":"slow done"}' > "$FACTORY_OUT/outcome.json"`, slowWaitFile, slowWaitFile)
+factory outcome done --note 'slow done'`, slowWaitFile, slowWaitFile)
 
 	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fastScript}})
 	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": slowScript}})
@@ -69,7 +69,7 @@ printf '{"outcome":"done","summary":"slow done"}' > "$FACTORY_OUT/outcome.json"`
 		}
 	}()
 
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if !completedFast.Load() {
@@ -89,12 +89,12 @@ func TestParallelWritableNodesDisambiguateBranches(t *testing.T) {
 echo "from a" > a.txt
 git add a.txt
 git commit -q -m "feat: a"
-printf '{"outcome":"done","summary":"a done"}' > "$FACTORY_OUT/outcome.json"`
+factory outcome done --note 'a done'`
 	scriptB := `set -e
 echo "from b" > b.txt
 git add b.txt
 git commit -q -m "feat: b"
-printf '{"outcome":"done","summary":"b done"}' > "$FACTORY_OUT/outcome.json"`
+factory outcome done --note 'b done'`
 
 	f.setAgent("coder_a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptA}})
 	f.setAgent("coder_b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": scriptB}})
@@ -107,7 +107,7 @@ printf '{"outcome":"done","summary":"b done"}' > "$FACTORY_OUT/outcome.json"`
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"comment.put": "b"}}}}},
 	}
 
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	runs := f.runs()

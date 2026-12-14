@@ -46,7 +46,7 @@ else
   printf '%s\n' "$prompt" > initial.txt
   git add initial.txt
   git commit -q -m "initial"
-  printf '{"outcome":"done","summary":"initial"}' > "$FACTORY_OUT/outcome.json"
+  factory outcome done --note 'initial'
 fi
 `
 	if err := os.WriteFile(agentBin, []byte(script), 0o755); err != nil {
@@ -249,7 +249,7 @@ func (f *fakeContainerExec) Prepare(_ context.Context, spec runtimekit.Workspace
 	return runtimekit.Workspace{
 		RunID: spec.RunID, RootDir: "/workspace", WorkDir: "/workspace/app",
 		WriteRepo: "app", RepoDirs: map[string]string{"app": "/workspace/app"},
-		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
+		SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
 	}, nil
 }
 func (f *fakeContainerExec) Start(_ context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {

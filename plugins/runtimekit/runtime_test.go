@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -349,46 +348,6 @@ func TestListDownloadHosts(t *testing.T) {
 	}
 	if got, want := ListDownloadHosts(tools), []string{"one.example", "two.example"}; !slices.Equal(got, want) {
 		t.Fatalf("hosts %q want %q", got, want)
-	}
-}
-
-func TestOutcomeAtomicWriteRead(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "out")
-	if _, err := ReadOutcome(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("want ErrNotExist, got %v", err)
-	}
-	if err := WriteOutcome(dir, core.OutcomeReport{Node: "n"}); err == nil {
-		t.Fatal("want error for empty outcome")
-	}
-	if err := WriteOutcome(dir, core.OutcomeReport{Node: "n", Outcome: "ok", Note: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteOutcome(dir, core.OutcomeReport{Node: "n", Outcome: "again"}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := ReadOutcome(dir)
-	if err != nil || r.Outcome != "again" {
-		t.Fatalf("%+v %v", r, err)
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("temp files left behind: %v", entries)
-	}
-}
-
-func TestOutcomeFileKeepsDataFlat(t *testing.T) {
-	dir := t.TempDir()
-	rep := core.OutcomeReport{Node: "n", Outcome: "done", Data: map[string]any{"summary": "s", "reviewers": []any{"a"}}}
-	if err := WriteOutcome(dir, rep); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, outcomeFile))
-	if err != nil || !strings.Contains(string(raw), `"summary"`) || strings.Contains(string(raw), `"data"`) {
-		t.Fatalf("outcome file must be flat: %s %v", raw, err)
-	}
-	got, err := ReadOutcome(dir)
-	if err != nil || got.DataString("summary") != "s" || len(got.Data["reviewers"].([]any)) != 1 {
-		t.Fatalf("got %+v %v", got, err)
 	}
 }
 

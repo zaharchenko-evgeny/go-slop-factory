@@ -328,9 +328,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	r := e.run(ws.RunID)
 	if r == nil {
 		out.State = core.RunStateLost
-		var err error
-		out.Outcome, err = common.ReadOutcome(ws.OutDir)
-		return out, err
+		return out, nil
 	}
 	select {
 	case <-r.done:
@@ -355,9 +353,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 			f.Close()
 		}
 	}
-	var err error
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }
 
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {

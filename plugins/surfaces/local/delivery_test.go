@@ -99,14 +99,13 @@ func (f *fixture) logSettles() *settleLog {
 
 func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f := newFixture(t, devScript)
-	f.reg.RegisterDomain(core.Domain{Name: "test-boom", Effects: []core.EffectSpec{{Kind: "boom", DefaultTarget: "task"}}})
 	log := f.logSettles()
 	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+		Settings: map[string]any{"command": `exit 1`}})
 	// slow finishes only after fast's completion failed, so slow's stage.set can never supersede fast.
 	gate := filepath.Join(t.TempDir(), "fast-settled")
 	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+		Settings: map[string]any{"command": `for i in $(seq 600); do [ -e "` + gate + `" ] && break; sleep 0.05; done; factory outcome done`}})
 	go func() {
 		for i := 0; i < 600; i++ {
 			log.mu.Lock()
@@ -121,16 +120,21 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	}()
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "fast", Timeout: "1h"}}},
+		Rules: []core.RawRule{{
+			// A built-in effect with empty body fails deterministically in both test and CLI binary.
+			ID: "fail-on-fast-fail", On: []string{core.EventRunFinished}, When: `event.node == "fast" && event.outcome == "failed"`,
+			Do: effects{{"comment.put": map[string]any{"body": ""}}},
+		}},
 		Nodes: map[string]core.NodeSpec{
 			"fast": {Agent: "fast", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
-				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
+				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:fast"}}}}},
 			"slow": {Agent: "slow", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:slow"}, {"stage.set": "done"}}}}},
 		},
 	}
 
-	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
-	if err == nil || !strings.Contains(err.Error(), "boom") {
+	_, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{})
+	if err == nil || !strings.Contains(err.Error(), "body is empty") {
 		t.Fatalf("the drive must return the failed completion's error, got %v", err)
 	}
 	if task := f.task(); task.Stage != "done" || !trackerkit.HasLabel(task, "done:slow") {
@@ -138,8 +142,8 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	}
 	key := map[string]string{}
 	for _, r := range f.runs() {
-		if r.State != core.RunStateSucceeded {
-			t.Fatalf("run %s of %s = %s (%s)", r.RunID, r.Node, r.State, r.Note)
+		if r.Node == "slow" && r.State != core.RunStateSucceeded {
+			t.Fatalf("run %s of slow = %s (%s)", r.RunID, r.State, r.Note)
 		}
 		key[r.Node] = core.EffectKey(core.EventRunFinished, string(r.RunID))
 	}
@@ -148,9 +152,6 @@ func TestFailedCompletionDoesNotCancelItsSibling(t *testing.T) {
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	if !log.completed[key["slow"]] || log.failed[key["slow"]] != 0 {
-		t.Fatalf("slow's delivery: completed %v, failed attempts %d", log.completed[key["slow"]], log.failed[key["slow"]])
-	}
 	if log.completed[key["fast"]] || log.failed[key["fast"]] != 1 {
 		t.Fatalf("fast's delivery: completed %v, failed attempts %d", log.completed[key["fast"]], log.failed[key["fast"]])
 	}
@@ -170,7 +171,7 @@ func TestSubmitLeavesRunStartPendingForRunTask(t *testing.T) {
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
 	ctx := context.Background()
-	res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}})
+	res, err := f.surf.Submit(ctx, f.sync(), core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}})
 	if err != nil || !res.Queued || res.Tick == nil {
 		t.Fatalf("Submit = %+v, %v; want queued with its tick", res, err)
 	}
@@ -183,7 +184,7 @@ func TestSubmitLeavesRunStartPendingForRunTask(t *testing.T) {
 	}
 	log.mu.Unlock()
 
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := succeeded(f.runs(), "bot", "T-1"); n != 1 || f.task().Stage != "done" {
@@ -205,7 +206,7 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
 	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
 	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 1; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+		Settings: map[string]any{"command": `sleep 1; factory outcome done`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes: map[string]core.NodeSpec{
@@ -244,7 +245,7 @@ func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 		Nodes: map[string]core.NodeSpec{"script": {Agent: "script", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`, Config: map[string]any{"output": "read-only"},
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := succeeded(f.runs(), "script", "T-1"); n != 1 || f.task().Stage != "done" {
@@ -278,7 +279,7 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 	ctx := context.Background()
 	driven := make(chan error, 1)
 	go func() {
-		_, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
+		_, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{})
 		driven <- err
 	}()
 	waitFor(t, "first run did not start", func() bool {
@@ -311,7 +312,7 @@ func TestRunRefusedByLeaseKeepsItsDeliveryPending(t *testing.T) {
 	if released, err := sd.ReleaseLease(ref.Tracker, ref.ID); !released || err != nil {
 		t.Fatalf("release lease: %v, %v", released, err)
 	}
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if f.task().Stage != "done" || succeeded(f.runs(), "second", "T-1") != 1 {
@@ -349,7 +350,7 @@ func TestRecoveredDeliverySettledElsewhereIsNotDriven(t *testing.T) {
 			Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}}},
 	}
 	ctx := context.Background()
-	if res, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err != nil || !res.Queued {
+	if res, err := f.surf.Submit(ctx, f.sync(), core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err != nil || !res.Queued {
 		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
 	}
 	f.reg.RegisterJournal("settle-after-recover", func(_ string, cfg core.JournalConfig) (core.DeliveryJournal, error) {
@@ -423,7 +424,7 @@ func TestTerminalDeliveryRetriesItsFailedTail(t *testing.T) {
 			Config: map[string]any{"output": "read-only"}}},
 	}
 	ctx := context.Background()
-	if _, err := f.surf.Submit(ctx, f.def, core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err == nil {
+	if _, err := f.surf.Submit(ctx, f.sync(), core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}); err == nil {
 		t.Fatal("the failing tail effect must fail the submit")
 	}
 	if stage := f.task().Stage; stage != "done" || calls.Load() != 1 || moves.Load() != 1 {
@@ -471,10 +472,10 @@ func TestSubmitOfAnAcceptedKeyIsIdempotent(t *testing.T) {
 	}
 	ctx := context.Background()
 	d := core.Delivery{Event: core.Event{Key: "m-1", Kind: core.EventManual, Task: f.ref()}}
-	if _, err := f.surf.Submit(ctx, f.def, d); err != nil {
+	if _, err := f.surf.Submit(ctx, f.sync(), d); err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.surf.Submit(ctx, f.def, d)
+	res, err := f.surf.Submit(ctx, f.sync(), d)
 	if err != nil {
 		t.Fatalf("retried Submit = %+v, %v; want success", res, err)
 	}

@@ -37,7 +37,7 @@ func TestToolCheckIgnoresADirtyDefinitionCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("a dirty definition checkout must not fail the run: %v", err)
 	}
 	if task := f.task(); task.Stage != "done" || !task.Closed {
@@ -57,7 +57,7 @@ func TestFailedToolCheckInTheWorkspaceClosesTheRunLost(t *testing.T) {
 	git(t, seed, "commit", "-m", "break the checks")
 	git(t, seed, "push", filepath.Join(f.vcsDir, "app.git"), "main")
 
-	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
+	_, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{})
 	if err == nil || !strings.Contains(err.Error(), "install tools") || !strings.Contains(err.Error(), "checks failed in") {
 		t.Fatalf("want an install tools failure carrying the check output, got %v", err)
 	}

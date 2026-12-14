@@ -3,6 +3,8 @@ package pod
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,7 +164,7 @@ func TestNewReadsTemplateRelativeToBaseDir(t *testing.T) {
 	}
 }
 
-func TestTarRoundTripAndSafety(t *testing.T) {
+func TestWriteTarFollowsLinksAndSkipsDangling(t *testing.T) {
 	src := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -181,42 +183,36 @@ func TestTarRoundTripAndSafety(t *testing.T) {
 
 	var buf bytes.Buffer
 	must(writeTar(&buf, []string{src, ""}, []memFile{{Path: "/run/secret.sh", Data: []byte("x"), Mode: 0o600}}))
-	dest := t.TempDir()
-	must(extractTar(&buf, dest))
+	got, modes := map[string]string{}, map[string]int64{}
+	tr := tar.NewReader(&buf)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		must(err)
+		if h.Typeflag == tar.TypeReg {
+			b, err := io.ReadAll(tr)
+			must(err)
+			got[h.Name], modes[h.Name] = string(b), h.Mode
+		}
+	}
 	for rel, want := range map[string]string{
 		strings.TrimPrefix(src, "/") + "/a.txt":     "A",
 		strings.TrimPrefix(src, "/") + "/sub/b.txt": "B",
 		strings.TrimPrefix(src, "/") + "/link.txt":  "A", // links are followed
 		"run/secret.sh": "x",
 	} {
-		got, err := os.ReadFile(filepath.Join(dest, rel))
-		if err != nil || string(got) != want {
-			t.Errorf("%s = %q, %v; want %q", rel, got, err, want)
+		if got[rel] != want {
+			t.Errorf("%s = %q; want %q", rel, got[rel], want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dest, strings.TrimPrefix(src, "/"), "dangling")); err == nil {
+	if _, ok := got[strings.TrimPrefix(src, "/")+"/dangling"]; ok {
 		t.Error("dangling link must be skipped")
 	}
-	if fi, _ := os.Stat(filepath.Join(dest, "run/secret.sh")); fi == nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("secret mode = %v", fi)
+	if modes["run/secret.sh"] != 0o600 {
+		t.Errorf("secret mode = %o", modes["run/secret.sh"])
 	}
-
-	hostile := bytes.NewBuffer(nil)
-	must(writeRawTar(hostile, "../escape"))
-	if err := extractTar(hostile, dest); err == nil || !strings.Contains(err.Error(), "escapes") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func writeRawTar(w *bytes.Buffer, name string) error {
-	tw := tar.NewWriter(w)
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: 1, Typeflag: tar.TypeReg}); err != nil {
-		return err
-	}
-	if _, err := tw.Write([]byte("x")); err != nil {
-		return err
-	}
-	return tw.Close()
 }
 
 func TestEnvScriptQuotesAndRejectsBadNames(t *testing.T) {
@@ -230,9 +226,9 @@ func TestEnvScriptQuotesAndRejectsBadNames(t *testing.T) {
 }
 
 func TestLauncherAndScriptsAreWellFormed(t *testing.T) {
-	ws := runtimekit.Workspace{RunID: "r", OutDir: "/o/out", ConfigDir: "/o/cfg"}
+	ws := runtimekit.Workspace{RunID: "r", ConfigDir: "/o/cfg"}
 	l := string(launcher(ws, "/workspace/app", common.WrapPrompt(runtimekit.AgentCmd{Binary: "ag", Args: []string{"a b"}, PromptFile: "/o/cfg/p.md"}, ""), false))
-	for _, want := range []string{"( cd '/workspace/app' && exec 'sh' '-c'", "'a b'", "> '/o/out/agent.log' 2>&1", "mv '/o/out/exit.tmp' '/o/out/exit'", ". '/o/cfg/secrets.sh'"} {
+	for _, want := range []string{"( cd '/workspace/app' && exec 'sh' '-c'", "'a b'", "> '/o/cfg/agent.log' 2>&1", "mv '/o/cfg/exit.tmp' '/o/cfg/exit'", ". '/o/cfg/secrets.sh'"} {
 		if !strings.Contains(l, want) {
 			t.Errorf("launcher lacks %q:\n%s", want, l)
 		}

@@ -25,7 +25,7 @@ func specFor(t *testing.T, id string, repos ...core.RepoSpec) runtimekit.Workspa
 	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state, TaskKey: "env-t1",
 		Environment: core.EnvironmentSpec{Repos: repos},
-		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		SkillsDir:   filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 		DefinitionDir: t.TempDir(),
 	}
 }
@@ -68,7 +68,6 @@ func TestPodKittest(t *testing.T) {
 func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
-	k.outFiles = map[string]string{"outcome.json": `{"node":"dev","outcome":"done"}`}
 	t.Setenv("HOST_TOKEN", "s3cr3t-value")
 	e := newExec(t, Config{Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}, Env: []string{"PLAIN=1"}}, FactoryImage: "orch:1"}, k)
 	sp := specFor(t, "run-1", core.RepoSpec{Name: "app", URL: "https://example.com/app.git", Write: true})
@@ -83,7 +82,7 @@ func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen strings.Builder
-	cmd := runtimekit.AgentCmd{Binary: "agent", Args: []string{"--flag"}, Env: map[string]string{"FACTORY_OUT": sp.OutDir}, Stdout: &seen}
+	cmd := runtimekit.AgentCmd{Binary: "agent", Args: []string{"--flag"}, Env: map[string]string{"FACTORY_RUN_ID": "run-1"}, Stdout: &seen}
 	h, err := e.Start(ctx, ws, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +94,7 @@ func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != core.RunStateSucceeded || out.Outcome == nil || out.Outcome.Outcome != "done" {
+	if out.State != core.RunStateSucceeded {
 		t.Fatalf("out = %+v", out)
 	}
 	if want := "hello from factory-fx-run-1\nsecond line\n"; out.Stdout != want || seen.String() != want {
@@ -108,7 +107,7 @@ func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	}
 	p := k.pod("factory-fx-run-1")
 	envFile := p.uploadData[strings.TrimPrefix(envPath(ws), "/")]
-	for _, want := range []string{"export API_KEY='s3cr3t-value'\n", "export PLAIN='1'\n", "export FACTORY_OUT="} {
+	for _, want := range []string{"export API_KEY='s3cr3t-value'\n", "export PLAIN='1'\n", "export FACTORY_RUN_ID="} {
 		if !strings.Contains(envFile, want) {
 			t.Errorf("env file lacks %q:\n%s", want, envFile)
 		}
@@ -122,9 +121,6 @@ func TestRunLifecycleCopiesFilesAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	manifest := p.manifest["spec"].(map[string]any)
 	if manifest["automountServiceAccountToken"] != false || len(manifest["initContainers"].([]any)) != 1 {
 		t.Errorf("manifest spec: %+v", manifest)
-	}
-	if b, _ := os.ReadFile(filepath.Join(sp.OutDir, "outcome.json")); !strings.Contains(string(b), "done") {
-		t.Errorf("outcome not copied back: %q", b)
 	}
 	if err := e.Teardown(ctx, ws.RunID); err != nil {
 		t.Fatal(err)

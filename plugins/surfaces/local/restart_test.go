@@ -17,6 +17,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -26,7 +27,7 @@ import (
 // the journal, so the key it claims ends :1.
 func (f *fixture) devStartKey() string {
 	f.t.Helper()
-	res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{DryRun: true})
+	res, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{DryRun: true})
 	if err != nil || len(res.Effects) != 1 || res.Effects[0].Kind != core.EffectRunStart {
 		f.t.Fatalf("dry run = %+v, %v", res, err)
 	}
@@ -99,7 +100,7 @@ func TestCancelledRunReleasesItsStartKey(t *testing.T) {
 	}
 	j.Close()
 
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.task().Stage; st != "in-review" {
@@ -116,7 +117,7 @@ func TestFailedRunIsNotRunAgainByALaterDrive(t *testing.T) {
 	f := newFixture(t, `exit 1`)
 	ctx := context.Background()
 	for i := 0; i < 2; i++ {
-		if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+		if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -156,7 +157,7 @@ func startPausedDaemon(t *testing.T, f *fixture) (pushing <-chan struct{}, stop 
 	setVCSProvider(f, "git", core.ProviderConfig{Adapter: "pause-publication"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- f.surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
@@ -178,14 +179,14 @@ type completionFaultJournal struct {
 }
 
 func (j completionFaultJournal) AcceptEvent(ctx context.Context, d core.Delivery) (bool, error) {
-	if j.mode == "accept" && d.Event.Kind == core.EventRunFinished && j.fault.Load() {
+	if j.mode == "accept" && (d.Event.Kind == core.EventRunFinished || d.Event.Kind == trackerkit.EventStageSetRequested) && j.fault.Load() {
 		return false, errors.New("injected accept error")
 	}
 	return j.Journal.AcceptEvent(ctx, d)
 }
 
 func (j completionFaultJournal) FinishRun(ctx context.Context, id core.RunID, st core.RunState, outcome, note string) error {
-	if j.mode == "finish" && st == core.RunStateSucceeded && j.fault.Load() {
+	if j.mode == "finish" && (st == core.RunStateSucceeded || st == core.RunStateFailed) && j.fault.Load() {
 		return errors.New("injected finish error")
 	}
 	return j.Journal.FinishRun(ctx, id, st, outcome, note)
@@ -196,8 +197,25 @@ func (j completionFaultJournal) FinishRun(ctx context.Context, id core.RunID, st
 func TestRestartSettlesRunLeftActiveByJournalFailure(t *testing.T) {
 	for _, mode := range []string{"accept", "finish"} {
 		t.Run(mode, func(t *testing.T) {
-			// A fresh run checks out the branch its lost run already published: nothing is left to commit.
-			f := newFixture(t, strings.Replace(devScript, "git commit -q", "git diff --cached --quiet || git commit -q", 1))
+			// accept: commit via stage evidence so completeAgent emits evidence.stage through j.AcceptEvent.
+			// finish: exit 1 so completeAgent accepts run.finished before FinishRun fails, then restart finishes it.
+			script := `set -e
+echo "tick" >> main.go
+git add main.go
+git commit -q -m "feat: add main"
+`
+			wantStage := "in-review"
+			if mode == "finish" {
+				script = `exit 1`
+				wantStage = "blocked"
+			}
+			f := newFixture(t, script)
+			f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
+			f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "false"}
+			f.def.Workflow.Rules = append(f.def.Workflow.Rules, core.RawRule{
+				ID: "failed-to-blocked", On: []string{core.EventRunFinished}, When: `event.outcome == "failed" && task.stage != "blocked"`,
+				Do: effects{{"stage.set": "blocked"}},
+			})
 			// The review start would race the stop below; this test only asserts the recovered dev run.
 			delete(f.def.Workflow.Nodes, "review")
 			ctx := context.Background()
@@ -217,7 +235,7 @@ func TestRestartSettlesRunLeftActiveByJournalFailure(t *testing.T) {
 			}
 			f.surf = surf
 
-			if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err == nil || !strings.Contains(err.Error(), "injected "+mode+" error") {
+			if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err == nil || !strings.Contains(err.Error(), "injected "+mode+" error") {
 				t.Fatalf("run error = %v, want the injected journal error", err)
 			}
 			runs := f.runs()
@@ -231,12 +249,12 @@ func TestRestartSettlesRunLeftActiveByJournalFailure(t *testing.T) {
 
 			fail.Store(false)
 			stop := startDaemon(t, f)
-			waitFor(t, "the run left active did not complete", func() bool { return f.task().Stage == "in-review" })
+			waitFor(t, "the run left active did not complete", func() bool { return f.task().Stage == wantStage })
 			stop()
 			runs = f.runs()
 			switch mode {
 			case "finish":
-				if len(runs) != 1 || runs[0].RunID != runID || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+				if len(runs) != 1 || runs[0].RunID != runID || runs[0].State != core.RunStateFailed || runs[0].Outcome != "failed" {
 					t.Fatalf("run records = %+v, want original run %s finished from its accepted run.finished", runs, runID)
 				}
 			case "accept":
@@ -327,7 +345,7 @@ func TestCancellationDuringPreparePreventsAgentLaunch(t *testing.T) {
 
 	caller := make(chan error, 1)
 	go func() {
-		_, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true})
+		_, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true})
 		caller <- err
 	}()
 	var runID core.RunID
@@ -395,7 +413,7 @@ func TestManualDriveFinishesRunOfAcceptedRunFinished(t *testing.T) {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	if runs := f.runs(); len(runs) != 1 || runs[0].RunID != id || runs[0].State != core.RunStateSucceeded || f.task().Stage != "in-review" {
@@ -405,7 +423,13 @@ func TestManualDriveFinishesRunOfAcceptedRunFinished(t *testing.T) {
 
 // A failed publication fails the run: its run.finished is delivered with run_state=failed.
 func TestFailedPublicationFailsTheRun(t *testing.T) {
-	f := newFixture(t, devScript)
+	// Commit without calling the external factory binary because broken-pr-open is a test-only VCS adapter.
+	const commitOnly = `set -e
+echo 'package main' > main.go
+git add main.go
+git commit -q -m "add main"`
+	f := newFixture(t, commitOnly)
+	f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
 	delete(f.def.Workflow.Nodes, "review")
 	ctx := context.Background()
 	var fail atomic.Bool
@@ -423,7 +447,7 @@ func TestFailedPublicationFailsTheRun(t *testing.T) {
 	setVCSProvider(f, "git", cfg)
 	log := f.logSettles()
 
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	runs := f.runs()
@@ -440,7 +464,13 @@ func TestFailedPublicationFailsTheRun(t *testing.T) {
 // A shutdown during a push is not a failed attempt: the push finishes under the bookkeeping
 // context, and the run completes without a second daemon.
 func TestShutdownDuringPushDoesNotFailPublication(t *testing.T) {
-	f := newFixture(t, devScript)
+	// Commit without calling the external factory binary because pause-publication is a test-only VCS adapter.
+	const commitOnly = `set -e
+echo 'package main' > main.go
+git add main.go
+git commit -q -m "add main"`
+	f := newFixture(t, commitOnly)
+	f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
 	pushing, stop := startPausedDaemon(t, f)
 	select {
 	case <-pushing:
@@ -543,7 +573,7 @@ if [ ! -e %[1]q ]; then
   trap 'exit 0' TERM INT
   while :; do sleep 0.05; done
 fi
-printf '{"outcome":"done","summary":"fresh run"}' > "$FACTORY_OUT/outcome.json"
+factory outcome done --note 'fresh run'
 `, started, workdir)
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
@@ -572,11 +602,13 @@ printf '{"outcome":"done","summary":"fresh run"}' > "$FACTORY_OUT/outcome.json"
 	}
 
 	stop = startDaemon(t, f)
-	waitFor(t, "a fresh run did not finish the task", func() bool { return f.task().Stage == "in-review" })
+	waitFor(t, "a fresh run did not finish the task", func() bool {
+		return f.task().Stage == "in-review" && succeeded(f.runs(), "dev", "T-1") == 1
+	})
 	stop()
 	runs = f.runs()
 	if len(runs) != 2 || runs[1].RunID != interrupted || runs[1].State != core.RunStateLost ||
-		runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "done" {
+		runs[0].State != core.RunStateSucceeded {
 		t.Fatalf("runs after restart = %+v, want %s lost and a fresh run succeeded", runs, interrupted)
 	}
 	if _, err := os.Stat(string(wd)); !errors.Is(err, os.ErrNotExist) {
@@ -614,7 +646,7 @@ func TestInfraLaunchFailureReleasesStartKeyForRetry(t *testing.T) {
 	f.setExecutor("host", runtimekit.ExecutorConfig{Type: "flaky-infra"})
 
 	ctx := context.Background()
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err == nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err == nil {
 		t.Fatal("expected infrastructure launch error on first attempt")
 	}
 	runs := f.runs()
@@ -624,7 +656,7 @@ func TestInfraLaunchFailureReleasesStartKeyForRetry(t *testing.T) {
 
 	// Fix infrastructure and re-drive: the same start_key must be reclaimed and move the task forward.
 	fail.Store(false)
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("retry after infra fix: %v", err)
 	}
 	if f.task().Stage != "in-review" {

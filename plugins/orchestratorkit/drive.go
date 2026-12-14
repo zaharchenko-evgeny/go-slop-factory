@@ -261,6 +261,11 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 				failed = cmp.Or(failed, done.err)
 				continue
 			case done.fin == nil:
+				// The agent applied its outcome itself: a stage it left cancels the runs of that stage.
+				if fresh, err := d.eng.ReadFacts(ctx, envName, ref, nil); err == nil && fresh.Task.Stage != "" && fresh.Task.Stage != done.stage {
+					pending = append(pending, rs.Supersede(fresh.Task.Stage)...)
+					prevProbeSig, noAgentProbes = "", 0
+				}
 				continue
 			}
 			noAgentProbes = 0
@@ -308,15 +313,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			return last, err
 		}
 		probeCount++
-		if terminal {
+		if terminal || nullResult(pr) {
 			wt.recordFirst(ctx, nil, false, nil)
-			d.releaseTaskWorkspace(ctx, envName, ref.ID)
-			released = true
-			return last, nil
-		}
-		if nullResult(pr) {
-			wt.recordFirst(ctx, nil, false, nil)
-			if last == nil && pr != nil {
+			if terminal {
+				d.releaseTaskWorkspace(ctx, envName, ref.ID)
+				released = true
+			} else if last == nil && pr != nil {
 				last = pr.Tick
 			}
 			return last, nil

@@ -56,7 +56,7 @@ func ContainerWorkspace(spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, er
 	ws := runtimekit.Workspace{
 		RunID: spec.RunID, RootDir: ContainerWorkspaceRoot,
 		RepoDirs: map[string]string{}, ReadOnlySet: map[string]bool{}, Meta: map[string]string{"checkout": "container"},
-		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
+		SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
 	}
 	seen := map[string]bool{}
 	for _, r := range spec.Environment.Repos {
@@ -114,11 +114,10 @@ func ContainerMounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg
 		out = append(out, RepoMount{Path: p, ReadOnly: ro})
 	}
 	if spec.TaskRoot != "" {
-		// Reused task containers mount the task metadata root once so every run's out/cfg/skills
+		// Reused task containers mount the task metadata root once so every run's cfg/skills
 		// subdirectories become visible without recreating the container.
 		add(spec.TaskRoot, false)
 	} else {
-		add(ws.OutDir, false)
 		add(ws.ConfigDir, false)
 		add(ws.SkillsDir, true)
 	}

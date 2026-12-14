@@ -78,7 +78,7 @@ type TaskFacts struct {
 	Data          map[string]any    `json:"data,omitempty"`
 }
 
-// OutcomeReport is written by an agent via `factory outcome` (or the local MCP tool) into FACTORY_OUT.
+// OutcomeReport is submitted by an agent via `factory outcome` (or the local MCP tool).
 // Domain-specific payload fields (summary, questions, verdict, children, lessons, ...) live in Data
 // and serialize flat at the top level of JSON for ergonomic CLI/MCP payloads.
 type OutcomeReport struct {

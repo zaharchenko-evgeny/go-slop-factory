@@ -173,7 +173,7 @@ func (m *Manager) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (w
 	ws = runtimekit.Workspace{
 		RunID: spec.RunID, RootDir: root,
 		RepoDirs: map[string]string{}, ReadOnlySet: map[string]bool{}, Meta: map[string]string{},
-		OutDir: spec.OutDir, SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
+		SkillsDir: spec.SkillsDir, ConfigDir: spec.ConfigDir,
 	}
 	seen := map[string]bool{}
 	for _, r := range spec.Environment.Repos {
@@ -270,11 +270,6 @@ func (m *Manager) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (w
 	}
 	if err = m.fill(&ws, spec); err != nil {
 		return ws, err
-	}
-	if spec.OutDir != "" {
-		if err = os.MkdirAll(spec.OutDir, 0o755); err != nil {
-			return ws, err
-		}
 	}
 	b, _ := json.Marshal(marker{Meta: ws.Meta})
 	if err = os.WriteFile(filepath.Join(root, markerFile), b, 0o644); err != nil {

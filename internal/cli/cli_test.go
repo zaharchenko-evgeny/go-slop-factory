@@ -27,7 +27,7 @@ import (
 
 func TestMain(m *testing.M) {
 	// Strip inherited FACTORY_* run variables so running `go test` inside an agent worktree never
-	// mutates the parent run's FACTORY_OUT or leaks FACTORY_NODE/FACTORY_DIR into CLI tests.
+	// applies outcomes as the parent run or leaks FACTORY_NODE/FACTORY_DIR into CLI tests.
 	for _, kv := range os.Environ() {
 		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "FACTORY_") {
 			_ = os.Unsetenv(name)
@@ -208,15 +208,28 @@ nodes:
 		t.Fatalf("expected T-1 stage moved to in-review, got:\n%s", string(updated))
 	}
 
-	// Orchestrated FACTORY_OUT outcome write works too.
-	outDir := t.TempDir()
-	t.Setenv("FACTORY_OUT", outDir)
+	// Inside a run the outcome applies at once from the run's FACTORY_* identity alone; one for a
+	// stage the task already left is dropped by the launch_stage guard.
+	t.Setenv("FACTORY_DIR", dir)
+	t.Setenv("FACTORY_RUN_ID", "run-review")
+	t.Setenv("FACTORY_TASK", "T-1")
 	t.Setenv("FACTORY_NODE", "review")
+	t.Setenv("FACTORY_STAGE", "in-dev")
 	if _, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); err != nil {
-		t.Fatalf("outcome to FACTORY_OUT: %v", err)
+		t.Fatalf("stale outcome in run: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "outcome.json")); err != nil {
-		t.Fatalf("expected outcome.json in FACTORY_OUT: %v", err)
+	if b, _ := os.ReadFile(filepath.Join(tasksDir, "T-1.md")); !strings.Contains(string(b), "stage: in-review") {
+		t.Fatalf("stale outcome moved the task:\n%s", b)
+	}
+	t.Setenv("FACTORY_STAGE", "in-review")
+	if out, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); err != nil {
+		t.Fatalf("outcome in run: %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(tasksDir, "T-1.md")); !strings.Contains(string(b), "stage: done") {
+		t.Fatalf("expected the in-run outcome to move T-1 to done:\n%s", b)
+	}
+	for _, k := range []string{"FACTORY_DIR", "FACTORY_RUN_ID", "FACTORY_STAGE"} {
+		t.Setenv(k, "")
 	}
 
 	// Export static UI snapshot.
@@ -1129,7 +1142,7 @@ func writeTree(t *testing.T, files map[string]string) string {
 
 // begin works without --task for nodes whose triggers carry no task (schedule, webhook, after:).
 func TestBeginTasklessNodes(t *testing.T) {
-	t.Setenv("FACTORY_OUT", "")
+	t.Setenv("FACTORY_RUN_ID", "")
 	dir := writeTree(t, map[string]string{
 		"factory.yaml": `
 name: taskless
@@ -1245,7 +1258,7 @@ func TestOutcomeFlagsLandFlatInData(t *testing.T) {
 		"factory.yaml": `
 name: fx
 trackers:
-  t: { adapter: markdown }
+  t: { adapter: markdown, path: tasks }
 environments:
   main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
 roles:
@@ -1254,6 +1267,7 @@ agents:
   bot: { role: dev, harness: shell }
 `,
 		"roles/dev.md": "work\n",
+		"tasks/T-1.md": "---\nid: T-1\ntitle: One\nstage: ready\n---\n",
 		"workflow.yaml": `
 stages:
   work: [ready]
@@ -1272,33 +1286,36 @@ nodes:
           - stage.set: done
 `,
 	})
-	outDir := t.TempDir()
 	children := filepath.Join(t.TempDir(), "children.json")
 	if err := os.WriteFile(children, []byte(`[{"title":"child","body":"b"}]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "n", "--out", outDir,
+	out, _, err := runCLI(t, "--json", "-C", dir, "outcome", "done", "--dry-run", "--env", "main", "--task", "T-1", "--node", "n",
 		"--summary", "s", "--size-estimate", "7", "--reviewers", "a, b",
-		"--children-file", children, "--field", "extra_note=hello"); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(outDir, "outcome.json"))
+		"--children-file", children, "--field", "extra_note=hello")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
+	m := previewRunData(t, out)
 	if m["summary"] != "s" || m["size_estimate"] != float64(7) || len(m["reviewers"].([]any)) != 2 ||
 		len(m["children"].([]any)) != 1 || m["extra_note"] != "hello" {
-		t.Fatalf("payload = %s", raw)
+		t.Fatalf("payload = %v", m)
 	}
 	for _, unset := range []string{"reason", "verdict", "questions", "walkthrough", "message", "failing_check", "data"} {
 		if _, has := m[unset]; has {
-			t.Fatalf("%q must be omitted when empty: %s", unset, raw)
+			t.Fatalf("%q must be omitted when empty: %v", unset, m)
 		}
 	}
+}
+
+// previewRunData is the outcome payload a `--json outcome --dry-run` tick was decided with.
+func previewRunData(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var tick core.TickResult
+	if err := json.Unmarshal([]byte(out), &tick); err != nil || tick.Facts.Run == nil {
+		t.Fatalf("not a dry-run tick (err %v):\n%s", err, out)
+	}
+	return tick.Facts.Run.Data
 }
 
 func TestOutcomeGeneratedFlagsForPluginEffect(t *testing.T) {
@@ -1306,7 +1323,7 @@ func TestOutcomeGeneratedFlagsForPluginEffect(t *testing.T) {
 		"factory.yaml": `
 name: fx
 trackers:
-  t: { adapter: markdown }
+  t: { adapter: markdown, path: tasks }
 environments:
   main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
 roles:
@@ -1315,6 +1332,7 @@ agents:
   bot: { role: dev, harness: shell }
 `,
 		"roles/dev.md": "work\n",
+		"tasks/T-1.md": "---\nid: T-1\ntitle: One\nstage: ready\n---\n",
 		"workflow.yaml": `
 stages:
   work: [ready]
@@ -1346,21 +1364,17 @@ nodes:
 			},
 		}},
 	})
-	outDir := t.TempDir()
-	if err := app.Run(context.Background(), []string{"-C", dir, "outcome", "acked", "--node", "oncall", "--out", outDir,
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	if err := app.Run(context.Background(), []string{"--json", "-C", dir, "outcome", "acked", "--dry-run", "--env", "main", "--task", "T-1", "--node", "oncall",
 		"--incident-id", "INC-42", "--retry-count", "3"}); err != nil {
 		t.Fatalf("err=%v stderr=%s", err, stderr.String())
 	}
-	rep, err := runtimekit.ReadOutcome(outDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rep.Data["incident_id"] != "INC-42" || rep.Data["retry_count"] != float64(3) {
-		t.Fatalf("unexpected outcome data: %#v", rep.Data)
+	if data := previewRunData(t, stdout.String()); data["incident_id"] != "INC-42" || data["retry_count"] != float64(3) {
+		t.Fatalf("unexpected outcome data: %#v", data)
 	}
 }
 
-func TestOutcomeValidatesRequiredInputsNoteFallbackAndApplyPreservesOut(t *testing.T) {
+func TestOutcomeValidatesRequiredInputsAndNoteFallback(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"factory.yaml": `
 name: fx
@@ -1391,31 +1405,29 @@ nodes:
           - stage.set: local-review
 `,
 	})
-	outDir := t.TempDir()
-	// 1. Missing --summary must fail with exit 2 and write no outcome.json.
-	_, _, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "fix", "--out", outDir)
+	// 1. Missing --summary must fail with exit 2 before anything is applied.
+	_, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "fix")
 	var exitErr *cli.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(err.Error(), "--summary") {
 		t.Fatalf("missing --summary: got err=%v, want exit 2 naming --summary", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(outDir, "outcome.json")); !os.IsNotExist(statErr) {
-		t.Fatalf("invalid outcome must not write outcome.json, stat=%v", statErr)
+	task := filepath.Join(dir, "tasks", "T-1.md")
+	if b, _ := os.ReadFile(task); !strings.Contains(string(b), "stage: local-fix") {
+		t.Fatalf("an invalid outcome moved the task:\n%s", b)
 	}
 	// 2. --note populates summary when summary is expected and unset.
-	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--node", "fix", "--out", outDir, "--note", "Fixed it"); err != nil {
+	out, errOut, err := runCLI(t, "--json", "-C", dir, "outcome", "done", "--dry-run", "--env", "main", "--task", "T-1", "--node", "fix", "--note", "Fixed it")
+	if err != nil {
 		t.Fatalf("outcome --note fallback: %v (%s)", err, errOut)
 	}
-	rep, err := runtimekit.ReadOutcome(outDir)
-	if err != nil || rep.Data["summary"] != "Fixed it" {
-		t.Fatalf("rep=%+v err=%v, want summary='Fixed it'", rep, err)
+	if data := previewRunData(t, out); data["summary"] != "Fixed it" {
+		t.Fatalf("data=%v, want summary='Fixed it'", data)
 	}
-	// 3. --apply must not overwrite an existing FACTORY_OUT/outcome.json.
-	t.Setenv("FACTORY_OUT", outDir)
-	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "fix", "--summary", "Applied summary"); err != nil {
-		t.Fatalf("outcome --apply: %v (%s)", err, errOut)
+	// 3. Outside a run, --task and --node apply it without --apply.
+	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "fix", "--summary", "Applied summary"); err != nil {
+		t.Fatalf("outcome: %v (%s)", err, errOut)
 	}
-	repAfter, err := runtimekit.ReadOutcome(outDir)
-	if err != nil || repAfter.Data["summary"] != "Fixed it" {
-		t.Fatalf("--apply clobbered outcome.json: got %+v (err %v)", repAfter, err)
+	if b, _ := os.ReadFile(task); !strings.Contains(string(b), "stage: local-review") {
+		t.Fatalf("outcome did not move the task:\n%s", b)
 	}
 }

@@ -101,7 +101,7 @@ sequenceDiagram
     Eng->>Surf: RunControl.StartRun / CancelRun
     Surf->>Exec: Prepare workspace → Start agent
     Del->>Del: Settle (complete or retry up to 5×)
-    Exec-->>Surf: outcome.json → run.finished Event
+    Exec->>Surf: factory outcome → tracker transition
 ```
 
 Key architectural rules (enforced by `internal/archtest`):
@@ -254,7 +254,7 @@ Agent and automation:
 | --- | --- |
 | `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
 | `describe [--node <N>]` | Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes, effects, guards, and CLI flags. |
-| `outcome <name> [--apply]` | Write `outcome.json` to `$FACTORY_OUT` or apply the transition via `Surface.Submit`. |
+| `outcome <name> [--apply]` | Validate inputs and apply the node outcome transition synchronously (or via `Surface.Submit` outside a run). |
 | `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
 | `mcp [--out <dir>]` | Serve stdio JSON-RPC MCP tools (`factory_outcome`, `factory_status`). |
 
@@ -307,7 +307,7 @@ agents:
       mcp_format: typed    # write MCP config in this format ("standard" or "typed")
 ```
 
-The process must write `outcome.json` to `$FACTORY_OUT`. Run `factory plugins agent command` for all options.
+The process reports its outcome synchronously via `factory outcome`. Run `factory plugins agent command` for all options.
 
 ### 2. Add an external plugin in any language (`exec`)
 

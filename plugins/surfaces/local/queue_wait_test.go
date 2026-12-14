@@ -62,7 +62,7 @@ func TestWaitingStartDoesNotTripTheStageTimeout(t *testing.T) {
 	})
 	stampStageSince(t, filepath.Join(f.tasksDir, "T-1.md"), time.Now())
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 	task := f.task()
@@ -98,7 +98,7 @@ func TestStageTimeoutFiresRunLostWithoutAStartableNode(t *testing.T) {
 	f.def.Workflow.Nodes["dev"] = node
 	stampStageSince(t, filepath.Join(f.tasksDir, "T-1.md"), time.Now().Add(-5*time.Second))
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 	task := f.task()

@@ -124,7 +124,7 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 // A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
 // returned once the agent was collected, also on a later failure, so the exit code and usage are known.
 // obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
-func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string) (*runtimekit.RunOutput, *runPublication, error) {
+func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string) (*agentOutput, *runPublication, error) {
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
@@ -146,15 +146,15 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if len(writeRepos) > 0 {
 		branch = firstNonEmpty(branchOverride, vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, runID))
 	}
-	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
-	for _, p := range []string{outDir, skillsDir, configDir} {
+	taskKey, taskRoot, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
+	for _, p := range []string{skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return nil, nil, err
 		}
 	}
 	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir, RoleName: roleName, AgentName: node.Agent,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, RoleName: roleName, AgentName: node.Agent,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -178,10 +178,28 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, out.Outcome)
+		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, runtimekit.FinalMessage(out.Stdout))
 		return &out, publication, err
 	}
 	return &out, nil, nil
+}
+
+// runIdentityEnv exports the run identity `factory outcome` and `factory ask` read inside the run.
+func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID) {
+	if d.def.Dir != "" {
+		env["FACTORY_DIR"] = d.def.Dir
+	}
+	env["FACTORY_SURFACE"] = d.s.name
+	env["FACTORY_ENV"] = envName
+	env["FACTORY_RUN_ID"] = string(runID)
+	if node != "" {
+		env["FACTORY_NODE"] = node
+	}
+	if ref.ID != "" {
+		env["FACTORY_TASK"] = ref.ID
+		env["FACTORY_TRACKER"] = ref.Tracker
+		env["FACTORY_STAGE"] = stage
+	}
 }
 
 // agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
@@ -196,8 +214,8 @@ func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Durat
 	return limit
 }
 
-func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, error) {
-	var out runtimekit.RunOutput
+func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, ws runtimekit.Workspace, branch string) (agentOutput, error) {
+	var out agentOutput
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	rk := runtimekit.Config(d.def)
@@ -206,7 +224,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	harness, _ := runtimekit.LookupAgent(d.s.reg, meta.Harness)
 	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
-	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
+	skillsDir, configDir := ws.SkillsDir, ws.ConfigDir
 	var (
 		prompt string
 		mcps   map[string]runtimekit.LocalMCPBinding
@@ -227,16 +245,9 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err != nil {
 		return out, err
 	}
-	if d.def.Dir != "" {
-		env["FACTORY_DIR"] = d.def.Dir
-	}
-	env["FACTORY_ENV"] = envName
-	if meta.Task.ID != "" {
-		env["FACTORY_TASK"] = meta.Task.ID
-		env["FACTORY_TRACKER"] = meta.Task.Tracker
-	}
+	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID)
 	if askPol.Enabled && meta.Task.ID != "" {
-		sockPath, stopAsk, err := askkit.StartAskServer(ctx, outDir, func(reqCtx context.Context, ev core.Event) (int, error) {
+		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
 			if ev.Environment == "" {
 				ev.Environment = envName
 			}
@@ -262,7 +273,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	trackSession := meta.Task.ID != "" && d.ex.Caps().RestoreWorkspace
 	cmd, err := harness.BuildCommand(runtimekit.AgentRunSpec{
 		RunID: runID, Node: nodeName, Model: meta.Model, TrackSession: trackSession, Reasoning: agentSpec.Reasoning,
-		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir,
 		MCPs: mcps, Env: env,
 		Settings: nodeSettings,
 	})
@@ -309,7 +320,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	collectCtx, stopCollect := context.WithCancel(runCtx)
 	defer stopCollect()
 	go d.watchRunCancellation(collectCtx, runID, stopCollect)
-	out, err = d.ex.Collect(collectCtx, ws)
+	out.RunOutput, err = d.ex.Collect(collectCtx, ws)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
@@ -317,12 +328,11 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 		}
 		return out, fmt.Errorf("collect agent output: %w", err)
 	}
-	if out.Outcome != nil && out.Outcome.Usage != nil {
-		out.Usage = *out.Outcome.Usage
-	} else if parsed, ok := d.parseRunUsage(harness, runID, out); ok {
+	if parsed, ok := d.parseRunUsage(harness, runID, out.RunOutput); ok {
 		out.Usage = parsed
 	}
-	return out, d.checkRunResult(ctx, meta, ws, preHead, &out)
+	out.evidenceStage, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
+	return out, err
 }
 
 func tail(s string, n int) string {

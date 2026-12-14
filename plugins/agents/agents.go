@@ -245,7 +245,6 @@ func (h harness) BuildCommand(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd
 func runEnv(spec runtimekit.AgentRunSpec) map[string]string {
 	env := make(map[string]string, len(spec.Env)+4)
 	maps.Copy(env, spec.Env)
-	env["FACTORY_OUT"] = spec.OutDir
 	env["FACTORY_RUN_ID"] = string(spec.RunID)
 	env["FACTORY_NODE"] = spec.Node
 	env["FACTORY_SKILLS_DIR"] = spec.SkillsDir

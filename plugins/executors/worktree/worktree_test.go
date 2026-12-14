@@ -55,7 +55,7 @@ func newSpec(t *testing.T, id string, repos ...core.RepoSpec) runtimekit.Workspa
 	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos},
-		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		SkillsDir:   filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 	}
 }
 
@@ -78,7 +78,7 @@ func TestCapsAndName(t *testing.T) {
 	}
 }
 
-func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
+func TestRunCollectsOutputAndLog(t *testing.T) {
 	ctx := context.Background()
 	e := mustNew(t, Config{})
 	spec := newSpec(t, "r1")
@@ -89,8 +89,8 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	if _, ok := e.book.Get("r1"); !ok || e.proc("r1") != nil {
 		t.Fatal("run is not pending before start")
 	}
-	script := `echo out-line; echo err-line >&2; pwd -P; printf '{"node":"dev","outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
-	h, err := e.Start(ctx, ws, shell(script, map[string]string{"FACTORY_OUT": ws.OutDir}))
+	script := `echo out-line; echo err-line >&2; pwd -P`
+	h, err := e.Start(ctx, ws, shell(script, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +111,6 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	if strings.Contains(out.Stdout, "err-line") || !strings.Contains(out.Stderr, "err-line") {
 		t.Fatalf("streams mixed: stdout=%q stderr=%q", out.Stdout, out.Stderr)
 	}
-	if out.Outcome == nil || out.Outcome.Outcome != "done" {
-		t.Fatalf("outcome = %+v", out.Outcome)
-	}
 	log, err := os.ReadFile(filepath.Join(spec.StateDir, "logs", "r1", "output.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +120,7 @@ func TestRunCollectsOutputLogAndOutcome(t *testing.T) {
 	}
 }
 
-func TestFailureExitCodeAndMissingOutcome(t *testing.T) {
+func TestFailureExitCode(t *testing.T) {
 	ctx := context.Background()
 	e := mustNew(t, Config{})
 	ws, err := e.Prepare(ctx, newSpec(t, "r2"))
@@ -137,20 +134,8 @@ func TestFailureExitCodeAndMissingOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != core.RunStateFailed || out.ExitCode != 3 || out.Outcome != nil {
+	if out.State != core.RunStateFailed || out.ExitCode != 3 {
 		t.Fatalf("out = %+v", out)
-	}
-}
-
-func TestMalformedOutcomeIsAnError(t *testing.T) {
-	ctx := context.Background()
-	e := mustNew(t, Config{})
-	ws, _ := e.Prepare(ctx, newSpec(t, "r3"))
-	if _, err := e.Start(ctx, ws, shell(`echo '{' > "$FACTORY_OUT/outcome.json"`, map[string]string{"FACTORY_OUT": ws.OutDir})); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Collect(ctx, ws); err == nil {
-		t.Fatal("want parse error for malformed outcome.json")
 	}
 }
 
@@ -357,24 +342,25 @@ func TestWorktreeKittest(t *testing.T) {
 	kittest.Run(t, func(t *testing.T) kittest.Harness {
 		e := mustNew(t, Config{})
 		var mu sync.Mutex
-		outDirs := map[core.RunID]string{}
+		gateDirs := map[core.RunID]string{}
 		return kittest.Harness{
 			Executor: e,
 			Spec: func(id core.RunID) runtimekit.WorkspaceSpec {
 				sp := newSpec(t, string(id))
 				mu.Lock()
-				outDirs[id] = sp.OutDir
+				gateDirs[id] = sp.ConfigDir
 				mu.Unlock()
 				return sp
 			},
 			RunCmd: func(runtimekit.Workspace) runtimekit.AgentCmd { return shell("true", nil) },
 			LongCmd: func(ws runtimekit.Workspace) runtimekit.AgentCmd {
-				return shell(`while [ ! -f "$FACTORY_OUT/go" ]; do sleep 0.02; done`, map[string]string{"FACTORY_OUT": ws.OutDir})
+				return shell(`while [ ! -f "$GATE_DIR/go" ]; do sleep 0.02; done`, map[string]string{"GATE_DIR": ws.ConfigDir})
 			},
 			ReleaseLong: func(id core.RunID) {
 				mu.Lock()
-				dir := outDirs[id]
+				dir := gateDirs[id]
 				mu.Unlock()
+				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "go"), []byte("1"), 0o644)
 			},
 		}

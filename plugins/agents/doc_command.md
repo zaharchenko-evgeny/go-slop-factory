@@ -25,7 +25,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Placeholders
 
-`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{out_dir}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`), `{work_dir}`, `{task_id}`, `{env}`, `{branch}`.
+`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`), `{work_dir}`, `{task_id}`, `{env}`, `{branch}`.
 
 - An unknown lowercase placeholder such as `{modle}` fails the run. Text like `{"a":1}` is not a placeholder.
 - A plain string argument keeps an empty expansion as an empty argument.
@@ -39,13 +39,13 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Environment
 
-Same as the other harnesses: `FACTORY_OUT`, `FACTORY_RUN_ID`, `FACTORY_NODE`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env` and `roles.<name>.env`.
+Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env` and `roles.<name>.env`.
 
 ## Caveats
 
 - A missing `binary` fails the run.
 - `mcp_format` with MCP servers needs a config directory; an unsupported format fails the run.
-- The process must write `outcome.json` to `$FACTORY_OUT`, or the run fails for a missing outcome.
+- The process reports its outcome synchronously via `factory outcome <name> [flags]`.
 
 ## Session resume
 
@@ -70,7 +70,6 @@ agents:
         - ["--model", "{model}"]
         - ["--effort", "{reasoning}"]
         - ["--mcp-config", "{mcp_config}"]
-        - --out={out_dir}
       stdin: true
       mcp_format: typed
 ```

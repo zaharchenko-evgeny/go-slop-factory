@@ -65,16 +65,14 @@ func liveRun(t *testing.T, e *Executor, id, script string) (runtimekit.Workspace
 	}
 	t.Cleanup(func() { _ = e.Teardown(context.Background(), core.RunID(id)) })
 	var seen strings.Builder
-	cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}, Stdout: &seen}
+	cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script}, Stdout: &seen}
 	return ws, cmd, &seen
 }
 
-const writeOutcome = `echo '{"node":"dev","outcome":"done","note":"from pod"}' > "$FACTORY_OUT/outcome.json"`
-
-func TestLiveRunCollectsOutcomeAndTearsDown(t *testing.T) {
+func TestLiveRunCollectsOutputAndTearsDown(t *testing.T) {
 	e, kctx := liveExecutor(t, nil)
 	id := fmt.Sprintf("it-ok-%d", time.Now().UnixNano())
-	ws, cmd, seen := liveRun(t, e, id, "git --version; echo hello-from-pod; "+writeOutcome)
+	ws, cmd, seen := liveRun(t, e, id, "git --version; echo hello-from-pod")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if _, err := e.Start(ctx, ws, cmd); err != nil {
@@ -87,7 +85,7 @@ func TestLiveRunCollectsOutcomeAndTearsDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != core.RunStateSucceeded || out.Outcome == nil || out.Outcome.Outcome != "done" || out.Outcome.Note != "from pod" {
+	if out.State != core.RunStateSucceeded {
 		t.Fatalf("out = %+v", out)
 	}
 	if !strings.Contains(out.Stdout, "hello-from-pod") || !strings.Contains(seen.String(), "git version") {
@@ -114,7 +112,7 @@ func TestLiveCollectSurvivesKilledLogStream(t *testing.T) {
 		}
 	})
 	id := fmt.Sprintf("it-kill-%d", time.Now().UnixNano())
-	ws, cmd, seen := liveRun(t, e, id, "echo one; sleep 5; echo two; sleep 3; echo three; "+writeOutcome)
+	ws, cmd, seen := liveRun(t, e, id, "echo one; sleep 5; echo two; sleep 3; echo three")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if _, err := e.Start(ctx, ws, cmd); err != nil {
@@ -124,7 +122,7 @@ func TestLiveCollectSurvivesKilledLogStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != core.RunStateSucceeded || out.Outcome == nil {
+	if out.State != core.RunStateSucceeded {
 		t.Fatalf("out = %+v", out)
 	}
 	if want := "one\ntwo\nthree\n"; out.Stdout != want || seen.String() != want {
@@ -185,7 +183,7 @@ func TestLiveNetworkPolicyBlocksEgressUnderNone(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = e.Teardown(context.Background(), ws.RunID) })
-			cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", probe + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+			cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", probe + "true"}}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			if _, err := e.Start(ctx, ws, cmd); err != nil {
@@ -300,7 +298,7 @@ func (c *capacityEnv) runTask(t *testing.T, sp runtimekit.WorkspaceSpec, script 
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script + "; " + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+	cmd := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", script}}
 	if _, err := c.e.Start(ctx, ws, cmd); err != nil {
 		t.Fatalf("start %s: %v", sp.RunID, err)
 	}
@@ -414,7 +412,7 @@ func TestLiveRunWaitsForQuotaAndStartsWhenFirstFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws2, _ := prep("it-q2")
-	cmd2 := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", "echo second-ran; " + writeOutcome}, Env: map[string]string{"FACTORY_OUT": ws2.OutDir}}
+	cmd2 := runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", "echo second-ran"}}
 	done := make(chan error, 1)
 	go func() { _, err := c.e.Start(ctx, ws2, cmd2); done <- err }()
 

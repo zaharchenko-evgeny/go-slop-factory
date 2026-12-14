@@ -70,7 +70,7 @@ func startDaemon(t *testing.T, f *fixture) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- f.surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -132,14 +132,14 @@ func TestTaskLockedByAnotherDriver(t *testing.T) {
 	}
 	defer lock.Release()
 
-	_, err = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
+	_, err = f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{})
 	if !errors.Is(err, statekit.ErrTaskLocked) || !strings.Contains(err.Error(), "pid "+strconv.Itoa(os.Getpid())) {
 		t.Fatalf("RunTask on a locked task: %v", err)
 	}
 	if st := f.task().Stage; st != "in-dev" || len(f.runs()) != 0 || f.pr() != nil {
 		t.Fatalf("RunTask applied something: stage %q runs %+v pr %+v", st, f.runs(), f.pr())
 	}
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{DryRun: true}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{DryRun: true}); err != nil {
 		t.Fatalf("dry run must not need the lock: %v", err)
 	}
 

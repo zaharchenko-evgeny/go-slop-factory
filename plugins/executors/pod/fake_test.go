@@ -28,8 +28,7 @@ type fakeKube struct {
 	policies    map[string]map[string]any // applied NetworkPolicies by name
 	isLong      func(pod string) bool
 	listIDs     func() []string
-	failFollows int               // next N follow calls send half their data, then fail
-	outFiles    map[string]string // what `tar -cf` returns from the out dir
+	failFollows int // next N follow calls send half their data, then fail
 	shellOut    func(pod, script string) (string, error)
 	quotaLeft   int          // next N creates are rejected for the namespace quota
 	statuses    []fakeStatus // served one per `get pod -o json`, the last one repeats
@@ -286,8 +285,6 @@ func (k *fakeKube) exec(ctx context.Context, args []string, c kubekit.Call) (kub
 	switch {
 	case argv[0] == "tar" && argv[1] == "-xf":
 		return kubekit.Result{}, k.upload(p, c.Stdin)
-	case argv[0] == "tar" && argv[1] == "-cf":
-		return kubekit.Result{}, k.download(c.Stdout)
 	case argv[0] == "cat":
 		k.mu.Lock()
 		defer k.mu.Unlock()
@@ -319,19 +316,6 @@ func (k *fakeKube) upload(p *fakePod, r io.Reader) error {
 	p.uploads = append(p.uploads, names)
 	k.mu.Unlock()
 	return nil
-}
-
-func (k *fakeKube) download(w io.Writer) error {
-	tw := tar.NewWriter(w)
-	_ = tw.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755})
-	k.mu.Lock()
-	files := k.outFiles
-	k.mu.Unlock()
-	for name, body := range files {
-		_ = tw.WriteHeader(&tar.Header{Name: "./" + name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
-		_, _ = tw.Write([]byte(body))
-	}
-	return tw.Close()
 }
 
 func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script string, c kubekit.Call) (kubekit.Result, error) {

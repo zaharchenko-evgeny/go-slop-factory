@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func TestServeStdioMCP(t *testing.T) {
-	out := t.TempDir()
+	var applied []core.OutcomeReport
+	apply := func(_ context.Context, rep core.OutcomeReport) error {
+		applied = append(applied, rep)
+		return nil
+	}
 	in := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
@@ -27,7 +30,7 @@ func TestServeStdioMCP(t *testing.T) {
 	}, "\n") + "\n"
 	var w bytes.Buffer
 	status := func() (any, error) { return map[string]any{"stage": "dev"}, nil }
-	if err := serveStdioMCP(context.Background(), strings.NewReader(in), &w, out, nil, status); err != nil {
+	if err := serveStdioMCP(context.Background(), strings.NewReader(in), &w, apply, nil, status); err != nil {
 		t.Fatal(err)
 	}
 	var resps []map[string]any
@@ -53,9 +56,8 @@ func TestServeStdioMCP(t *testing.T) {
 	if resps[5]["error"] == nil {
 		t.Fatal("unknown method should error")
 	}
-	rep, err := runtimekit.ReadOutcome(out)
-	if err != nil || rep.Outcome != "done" || rep.Node != "n" || rep.DataString("summary") != "s" {
-		t.Fatalf("outcome %+v %v", rep, err)
+	if len(applied) != 1 || applied[0].Outcome != "done" || applied[0].Node != "n" || applied[0].DataString("summary") != "s" {
+		t.Fatalf("applied %+v", applied)
 	}
 }
 
@@ -67,7 +69,7 @@ func TestServeStdioMCPContextCancel(t *testing.T) {
 	defer pw.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err = serveStdioMCP(ctx, pr, &bytes.Buffer{}, t.TempDir(), nil, nil)
+	err = serveStdioMCP(ctx, pr, &bytes.Buffer{}, nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)
 	}

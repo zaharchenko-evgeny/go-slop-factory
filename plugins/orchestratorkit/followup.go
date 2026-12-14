@@ -171,12 +171,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
-	if tw.d.def.Dir != "" {
-		env["FACTORY_DIR"] = tw.d.def.Dir
-	}
-	env["FACTORY_ENV"] = tw.envName
-	env["FACTORY_TASK"] = tw.ref.ID
-	env["FACTORY_TRACKER"] = tw.ref.Tracker
+	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, ag.nodeName, runID)
 	var nodeSettings map[string]any
 	if ag.nodeName != "" {
 		nodeSettings = tw.d.def.Workflow.Nodes[ag.nodeName].Settings
@@ -193,7 +188,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 		RunID: runID, Node: ag.nodeName, Model: ag.model, Reasoning: ag.agentSpec.Reasoning,
 		TrackSession: true, ResumeSessionID: resumeID,
 		PromptText: prompt, PromptFile: promptFile,
-		WorkDir: ws.WorkDir, SkillsDir: ws.SkillsDir, ConfigDir: ws.ConfigDir, OutDir: ws.OutDir,
+		WorkDir: ws.WorkDir, SkillsDir: ws.SkillsDir, ConfigDir: ws.ConfigDir,
 		MCPs: mcps, Env: env, Settings: settings,
 	})
 }

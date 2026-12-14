@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -22,7 +24,12 @@ const observedType = "observed"
 
 type observing struct {
 	runtimekit.Executor
-	f *Fixture
+	f     *Fixture
+	nodes map[core.RunID]runNodeInfo
+}
+
+type runNodeInfo struct {
+	node, env, stage string
 }
 
 func (o *observing) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
@@ -34,10 +41,69 @@ func (o *observing) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) 
 	return ws, nil
 }
 
+func (o *observing) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
+	o.f.mu.Lock()
+	if o.nodes == nil {
+		o.nodes = map[core.RunID]runNodeInfo{}
+	}
+	o.nodes[ws.RunID] = runNodeInfo{
+		node:  cmd.Env["FACTORY_NODE"],
+		env:   cmd.Env["FACTORY_ENV"],
+		stage: cmd.Env["FACTORY_STAGE"],
+	}
+	o.f.mu.Unlock()
+	return o.Executor.Start(ctx, ws, cmd)
+}
+
 func (o *observing) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
 	out, err := o.Executor.Collect(ctx, ws)
 	o.f.observe(ws, false)
+	if err == nil && out.State == core.RunStateSucceeded {
+		o.f.mu.Lock()
+		info := o.nodes[ws.RunID]
+		o.f.mu.Unlock()
+		if info.node != "" {
+			if raw, rerr := os.ReadFile(filepath.Join(o.f.outcomes, info.node+".reported")); rerr == nil {
+				if aerr := o.f.applyReportedOutcome(ctx, info, strings.TrimSpace(string(raw))); aerr != nil {
+					out.State = core.RunStateFailed
+					out.Stderr += "\n" + aerr.Error()
+				}
+			}
+		}
+	}
 	return out, err
+}
+
+func (f *Fixture) applyReportedOutcome(ctx context.Context, info runNodeInfo, outcome string) error {
+	cw, err := core.Compile(f.Def, f.Reg)
+	if err != nil {
+		return err
+	}
+	if err := core.ValidateOutcome(cw, info.node, outcome); err != nil {
+		return err
+	}
+	eng, err := core.NewEngine(cw, f.Reg, core.EngineOptions{})
+	if err != nil {
+		return err
+	}
+	defer eng.Close()
+	rep := core.OutcomeReport{
+		Node:        info.node,
+		Outcome:     outcome,
+		LaunchStage: info.stage,
+		Data: map[string]any{
+			"summary":   "ran " + info.node,
+			"questions": "Question from " + info.node,
+			"reason":    "Reason from " + info.node,
+		},
+	}
+	envName := info.env
+	if envName == "" {
+		envName = "main"
+	}
+	dl := core.OutcomeDelivery(envName, f.Tracker.Ref(), rep, time.Now().UTC())
+	_, err = eng.ProcessEvent(ctx, dl.Event, dl.Run, core.ProcessOpts{})
+	return err
 }
 
 // observe records the checkouts of ws. Executors are safe for concurrent use, so the record is

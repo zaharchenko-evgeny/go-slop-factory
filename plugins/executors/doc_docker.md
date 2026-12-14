@@ -1,7 +1,7 @@
 # docker executor
 
 Runs the agent in a Docker container on top of host git worktrees.
-Every path is mounted at its host location, so worktree gitdir pointers and `FACTORY_OUT` work unchanged.
+Every path is mounted at its host location, so worktree gitdir pointers and `FACTORY_DIR` work unchanged.
 
 The container gets the definition read-only at its host path and the engine binary read-only at
 `/opt/factory/bin/factory`, with `/opt/factory/bin` first on the agent's `PATH`. The binary is the

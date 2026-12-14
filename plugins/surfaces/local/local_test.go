@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/factorycmd"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
@@ -35,13 +36,13 @@ cp ../ro-repo/README.md from-ro.txt
 echo 'package main' > main.go
 git add main.go from-ro.txt
 git commit -q -m 'feat: add main'
-printf '{"outcome":"done","summary":"added main.go"}' > "$FACTORY_OUT/outcome.json"`
+factory outcome done --note 'added main.go'`
 
 	// The reviewer only approves when its checkout is the pushed branch.
 	reviewScript = `set -e
 git log -1 --format=%s | grep -q 'feat: add main'
 test -f main.go
-printf '{"outcome":"approve","summary":"lgtm"}' > "$FACTORY_OUT/outcome.json"`
+factory outcome approve --note 'lgtm'`
 )
 
 // git, bareRepo and writeYAML are the shared checkout helpers of the runtimekit kittest fixture.
@@ -67,6 +68,11 @@ func newRegistry() (*core.Registry, error) {
 const helperDaemonEnv = "LOCAL_SURFACE_HELPER_DAEMON"
 
 func TestMain(m *testing.M) {
+	// The worktree executor puts the running binary first on the agent's PATH as `factory`, so an
+	// agent script's `factory outcome` runs the real CLI here.
+	if filepath.Base(os.Args[0]) == "factory" {
+		factorycmd.Main()
+	}
 	if mode := os.Getenv(helperDaemonEnv); mode != "" {
 		os.Exit(helperDaemon(mode, os.Args[1:]))
 	}
@@ -116,6 +122,15 @@ func (f *fixture) setRuntime(mutate func(*runtimekit.Declared)) {
 	rk := runtimekit.Config(f.def)
 	mutate(&rk)
 	f.def.Factory = runtimekit.Set(f.def.Factory, rk)
+}
+
+// sync writes f.def to its directory, so the `factory outcome` an agent runs reads the definition
+// the test drives.
+func (f *fixture) sync() core.Definition {
+	f.t.Helper()
+	writeYAML(f.t, filepath.Join(f.def.Dir, "factory.yaml"), f.def.Factory)
+	writeYAML(f.t, filepath.Join(f.def.Dir, "workflow.yaml"), f.def.Workflow)
+	return f.def
 }
 
 func (f *fixture) setAgent(name string, spec runtimekit.AgentSpec) {
@@ -264,12 +279,11 @@ func (f *fixture) worktreeLeftovers() []string {
 }
 
 func TestFullFlowDevReviewMerge(t *testing.T) {
-	script := strings.Replace(devScript, `"summary":"added main.go"`, `"summary":"added main.go","usage":{"input_tokens":42,"cost_usd":1.25}`, 1)
-	script += "\n" + `printf '%s\n' '{"type":"result","usage":{"input_tokens":999},"cost_usd":10}'`
+	script := devScript + "\n" + `printf '%s\n' '{"type":"result","usage":{"input_tokens":42},"cost_usd":1.25}'`
 	f := newFixture(t, script)
 	ctx := context.Background()
 
-	res, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{})
+	res, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,8 +328,8 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 	if usage := nodes["dev"].Usage; usage.InputTokens != 42 || usage.CostUSD != 1.25 {
 		t.Fatalf("journaled dev usage = %+v", usage)
 	}
-	if nodes["dev"].Outcome != "done" || nodes["review"].Outcome != "approve" {
-		t.Fatalf("outcomes: %+v", nodes)
+	if nodes["dev"].State != core.RunStateSucceeded || nodes["review"].State != core.RunStateSucceeded {
+		t.Fatalf("runs: %+v", nodes)
 	}
 	if left := f.worktreeLeftovers(); len(left) != 0 {
 		t.Fatalf("worktrees not torn down: %v", left)
@@ -325,7 +339,7 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	// A finished task is a no-op to drive again.
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.runs()) != 2 {
@@ -335,7 +349,7 @@ func TestFullFlowDevReviewMerge(t *testing.T) {
 
 func TestStepStopsAfterOneIteration(t *testing.T) {
 	f := newFixture(t, devScript)
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	if task := f.task(); task.Stage != "in-review" {
@@ -352,7 +366,7 @@ func TestStepStopsAfterOneIteration(t *testing.T) {
 
 func TestDryRunMutatesNothing(t *testing.T) {
 	f := newFixture(t, devScript)
-	res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{DryRun: true})
+	res, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +391,7 @@ func TestDryRunMutatesNothing(t *testing.T) {
 func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 	f := newFixture(t, devScript)
 	ctx := context.Background()
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	if f.task().Stage != "in-review" || f.pr() == nil {
@@ -398,7 +412,7 @@ func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}) }()
 
 	deadline := time.Now().Add(30 * time.Second)
 	for !f.task().Closed {
@@ -411,7 +425,7 @@ func TestCrashRecoveryAfterJournalLoss(t *testing.T) {
 	if err != nil || !st.Running || st.PID != os.Getpid() {
 		t.Fatalf("status while running = %+v, %v", st, err)
 	}
-	if err := surf.Start(ctx, f.def, core.StartOpts{Foreground: true}); err == nil || !strings.Contains(err.Error(), "locked") {
+	if err := surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}); err == nil || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("second Start must fail on the lock, got %v", err)
 	}
 	if err := surf.Stop(ctx, f.def, false); err != nil {
@@ -456,7 +470,7 @@ func TestStaleActiveRunIsMarkedLostOnStart(t *testing.T) {
 	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
 	cctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- surf.Start(cctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		st, _ := f.surf.Status(ctx, f.def)
@@ -510,7 +524,7 @@ func TestDurableRunFinishedIsReplayedAfterRestart(t *testing.T) {
 	surf, _ := f.reg.NewSurface("local", f.def.Factory.Surfaces["local"])
 	cctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- surf.Start(cctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- surf.Start(cctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for f.task().Stage == "in-dev" {
 		if time.Now().After(deadline) {
@@ -543,7 +557,7 @@ func TestRepeatedProbeKeyAppliesInEveryDrive(t *testing.T) {
 	ctx := context.Background()
 	for i := 0; i < 2; i++ {
 		f.writeTask("T-1", "Add main", "parked")
-		if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+		if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 			t.Fatal(err)
 		}
 		if st := f.task().Stage; st != "in-review" {
@@ -558,19 +572,18 @@ func TestHygieneFailureDoesNotPush(t *testing.T) {
 echo x > feature.txt
 mkdir -p .factory && echo oops > .factory/bad
 git add feature.txt
-git commit -q -m 'feat: x'
-printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`,
+git commit -q -m 'feat: x'`,
 		"read-only-sibling-edit": `set -e
 echo hacked >> ../ro-repo/README.md
 echo x > feature.txt
 git add feature.txt
-git commit -q -m 'feat: x'
-printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`,
+git commit -q -m 'feat: x'`,
 	}
 	for name, script := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, script)
-			res, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{})
+			f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
+			res, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -602,7 +615,7 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`,
 
 func TestAgentWithoutOutcomeFails(t *testing.T) {
 	f := newFixture(t, `echo nothing`)
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	runs := f.runs()
@@ -612,7 +625,7 @@ func TestAgentWithoutOutcomeFails(t *testing.T) {
 }
 
 func TestAgentWithoutOutcomeAdvancesOnEvidence(t *testing.T) {
-	// Agent commits on the branch and exits 0 without writing outcome.json; stage evidence advances it.
+	// Agent commits on the branch and exits 0 without reporting an outcome; stage evidence advances it.
 	f := newFixture(t, `echo "hello" > feature.txt && git add feature.txt && git commit -m "add feature"`)
 	delete(f.def.Workflow.Nodes, "review")
 	ws := f.def.Workflow.Stages.Working["in-dev"]
@@ -620,11 +633,11 @@ func TestAgentWithoutOutcomeAdvancesOnEvidence(t *testing.T) {
 	ws.NextOnEvidence = "in-review"
 	f.def.Workflow.Stages.Working["in-dev"] = ws
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 	if got := f.task().Stage; got != "in-review" {
-		t.Fatalf("stage = %q, want in-review via evidence without outcome.json", got)
+		t.Fatalf("stage = %q, want in-review via evidence without an outcome", got)
 	}
 	runs := f.runs()
 	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded {
@@ -646,7 +659,7 @@ func TestMultiWritableReposEvidenceAndSelectivePublish(t *testing.T) {
 	ws.NextOnEvidence = "in-review"
 	f.def.Workflow.Stages.Working["in-dev"] = ws
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 	if got := f.task().Stage; got != "in-review" {
@@ -712,7 +725,7 @@ func TestPlanApplyRemoveStatus(t *testing.T) {
 	}
 
 	// Remove keeps the journal and logs; purge deletes everything.
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.surf.Remove(ctx, f.def, false); err != nil {
@@ -753,7 +766,7 @@ func TestStopWithoutDaemonIsNoop(t *testing.T) {
 
 func TestRunTaskUnknownEnvironment(t *testing.T) {
 	f := newFixture(t, devScript)
-	_, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Environment: "nope", DryRun: true})
+	_, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{Environment: "nope", DryRun: true})
 	if err == nil {
 		t.Fatal("want error for unknown environment")
 	}
@@ -894,9 +907,12 @@ func (o *recordingObserver) Close(context.Context) error {
 }
 
 func TestRunTaskReportsToObserver(t *testing.T) {
-	// The dev agent echoes the TRACEPARENT it sees as its summary, which becomes the run note.
-	f := newFixture(t, devScript[:strings.LastIndex(devScript, "\n")]+
-		"\nprintf '{\"outcome\":\"done\",\"summary\":\"%s\"}' \"$TRACEPARENT\" > \"$FACTORY_OUT/outcome.json\"")
+	// Record TRACEPARENT and advance via stage evidence so the in-process "recorder" observer sees
+	// the stage transition without invoking the external CLI against a test-only observer name.
+	tpFile := filepath.Join(t.TempDir(), "traceparent")
+	script := devScript[:strings.LastIndex(devScript, "\n")] + fmt.Sprintf("\nprintf '%%s' \"$TRACEPARENT\" > %q\n", tpFile)
+	f := newFixture(t, script)
+	f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
 	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
@@ -907,7 +923,7 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		d.Agents["dev"] = dev
 	})
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -927,11 +943,12 @@ func TestRunTaskReportsToObserver(t *testing.T) {
 		t.Fatalf("start = %+v", start)
 	}
 	if end.RunID != start.RunID || end.Stage != "in-dev" || end.Agent != "dev" || end.Model != "test-model-1" || end.Harness != "shell" ||
-		end.State != core.RunStateSucceeded || end.Outcome != "done" || end.ExitCode != 0 || end.Duration <= 0 || end.Err != "" {
+		end.State != core.RunStateSucceeded || end.ExitCode != 0 || end.Duration <= 0 || end.Err != "" {
 		t.Fatalf("end = %+v", end)
 	}
-	if end.Note != testTraceparent {
-		t.Fatalf("agent saw TRACEPARENT %q, want %q", end.Note, testTraceparent)
+	gotTP, err := os.ReadFile(tpFile)
+	if err != nil || string(gotTP) != testTraceparent {
+		t.Fatalf("agent saw TRACEPARENT %q (err %v), want %q", gotTP, err, testTraceparent)
 	}
 	if rec.closed != 1 {
 		t.Fatalf("observer closed %d times", rec.closed)
@@ -958,7 +975,7 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 	f.reg.RegisterObserver("recorder", func(string, map[string]any) (core.Observer, error) { return rec, nil })
 	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "recorder"}}
 
-	_, _ = f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{Step: true})
+	_, _ = f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{Step: true})
 
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -974,7 +991,15 @@ func TestFailedRunReportsToObserver(t *testing.T) {
 }
 
 func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
-	f := newFixture(t, devScript+"\nprintf '{\"type\":\"result\",\"total_cost_usd\":2.50,\"usage\":{\"input_tokens\":500,\"output_tokens\":100}}\\n'\n")
+	// Commit without invoking external factory binary because usage-spy is a test-only in-process observer.
+	const commitScript = `set -e
+echo 'package main' > main.go
+git add main.go
+git commit -q -m "add main"
+printf '{"type":"result","total_cost_usd":2.50,"usage":{"input_tokens":500,"output_tokens":100}}\n'
+`
+	f := newFixture(t, commitScript)
+	f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
 	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "usage-spy"}}
@@ -990,7 +1015,7 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 
@@ -1011,9 +1036,16 @@ func TestLocalUsageObserverAndSpendCapBlocksNextNode(t *testing.T) {
 
 func TestLocalUsageReadsFullLogWhenStdoutTruncated(t *testing.T) {
 	// Exceed worktree's 1 MiB LimitedBuffer so the usage event only survives in output.log.
-	script := devScript + "\nhead -c 1100000 /dev/zero | tr '\\0' 'x'\n" +
-		`printf '\n{"type":"message_end","message":{"role":"assistant","usage":{"input":400,"output":60,"cost":{"total":0.35}}}}\n'` + "\n"
+	// Commit without invoking external factory binary because usage-spy is a test-only in-process observer.
+	script := `set -e
+echo 'package main' > main.go
+git add main.go
+git commit -q -m "add main"
+head -c 1100000 /dev/zero | tr '\0' 'x'
+printf '\n{"type":"message_end","message":{"role":"assistant","usage":{"input":400,"output":60,"cost":{"total":0.35}}}}\n'
+`
 	f := newFixture(t, script)
+	f.def.Workflow.Stages.Working["in-dev"] = core.WorkingStageSpec{Node: "dev", Timeout: "1h", Evidence: `"head_changed" in extras && extras.head_changed`, NextOnEvidence: "in-review"}
 	rec := &recordingObserver{}
 	f.reg.RegisterObserver("usage-spy", func(string, map[string]any) (core.Observer, error) { return rec, nil })
 	f.def.Factory.Config[observerkit.Section] = []observerkit.Spec{{Name: "usage-spy"}}
@@ -1026,7 +1058,7 @@ func TestLocalUsageReadsFullLogWhenStdoutTruncated(t *testing.T) {
 	if err := f.surf.Apply(ctx, f.def, plan); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{Step: true}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{Step: true}); err != nil {
 		t.Fatalf("RunTask: %v", err)
 	}
 	rec.mu.Lock()
@@ -1053,14 +1085,14 @@ func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
 		}
 	})
 
-	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+	if err := f.surf.Start(ctx, f.sync(), core.StartOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := f.surf.Status(ctx, f.def)
 	if err != nil || !st.Running || st.PID == os.Getpid() || st.PID == 0 {
 		t.Fatalf("status after background start = %+v, %v", st, err)
 	}
-	if err := f.surf.Start(ctx, f.def, core.StartOpts{}); err != nil {
+	if err := f.surf.Start(ctx, f.sync(), core.StartOpts{}); err != nil {
 		t.Fatalf("second background start must be a no-op: %v", err)
 	}
 	if st2, _ := f.surf.Status(ctx, f.def); st2.PID != st.PID {
@@ -1088,7 +1120,7 @@ func TestBackgroundStartDaemonizesAndIsIdempotent(t *testing.T) {
 func TestBackgroundStartReportsEarlyExit(t *testing.T) {
 	f := newFixture(t, devScript)
 	t.Setenv(helperDaemonEnv, "fail")
-	err := f.surf.Start(context.Background(), f.def, core.StartOpts{})
+	err := f.surf.Start(context.Background(), f.sync(), core.StartOpts{})
 	if err == nil || !strings.Contains(err.Error(), "boom: helper daemon refused") || !strings.Contains(err.Error(), "daemon.log") {
 		t.Fatalf("err = %v", err)
 	}
@@ -1111,7 +1143,7 @@ done
 echo %q > %s
 git add %s
 git commit -q -m 'cand %s'
-printf '{"outcome":"done","summary":"candidate %s"}' > "$FACTORY_OUT/outcome.json"`,
+factory outcome done --note 'candidate %s'`,
 			syncDir, self, syncDir, peer, peer, content, file, file, self, self)
 	}
 	selectScript := `set -e
@@ -1120,7 +1152,7 @@ git checkout origin/factory/t-1-add-main--impl-a -- a.txt
 git checkout origin/factory/t-1-add-main--impl-b -- b.txt
 git add a.txt b.txt
 git commit -q -m 'graft a and b'
-printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/outcome.json"`
+factory outcome done --note 'selected and grafted'`
 
 	f.setAgent("dev-a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("a", "b", "a.txt", "from-a")}})
 	f.setAgent("dev-b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": candScript("b", "a", "b.txt", "from-b")}})
@@ -1163,7 +1195,7 @@ printf '{"outcome":"done","summary":"selected and grafted"}' > "$FACTORY_OUT/out
 		},
 	}
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	task := f.task()
@@ -1198,15 +1230,15 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.setAgent("fast", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+		Settings: map[string]any{"command": `factory outcome done`},
 	})
 	f.setAgent("slow", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+		Settings: map[string]any{"command": `sleep 30; factory outcome done`},
 	})
 	f.setAgent("selector", runtimekit.AgentSpec{
 		Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`},
+		Settings: map[string]any{"command": `factory outcome done`},
 	})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
@@ -1239,7 +1271,7 @@ func TestParallelRaceWaitForFirstCancelsSibling(t *testing.T) {
 	}
 
 	start := time.Now()
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
@@ -1273,8 +1305,8 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 	if f.surf, err = f.reg.NewSurface("local", cfg); err != nil {
 		t.Fatal(err)
 	}
-	f.setAgent("a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
-	f.setAgent("b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+	f.setAgent("a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `factory outcome done`}})
+	f.setAgent("b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `factory outcome done`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1296,7 +1328,7 @@ func TestParallelExceedingMaxParallelDoesNotDeadlock(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if _, err := f.surf.RunTask(ctx, f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if task := f.task(); task.Stage != "done" {
@@ -1327,7 +1359,7 @@ func TestQueuedRunHonorsHumanLeaseAcquiredWhileWaiting(t *testing.T) {
 	script := fmt.Sprintf(`set -e
 mkdir -p %q
 printf '{"lease_id":"l1","factory":"testfactory","tracker":"tasks","task_id":"T-1"}\n' > %q
-printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leaseFile)
+factory outcome done`, sd.LeasesDir(), leaseFile)
 
 	f.setAgent("a", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}})
 	f.setAgent("b", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": script}})
@@ -1344,7 +1376,7 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, sd.LeasesDir(), leas
 		},
 	}
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if runs := f.runs(); len(runs) != 1 {
@@ -1393,7 +1425,7 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "waiting")
 	f.setAgent("hook", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`}})
+		Settings: map[string]any{"command": `factory outcome done`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1411,9 +1443,9 @@ func TestEventSourceEventDrivesTaskOnStart(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- f.surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	deadline := time.Now().Add(15 * time.Second)
-	for f.task().Stage != "done" {
+	for f.task().Stage != "done" || succeeded(f.runs(), "hook", "T-1") != 1 {
 		if time.Now().After(deadline) {
 			cancel()
 			<-done
@@ -1440,11 +1472,11 @@ func TestRunCancelEffectCancelsActiveRun(t *testing.T) {
 	f := newFixture(t, devScript)
 	syncDir := t.TempDir()
 	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(
-		`touch %q/slow.started; sleep 30; printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
+		`touch %q/slow.started; sleep 30; factory outcome done`, syncDir)}})
 	// fast finishes only once slow is running, so run.cancel always hits a live run.
 	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": fmt.Sprintf(`i=0
 while [ ! -f %q/slow.started ]; do i=$((i+1)); [ "$i" -lt 200 ] || exit 1; sleep 0.05; done
-printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
+factory outcome done`, syncDir)}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{
 			Final:   []string{"done"},
@@ -1463,7 +1495,7 @@ printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`, syncDir)}})
 	}
 
 	start := time.Now()
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
@@ -1497,7 +1529,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if task := f.task(); task.Stage != "done" {
@@ -1518,7 +1550,7 @@ func TestPushToNewBranchPushesPrefixedBranchWithoutPR(t *testing.T) {
 	}
 }
 
-const doneScript = `printf '{"outcome":"done"}' > "$FACTORY_OUT/outcome.json"`
+const doneScript = `factory outcome done`
 
 // runDaemon runs the foreground daemon with src as its only extra event source until cond holds.
 func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func([]runtimekit.RunRecord) bool) []runtimekit.RunRecord {
@@ -1526,7 +1558,7 @@ func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func
 	registerFakeSource(f.reg, src)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.surf.Start(ctx, f.def, core.StartOpts{Foreground: true}) }()
+	go func() { done <- f.surf.Start(ctx, f.sync(), core.StartOpts{Foreground: true}) }()
 	select { // sources start once the journal exists
 	case <-src.ran:
 	case err := <-done:
@@ -1703,7 +1735,7 @@ func TestCommitUsesLocalGitConfigOrDefaultsGit(t *testing.T) {
 		if tweak != nil {
 			f.setRuntime(tweak)
 		}
-		if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+		if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 			t.Fatalf("RunTask: %v", err)
 		}
 		return f.appGit("log", "-1", "--format=%an|%ae|%cn|%ce", "factory/t-1-add-main")

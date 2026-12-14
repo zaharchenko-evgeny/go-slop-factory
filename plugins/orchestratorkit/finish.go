@@ -4,23 +4,105 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"slices"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // publishTimeout bounds one push and PR open. It runs on the bookkeeping context, so a shutdown or
 // a superseded run does not fail the publication.
 const publishTimeout = 5 * time.Minute
 
+// agentMovedStage reports whether the task left the stage the run launched in. The agent's
+// `factory outcome` engine keeps no stage entries, so the move is recorded here: the next run.start
+// key of a stage the task re-enters must differ from the last one.
+func (d *driver) agentMovedStage(ctx context.Context, meta runtimekit.RunMeta, fresh core.Facts) bool {
+	if fresh.Task.Stage == "" || fresh.Task.Stage == meta.Stage {
+		return false
+	}
+	if se, ok := d.j.(core.StageEntryJournal); ok {
+		if err := se.EnterStage(ctx, meta.Environment, meta.Task); err != nil {
+			d.s.logf("run %s: record stage entry: %v", meta.RunID, err)
+		}
+	}
+	return true
+}
+
+// nodeAlwaysMovesStage reports whether every declared outcome of node sets the stage, so a run
+// that exits 0 without moving the task reported nothing.
+func nodeAlwaysMovesStage(cw *core.CompiledWorkflow, node string) bool {
+	desc, err := core.DescribeNode(cw, node)
+	if err != nil || len(desc.Outcomes) == 0 {
+		return true
+	}
+	for _, o := range desc.Outcomes {
+		if !slices.ContainsFunc(o.Effects, func(e core.EffectDescription) bool { return e.Kind == core.EffectStageSet }) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta, out *agentOutput, runErr error) (runtimekit.RunResult, *core.Delivery) {
+	bg := context.WithoutCancel(runCtx)
+	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
+	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
+	if out != nil {
+		result.ExitCode, result.Usage = out.ExitCode, out.Usage
+	}
+	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
+		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
+		return result, nil
+	}
+	if errors.Is(runErr, errInfraLaunch) {
+		result.State, result.Outcome, result.Note = core.RunStateLost, "lost", runErr.Error()
+		d.s.logf("run %s: infrastructure failure (will retry): %v", runID, runErr)
+		return result, nil
+	}
+	var rep *core.OutcomeReport
+	switch {
+	case runErr != nil:
+		result.State = core.RunStateFailed
+		rep = &core.OutcomeReport{Node: meta.Node, Outcome: failedOutcome, Note: runErr.Error()}
+	case ref.ID == "":
+		// A taskless run reports done by exiting 0, so its after: chain starts.
+		rep = &core.OutcomeReport{Node: meta.Node, Outcome: "done"}
+	case out != nil && out.evidenceStage != "":
+		return result, &core.Delivery{
+			Event: core.Event{
+				Key:         core.EffectKey("evidence.stage", string(runID), out.evidenceStage),
+				Kind:        trackerkit.EventStageSetRequested,
+				Environment: envName,
+				Task:        ref,
+				At:          result.At,
+				Data:        map[string]any{"value": out.evidenceStage},
+			},
+		}
+	default:
+		// The agent applied its outcome itself with `factory outcome`.
+		result.Outcome = "done"
+		return result, nil
+	}
+	result.Outcome, result.Note = rep.Outcome, rep.Note
+	return result, &core.Delivery{
+		Event: core.Event{
+			Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: result.At,
+			Data: map[string]any{"node": meta.Node, "outcome": rep.Outcome, "run_id": string(runID),
+				"launch_stage": meta.Stage, "run_state": string(result.State)},
+		},
+		Run: d.runFacts(bg, ref, runID, rep),
+	}
+}
+
 // completeAgent publishes a succeeded run, records its usage, accepts its delivery and finishes the
 // run, in that order, before it removes the run's execution and workspace. A crash before FinishRun
 // leaves the run active for recoverStale. A run that is no longer active was cancelled by another
 // driver and is only cleaned up. It returns the delivery when this call claimed it.
-func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, out *runtimekit.RunOutput, publication *runPublication, runErr error) (_ *core.Delivery, err error) {
+func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSession, meta runtimekit.RunMeta, out *agentOutput, publication *runPublication, runErr error) (_ *core.Delivery, err error) {
 	bg := context.WithoutCancel(runCtx)
 	result, delivery := d.buildRunOutcome(runCtx, meta, out, runErr)
 	defer func() {
@@ -82,21 +164,20 @@ func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSessi
 }
 
 // failedPublication turns a succeeded run whose publication failed into a failed one.
-func (d *driver) failedPublication(ctx context.Context, run runtimekit.RunRecord, result runtimekit.RunResult, delivery *core.Delivery, cause error) (runtimekit.RunResult, *core.Delivery) {
+func (d *driver) failedPublication(ctx context.Context, run runtimekit.RunRecord, result runtimekit.RunResult, _ *core.Delivery, cause error) (runtimekit.RunResult, *core.Delivery) {
 	note := fmt.Sprintf("publication failed: %v", cause)
 	result.State, result.Outcome, result.Note = core.RunStateFailed, failedOutcome, note
-	if delivery == nil {
-		return result, nil
-	}
-	dl := *delivery
-	dl.Event.Data = maps.Clone(dl.Event.Data)
-	if dl.Event.Data == nil {
-		dl.Event.Data = map[string]any{}
-	}
-	dl.Event.Data["outcome"], dl.Event.Data["run_state"] = failedOutcome, string(core.RunStateFailed)
+	ref := core.TaskRef{Tracker: run.Tracker, ID: run.TaskID}
 	rep := &core.OutcomeReport{Node: run.Node, Outcome: failedOutcome, Note: note}
-	dl.Run = d.runFacts(ctx, core.TaskRef{Tracker: run.Tracker, ID: run.TaskID}, run.RunID, rep)
-	return result, &dl
+	dl := &core.Delivery{
+		Event: core.Event{
+			Key: runFinishedKey(run.RunID), Kind: core.EventRunFinished, Environment: run.Environment, Task: ref, At: time.Now().UTC(),
+			Data: map[string]any{"node": run.Node, "outcome": failedOutcome, "run_id": string(run.RunID),
+				"launch_stage": run.Stage, "run_state": string(core.RunStateFailed)},
+		},
+		Run: d.runFacts(ctx, ref, run.RunID, rep),
+	}
+	return result, dl
 }
 
 // refuseCancelledRun stops a launch whose run another driver cancelled meanwhile.

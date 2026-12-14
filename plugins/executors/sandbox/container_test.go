@@ -83,8 +83,8 @@ func TestContainerCheckoutAndPerTaskReuse(t *testing.T) {
 	taskRoot := filepath.Join(stateDir, "tasks", "jbeval-T-1")
 	specFor := func(runID core.RunID, detach bool) runtimekit.WorkspaceSpec {
 		base := filepath.Join(taskRoot, "runs", string(runID))
-		outDir, cfgDir, skillsDir := filepath.Join(base, "out"), filepath.Join(base, "cfg"), filepath.Join(base, "skills")
-		for _, p := range []string{outDir, cfgDir, skillsDir} {
+		cfgDir, skillsDir := filepath.Join(base, "cfg"), filepath.Join(base, "skills")
+		for _, p := range []string{cfgDir, skillsDir} {
 			if err := os.MkdirAll(p, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +97,6 @@ func TestContainerCheckoutAndPerTaskReuse(t *testing.T) {
 			Branch:        "ez/T-1-fix",
 			Detach:        detach,
 			StateDir:      stateDir,
-			OutDir:        outDir,
 			ConfigDir:     cfgDir,
 			SkillsDir:     skillsDir,
 			DefinitionDir: t.TempDir(),
@@ -275,14 +274,14 @@ func TestSandboxDockerfileBuildsAndLoadsTemplate(t *testing.T) {
 
 	stateDir := t.TempDir()
 	runOnce := func(target *Executor, id core.RunID) {
-		outDir, cfgDir := filepath.Join(stateDir, string(id), "out"), filepath.Join(stateDir, string(id), "cfg")
-		for _, p := range []string{outDir, cfgDir} {
+		cfgDir := filepath.Join(stateDir, string(id), "cfg")
+		for _, p := range []string{cfgDir} {
 			if err := os.MkdirAll(p, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
 		ws, err := target.Prepare(ctx, runtimekit.WorkspaceSpec{
-			FactoryName: "demo", RunID: id, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir, DefinitionDir: t.TempDir(),
+			FactoryName: "demo", RunID: id, StateDir: stateDir, ConfigDir: cfgDir, DefinitionDir: t.TempDir(),
 		})
 		if err != nil {
 			t.Fatalf("Prepare %s: %v", id, err)
@@ -366,8 +365,8 @@ func TestSandboxReadOnlyEnvNotReusedAndRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateDir := t.TempDir()
-	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
-	for _, p := range []string{outDir, cfgDir} {
+	cfgDir := filepath.Join(stateDir, "cfg")
+	for _, p := range []string{cfgDir} {
 		_ = os.MkdirAll(p, 0o755)
 	}
 	ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
@@ -376,7 +375,6 @@ func TestSandboxReadOnlyEnvNotReusedAndRemoved(t *testing.T) {
 		EnvironmentName: "intake",
 		TaskKey:         "intake-T-1",
 		StateDir:        stateDir,
-		OutDir:          outDir,
 		ConfigDir:       cfgDir,
 		DefinitionDir:   t.TempDir(),
 		Environment: core.EnvironmentSpec{
@@ -483,8 +481,8 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	runTask := func(id core.RunID, task string, env core.EnvironmentSpec) {
 		taskRoot := filepath.Join(stateDir, "tasks", task)
 		base := filepath.Join(taskRoot, "runs", string(id))
-		outDir, cfgDir := filepath.Join(base, "out"), filepath.Join(base, "cfg")
-		for _, p := range []string{outDir, cfgDir} {
+		cfgDir := filepath.Join(base, "cfg")
+		for _, p := range []string{cfgDir} {
 			_ = os.MkdirAll(p, 0o755)
 		}
 		ws, err := ex.Prepare(ctx, runtimekit.WorkspaceSpec{
@@ -495,7 +493,6 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 			TaskRoot:        taskRoot,
 			Branch:          "ez/" + task,
 			StateDir:        stateDir,
-			OutDir:          outDir,
 			ConfigDir:       cfgDir,
 			DefinitionDir:   t.TempDir(),
 			Environment:     env,
@@ -640,13 +637,11 @@ func TestSandboxRestorePreparesOnlyWhenCreated(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	specFor := func(id core.RunID) runtimekit.WorkspaceSpec {
-		outDir := filepath.Join(stateDir, string(id), "out")
 		cfgDir := filepath.Join(stateDir, string(id), "cfg")
-		_ = os.MkdirAll(outDir, 0o755)
 		_ = os.MkdirAll(cfgDir, 0o755)
 		return runtimekit.WorkspaceSpec{
 			FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-9",
-			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, ConfigDir: cfgDir,
 			DefinitionDir: t.TempDir(),
 			Environment:   core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
 		}
@@ -693,12 +688,11 @@ func TestSandboxEnsurePreservesOnCanceledContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateDir := t.TempDir()
-	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
-	_ = os.MkdirAll(outDir, 0o755)
+	cfgDir := filepath.Join(stateDir, "cfg")
 	_ = os.MkdirAll(cfgDir, 0o755)
 	ws, err := ex.Prepare(context.Background(), runtimekit.WorkspaceSpec{
 		FactoryName: "demo", RunID: "r1", EnvironmentName: "app", TaskKey: "app-T-1",
-		TaskRoot: stateDir, Branch: "ez/T-1", StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir, DefinitionDir: t.TempDir(),
+		TaskRoot: stateDir, Branch: "ez/T-1", StateDir: stateDir, ConfigDir: cfgDir, DefinitionDir: t.TempDir(),
 		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
 	})
 	if err != nil {

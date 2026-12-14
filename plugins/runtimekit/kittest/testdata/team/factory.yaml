@@ -72,8 +72,7 @@ agents:
             esac
           done < "$KITTEST_OUTCOMES/$FACTORY_NODE.leak"
         fi
-        printf '{"outcome":"%s","summary":"ran %s","questions":"Question from %s","reason":"Reason from %s"}' \
-          "$outcome" "$FACTORY_NODE" "$FACTORY_NODE" "$FACTORY_NODE" > "$FACTORY_OUT/outcome.json"
+        printf '%s' "$outcome" > "$KITTEST_OUTCOMES/$FACTORY_NODE.reported"
 
 # observed wraps the host executor so the fixture can snapshot the checkout the run works in, which
 # the runtime deletes when the run finishes.

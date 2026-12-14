@@ -190,12 +190,12 @@ func stateCommands() map[string]command {
 			run: func(a *App, ctx context.Context, c invocation) error {
 				return a.cmdOutcome(ctx, c.dir, c.surface, c.args, c.json)
 			},
-			// Without --apply the agent writes FACTORY_OUT next to its own run.
-			place: func(_ *App, args []string) Placement {
-				if boolFlag(args, "apply") {
-					return PlaceState
+			// Inside a run the agent applies its outcome itself; outside one the state host submits it.
+			place: func(_ *App, _ []string) Placement {
+				if os.Getenv("FACTORY_RUN_ID") != "" {
+					return PlaceAgent
 				}
-				return PlaceAgent
+				return PlaceState
 			},
 		},
 		"replay": stateCmd(func(a *App, ctx context.Context, c invocation) error {

@@ -24,7 +24,6 @@ func baseSpec(t *testing.T) runtimekit.AgentRunSpec {
 		WorkDir:    "/tmp/work",
 		SkillsDir:  "/tmp/skills",
 		ConfigDir:  t.TempDir(),
-		OutDir:     "/tmp/out",
 		Env:        map[string]string{"EXTRA": "1", "FACTORY_NODE": "overridden"},
 	}
 }
@@ -98,7 +97,6 @@ func TestBuildCommandEnv(t *testing.T) {
 		t.Fatalf("BuildCommand: %v", err)
 	}
 	want := map[string]string{
-		"FACTORY_OUT":        "/tmp/out",
 		"FACTORY_RUN_ID":     "run-1",
 		"FACTORY_NODE":       "implement", // factory value beats spec.Env
 		"FACTORY_SKILLS_DIR": "/tmp/skills",
@@ -203,12 +201,12 @@ func TestJunieRequiresPromptText(t *testing.T) {
 
 func TestShellRunsSettingsCommand(t *testing.T) {
 	spec := baseSpec(t)
-	spec.Settings = map[string]any{"command": "echo hi > $FACTORY_OUT/x"}
+	spec.Settings = map[string]any{"command": "echo hi > $FACTORY_SKILLS_DIR/x"}
 	cmd, err := shell.BuildCommand(spec)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
-	if cmd.Binary != "sh" || !slices.Equal(cmd.Args, []string{"-c", "echo hi > $FACTORY_OUT/x"}) {
+	if cmd.Binary != "sh" || !slices.Equal(cmd.Args, []string{"-c", "echo hi > $FACTORY_SKILLS_DIR/x"}) {
 		t.Fatalf("command = %s %v", cmd.Binary, cmd.Args)
 	}
 }

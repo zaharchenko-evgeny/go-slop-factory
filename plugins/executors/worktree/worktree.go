@@ -273,7 +273,7 @@ func (p *proc) state() core.RunState {
 	return core.RunStateSucceeded
 }
 
-// Collect waits for the run to finish, then returns its exit status, captured output and outcome.json.
+// Collect waits for the run to finish, then returns its exit status and captured output.
 func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
 	out := runtimekit.RunOutput{RunID: ws.RunID}
 	p := e.proc(ws.RunID)
@@ -284,9 +284,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 				out.Stdout = string(b)
 			}
 		}
-		var err error
-		out.Outcome, err = common.ReadOutcome(ws.OutDir)
-		return out, err
+		return out, nil
 	}
 	select {
 	case <-p.done:
@@ -300,9 +298,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 		out.Stderr += fmt.Sprintf("\nrun timed out after %ds", e.cfg.TimeoutSec)
 	}
 	p.mu.Unlock()
-	var err error
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }
 
 func stateDirOf(e *Executor, id core.RunID) string {

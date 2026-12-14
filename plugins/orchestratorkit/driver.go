@@ -263,6 +263,39 @@ func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, fa
 	return nil
 }
 
+// CancelTaskRuns applies a run.cancel effect from outside a running driver (for example, `factory
+// outcome` inside a sibling agent run) by opening the surface's journal and stopping matching
+// active runs via their recorded process groups.
+func CancelTaskRuns(ctx context.Context, def core.Definition, surfaceName string, reg *core.Registry, eff core.Effect, facts core.Facts) error {
+	sc, ok := def.Factory.Surfaces[surfaceName]
+	if !ok {
+		return fmt.Errorf("unknown surface %q", surfaceName)
+	}
+	var cfg Config
+	cfg.SurfaceConfig = sc
+	if err := sc.Decode(&cfg); err != nil {
+		return fmt.Errorf("decode surface %q: %w", surfaceName, err)
+	}
+	rt, err := New(Options{Name: surfaceName, Config: cfg, Registry: reg, DefaultExecutorType: "worktree", Logf: func(string, ...any) {}})
+	if err != nil {
+		return err
+	}
+	cw, err := rt.Validate(def)
+	if err != nil {
+		return err
+	}
+	sd, err := rt.StateDir(def)
+	if err != nil {
+		return err
+	}
+	d, err := rt.newDriver(ctx, def, cw, sd)
+	if err != nil {
+		return err
+	}
+	defer d.close(ctx)
+	return d.cancelRuns(ctx, nil, eff, facts)
+}
+
 // drivePending drives and settles the pending deliveries of ref, such as a Submit that left run.start
 // effects to launch, before the caller probes the task. The lock of ref must be held.
 func (d *driver) drivePending(ctx context.Context, envName string, ref core.TaskRef, step bool) (*core.TickResult, error) {

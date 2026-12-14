@@ -32,8 +32,8 @@ func TestReconcileRedrivesAStartLostWithItsDelivery(t *testing.T) {
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "reconcile did not re-derive the lost start", func([]runtimekit.RunRecord) bool {
-		return f.task().Stage == "done"
+	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "reconcile did not re-derive the lost start", func(runs []runtimekit.RunRecord) bool {
+		return f.task().Stage == "done" && succeeded(runs, "bot", "T-1") == 1
 	})
 	if n := succeeded(runs, "bot", "T-1"); n != 1 {
 		t.Fatalf("bot ran %d times, runs = %+v; the re-derived start must run the node once", n, runs)
@@ -59,7 +59,7 @@ func TestStartLostBetweenAcceptAndExecuteIsRederivedAfterARestart(t *testing.T) 
 	}
 	ctx := context.Background()
 	lost := core.Delivery{Event: core.Event{Key: "label-go", Kind: trackerkit.EventLabelAdded, Task: f.ref(), Data: map[string]any{"label": "go"}}}
-	if res, err := f.surf.Submit(ctx, f.def, lost); err != nil || !res.Queued {
+	if res, err := f.surf.Submit(ctx, f.sync(), lost); err != nil || !res.Queued {
 		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
 	}
 	j := f.journal()
@@ -72,8 +72,8 @@ func TestStartLostBetweenAcceptAndExecuteIsRederivedAfterARestart(t *testing.T) 
 	if runs := f.runs(); len(runs) != 0 {
 		t.Fatalf("runs before the restart = %+v, want none", runs)
 	}
-	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the lost start was not re-derived", func([]runtimekit.RunRecord) bool {
-		return f.task().Stage == "done"
+	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the lost start was not re-derived", func(runs []runtimekit.RunRecord) bool {
+		return f.task().Stage == "done" && succeeded(runs, "bot", "T-1") == 1
 	})
 	if n := succeeded(runs, "bot", "T-1"); n != 1 {
 		t.Fatalf("bot ran %d times, runs = %+v; the re-derived start must run the node once", n, runs)

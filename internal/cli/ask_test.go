@@ -52,7 +52,6 @@ func writeAskFactory(t *testing.T) (dir string, ch *spyChannel, app *cli.App) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	t.Setenv("FACTORY_SURFACE", "")
 	t.Setenv("FACTORY_STAGE", "")
-	t.Setenv("FACTORY_OUT", "")
 	t.Setenv("FACTORY_ASK_SOCKET", "")
 	t.Setenv("FACTORY_ENV", "")
 	t.Setenv("FACTORY_TASK", "")

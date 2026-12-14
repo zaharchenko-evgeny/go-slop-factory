@@ -30,7 +30,8 @@ func newAskID() string {
 	return "ask-" + hex.EncodeToString(b[:])
 }
 
-func resolveAskDir(dir string) string {
+// resolveRunDir is dir when it holds a definition, else the FACTORY_DIR of the agent run.
+func resolveRunDir(dir string) string {
 	if _, err := os.Stat(filepath.Join(dir, "factory.yaml")); err == nil {
 		return dir
 	}
@@ -140,7 +141,7 @@ func askQuestion(pos []string) (string, string, error) {
 
 // resolveAskTarget fills the task, environment, node and surface from flags, then the FACTORY_* environment variables.
 func (a *App) resolveAskTarget(ctx context.Context, dir, surfaceOverride, envFlag, taskFlag, trackerFlag, nodeFlag string) (askTarget, error) {
-	resolvedDir := resolveAskDir(dir)
+	resolvedDir := resolveRunDir(dir)
 
 	envName := firstNonEmpty(envFlag, os.Getenv("FACTORY_ENV"))
 	taskArg := firstNonEmpty(taskFlag, os.Getenv("FACTORY_TASK"))
@@ -364,7 +365,7 @@ func checkHumanReplies(ctx context.Context, tr core.Tracker, ref core.TaskRef, q
 }
 
 func buildFallbackOutcomeCmd(surface, outcome, envName string, ref core.TaskRef, nodeName, launchStage string) string {
-	if os.Getenv("FACTORY_OUT") != "" {
+	if os.Getenv("FACTORY_RUN_ID") != "" {
 		return fmt.Sprintf(`factory outcome %s --questions "<question>"`, outcome)
 	}
 	var b strings.Builder

@@ -21,7 +21,7 @@ func TestCommandBuildsFullSettings(t *testing.T) {
 		"binary": "mycli",
 		"args": []any{
 			"run", []any{"--model", "{model}"}, []any{"--effort", "{reasoning}"},
-			"--prompt={prompt}", "--file", "{prompt_file}", `{"run":"{run_id}"}`, "{node}@{out_dir}", "--skills={skills_dir}",
+			"--prompt={prompt}", "--file", "{prompt_file}", `{"run":"{run_id}"}`, "{node}@{work_dir}", "--skills={skills_dir}",
 		},
 		"stdin": true,
 	})
@@ -30,11 +30,11 @@ func TestCommandBuildsFullSettings(t *testing.T) {
 		t.Fatalf("BuildCommand: %v", err)
 	}
 	want := []string{"run", "--model", "claude-sonnet-5-5", "--effort", "high", "--prompt=do the thing",
-		"--file", "/tmp/prompt.md", `{"run":"run-1"}`, "implement@/tmp/out", "--skills=/tmp/skills"}
+		"--file", "/tmp/prompt.md", `{"run":"run-1"}`, "implement@/tmp/work", "--skills=/tmp/skills"}
 	if cmd.Binary != "mycli" || !slices.Equal(cmd.Args, want) {
 		t.Fatalf("command = %s %q, want args %q", cmd.Binary, cmd.Args, want)
 	}
-	if cmd.PromptFile != "/tmp/prompt.md" || cmd.WorkDir != "/tmp/work" || cmd.Env["FACTORY_OUT"] != "/tmp/out" {
+	if cmd.PromptFile != "/tmp/prompt.md" || cmd.WorkDir != "/tmp/work" || cmd.Env["FACTORY_RUN_ID"] != "run-1" {
 		t.Fatalf("PromptFile/WorkDir/Env = %q/%q/%v", cmd.PromptFile, cmd.WorkDir, cmd.Env)
 	}
 }

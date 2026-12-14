@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -17,12 +16,14 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-// cmdOutcome writes FACTORY_OUT in orchestrated mode or submits a verified transition to the
-// surface when --apply (or --task + --node without FACTORY_OUT) is given.
+// cmdOutcome validates an outcome and applies it at once: inside an agent run straight to the
+// tracker, outside one through the surface.
 func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
+	dir = resolveRunDir(dir)
 	o, cw, err := parseOutcomeFlags(a, dir, args)
 	if err != nil {
 		return err
@@ -31,6 +32,11 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
+	return a.reportOutcome(ctx, dir, surfaceOverride, cw, o, noteText, jsonOut)
+}
+
+// reportOutcome validates the outcome of o and applies it; `factory outcome` and the MCP tool share it.
+func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw *core.CompiledWorkflow, o *outcomeOpts, noteText string, jsonOut bool) error {
 	if noteText != "" && cw != nil && o.nodeName != "" {
 		if _, ok := o.data["summary"]; !ok && outcomeExpectsField(cw, o.nodeName, o.outcome, "summary") {
 			o.data["summary"] = noteText
@@ -45,32 +51,25 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if len(o.data) > 0 {
 		rep.Data = o.data
 	}
+	inRun := os.Getenv("FACTORY_RUN_ID") != ""
+	if inRun && o.taskArg == "" {
+		// A taskless run has no task state to update; only validate when the node declares outcomes.
+		if cw != nil && rep.Node != "" && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) > 0 {
+			if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
+				return &ExitError{Code: 2, Err: err}
+			}
+		}
+		return nil
+	}
 	if cw != nil && rep.Node != "" {
 		if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
 			return &ExitError{Code: 2, Err: err}
 		}
 	}
-
-	shouldApply := o.applyNow || (o.outDir == "" && o.taskArg != "")
-	if o.outDir != "" && !o.applyNow {
-		if err := runtimekit.WriteOutcome(o.outDir, rep); err != nil {
-			return err
-		}
-		if !shouldApply {
-			if jsonOut {
-				return writeJSON(a.Stdout, rep)
-			}
-			fmt.Fprintf(a.Stdout, "recorded outcome %q in %s\n", rep.Outcome, filepath.Join(o.outDir, "outcome.json"))
-			return nil
-		}
-	}
-	if !shouldApply {
-		return errors.New("FACTORY_OUT is not set; pass --out DIR or --apply --task ID --node NODE")
-	}
 	if o.taskArg == "" || rep.Node == "" {
-		return errors.New("--apply requires --task ID and --node NODE")
+		return &ExitError{Code: 2, Err: errors.New("outside an agent run, factory outcome needs --task ID and --node NODE")}
 	}
-	return a.applyOutcome(ctx, dir, surfaceOverride, o, rep, jsonOut)
+	return a.applyOutcome(ctx, dir, firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE")), o, rep, inRun, jsonOut)
 }
 
 func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field string) bool {
@@ -93,10 +92,10 @@ func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field str
 
 // outcomeOpts holds the core flags and dynamically generated payload fields of `factory outcome`.
 type outcomeOpts struct {
-	outcome, nodeName, note, outDir, envName, taskArg, trackerName, launchStage string
-	applyNow, dryRun                                                            bool
-	fields                                                                      stringSliceFlag
-	data                                                                        map[string]any
+	outcome, nodeName, note, envName, taskArg, trackerName, launchStage string
+	applyNow, dryRun                                                    bool
+	fields                                                              stringSliceFlag
+	data                                                                map[string]any
 }
 
 type dynFlag struct {
@@ -159,9 +158,8 @@ func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.C
 	fs.SetOutput(a.Stderr)
 	fs.StringVar(&o.nodeName, "node", os.Getenv("FACTORY_NODE"), "node name")
 	fs.StringVar(&o.note, "note", "", "note text (or @path to file)")
-	fs.StringVar(&o.outDir, "out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
-	fs.BoolVar(&o.applyNow, "apply", false, "submit the verified transition to the surface (agent-driven CLI mode)")
-	fs.BoolVar(&o.dryRun, "dry-run", false, "preview --apply effects without writing")
+	fs.BoolVar(&o.applyNow, "apply", false, "kept for compatibility: the outcome is always applied")
+	fs.BoolVar(&o.dryRun, "dry-run", false, "preview the effects without writing")
 	fs.StringVar(&o.envName, "env", os.Getenv("FACTORY_ENV"), "environment name (for --apply)")
 	fs.StringVar(&o.taskArg, "task", os.Getenv("FACTORY_TASK"), "task ID (for --apply)")
 	fs.StringVar(&o.trackerName, "tracker", os.Getenv("FACTORY_TRACKER"), "tracker name (for --apply)")
@@ -180,7 +178,7 @@ func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.C
 		return nil, nil, &ExitError{Code: 2, Err: err}
 	}
 	if fs.NArg() < 1 {
-		return nil, nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--note ...] [--apply --task ID --node N]")}
+		return nil, nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--summary ...] [--task ID --node N]")}
 	}
 	o.outcome = fs.Arg(0)
 	for _, raw := range o.fields {
@@ -277,8 +275,8 @@ func parseOutcomeValue(typ core.ArgType, raw string, fileOnly bool) (any, error)
 	}
 }
 
-// applyOutcome submits the outcome to the surface, or previews it with --dry-run.
-func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, jsonOut bool) error {
+// applyOutcome applies the outcome in the run or submits it to the surface, or previews it with --dry-run.
+func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, inRun, jsonOut bool) error {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
@@ -294,6 +292,9 @@ func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *
 	if o.dryRun {
 		return a.previewOutcome(ctx, cw, surfaceOverride, o.envName, ref, rep, jsonOut)
 	}
+	if inRun {
+		return a.applyOutcomeInRun(ctx, cw, surfaceOverride, o.envName, ref, rep, jsonOut)
+	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
 		return err
@@ -307,6 +308,49 @@ func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *
 		a.observeCLIOutcome(ctx, def, surfaceOverride, o.envName, ref, &rep, res.Tick)
 	}
 	return a.printSubmit(d.Event.Key, res, jsonOut)
+}
+
+// applyOutcomeInRun applies the running agent's outcome straight to the tracker and VCS. The surface
+// drives the task while it waits for this run, so a Submit would only queue the outcome; the
+// launch_stage guard of the outcome rules drops one the task already moved past.
+func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride, envName string, ref core.TaskRef, rep core.OutcomeReport, jsonOut bool) error {
+	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
+	if err != nil {
+		return err
+	}
+	defer f.Close(ctx)
+	envResolved, ref, err := bindTask(ctx, f.Engine, envName, ref)
+	if err != nil {
+		return err
+	}
+	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
+	d.Run.ActiveRunID = os.Getenv("FACTORY_RUN_ID")
+	surfName := firstNonEmpty(surfaceOverride, cw.Definition.Factory.Surface)
+	opts := core.ProcessOpts{Runs: cliRunControl{def: cw.Definition, surface: surfName, reg: a.Reg}}
+	pr, err := f.Engine.ProcessEvent(ctx, d.Event, d.Run, opts)
+	if err != nil {
+		return fmt.Errorf("apply outcome %s of %s: %w", rep.Outcome, rep.Node, err)
+	}
+	a.observeCLIOutcome(ctx, cw.Definition, surfaceOverride, envResolved, ref, &rep, pr.Tick)
+	if jsonOut {
+		return writeJSON(a.Stdout, pr.Tick)
+	}
+	if pr.Tick != nil {
+		printTickResult(a.Stdout, pr.Tick)
+	}
+	return nil
+}
+
+type cliRunControl struct {
+	def     core.Definition
+	surface string
+	reg     *core.Registry
+}
+
+func (cliRunControl) StartRun(context.Context, core.Effect, core.Facts) error { return nil }
+
+func (c cliRunControl) CancelRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
+	return orchestratorkit.CancelTaskRuns(ctx, c.def, c.surface, c.reg, eff, facts)
 }
 
 // previewOutcome runs the outcome through the engine as a dry run and prints the tick.

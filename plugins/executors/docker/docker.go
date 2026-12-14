@@ -1,6 +1,6 @@
 // Package docker runs the agent in a Docker container on top of host git worktrees.
 // Every path is mounted at the same location inside the container, so the worktrees' gitdir
-// pointers keep working and FACTORY_OUT & co. need no translation.
+// pointers keep working and run paths need no translation.
 package docker
 
 import (
@@ -283,7 +283,7 @@ func isNoSuch(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such")
 }
 
-// Collect waits for the container, then fetches its logs and outcome.json.
+// Collect waits for the container, then fetches its logs.
 func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
 	if e.cfg.ContainerCheckout() {
 		return e.collectContainerMode(ctx, ws)
@@ -313,8 +313,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	case isNoSuch(err):
 		e.End(ws.RunID)
 		out.State = core.RunStateLost
-		out.Outcome, err = common.ReadOutcome(ws.OutDir)
-		return out, err
+		return out, nil
 	default:
 		return out, err
 	}
@@ -354,8 +353,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 			f.Close()
 		}
 	}
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }
 
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
