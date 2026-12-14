@@ -66,10 +66,11 @@ func RenderNodeSkill(desc core.NodeDescription, stage string) string {
 }
 
 // WriteNodeSkill writes the generated per-run node skill to destDir/factory-node/SKILL.md.
-func WriteNodeSkill(destDir string, desc core.NodeDescription, stage string) error {
+func WriteNodeSkill(destDir string, desc core.NodeDescription, stage string) (Skill, error) {
 	dir := filepath.Join(destDir, "factory-node")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return Skill{}, err
 	}
-	return os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(RenderNodeSkill(desc, stage)), 0o644)
+	skill := Skill{Name: "factory-node", Path: filepath.Join(dir, "SKILL.md")}
+	return skill, os.WriteFile(skill.Path, []byte(RenderNodeSkill(desc, stage)), 0o644)
 }

@@ -70,30 +70,72 @@ func HashPath(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func skillPath(def core.Definition, name string, spec SkillSpec) (string, error) {
-	if spec.Path == "" {
-		return "", fmt.Errorf("skill %q has no local path (source %q is not fetched here)", name, spec.Source)
-	}
-	return core.SafeJoin(def.Dir, spec.Path)
+// Skill is a skill a run reads where it is: its name and the absolute path of its SKILL.md.
+type Skill struct {
+	Name string
+	Path string
 }
 
-func verifySkill(def core.Definition, name string, spec SkillSpec) error {
-	if spec.SHA256 == "" {
-		return nil
+// skillSource returns where a declared skill lives, its path in the definition directory or
+// cacheDir/<name> for a source skill, after checking its sha256 pin.
+func skillSource(def core.Definition, cacheDir, name string, spec SkillSpec) (string, error) {
+	var p string
+	switch {
+	case spec.Path != "":
+		var err error
+		if p, err = core.SafeJoin(def.Dir, spec.Path); err != nil {
+			return "", fmt.Errorf("skill %q: %w", name, err)
+		}
+	case spec.Source != "" && cacheDir != "":
+		p = filepath.Join(cacheDir, name)
+	default:
+		return "", fmt.Errorf("skill %q has no local path (source %q is not fetched here)", name, spec.Source)
 	}
-	p, err := skillPath(def, name, spec)
-	if err != nil {
-		return err
+	if _, err := os.Stat(p); err != nil {
+		return "", fmt.Errorf("skill %q: %w", name, err)
+	}
+	if spec.SHA256 == "" {
+		return p, nil
 	}
 	got, err := HashPath(p)
 	if err != nil {
-		return fmt.Errorf("skill %q: %w", name, err)
+		return "", fmt.Errorf("skill %q: %w", name, err)
 	}
 	want := strings.ToLower(strings.TrimPrefix(spec.SHA256, "sha256:"))
 	if got != want {
-		return fmt.Errorf("skill %q: sha256 mismatch: got %s, want %s", name, got, want)
+		return "", fmt.Errorf("skill %q: sha256 mismatch: got %s, want %s", name, got, want)
 	}
-	return nil
+	return p, nil
+}
+
+// ResolveSkills returns the role's skills, defaults first, where they already are: a path skill in
+// the definition directory, so a file it references beside it stays reachable, and a source skill
+// in cacheDir/<name>, outside every repository. It checks every sha256 pin and copies nothing.
+func ResolveSkills(def core.Definition, roleName, cacheDir string) ([]Skill, error) {
+	d := Config(def)
+	role, ok := d.Roles[roleName]
+	if !ok {
+		return nil, fmt.Errorf("unknown role %q", roleName)
+	}
+	var out []Skill
+	for _, name := range dedupe(d.Defaults.Skills, role.Skills) {
+		spec, ok := d.Skills[name]
+		if !ok {
+			return nil, fmt.Errorf("skill %q is not defined", name)
+		}
+		p, err := skillSource(def, cacheDir, name, spec)
+		if err != nil {
+			return nil, err
+		}
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			p = filepath.Join(p, "SKILL.md")
+		}
+		if p, err = filepath.Abs(p); err != nil {
+			return nil, fmt.Errorf("skill %q: %w", name, err)
+		}
+		out = append(out, Skill{Name: name, Path: p})
+	}
+	return out, nil
 }
 
 // VerifySkillChecksums checks every skill that pins a SHA256.
@@ -106,7 +148,10 @@ func VerifySkillChecksums(def core.Definition) []error {
 	sort.Strings(names)
 	var errs []error
 	for _, n := range names {
-		if err := verifySkill(def, n, d.Skills[n]); err != nil {
+		if d.Skills[n].SHA256 == "" {
+			continue
+		}
+		if _, err := skillSource(def, "", n, d.Skills[n]); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -139,24 +184,6 @@ func copyTree(src, dst string) error {
 		rel, _ := filepath.Rel(src, f)
 		return copyFile(f, filepath.Join(dst, rel))
 	})
-}
-
-// copyCachedSkill copies the pinned external skill from <cacheDir>/<name> to dst after checking its checksum.
-func copyCachedSkill(cacheDir, name string, spec SkillSpec, dst string) error {
-	cached := filepath.Join(cacheDir, name)
-	if _, err := os.Stat(cached); err != nil {
-		return fmt.Errorf("skill %q: not in cache %s", name, cacheDir)
-	}
-	if spec.SHA256 != "" {
-		got, err := HashPath(cached)
-		if err != nil {
-			return err
-		}
-		if got != strings.ToLower(strings.TrimPrefix(spec.SHA256, "sha256:")) {
-			return fmt.Errorf("skill %q: sha256 mismatch: got %s", name, got)
-		}
-	}
-	return copyTree(cached, dst)
 }
 
 func embeddedSkillNames(embeddedFS map[string][]byte) ([]string, map[string]bool) {
@@ -193,28 +220,31 @@ func writeEmbeddedSkill(dst, name string, embeddedFS map[string][]byte) error {
 	return nil
 }
 
-// WriteEmbeddedSkills writes every embedded skill in embeddedFS into destDir/<skill>/.
-func WriteEmbeddedSkills(destDir string, embeddedFS map[string][]byte) error {
+// WriteEmbeddedSkills writes every embedded skill in embeddedFS into destDir/<skill>/ and returns
+// the skills it wrote.
+func WriteEmbeddedSkills(destDir string, embeddedFS map[string][]byte) ([]Skill, error) {
 	if len(embeddedFS) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	names, _ := embeddedSkillNames(embeddedFS)
+	var out []Skill
 	for _, name := range names {
 		if strings.ContainsAny(name, `/\`) || name == ".." || name == "." {
-			return fmt.Errorf("invalid skill name %q", name)
+			return nil, fmt.Errorf("invalid skill name %q", name)
 		}
 		dst := filepath.Join(destDir, name)
 		if err := os.RemoveAll(dst); err != nil {
-			return err
+			return nil, err
 		}
 		if err := writeEmbeddedSkill(dst, name, embeddedFS); err != nil {
-			return err
+			return nil, err
 		}
+		out = append(out, Skill{Name: name, Path: filepath.Join(dst, "SKILL.md")})
 	}
-	return nil
+	return out, nil
 }
 
 // MaterializeSkills copies the role's skills into destDir/<skill>/ and returns destDir. An empty
@@ -242,16 +272,7 @@ func MaterializeSkills(def core.Definition, roleName string, cacheDir, destDir s
 			return "", err
 		}
 		if spec, ok := d.Skills[name]; ok {
-			if spec.Path == "" && spec.Source != "" && cacheDir != "" {
-				if err := copyCachedSkill(cacheDir, name, spec, dst); err != nil {
-					return "", err
-				}
-				continue
-			}
-			if err := verifySkill(def, name, spec); err != nil {
-				return "", err
-			}
-			src, err := skillPath(def, name, spec)
+			src, err := skillSource(def, cacheDir, name, spec)
 			if err != nil {
 				return "", err
 			}

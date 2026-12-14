@@ -145,8 +145,12 @@ func TestNodeEmbeddedSkillFiles(t *testing.T) {
 		t.Fatalf("got keys %v, want only factory-step/SKILL.md", files)
 	}
 	dest := filepath.Join(t.TempDir(), "skills")
-	if err := WriteEmbeddedSkills(dest, files); err != nil {
+	skills, err := WriteEmbeddedSkills(dest, files)
+	if err != nil {
 		t.Fatalf("WriteEmbeddedSkills: %v", err)
+	}
+	if want := (Skill{Name: "factory-step", Path: filepath.Join(dest, "factory-step", "SKILL.md")}); len(skills) != 1 || skills[0] != want {
+		t.Fatalf("skills = %v, want [%v]", skills, want)
 	}
 	got, err := os.ReadFile(filepath.Join(dest, "factory-step", "SKILL.md"))
 	if err != nil || !bytes.Equal(got, files["factory-step/SKILL.md"]) {
