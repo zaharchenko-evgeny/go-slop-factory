@@ -86,8 +86,9 @@ func TestContainerPrepareAndEnvBakeScripts(t *testing.T) {
 		EnvironmentName: "intake",
 		Branch:          "ez/T-1",
 		ConfigDir:       "/tmp/cfg",
+		DefinitionDir:   "/def",
 		Environment: core.EnvironmentSpec{
-			Setup: "cd /workspace/app && go mod download",
+			Setup: "scripts/setup.sh",
 			Repos: []core.RepoSpec{
 				{Name: "app", URL: "https://example.com/app.git", Branch: "main", Write: true},
 				{Name: "corpus", URL: "https://example.com/corpus.git", Branch: "main", Sparse: []string{"core", "docs"}},
@@ -117,7 +118,7 @@ func TestContainerPrepareAndEnvBakeScripts(t *testing.T) {
 		`trap 'rm -f "$_askpass"' EXIT`,
 		"--depth 1 --filter=blob:none --sparse",
 		`sparse-checkout set --cone 'core' 'docs'`,
-		`(cd '/workspace' && sh -ec 'cd /workspace/app && go mod download')`,
+		`(cd '/workspace' && sh '/def/scripts/setup.sh')`,
 	} {
 		if !strings.Contains(bake, want) {
 			t.Errorf("ContainerEnvBakeScript missing %q\nscript:\n%s", want, bake)

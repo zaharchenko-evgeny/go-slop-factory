@@ -99,6 +99,10 @@ executor. Under `network.mode: none` a missing tool fails by name, before any in
 Because setup runs before the policy, an `allowlist` run installs its tools with the pod's default
 egress.
 
+After the tools, the pod runs the environment's `setup` script from the definition ConfigMap, with
+`/workspace` as its working directory, and only then checks the agent CLI. `setup` is a script path
+relative to the definition; inline shell there is refused at load.
+
 The tools root is an `emptyDir` (volume `factory-tools`) mounted at `/opt/factory/tools`, so a
 non-root agent image can have its tools installed; `/opt/factory` itself may belong to root. A tool
 directory baked into the image at that path is hidden by the volume.

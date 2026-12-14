@@ -119,3 +119,74 @@ func TestRemoveToolsDirLeavesAnotherTargetOfTheSameTask(t *testing.T) {
 		t.Errorf("tools dir %s survived its own teardown", ToolsDir(other, cfg))
 	}
 }
+
+// preflightContainers returns a target whose shell records what it is asked to run and with which
+// environment, plus the recorded calls.
+func preflightContainers(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace) (*Containers, *[]shellCall) {
+	var calls []shellCall
+	c := &Containers{
+		Noun: "pod", Name: "pod", Image: "img", Book: &Book{},
+		Shell: func(_ context.Context, _ runtimekit.Workspace, script string, withEnv bool) (string, error) {
+			calls = append(calls, shellCall{script: script, withEnv: withEnv})
+			return "", nil
+		},
+	}
+	c.Book.Record(spec, ws)
+	return c, &calls
+}
+
+type shellCall struct {
+	script  string
+	withEnv bool
+}
+
+// A target without the engine binary still runs the environment setup script, which needs only the
+// definition, and it runs it with the run's secrets: a setup that pulls a private module or index
+// must not work in the sandbox bake and fail at run time.
+func TestPreflightRunsTheEnvSetupScriptWithTheRunSecrets(t *testing.T) {
+	spec := runtimekit.WorkspaceSpec{
+		RunID: "r1", DefinitionDir: t.TempDir(),
+		Environment: core.EnvironmentSpec{Setup: "scripts/setup.sh"},
+	}
+	ws := runtimekit.Workspace{RunID: "r1", RootDir: "/workspace"}
+	c, calls := preflightContainers(spec, ws)
+	c.SetupAvailable = func(runtimekit.WorkspaceSpec) bool { return false }
+	c.DefinitionAvailable = func(runtimekit.WorkspaceSpec) bool { return true }
+	if err := c.Preflight(context.Background(), ws, runtimekit.AgentCmd{Binary: "claude"}); err != nil {
+		t.Fatalf("Preflight: %v", err)
+	}
+	var setup []shellCall
+	for _, call := range *calls {
+		if strings.Contains(call.script, "scripts/setup.sh") {
+			setup = append(setup, call)
+		}
+	}
+	if len(setup) != 1 {
+		t.Fatalf("the environment setup script ran %d times, want once: %v", len(setup), *calls)
+	}
+	if !setup[0].withEnv {
+		t.Error("the environment setup script ran without the run's secrets")
+	}
+}
+
+// A target that does not mount the definition cannot run the environment setup script, so the run
+// fails instead of quietly starting without it.
+func TestPreflightFailsWhenTheDefinitionIsNotMounted(t *testing.T) {
+	spec := runtimekit.WorkspaceSpec{
+		RunID: "r1", DefinitionDir: t.TempDir(),
+		Environment: core.EnvironmentSpec{Setup: "scripts/setup.sh"},
+	}
+	ws := runtimekit.Workspace{RunID: "r1", RootDir: "/workspace"}
+	c, calls := preflightContainers(spec, ws)
+	c.SetupAvailable = func(runtimekit.WorkspaceSpec) bool { return true }
+	c.DefinitionAvailable = func(runtimekit.WorkspaceSpec) bool { return false }
+	err := c.Preflight(context.Background(), ws, runtimekit.AgentCmd{Binary: "claude"})
+	if err == nil || !strings.Contains(err.Error(), "scripts/setup.sh") {
+		t.Fatalf("Preflight = %v, want a failure naming the setup script", err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call.script, "scripts/setup.sh") {
+			t.Fatalf("the environment setup script ran without its definition: %s", call.script)
+		}
+	}
+}

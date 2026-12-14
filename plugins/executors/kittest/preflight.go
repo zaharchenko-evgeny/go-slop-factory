@@ -3,11 +3,14 @@ package kittest
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 )
 
 // preflightShell records the scripts an executor runs in a target and answers them, so a case can
@@ -132,6 +135,56 @@ func (cs containerSuite) preflightNoNetwork(t *testing.T) {
 	}
 	if setup, _ := preflightScripts(shell.recorded()); setup < 0 {
 		t.Fatal("the executor ran no setup script")
+	}
+}
+
+// environmentSetupScript checks the environment's setup script runs in the target after the
+// checkout, so the warm-up sees every repository, and before the agent CLI check.
+func (cs containerSuite) environmentSetupScript(t *testing.T) {
+	ctx, h, shell := cs.ctx, cs.new(t, ""), &preflightShell{}
+	h.SetShell(shell.run)
+	sp := ContainerSpec(t, h.Executor.Name(), "r1", "t1")
+	p := filepath.Join(sp.DefinitionDir, "scripts", "setup.sh")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("go mod download\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sp.Environment.Setup = "scripts/setup.sh"
+	ws, err := h.Executor.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer func() { _ = h.Executor.Teardown(context.Background(), "r1") }()
+	if _, err := h.Executor.Start(ctx, ws, h.RunCmd()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	cs.collect(t, h, ws)
+
+	scripts := shell.recorded()
+	checkout, envSetup, check := -1, -1, -1
+	for i, s := range scripts {
+		switch {
+		case checkout < 0 && strings.Contains(s, "git -C "):
+			checkout = i
+		case envSetup < 0 && strings.Contains(s, "scripts/setup.sh"):
+			envSetup = i
+		case check < 0 && strings.Contains(s, "command -v "):
+			check = i
+		}
+	}
+	if checkout < 0 || envSetup < 0 || check < 0 {
+		t.Fatalf("scripts = %q, want a checkout, the setup script %s and the binary check", scripts, sp.Environment.Setup)
+	}
+	if envSetup < checkout {
+		t.Fatalf("the setup script ran before the checkout: %q", scripts)
+	}
+	if envSetup > check {
+		t.Fatalf("the setup script ran after the binary check: %q", scripts)
+	}
+	if !strings.Contains(scripts[envSetup], common.ContainerWorkspaceRoot) || !strings.Contains(scripts[envSetup], "&& sh ") {
+		t.Fatalf("setup script does not run the script in the workspace root: %s", scripts[envSetup])
 	}
 }
 

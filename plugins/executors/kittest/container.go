@@ -81,6 +81,7 @@ func RunContainer(t *testing.T, newHarness func(t *testing.T, reuseTTL string) C
 	t.Run("preflight fails when the agent binary is missing", cs.preflightMissingBinary)
 	t.Run("preflight reports a missing tool when the run has no network", cs.preflightNoNetwork)
 	t.Run("preflight is a no-op when the target already holds the tools", cs.preflightToolsPresent)
+	t.Run("the environment setup script runs after the checkout", cs.environmentSetupScript)
 }
 
 type containerSuite struct {

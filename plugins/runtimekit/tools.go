@@ -126,7 +126,7 @@ func toolHash(t Tool) string {
 	b, _ := json.Marshal(t.Spec)
 	h.Write(b)
 	if t.Spec.Script != "" {
-		if p, err := safeJoin(t.Dir, t.Spec.Script); err == nil {
+		if p, err := core.SafeJoin(t.Dir, t.Spec.Script); err == nil {
 			if sb, err := os.ReadFile(p); err == nil {
 				h.Write(sb)
 			}
@@ -208,7 +208,7 @@ func ensureTool(ctx context.Context, root string, t Tool, workDir string) (strin
 		}
 	}
 	if t.Spec.Script != "" {
-		p, err := safeJoin(t.Dir, t.Spec.Script)
+		p, err := core.SafeJoin(t.Dir, t.Spec.Script)
 		if err != nil {
 			return "", err
 		}

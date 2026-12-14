@@ -15,6 +15,12 @@ already holds them, and then checks that the agent CLI is on the `PATH` the agen
 installed tool's `bin/` goes first on that `PATH`. Under `network.mode: none` a missing tool fails
 the run by name; a missing agent CLI fails it with the binary, the template and the executor.
 
+After the tools, the sandbox runs the environment's `setup` script from the mounted definition, in
+the workspace root as its working directory (`/workspace`, or the host worktree under `checkout:
+host`), and only then checks the agent CLI. The script runs in a subshell, so the agent's own working
+directory is unchanged. `setup` is a script path relative to the definition; inline shell there is
+refused at load.
+
 The sandbox mounts a writable tools directory at `/opt/factory/tools`, so the tools install as the
 sandbox user; a tool directory baked into the template at that path is hidden by the mount. The host
 side of that mount is one directory per reused task and one per run otherwise.
@@ -30,7 +36,7 @@ side of that mount is one directory per reused task and one per run otherwise.
 | `checkout` | string | no | `host` | `host` bind-mounts host worktrees; `container` clones repositories inside `/workspace` inside the microVM (no host mirrors or worktrees). |
 | `reuse` | bool | no | `false` | Requires `checkout: container`. Reuses one sandbox per task across runs until the task reaches a final stage (applies only to environments with a writable repo; read-only environments tear down after each run). Idle reused sandboxes are stopped once the task drive finishes to release microVM RAM. |
 | `reuse_ttl` | duration | no | none | Requires `reuse: true`. Must be positive (for example `2h`). Removes stopped reused task sandboxes idle longer than this Go duration (dropping any unpushed in-container commits on non-leased tasks) and prunes unreferenced template images when sandboxes are removed. |
-| `env_templates` | bool | no | `false` | Requires `checkout: container`. Bakes one shared read-only template per environment (`factory-<name>-env-<env>:<hash>`) layered on top of the base template with pre-cloned repos and `environments.<name>.setup` caches via `sbx template save`. |
+| `env_templates` | bool | no | `false` | Requires `checkout: container`. Bakes one shared read-only template per environment (`factory-<name>-env-<env>:<hash>`) layered on top of the base template with pre-cloned repos and the `environments.<name>.setup` script's caches via `sbx template save`. The hash covers the script's content, so editing it rebuilds the template. |
 | `env_template_ttl` | duration | no | `24h` | How long a baked per-environment template is reused before refreshing (`0s` disables age expiry). |
 | `cpus` | int | no | sbx default | Passed as `--cpus` to `sbx create`. |
 | `memory` | string | no | sbx default | Passed as `--memory` to `sbx create`. |

@@ -82,11 +82,15 @@ func (e *Executor) ensureContainer(ctx context.Context, name, image string, entr
 	return true, nil
 }
 
+// envFileName is the run's env file in the workspace config dir. writeEnv creates it and the exec
+// paths pass it as --env-file, so a preflight or a push sees the same secrets the agent does.
+const envFileName = "secrets.env"
+
 func (e *Executor) envFilePath(ws runtimekit.Workspace) string {
 	if ws.ConfigDir == "" {
 		return ""
 	}
-	p := filepath.Join(ws.ConfigDir, "env.list")
+	p := filepath.Join(ws.ConfigDir, envFileName)
 	if _, err := os.Stat(p); err == nil {
 		return p
 	}

@@ -74,7 +74,7 @@ func skillPath(def core.Definition, name string, spec SkillSpec) (string, error)
 	if spec.Path == "" {
 		return "", fmt.Errorf("skill %q has no local path (source %q is not fetched here)", name, spec.Source)
 	}
-	return safeJoin(def.Dir, spec.Path)
+	return core.SafeJoin(def.Dir, spec.Path)
 }
 
 func verifySkill(def core.Definition, name string, spec SkillSpec) error {

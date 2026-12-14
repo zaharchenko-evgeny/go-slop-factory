@@ -12,19 +12,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// safeJoin resolves rel under dir and rejects paths that escape it.
-func safeJoin(dir, rel string) (string, error) {
-	if filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path %q must be relative", rel)
-	}
-	p := filepath.Join(dir, rel)
-	r, err := filepath.Rel(dir, p)
-	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q escapes %s", rel, dir)
-	}
-	return p, nil
-}
-
 // RenderRolePrompt renders a role's prompt template with data.
 // Template functions: include (recursive, cycle-checked), join, default.
 func RenderRolePrompt(def core.Definition, roleName string, data map[string]any) (string, error) {
@@ -40,7 +27,7 @@ func RenderRolePrompt(def core.Definition, roleName string, data map[string]any)
 }
 
 func renderFile(def core.Definition, rel string, data map[string]any, stack []string) (string, error) {
-	p, err := safeJoin(def.Dir, rel)
+	p, err := core.SafeJoin(def.Dir, rel)
 	if err != nil {
 		return "", err
 	}

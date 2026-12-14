@@ -62,10 +62,11 @@ The engine and the definition are read-only, so a pull request checkout cannot r
 
 ### D5. One preflight before every container agent
 
-`common.Containers.Preflight(ctx, ws, cmd)` runs in the target in two steps:
+`common.Containers.Preflight(ctx, ws, cmd)` runs in the target in three steps:
 
-1. `factory setup` for the run's tools under `/opt/factory/tools`. It does nothing when every marker exists, for example when the image already holds the tools. Under `network.mode: none` with a missing tool, it fails with a message that names the tool.
-2. `command -v <cmd.Binary>`. A miss fails the run with the binary, the image and the executor in the message.
+1. `factory setup` for the run's tools under `/opt/factory/tools`. It does nothing when every marker exists, for example when the image already holds the tools. Under `network.mode: none` with a missing tool, it fails with a message that names the tool. It needs the engine binary and the definition, so a target with neither skips it and the image must carry the tools.
+2. The environment's setup script, when the environment declares one, with the run's secrets in its environment. It needs only the definition, not the engine binary, so a target that does not mount the definition fails the run instead of starting without the script.
+3. `command -v <cmd.Binary>`. A miss fails the run with the binary, the image and the executor in the message.
 
 Each executor's `Start` calls `Preflight` after the container is ready and the checkout is done. The pod executor calls it before it applies the NetworkPolicy. There is no `setup: auto|always|baked` key.
 
@@ -73,7 +74,8 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 
 - **Script path.** `environments.<env>.setup` is a path to a script, relative to the definition dir, resolved like `tools.<name>.script`. Inline shell is refused at load.
 - **Purpose.** It is for dependency warm-up inside `/workspace`, such as `go mod download` or `uv sync`. CLIs belong in `tools`.
-- **When it runs.** It runs after checkout on every container executor. Sandbox env templates keep baking it with the repos present, and the template hash covers the script's content.
+- **When it runs.** It runs after checkout on every container executor, with the run's secrets in its environment on every one of them: a private module, a private index or `GH_TOKEN` works the same in the preflight as in the sandbox template bake and a host checkout. Sandbox env templates keep baking it with the repos present, and the template hash covers the script's content.
+- **Working directory.** The workspace root: `/workspace` in a container checkout, the host worktree in a host checkout. The container preflight runs it in a subshell, so the agent's own working directory is unchanged.
 - **Commands that stay argv.** The `command` harness `binary` and `args`, MCP `command` and `args`, and the `exec` notification channel's `command` and `args` each name a program, not a shell line.
 - **Migration.** Every definition with inline `setup:` must move it into a script. AGENTS.md rule 7 allows no compatibility layer.
 

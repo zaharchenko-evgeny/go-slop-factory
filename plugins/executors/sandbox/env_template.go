@@ -161,13 +161,28 @@ func hashBuildContext(dockerfilePath string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:12], nil
 }
 
-func hashEnvSpec(baseTag, envName string, env core.EnvironmentSpec) string {
+// hashEnvSpec hashes an environment's template inputs. The setup script's content stands in for its
+// path, so an edited script rebuilds the template and a moved one does not.
+func hashEnvSpec(baseTag, envName string, env core.EnvironmentSpec, setupContent string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "base=%s\nenv=%s\nsetup=%s\n", baseTag, envName, strings.TrimSpace(env.Setup))
+	fmt.Fprintf(h, "base=%s\nenv=%s\nsetup=%s\n", baseTag, envName, setupContent)
 	for _, r := range env.Repos {
 		fmt.Fprintf(h, "repo=%s|%s|%s|%t|%s\n", r.Name, r.URL, r.Branch, r.Write, strings.Join(r.Sparse, ","))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// setupScriptContent returns the environment's setup script content, empty when it declares none.
+func setupScriptContent(spec runtimekit.WorkspaceSpec) (string, error) {
+	p := common.SetupScriptPath(spec.DefinitionDir, spec)
+	if p == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", fmt.Errorf("read environment setup script: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
 }
 
 // ensureEnvTemplate builds and caches a per-environment template layered on top of baseTag so task
@@ -183,7 +198,11 @@ func (e *Executor) ensureEnvTemplate(ctx context.Context, baseTag, basePull stri
 	lock.Lock()
 	defer lock.Unlock()
 
-	envHash := hashEnvSpec(baseTag, envKey, entry.Spec.Environment)
+	setupContent, readErr := setupScriptContent(entry.Spec)
+	if readErr != nil {
+		return baseTag, basePull, readErr
+	}
+	envHash := hashEnvSpec(baseTag, envKey, entry.Spec.Environment, setupContent)
 	envRepo := "factory-" + common.Sanitize(strings.ToLower(e.name)) + "-env-" + common.Sanitize(strings.ToLower(envKey))
 	envTag := envRepo + ":" + envHash
 	ttl := e.envTemplateTTL()
@@ -266,9 +285,11 @@ func (e *Executor) buildEnvTemplate(ctx context.Context, baseTag, basePull, envK
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	if builderEnvFile != "" {
-		// sbx requires the primary workspace to be read/write; tmpDir is ephemeral and deleted on return.
-		args = append(args, tmpDir)
+	// sbx requires the primary workspace to be read/write; tmpDir is ephemeral and deleted on return.
+	args = append(args, tmpDir)
+	if common.SetupScriptPath(entry.Spec.DefinitionDir, entry.Spec) != "" {
+		// the bake runs the setup script by its host path, so the builder must see the definition
+		args = append(args, entry.Spec.DefinitionDir+":ro")
 	}
 
 	if _, err := e.sbx(ctx, args...); err != nil {

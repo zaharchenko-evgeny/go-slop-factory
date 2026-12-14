@@ -71,10 +71,11 @@ func (e *Executor) newContainers() *common.Containers {
 	}
 	return &common.Containers{
 		Noun: "pod", Name: e.name, Image: image, DefinitionDir: kubekit.DefinitionDir, Config: e.cfg.Config, Book: &e.book, Checkout: true,
-		SetupAvailable: func(runtimekit.WorkspaceSpec) bool { return e.cfg.FactoryImage != "" && e.mountsDefinition() },
-		Logf:           e.logf,
-		Now:            func() time.Time { return e.now() },
-		OwnName:        func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
+		SetupAvailable:      func(runtimekit.WorkspaceSpec) bool { return e.cfg.FactoryImage != "" && e.mountsDefinition() },
+		DefinitionAvailable: func(runtimekit.WorkspaceSpec) bool { return e.mountsDefinition() },
+		Logf:                e.logf,
+		Now:                 func() time.Time { return e.now() },
+		OwnName:             func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
 		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,
 		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod, CleanIdle: e.idleClean,
 	}

@@ -192,7 +192,9 @@ under `.<agent>/skills/`.
 ```
 
 3. Edit `factory.yaml`, `workflow.yaml`, and `roles/`. Reference secrets by environment variable
-   name, never as literal values.
+   name, never as literal values. `environments.<env>.setup` names a script file relative to the
+   definition; a definition that still holds inline shell there is refused at load, so move inline
+   `setup:` into a script and name it instead.
 4. Validate the definition, preview the deploy diff, and apply once the plan looks right:
 
 ```sh

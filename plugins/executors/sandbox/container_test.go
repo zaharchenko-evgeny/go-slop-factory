@@ -466,14 +466,27 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	ex.now = func() time.Time { return now }
 	t.Setenv("GH_TOKEN", "secret-tok")
 
+	defDir := t.TempDir()
+	writeSetup := func(body string) {
+		t.Helper()
+		p := filepath.Join(defDir, "scripts", "setup.sh")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSetup("uv sync\n")
+
 	envSpec := core.EnvironmentSpec{
-		Setup: "cd /workspace/harbor-infra && uv sync",
+		Setup: "scripts/setup.sh",
 		Repos: []core.RepoSpec{
 			{Name: "harbor-infra", URL: "https://github.com/JetBrains/harbor-infra.git", Branch: "master", Write: true},
 		},
 		Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}},
 	}
-	envHash := hashEnvSpec(baseTag, "harbor-infra", envSpec)
+	envHash := hashEnvSpec(baseTag, "harbor-infra", envSpec, "uv sync")
 	envRepo := "factory-sbx-env-harbor-infra"
 	envTag := envRepo + ":" + envHash
 
@@ -494,7 +507,7 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 			Branch:          "ez/" + task,
 			StateDir:        stateDir,
 			ConfigDir:       cfgDir,
-			DefinitionDir:   t.TempDir(),
+			DefinitionDir:   defDir,
 			Environment:     env,
 		})
 		if err != nil {
@@ -537,12 +550,23 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 	for _, c := range sbxCalls {
 		j := strings.Join(c, " ")
 		if c[0] == "create" && strings.Contains(j, "-envbuild-harbor-infra-") && strings.Contains(j, "--template "+baseTag) {
-			if strings.HasSuffix(c[len(c)-1], ":ro") {
+			sawBuilderCreate = true
+			// the bake runs the setup script by its host path, so the builder must mount the
+			// definition; sbx rejects a read-only primary, so the writable temp workspace comes first
+			pmount := ""
+			for i, a := range c {
+				if a == agent && i+1 < len(c) {
+					pmount = c[i+1]
+				}
+			}
+			if strings.HasSuffix(pmount, ":ro") || pmount == "" {
 				t.Fatalf("builder create mounted primary workspace read-only (rejected by sbx): %v", c)
 			}
-			sawBuilderCreate = true
+			if !strings.Contains(j, defDir+":ro") {
+				t.Fatalf("builder create does not mount the definition %s: %v", defDir, c)
+			}
 		}
-		if c[0] == "exec" && strings.Contains(c[1], "-envbuild-harbor-infra-") && strings.Contains(j, "uv sync") {
+		if c[0] == "exec" && strings.Contains(c[1], "-envbuild-harbor-infra-") && strings.Contains(j, "scripts/setup.sh") {
 			sawBakeSetup = true
 		}
 		if c[0] == "stop" && strings.Contains(c[1], "-envbuild-harbor-infra-") {
@@ -565,16 +589,15 @@ func TestSandboxEnvTemplatesLayeredCachingTTLAndConcurrency(t *testing.T) {
 		t.Fatalf("after TTL expiry expected 2 saves, got %d", saves)
 	}
 
-	// Changing Setup produces a new hash and builds a new env template tag.
-	envSpec2 := envSpec
-	envSpec2.Setup = "cd /workspace/harbor-infra && uv sync --all-extras"
-	envTag2 := envRepo + ":" + hashEnvSpec(baseTag, "harbor-infra", envSpec2)
+	// Editing the setup script's content produces a new hash and builds a new env template tag.
+	writeSetup("uv sync --all-extras\n")
+	envTag2 := envRepo + ":" + hashEnvSpec(baseTag, "harbor-infra", envSpec, "uv sync --all-extras")
 	if envTag2 == envTag {
-		t.Fatal("expected different env hash when setup changed")
+		t.Fatal("expected different env hash when the setup script changed")
 	}
-	runTask("r4", "harbor-infra-T-4", envSpec2)
+	runTask("r4", "harbor-infra-T-4", envSpec)
 	if saves := countSaves(envTag2); saves != 1 {
-		t.Fatalf("changed setup expected 1 save of %s, got %d", envTag2, saves)
+		t.Fatalf("changed setup script expected 1 save of %s, got %d", envTag2, saves)
 	}
 }
 

@@ -397,6 +397,48 @@ func TestWorktreeCmdWorkDirOverrideAndStopByPIDFile(t *testing.T) {
 	}
 }
 
+func TestPrepareRunsTheEnvironmentSetupScript(t *testing.T) {
+	defDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(defDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(defDir, "scripts", "setup.sh")
+	if err := os.WriteFile(script, []byte("pwd > setup-cwd.txt\ntouch setup-ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := newSpec(t, "r-setup")
+	spec.DefinitionDir = defDir
+	spec.Environment.Setup = "scripts/setup.sh"
+	e := mustNew(t, Config{})
+	ws, err := e.Prepare(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws.RootDir, "setup-ran")); err != nil {
+		t.Fatalf("the setup script did not run in the workspace: %v", err)
+	}
+	wantRoot, err := filepath.EvalSymlinks(ws.RootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ws.RootDir, "setup-cwd.txt")); err != nil || strings.TrimSpace(string(b)) != wantRoot {
+		t.Fatalf("setup script cwd = %q, %v; want %q", strings.TrimSpace(string(b)), err, wantRoot)
+	}
+}
+
+func TestPrepareFailsWhenTheEnvironmentSetupScriptFails(t *testing.T) {
+	defDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(defDir, "setup.sh"), []byte("echo broken-deps >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := newSpec(t, "r-setup-fail")
+	spec.DefinitionDir = defDir
+	spec.Environment.Setup = "setup.sh"
+	if _, err := mustNew(t, Config{}).Prepare(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "broken-deps") {
+		t.Fatalf("Prepare with a failing setup script = %v, want an error carrying its output", err)
+	}
+}
+
 func TestPrepareLinksTheRunningEngine(t *testing.T) {
 	e := mustNew(t, Config{})
 	ws, err := e.Prepare(context.Background(), newSpec(t, "r-engine"))

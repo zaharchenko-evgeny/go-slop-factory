@@ -634,10 +634,11 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// stub replaces the engine binary, so the install step succeeds or fails without /opt/factory/bin.
+	ws := runtimekit.Workspace{RootDir: common.ContainerWorkspaceRoot}
 	runPrologue := func(t *testing.T, stub string, binary string, args ...string) (string, error) {
 		t.Helper()
 		cmd := runtimekit.AgentCmd{Binary: binary, Args: args, PromptFile: prompt}
-		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, stub)
+		script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, stub)
 		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		return string(out), err
@@ -666,7 +667,7 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := runtimekit.AgentCmd{Binary: "myagent", PromptFile: prompt}
-		script := strings.ReplaceAll(e.PreflightScript(sp, cmd), common.EngineBinPath, install)
+		script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, install)
 		script = strings.ReplaceAll(script, common.ContainerToolsRoot, tools)
 		argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
@@ -693,4 +694,83 @@ func TestHostModePrologueStopsBeforeTheAgent(t *testing.T) {
 			t.Errorf("the shell reached exec: %s", out)
 		}
 	})
+}
+
+// TestHostModeSetupScriptRunsInTheWorkspaceRoot runs the prologue of a host checkout through sh, so
+// the environment's setup script proves it reaches the host worktree and not /workspace, and that a
+// bare cd never moves the agent's cwd.
+func TestHostModeSetupScriptRunsInTheWorkspaceRoot(t *testing.T) {
+	ctx := context.Background()
+	rw := bareRepo(t, t.TempDir(), "rw")
+	e := newExec(t, Config{Image: "img"}, &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid1"}, nil }})
+	sp := spec(t, "run-s", core.NetworkPolicy{}, core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
+	sp.Environment.Setup = "scripts/setup.sh"
+	marker := filepath.Join(t.TempDir(), "ran")
+	scriptPath := filepath.Join(sp.DefinitionDir, "scripts", "setup.sh")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte("pwd > '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.RootDir == common.ContainerWorkspaceRoot {
+		t.Fatalf("a host checkout rooted at %q, want the host worktree", ws.RootDir)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "true"}
+	script := strings.ReplaceAll(e.PreflightScript(sp, ws, cmd), common.EngineBinPath, "true")
+	if !strings.Contains(script, "(cd '"+ws.RootDir+"' && sh '"+scriptPath+"')") {
+		t.Fatalf("the setup script does not run in a subshell at %q: %s", ws.RootDir, script)
+	}
+	argv := common.WrapPromptPre(cmd, common.EnginePathDir(sp), script)
+	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("the prologue failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the setup script did not run: %v", err)
+	}
+	if dir := strings.TrimSpace(string(got)); dir != ws.RootDir {
+		t.Fatalf("the setup script ran in %q, want %q", dir, ws.RootDir)
+	}
+}
+
+// A preflight or a push runs inside the container with the run's env file, so a setup script that
+// needs a token sees it. envFilePath used to look for env.list while writeEnv wrote secrets.env, so
+// every exec ran without --env-file even though the agent itself got the secrets.
+func TestContainerExecPassesTheRunEnvFile(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	rw := bareRepo(t, src, "rw")
+	fr := &fakeRunner{fn: func(args []string) (Result, error) { return Result{Stdout: "cid123"}, nil }}
+	t.Setenv("HOST_TOKEN", "tok")
+	e := newExec(t, Config{Image: "factory/agent:1",
+		Config: common.Config{Secrets: map[string]string{"API_KEY": "HOST_TOKEN"}}}, fr)
+	sp := spec(t, "run-env", core.NetworkPolicy{Mode: "none"},
+		core.RepoSpec{Name: "app", URL: rw, Branch: "main", Write: true})
+	ws, err := e.Prepare(ctx, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := runtimekit.AgentCmd{Binary: "claude", Env: map[string]string{"FACTORY_RUN_ID": string(ws.RunID)}}
+	if _, err := e.Start(ctx, ws, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.containerExec(ctx, ws, "true", true); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(fr.last(), " ")
+	want := "--env-file " + filepath.Join(ws.ConfigDir, "secrets.env")
+	if !strings.Contains(args, want) {
+		t.Fatalf("exec without the run's env file\n got: %s\nwant to contain: %s", args, want)
+	}
+	if _, err := e.containerExec(ctx, ws, "true", false); err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.Join(fr.last(), " "); strings.Contains(args, "--env-file") {
+		t.Fatalf("withEnv=false still passed an env file: %s", args)
+	}
 }
