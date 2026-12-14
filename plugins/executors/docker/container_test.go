@@ -454,3 +454,197 @@ func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
 		}
 	}
 }
+
+// setupLogFixture drives a container-checkout run whose environment declares a warm-up script, and
+// records the scripts each exec call runs. failSetup makes the warm-up script exit non-zero.
+func setupLogFixture(t *testing.T, failSetup bool) (*Executor, *fakeRunner, map[string]string) {
+	t.Helper()
+	containers := map[string]string{}
+	fr := &fakeRunner{fn: func(args []string) (Result, error) {
+		switch args[0] {
+		case "ps":
+			for name, state := range containers {
+				if strings.Contains(strings.Join(args, " "), name) {
+					return Result{Stdout: state}, nil
+				}
+			}
+			return Result{}, nil
+		case "run":
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--name" {
+					containers[args[i+1]] = "running"
+				}
+			}
+			return Result{Stdout: "cid-1"}, nil
+		case "start":
+			containers[args[1]] = "running"
+			return Result{}, nil
+		case "stop":
+			containers[args[len(args)-1]] = "exited"
+			return Result{}, nil
+		case "rm":
+			delete(containers, args[len(args)-1])
+			return Result{}, nil
+		case "exec":
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "scripts/setup.sh"):
+				if failSetup {
+					return Result{Stdout: "warming up", Stderr: "go: module not found"}, errors.New("exit status 3")
+				}
+				return Result{Stdout: "warm-up done"}, nil
+			case strings.Contains(joined, "myagent"):
+				return Result{Stdout: "agent output"}, nil
+			}
+			return Result{}, nil
+		}
+		return Result{}, nil
+	}}
+	ex, err := NewWithRunner("dk", Config{
+		Config: common.Config{Checkout: "container", Reuse: true},
+		Image:  "alpine:latest",
+	}, fr.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ex, fr, containers
+}
+
+// setupLogSpec prepares one run of a reused task container whose environment warm-up comes from a
+// script in the read-only definition.
+func setupLogSpec(t *testing.T, taskRoot string, id core.RunID) runtimekit.WorkspaceSpec {
+	t.Helper()
+	cfgDir := filepath.Join(taskRoot, "runs", string(id), "cfg")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defDir := filepath.Join(taskRoot, "def")
+	script := filepath.Join(defDir, "scripts", "setup.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("go mod download\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return runtimekit.WorkspaceSpec{
+		FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-7",
+		TaskRoot: taskRoot, Branch: "ez/T-7", StateDir: taskRoot, ConfigDir: cfgDir,
+		DefinitionDir: defDir,
+		Environment: core.EnvironmentSpec{
+			Repos: []core.RepoSpec{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}},
+			Setup: "scripts/setup.sh",
+		},
+	}
+}
+
+// execOrder returns the positions of the exec calls whose shell script matches, so a case can see
+// which of them ran and in what order.
+func (f *fakeRunner) execOrder(match func(script string) bool) []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []int
+	for i, c := range f.calls {
+		if c[0] == "exec" && match(c[len(c)-1]) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// warmUpOrder and agentOrder pick the warm-up script and the agent command among the exec calls.
+func (f *fakeRunner) warmUpOrder() []int {
+	return f.execOrder(func(script string) bool { return strings.Contains(script, "scripts/setup.sh") })
+}
+
+func (f *fakeRunner) agentOrder(binary string) []int {
+	return f.execOrder(func(script string) bool { return script == binary })
+}
+
+// TestContainerModeWarmUpRunsAndReachesTheRunLog runs the environment warm-up in a fresh container
+// and again in the same reused container, and checks its output reaches the run log before the
+// agent the log also holds.
+func TestContainerModeWarmUpRunsAndReachesTheRunLog(t *testing.T) {
+	ctx := context.Background()
+	ex, fr, _ := setupLogFixture(t, false)
+	taskRoot := t.TempDir()
+
+	run := func(id core.RunID) {
+		t.Helper()
+		ws, err := ex.Prepare(ctx, setupLogSpec(t, taskRoot, id))
+		if err != nil {
+			t.Fatalf("Prepare %s: %v", id, err)
+		}
+		if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "myagent"}); err != nil {
+			t.Fatalf("Start %s: %v", id, err)
+		}
+		if out, err := ex.Collect(ctx, ws); err != nil || out.State != core.RunStateSucceeded {
+			t.Fatalf("Collect %s: %+v err=%v", id, out, err)
+		}
+	}
+
+	run("r1")
+	if err := ex.StopTask(ctx, "app-T-7"); err != nil {
+		t.Fatal(err)
+	}
+	run("r2")
+
+	for _, id := range []string{"r1", "r2"} {
+		log, err := os.ReadFile(common.LogPath(taskRoot, core.RunID(id)))
+		if err != nil {
+			t.Fatalf("log of %s: %v", id, err)
+		}
+		warmUp, agent := strings.Index(string(log), "warm-up done"), strings.Index(string(log), "agent output")
+		if warmUp < 0 {
+			t.Errorf("log of %s lacks the warm-up output: %q", id, log)
+		}
+		if agent < 0 {
+			t.Errorf("log of %s lacks the agent output: %q", id, log)
+		}
+		if warmUp > agent {
+			t.Errorf("log of %s holds the warm-up after the agent: %q", id, log)
+		}
+	}
+
+	setup, agents := fr.warmUpOrder(), fr.agentOrder("myagent")
+	if len(setup) != 2 {
+		t.Fatalf("the warm-up ran %d times, want once per run: %d", len(setup), setup)
+	}
+	if len(agents) != 2 {
+		t.Fatalf("the agent ran %d times, want once per run: %d", len(agents), agents)
+	}
+	for i := range agents {
+		if setup[i] > agents[i] {
+			t.Fatalf("run %d started the agent without the warm-up before it", i+1)
+		}
+	}
+}
+
+// TestContainerModeFailedWarmUpKeepsItsOutputAndSkipsTheAgent checks a non-zero warm-up fails the
+// run with its output in the log and never starts the agent.
+func TestContainerModeFailedWarmUpKeepsItsOutputAndSkipsTheAgent(t *testing.T) {
+	ctx := context.Background()
+	ex, fr, containers := setupLogFixture(t, true)
+	taskRoot := t.TempDir()
+	ws, err := ex.Prepare(ctx, setupLogSpec(t, taskRoot, "r1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Start(ctx, ws, runtimekit.AgentCmd{Binary: "myagent"}); err == nil {
+		t.Fatal("Start accepted a failed warm-up")
+	}
+	if agents := fr.agentOrder("myagent"); len(agents) != 0 {
+		t.Fatalf("the agent ran after a failed warm-up: %d", agents)
+	}
+	if len(containers) != 0 {
+		t.Fatalf("the freshly created container outlived its failed run: %v", containers)
+	}
+	log, err := os.ReadFile(common.LogPath(taskRoot, "r1"))
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	for _, want := range []string{"warming up", "go: module not found"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("log lacks the warm-up output %q: %q", want, log)
+		}
+	}
+}

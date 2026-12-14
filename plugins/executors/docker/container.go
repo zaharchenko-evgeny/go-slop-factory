@@ -104,7 +104,28 @@ func (e *Executor) dockerExecShell(ctx context.Context, ws runtimekit.Workspace,
 		args = append(args, "--env-file", envFile)
 	}
 	args = append(args, name, "sh", "-c", script)
-	return e.run(ctx, args...)
+	res, err := e.run(ctx, args...)
+	e.logOutput(ws, res)
+	return res, err
+}
+
+// logOutput appends a script's output to the run's log, so the checkout and preflight steps,
+// including the environment warm-up, keep their words after the container is removed.
+func (e *Executor) logOutput(ws runtimekit.Workspace, res Result) {
+	text := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
+	if text == "" {
+		return
+	}
+	entry, ok := e.book.Get(ws.RunID)
+	if !ok {
+		return
+	}
+	f, err := common.OpenLog(entry.Spec.StateDir, ws.RunID)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintln(f, text)
 }
 
 func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -130,6 +151,9 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 		}
 	}
 	if err := e.Preflight(ctx, ws, cmd); err != nil {
+		if created {
+			_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)
+		}
 		return runtimekit.RunHandle{}, err
 	}
 	workDir := cmd.WorkDir

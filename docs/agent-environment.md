@@ -77,6 +77,7 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 - **Purpose.** It is for dependency warm-up inside `/workspace`, such as `go mod download` or `uv sync`. CLIs belong in `tools`.
 - **When it runs.** It runs after checkout on every container executor, with the run's secrets in its environment on every one of them: a private module, a private index or `GH_TOKEN` works the same in the preflight as in the sandbox template bake and a host checkout. Sandbox env templates keep baking it with the repos present, and the template hash covers the script's content.
 - **Working directory.** The workspace root: `/workspace` in a container checkout, the host worktree in a host checkout. The container preflight runs it in a subshell, so the agent's own working directory is unchanged.
+- **Output.** Docker appends a script's output to the run's log as it runs it, so the warm-up's own words survive a failed step that removes the container, and a reused task container adds them again on every run.
 - **Commands that stay argv.** The `command` harness `binary` and `args`, MCP `command` and `args`, and the `exec` notification channel's `command` and `args` each name a program, not a shell line.
 - **Migration.** Every definition with inline `setup:` must move it into a script. AGENTS.md rule 7 allows no compatibility layer.
 
