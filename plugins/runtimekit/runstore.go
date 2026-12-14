@@ -40,9 +40,10 @@ func (r RunRecord) Active() bool {
 
 // RunRecovery is the checkpoint for reopening a run's original workspace.
 type RunRecovery struct {
-	SessionID      string `json:"session_id,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	DefinitionHash string `json:"definition_hash,omitempty"`
+	SessionID      string    `json:"session_id,omitempty"`
+	Branch         string    `json:"branch,omitempty"`
+	DefinitionHash string    `json:"definition_hash,omitempty"`
+	Resolved       *Resolved `json:"resolved,omitempty"`
 }
 
 // RunCompletion records durable output of a finished run before publication completes.

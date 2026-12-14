@@ -17,17 +17,14 @@ import (
 )
 
 type resolvedFollowupAgent struct {
-	nodeName    string
-	agentName   string
-	model       string
-	harnessName string
-	roleName    string
-	agentSpec   runtimekit.AgentSpec
-	role        runtimekit.RoleSpec
-	harness     runtimekit.Agent
+	nodeName  string
+	resolved  runtimekit.Resolved
+	agentSpec runtimekit.AgentSpec
+	role      runtimekit.RoleSpec
+	harness   runtimekit.Agent
 }
 
-func (tw *taskWorkContext) resolveFollowupAgent(opts runtimekit.FollowupOpts) (resolvedFollowupAgent, error) {
+func (tw *taskWorkContext) resolveFollowupAgent(ctx context.Context, opts runtimekit.FollowupOpts, runID core.RunID) (resolvedFollowupAgent, error) {
 	d := tw.d
 	rk := runtimekit.Config(d.def)
 	nodeName := opts.Node
@@ -37,32 +34,19 @@ func (tw *taskWorkContext) resolveFollowupAgent(opts runtimekit.FollowupOpts) (r
 		}
 	} else if opts.Agent == "" {
 		nodeName = tw.inferNode()
-	}
-	agentName := opts.Agent
-	if agentName == "" {
 		if nodeName == "" {
 			return resolvedFollowupAgent{}, errors.New("could not infer workflow node; pass --node or --agent")
 		}
-		agentName = d.def.Workflow.Nodes[nodeName].Agent
 	}
-	ag, ok := rk.Agents[agentName]
-	if !ok {
-		return resolvedFollowupAgent{}, fmt.Errorf("unknown agent %q", agentName)
+	resolved, err := runtimekit.Resolve(ctx, d.def, d.s.reg, runtimekit.ResolveInput{
+		Environment: tw.envName, Node: nodeName, Agent: opts.Agent,
+		Harness: d.s.cfg.Harness, Executor: d.exName,
+		WorkspaceRoot: d.wm.RunRoot(d.def.Factory.Name, runID),
+	})
+	if err != nil {
+		return resolvedFollowupAgent{}, err
 	}
-	harnessName := firstNonEmpty(ag.Harness, d.s.cfg.Harness, rk.Defaults.Harness)
-	if harnessName == runtimekit.HarnessHuman {
-		return resolvedFollowupAgent{}, fmt.Errorf("agent %q uses human harness", agentName)
-	}
-	harness, ok := runtimekit.LookupAgent(d.s.reg, harnessName)
-	if !ok {
-		return resolvedFollowupAgent{}, fmt.Errorf("unknown harness %q", harnessName)
-	}
-	role := rk.Roles[ag.Role]
-	if ag.Role != "" {
-		if _, ok := rk.Roles[ag.Role]; !ok {
-			return resolvedFollowupAgent{}, fmt.Errorf("agent %q: unknown role %q", agentName, ag.Role)
-		}
-	}
+	harness, _ := runtimekit.LookupAgent(d.s.reg, resolved.Harness)
 	if nodeName != "" {
 		node := d.def.Workflow.Nodes[nodeName]
 		if minIso := common.MinIsolation(node); minIso != "" && runtimekit.IsolationRank(minIso) > runtimekit.IsolationRank(d.ex.Caps().Isolation) {
@@ -78,8 +62,8 @@ func (tw *taskWorkContext) resolveFollowupAgent(opts runtimekit.FollowupOpts) (r
 		}
 	}
 	return resolvedFollowupAgent{
-		nodeName: nodeName, agentName: agentName, model: rk.ResolveModel(ag.Model),
-		harnessName: harnessName, roleName: ag.Role, agentSpec: ag, role: role, harness: harness,
+		nodeName: nodeName, resolved: resolved, agentSpec: rk.Agents[resolved.Agent],
+		role: rk.Roles[resolved.Role], harness: harness,
 	}, nil
 }
 
@@ -157,9 +141,9 @@ func scanSessionFromOutput(stdout string, parse func([]byte) string) string {
 func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string) (runtimekit.AgentCmd, error) {
 	rk := runtimekit.Config(tw.d.def)
 	var mcps map[string]runtimekit.LocalMCPBinding
-	if ag.roleName != "" {
+	if ag.resolved.Role != "" {
 		var err error
-		if mcps, err = runtimekit.ResolveLocalMCPs(tw.d.def, ag.roleName, os.Getenv); err != nil {
+		if mcps, err = runtimekit.ResolveLocalMCPs(tw.d.def, ag.resolved.Role, os.Getenv); err != nil {
 			return runtimekit.AgentCmd{}, fmt.Errorf("resolve mcps: %w", err)
 		}
 	}
@@ -190,7 +174,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 		nodeSettings,
 	)
 	return ag.harness.BuildCommand(runtimekit.AgentRunSpec{
-		RunID: runID, Node: ag.nodeName, Model: ag.model, Reasoning: ag.agentSpec.Reasoning,
+		RunID: runID, Node: ag.nodeName, Model: ag.resolved.Model, Reasoning: ag.agentSpec.Reasoning,
 		TrackSession: true, ResumeSessionID: resumeID,
 		PromptText: prompt, PromptFile: promptFile,
 		WorkDir: ws.WorkDir, SkillsDir: ws.SkillsDir, ConfigDir: ws.ConfigDir, OutDir: ws.OutDir,
@@ -210,13 +194,13 @@ func (s *Runtime) FollowupTask(ctx context.Context, def core.Definition, ref cor
 	}
 	defer tw.close(ctx)
 
-	ag, err := tw.resolveFollowupAgent(opts)
+	runID := core.RunID("followup-" + strings.TrimPrefix(newRunID(), "run-"))
+	ag, err := tw.resolveFollowupAgent(ctx, opts, runID)
 	if err != nil {
 		return runtimekit.FollowupResult{}, err
 	}
-	resumeID := tw.resolveResumeSession(opts, ag.harnessName)
-	runID := core.RunID("followup-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, ag.roleName, ag.agentName, ag.harness)
+	resumeID := tw.resolveResumeSession(opts, ag.resolved.Harness)
+	ws, err := tw.prepareWorkspace(ctx, runID, &ag.resolved)
 	if err != nil {
 		return runtimekit.FollowupResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}
@@ -283,8 +267,8 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 	d := tw.d
 	meta := runtimekit.RunMeta{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: tw.envName, Task: tw.ref,
-		Stage: tw.facts.Task.Stage, Node: ag.nodeName, Agent: ag.agentName, Model: ag.model,
-		Harness: ag.harnessName, Executor: d.exName,
+		Stage: tw.facts.Task.Stage, Node: ag.nodeName, Agent: ag.resolved.Agent, Model: ag.resolved.Model,
+		Harness: ag.resolved.Harness, Executor: d.exName,
 		StartKey: core.EffectKey("followup", tw.ref.Tracker, tw.ref.ID, string(runID)), StartedAt: time.Now(),
 	}
 	if _, err := d.j.ClaimRun(ctx, meta.Record()); err != nil {
@@ -296,7 +280,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		return runtimekit.FollowupResult{}, err
 	}
 	capturedSession := cmd.SessionID
-	recovery := &runtimekit.RunRecovery{SessionID: capturedSession, Branch: tw.branch}
+	recovery := &runtimekit.RunRecovery{SessionID: capturedSession, Branch: tw.branch, DefinitionHash: ag.resolved.Hash, Resolved: &ag.resolved}
 	_ = d.checkpoint(ctx, runID, recovery)
 	if cmd.SessionFromLine != nil {
 		cmd.Stdout = &sessionCapture{parse: cmd.SessionFromLine, save: func(id string) error {
@@ -320,7 +304,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 	capturedSession = tw.finalizeFollowupRun(runID, ag, cmd, recovery, capturedSession, &out, opts.Outcome)
 	res := runtimekit.FollowupResult{
 		RunID: runID, Tracker: tw.ref.Tracker, TaskID: tw.ref.ID, Environment: tw.envName,
-		Node: ag.nodeName, Agent: ag.agentName, Model: ag.model, Harness: ag.harnessName,
+		Node: ag.nodeName, Agent: ag.resolved.Agent, Model: ag.resolved.Model, Harness: ag.resolved.Harness,
 		Executor: d.exName, Branch: tw.branch, Container: handle.ExternalID,
 		SessionID: capturedSession, Resumed: resumeID != "", State: out.State, ExitCode: out.ExitCode,
 		Stdout: out.Stdout, Stderr: out.Stderr, LogPath: common.LogPath(d.sd.Root(), runID), Usage: out.Usage,

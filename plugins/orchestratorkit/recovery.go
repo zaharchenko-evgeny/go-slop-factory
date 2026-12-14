@@ -3,8 +3,6 @@ package orchestratorkit
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -34,20 +32,12 @@ func (d *driver) checkpoint(ctx context.Context, id core.RunID, checkpoint *runt
 	return nil
 }
 
-func (d *driver) recoveryHash(meta runtimekit.RunMeta) (string, error) {
-	factory := d.def.Factory
-	rk := runtimekit.Config(d.def)
-	agent := rk.Agents[meta.Agent]
-	data, err := json.Marshal([]any{
-		d.wm.RunRoot(factory.Name, meta.RunID),
-		factory.Environments[meta.Environment], d.def.Workflow.Nodes[meta.Node],
-		agent, rk.Roles[agent.Role], rk.Defaults, rk.Executors[meta.Executor],
-		runtimekit.NodeSettings(d.def, meta.Environment, meta.Node),
-	})
+func (d *driver) recoveryHash(ctx context.Context, meta runtimekit.RunMeta) (string, error) {
+	resolved, err := d.resolveRun(ctx, meta, nil)
 	if err != nil {
-		return "", fmt.Errorf("encode recovery configuration: %w", err)
+		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+	return resolved.Hash, nil
 }
 
 func (d *driver) cleanupRun(ctx context.Context, id core.RunID) {
@@ -244,9 +234,10 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 			Stage: r.Stage, Node: r.Node, Agent: r.Agent, Harness: r.Harness, Model: r.Model,
 			Executor: r.Executor, StartKey: r.StartKey, StartedAt: r.StartedAt,
 		}
-		hash, err := d.recoveryHash(meta)
-		if err != nil {
-			return false, err
+		hash, herr := d.recoveryHash(ctx, meta)
+		if herr != nil {
+			// A definition that no longer resolves is a changed run configuration, not a pass to fail.
+			hash = ""
 		}
 		id := d.identify(r.Node)
 		switch {
@@ -256,7 +247,7 @@ func (d *driver) restoreRuns(ctx context.Context, rs *runSet, envName string, re
 			err = d.cancelRecoveredRun(ctx, r.RunID, "task left the run's launch stage")
 		case !recoverable(r.Recovery):
 			err = d.recoverRun(ctx, r, finished, "agent session was not saved before interruption")
-		case r.Executor != d.exName || !d.ex.Caps().RestoreWorkspace ||
+		case r.Recovery.Resolved == nil || r.Executor != d.exName || !d.ex.Caps().RestoreWorkspace ||
 			r.Agent != id.Agent || r.Model != id.Model || r.Harness != id.Harness || hash != r.Recovery.DefinitionHash:
 			err = d.recoverRun(ctx, r, finished, "run configuration changed before recovery")
 		default:

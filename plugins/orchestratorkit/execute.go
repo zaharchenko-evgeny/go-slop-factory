@@ -148,13 +148,13 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown node %q", nodeName)
 	}
-	roleName, agent, err := d.checkAgent(meta, node)
-	if err != nil {
-		return nil, nil, err
-	}
 	caps := d.ex.Caps()
 	if minIso := common.MinIsolation(node); minIso != "" && runtimekit.IsolationRank(minIso) > runtimekit.IsolationRank(caps.Isolation) {
 		return nil, nil, fmt.Errorf("node %q needs isolation %q, executor %q provides %q", nodeName, minIso, d.exName, caps.Isolation)
+	}
+	resolved, err := d.resolveRun(ctx, meta, recovery)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	envSpec := fc.Environments[envName]
@@ -173,13 +173,13 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	}
 	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
 		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir, RoleName: roleName, AgentName: node.Agent,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir, RoleName: resolved.Role, AgentName: resolved.Agent, Resolved: &resolved,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	if caps.Isolation == "host" {
-		bins, err := d.installHostTools(ctx, ws, runtimekit.ResolveTools(d.def, envName, roleName, agent))
+		bins, err := d.installHostTools(ctx, ws, resolved.Tools)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -201,7 +201,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		publish = savedPub.Publish
 	} else {
 		var checkpoint *runtimekit.RunRecovery
-		out, checkpoint, err = d.executeAgent(ctx, meta, facts, obsEnv, recovery, ws, branch)
+		out, checkpoint, err = d.executeAgent(ctx, meta, facts, obsEnv, recovery, resolved, ws, branch)
 		if err != nil {
 			return &out, nil, err
 		}
@@ -247,14 +247,15 @@ func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Durat
 	return limit
 }
 
-func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
+func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, resolved runtimekit.Resolved, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
 	var out runtimekit.RunOutput
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	rk := runtimekit.Config(d.def)
-	agentSpec, role := rk.AgentRole(meta.Agent)
-	roleName := agentSpec.Role
-	harness, _ := runtimekit.LookupAgent(d.s.reg, meta.Harness)
+	agentSpec := rk.Agents[resolved.Agent]
+	role := rk.Roles[resolved.Role]
+	roleName := resolved.Role
+	harness, _ := runtimekit.LookupAgent(d.s.reg, resolved.Harness)
 	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
 	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
@@ -345,11 +346,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 		return out, recovery, fmt.Errorf("harness %q did not accept the saved session", meta.Harness)
 	}
 	if trackSession && recovery == nil && (cmd.SessionID != "" || cmd.SessionFromLine != nil) {
-		hash, err := d.recoveryHash(meta)
-		if err != nil {
-			return out, recovery, err
-		}
-		recovery = &runtimekit.RunRecovery{SessionID: cmd.SessionID, Branch: branch, DefinitionHash: hash}
+		recovery = &runtimekit.RunRecovery{SessionID: cmd.SessionID, Branch: branch, DefinitionHash: resolved.Hash, Resolved: &resolved}
 		if err := d.checkpoint(ctx, runID, recovery); err != nil {
 			return out, recovery, err
 		}

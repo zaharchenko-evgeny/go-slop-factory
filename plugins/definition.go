@@ -2,10 +2,13 @@ package plugins
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -16,6 +19,7 @@ const DefaultTracker = "local"
 // a sqlite tracker named DefaultTracker at <state>/<factory>/tasks.sqlite, and every environment
 // without a tracker uses it. Any configured sqlite tracker with no path also defaults there.
 func LoadDefinition(dir string) (core.Definition, error) {
+	dir = definitionDir(dir)
 	def, err := core.LoadDefinition(dir)
 	if err != nil {
 		return def, err
@@ -63,6 +67,19 @@ func LoadDefinition(dir string) (core.Definition, error) {
 		def.Factory.Trackers[name] = tc
 	}
 	return def, nil
+}
+
+// definitionDir returns the directory that holds factory.yaml: dir itself, or its nested factory/
+// directory, so a team repository root works as -C whether the definition is at the root or not.
+func definitionDir(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "factory.yaml")); err == nil {
+		return dir
+	}
+	nested := filepath.Join(dir, runtimekit.DefinitionSubdir)
+	if _, err := os.Stat(filepath.Join(nested, "factory.yaml")); err == nil {
+		return nested
+	}
+	return dir
 }
 
 func defaultSQLiteTrackerPath(factoryName, suffix string) (string, error) {
