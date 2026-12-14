@@ -6,6 +6,7 @@ package kittest
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"os"
@@ -59,6 +60,12 @@ type checkouts struct {
 
 // New builds the fixture. Everything it creates lives under one temporary root that the test's
 // cleanup removes.
+// teamFS carries the team definition, so the fixture works from any package: go test runs each
+// test in its own directory, and a path relative to the working directory only exists in this one.
+//
+//go:embed testdata/team
+var teamFS embed.FS
+
 func New(t testing.TB) *Fixture {
 	t.Helper()
 	// A short root keeps the ask socket's path under the unix socket limit, which a nested
@@ -92,7 +99,7 @@ func New(t testing.TB) *Fixture {
 	Git(t, f.Project, "config", "--local", "user.email", "fixture@example.invalid")
 
 	f.TeamDir = filepath.Join(root, "team")
-	copyDir(t, filepath.Join("testdata", "team"), f.TeamDir)
+	copyEmbeddedDir(t, teamFS, "testdata/team", f.TeamDir)
 	f.fillTeam(filepath.Join(f.TeamDir, "factory.yaml"), map[string]string{"__PROJECT__": project, "__SIBLING__": sibling, "__VCS_DIR__": f.VCSDir})
 	Git(t, f.TeamDir, "init", "-b", "main")
 	Git(t, f.TeamDir, "config", "--local", "user.email", "fixture@example.invalid")

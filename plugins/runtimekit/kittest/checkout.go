@@ -3,6 +3,7 @@
 package kittest
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -98,9 +99,10 @@ func (f *Fixture) fillTeam(path string, values map[string]string) {
 	}
 }
 
-func copyDir(tb testing.TB, from, to string) {
+// copyEmbeddedDir copies one embedded tree into to, creating the directories it needs.
+func copyEmbeddedDir(tb testing.TB, fsys fs.FS, from, to string) {
 	tb.Helper()
-	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, from, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -112,11 +114,16 @@ func copyDir(tb testing.TB, from, to string) {
 		if d.IsDir() {
 			return os.MkdirAll(dst, 0o755)
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := fsys.Open(path)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dst, raw, 0o644)
+		defer raw.Close()
+		b, err := io.ReadAll(raw)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o644)
 	})
 	if err != nil {
 		tb.Fatalf("copy %s: %v", from, err)
