@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -489,6 +490,88 @@ fi`, logFile, reviewFlag, reviewFlag)
 			}
 			if journalMode == "sqlite" && len(journalFiles) == 0 {
 				t.Fatal("journal=sqlite wrote no journal file")
+			}
+		})
+	}
+}
+
+// TestLocalJournalNoneEnforcesUsageCaps proves that journal: none keeps per-ticket usage in its
+// in-memory run store, so each usage cap trips on_exceeded instead of silently turning off, and
+// that no journal file is written.
+func TestLocalJournalNoneEnforcesUsageCaps(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		limits   func(*core.LimitsConfig)
+		wantRuns []string
+	}{
+		{"max_cost_usd_per_ticket", func(l *core.LimitsConfig) { l.MaxCostUSDPerTicket = 2.00 }, []string{"dev"}},
+		{"agent_runs_per_ticket", func(l *core.LimitsConfig) { l.AgentRunsPerTicket = 1 }, []string{"dev"}},
+		{"fix_rounds", func(l *core.LimitsConfig) { l.FixRounds, l.FixNodes = 1, []string{"dev"} }, []string{"dev", "review"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "runs.log")
+			dev := fmt.Sprintf(`set -e
+echo "round-$FACTORY_RUN_ID" >> main.go
+git add main.go
+git commit -q -m "feat: $FACTORY_RUN_ID"
+echo dev >> %q
+printf '{"type":"result","total_cost_usd":2.50,"usage":{"input_tokens":500,"output_tokens":100}}\n'
+factory outcome done --note "dev done"`, logFile)
+			// The second review approves, so a cap that never trips ends the task done, not blocked.
+			reviewFlag := filepath.Join(t.TempDir(), "reviewed-once")
+			review := fmt.Sprintf(`set -e
+echo review >> %q
+if [ ! -f %q ]; then
+  touch %q
+  factory outcome reject --note "needs another round"
+else
+  factory outcome approve --note "lgtm"
+fi`, logFile, reviewFlag, reviewFlag)
+
+			f := newFixture(t, dev)
+			f.setAgent("reviewer", runtimekit.AgentSpec{Role: "reviewer", Harness: "shell", Settings: map[string]any{"command": review}})
+			reviewNode := f.def.Workflow.Nodes["review"]
+			reviewNode.Outcomes["reject"] = core.OutcomeSpec{Do: effects{{"stage.set": "in-dev"}}}
+			f.def.Workflow.Nodes["review"] = reviewNode
+			f.def.Workflow.Stages.Waiting["blocked"] = core.WaitingStageSpec{Wait: "task.last_human_comment_after_bot"}
+			f.def.Workflow.Settings.Limits.OnExceeded = effects{{"stage.set": "blocked"}}
+			tc.limits(&f.def.Workflow.Settings.Limits)
+			if err := f.reg.Register(none.Plugin()); err != nil {
+				t.Fatal(err)
+			}
+			cfg := f.def.Factory.Surfaces["local"]
+			cfg.Journal = none.Name
+			f.def.Factory.Surfaces["local"] = cfg
+			surf, err := f.reg.NewSurface("local", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.surf = surf
+
+			ctx := context.Background()
+			if err := f.surf.Apply(ctx, f.sync(), core.Plan{}); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			if _, err := f.surf.RunTask(ctx, f.sync(), f.ref(), core.RunOpts{}); err != nil {
+				t.Fatalf("RunTask: %v", err)
+			}
+			if got := f.task().Stage; got != "blocked" {
+				t.Fatalf("stage = %q, want blocked by %s", got, tc.name)
+			}
+			rawLog, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatalf("read run log: %v", err)
+			}
+			if runs := strings.Fields(string(rawLog)); !slices.Equal(runs, tc.wantRuns) {
+				t.Fatalf("runs = %v, want %v", runs, tc.wantRuns)
+			}
+
+			sd, err := statekit.NewStateDir(f.def.Factory.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if files, _ := filepath.Glob(sd.File(statekit.DefaultJournalFile) + "*"); len(files) != 0 {
+				t.Fatalf("journal=none wrote journal files: %v", files)
 			}
 		})
 	}

@@ -22,8 +22,10 @@ type memRuns struct {
 }
 
 var (
-	_ Journal                = (*memRuns)(nil)
-	_ core.StageEntryJournal = (*memRuns)(nil)
+	_ Journal                  = (*memRuns)(nil)
+	_ core.StageEntryJournal   = (*memRuns)(nil)
+	_ core.RunStatsProvider    = (*memRuns)(nil)
+	_ runtimekit.UsageRecorder = (*memRuns)(nil)
 )
 
 func newMemRuns(j core.DeliveryJournal) *memRuns {
@@ -109,6 +111,40 @@ func (m *memRuns) FinishRun(_ context.Context, id core.RunID, st core.RunState, 
 	r := &m.runs[i]
 	r.State, r.Outcome, r.Note, r.FinishedAt = st, outcome, note, time.Now()
 	return nil
+}
+
+func (m *memRuns) RecordRunUsage(_ context.Context, id core.RunID, usage core.RunUsage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.find(id)
+	if i < 0 {
+		return core.ErrNotFound
+	}
+	m.runs[i].Usage = usage
+	return nil
+}
+
+func (m *memRuns) Name() string { return "memory" }
+
+// TaskUsage counts like the sqlite journal: cancelled runs are skipped, and lost runs keep their
+// usage but count as neither agent runs nor fix rounds. A restart forgets the counts.
+func (m *memRuns) TaskUsage(_ context.Context, env string, task core.TaskRef, fixNodes []string) (core.TaskUsage, error) {
+	var out core.TaskUsage
+	for _, r := range m.list(func(r runtimekit.RunRecord) bool {
+		return r.Tracker == task.Tracker && r.TaskID == task.ID && r.State != core.RunStateCancelled &&
+			(env == "" || r.Environment == env || r.Environment == "")
+	}) {
+		if r.State != core.RunStateLost {
+			out.AgentRuns++
+			if slices.Contains(fixNodes, r.Node) {
+				out.FixRounds++
+			}
+		}
+		out.TokensIn += r.Usage.InputTokens
+		out.TokensOut += r.Usage.OutputTokens
+		out.CostUSD += r.Usage.CostUSD
+	}
+	return out, nil
 }
 
 func (m *memRuns) GetRun(_ context.Context, id core.RunID) (runtimekit.RunRecord, error) {
