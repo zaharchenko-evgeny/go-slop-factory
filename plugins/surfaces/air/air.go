@@ -457,7 +457,6 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	dry := opts.DryRun || opts.Step
-	runs := s.runs(def, envName, dry)
 	ref.Tracker = tracker
 	facts, err := eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
@@ -471,7 +470,7 @@ func (s *Surface) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 	var res *core.TickResult
 	nonce := fmt.Sprint(time.Now().UnixNano())
 	for _, ev := range core.ProbeEvents(cw, envName, ref, facts.Task.Stage, nonce, kinds...) {
-		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry, Runs: runs})
+		pr, perr := eng.ProcessEvent(ctx, ev, nil, core.ProcessOpts{DryRun: dry, Runs: s.runs(def, envName, dry, ev.Kind == core.EventScheduleTick)})
 		if pr != nil {
 			res = pr.Tick
 		}
@@ -502,7 +501,7 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 	if ev.Task.ID != "" {
 		ev.Task.Tracker = tracker
 	}
-	pr, err := eng.ProcessEvent(ctx, ev, d.Run, core.ProcessOpts{Runs: s.runs(def, envName, false)})
+	pr, err := eng.ProcessEvent(ctx, ev, d.Run, core.ProcessOpts{Runs: s.runs(def, envName, false, ev.Kind == core.EventScheduleTick)})
 	if pr == nil {
 		return core.SubmitResult{}, err
 	}
@@ -512,12 +511,13 @@ func (s *Surface) Submit(ctx context.Context, def core.Definition, d core.Delive
 // runs is the run control of one tick. In an Air session (AIR_SESSION=1 or AIR_EVENT_KIND set), or
 // when dry, run.start is acknowledged only, because the session itself is the agent run. With
 // AIR_GATEWAY_INVOKE=1 or extra.gateway_invoke outside a session, run.start fires the node's
-// automation through the gateway.
-func (s *Surface) runs(def core.Definition, envName string, dry bool) airRuns {
+// automation through the gateway, except from a reconcile tick (schedule.tick): Air lists no active
+// runs, so a pass that retries a timed-out stage would start one agent per tick.
+func (s *Surface) runs(def core.Definition, envName string, dry, reconcile bool) airRuns {
 	inSession := s.getenv("AIR_SESSION") == "1" || s.getenv("AIR_EVENT_KIND") != "" || dry
 	gateway := s.getenv("AIR_GATEWAY_INVOKE") == "1" || s.cfg.Extra["gateway_invoke"] == true
 	runs := airRuns{s: s}
-	if !inSession && gateway {
+	if !inSession && gateway && !reconcile {
 		runs.def, runs.envName = &def, envName
 	}
 	return runs
