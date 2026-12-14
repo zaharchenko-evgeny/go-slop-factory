@@ -98,13 +98,34 @@ func (e *Executor) envFilePath(ws runtimekit.Workspace) string {
 }
 
 func (e *Executor) dockerExecShell(ctx context.Context, ws runtimekit.Workspace, envFile, script string) (Result, error) {
+	return e.dockerExecShellEnv(ctx, ws, envFile, nil, script)
+}
+
+func (e *Executor) dockerExecShellEnv(ctx context.Context, ws runtimekit.Workspace, envFile string, envFlags []string, script string) (Result, error) {
 	name := e.Target(ws.RunID)
 	args := []string{"exec"}
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
+	for _, kv := range envFlags {
+		args = append(args, "-e", kv)
+	}
 	args = append(args, name, "sh", "-c", script)
 	return e.run(ctx, args...)
+}
+
+func (e *Executor) preflightContainerRun(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string) ([]string, error) {
+	if script := teamSetupPath(entry.Spec.DefinitionDir); script != "" {
+		prologue, err := e.runTeamPreflight(ctx, entry, ws, cmd, envFile, envFlags, script)
+		if err != nil {
+			return nil, err
+		}
+		return common.WrapPromptPre(cmd, "", prologue), nil
+	}
+	if err := e.Preflight(ctx, ws, cmd); err != nil {
+		return nil, err
+	}
+	return common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec)), nil
 }
 
 func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -122,14 +143,18 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 		return runtimekit.RunHandle{}, err
 	}
 	if len(entry.Spec.Environment.Repos) > 0 && (created || !entry.Spec.Restore) {
-		if _, err := e.dockerExecShell(ctx, ws, envFile, common.ContainerPrepareScript(entry.Spec, ws)); err != nil {
+		if _, err := e.dockerExecShellEnv(ctx, ws, envFile, envFlags, common.ContainerPrepareScript(entry.Spec, ws)); err != nil {
 			if created {
 				_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)
 			}
 			return runtimekit.RunHandle{}, fmt.Errorf("checkout in container: %w", err)
 		}
 	}
-	if err := e.Preflight(ctx, ws, cmd); err != nil {
+	agentCmd, err := e.preflightContainerRun(ctx, entry, ws, cmd, envFile, envFlags)
+	if err != nil {
+		if created {
+			_, _ = e.run(context.WithoutCancel(ctx), "rm", "-f", name)
+		}
 		return runtimekit.RunHandle{}, err
 	}
 	workDir := cmd.WorkDir
@@ -144,7 +169,7 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 		args = append(args, "-e", kv)
 	}
 	args = append(args, name)
-	args = append(args, common.WrapPrompt(cmd, common.EnginePathDir(entry.Spec))...)
+	args = append(args, agentCmd...)
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &execRun{cancel: cancel, done: make(chan struct{})}

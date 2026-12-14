@@ -121,6 +121,9 @@ func (e *Executor) containerName(id core.RunID) string {
 
 // Prepare builds the workspace (host worktrees or container-local paths). An allowlist cannot be enforced by plain docker, so it is refused.
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
+	if spec.DefinitionDir == "" && spec.Resolved != nil {
+		spec.DefinitionDir = spec.Resolved.DefinitionDir
+	}
 	if p := common.NetworkMode(spec, e.cfg.Config); p.Mode == "allowlist" {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: docker cannot enforce a network allowlist; use network mode none/open or the docker-sandbox executor", e.name)
 	}
@@ -185,6 +188,9 @@ func (e *Executor) runArgs(image string, tools bool, entry common.Entry, ws runt
 		args = append(args, "-e", kv)
 	}
 	args = append(args, image)
+	if script := teamSetupPath(entry.Spec.DefinitionDir); script != "" {
+		return append(args, common.WrapPromptPre(cmd, "", e.hostTeamSetupScript(entry.Spec, ws, cmd, script))...)
+	}
 	return append(args, common.WrapPromptPre(cmd, common.EnginePathDir(entry.Spec), e.PreflightScript(entry.Spec, ws, cmd))...)
 }
 
@@ -373,14 +379,20 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	}
 	reusedTask := e.Reused(id)
 	targetName := e.Target(id)
+	entry, hasEntry := e.book.Get(id)
 	e.End(id)
 	e.mu.Lock()
 	delete(e.stopped, id)
 	delete(e.execRuns, id)
 	e.mu.Unlock()
+	if hasEntry && entry.WS.ConfigDir != "" {
+		if err := os.Remove(filepath.Join(entry.WS.ConfigDir, envFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rerr = errors.Join(rerr, fmt.Errorf("remove env file for run %s: %w", id, err))
+		}
+	}
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeContainer(ctx, targetName))
-		if entry, ok := e.book.Get(id); ok {
+		if hasEntry {
 			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec, e.cfg.Config))
 		}
 	}
