@@ -190,8 +190,13 @@ nodes:
 		t.Fatalf("expected exit 10 for ineligible review node, got %v", err)
 	}
 
-	// Agent-driven outcome --apply moves T-1 from in-dev -> in-review!
-	out, _, err = runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "implement", "--summary", "Implemented cleanly")
+	// Agent-driven outcome --apply moves T-1 from in-dev -> in-review! It reads FACTORY_ENV,
+	// FACTORY_TRACKER and FACTORY_NODE; the explicit --task wins over FACTORY_TASK.
+	t.Setenv("FACTORY_ENV", "main")
+	t.Setenv("FACTORY_TRACKER", "md")
+	t.Setenv("FACTORY_NODE", "implement")
+	t.Setenv("FACTORY_TASK", "T-from-env")
+	out, _, err = runCLI(t, "-C", dir, "outcome", "done", "--apply", "--task", "T-1", "--summary", "Implemented cleanly")
 	if err != nil {
 		t.Fatalf("outcome --apply: %v\n%s", err, out)
 	}
@@ -1125,7 +1130,6 @@ func writeTree(t *testing.T, files map[string]string) string {
 // begin works without --task for nodes whose triggers carry no task (schedule, webhook, after:).
 func TestBeginTasklessNodes(t *testing.T) {
 	t.Setenv("FACTORY_OUT", "")
-	t.Setenv("FACTORY_RUN_CONTEXT", filepath.Join(t.TempDir(), "run-context.json"))
 	dir := writeTree(t, map[string]string{
 		"factory.yaml": `
 name: taskless

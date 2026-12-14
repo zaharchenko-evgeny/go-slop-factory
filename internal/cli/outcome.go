@@ -162,9 +162,9 @@ func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.C
 	fs.StringVar(&o.outDir, "out", os.Getenv("FACTORY_OUT"), "FACTORY_OUT directory")
 	fs.BoolVar(&o.applyNow, "apply", false, "submit the verified transition to the surface (agent-driven CLI mode)")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "preview --apply effects without writing")
-	fs.StringVar(&o.envName, "env", "", "environment name (for --apply)")
-	fs.StringVar(&o.taskArg, "task", "", "task ID (for --apply)")
-	fs.StringVar(&o.trackerName, "tracker", "", "tracker name (for --apply)")
+	fs.StringVar(&o.envName, "env", os.Getenv("FACTORY_ENV"), "environment name (for --apply)")
+	fs.StringVar(&o.taskArg, "task", os.Getenv("FACTORY_TASK"), "task ID (for --apply)")
+	fs.StringVar(&o.trackerName, "tracker", os.Getenv("FACTORY_TRACKER"), "tracker name (for --apply)")
 	fs.StringVar(&o.launchStage, "launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
 	fs.Var(&o.fields, "field", "repeatable extra payload field as key=value")
 

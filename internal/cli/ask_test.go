@@ -50,7 +50,8 @@ func (p chatChannelPlugin) Register(r *core.Registry) error {
 func writeAskFactory(t *testing.T) (dir string, ch *spyChannel, app *cli.App) {
 	t.Helper()
 	t.Setenv("FACTORY_STATE", t.TempDir())
-	t.Setenv("FACTORY_RUN_CONTEXT", filepath.Join(t.TempDir(), "run-context.json"))
+	t.Setenv("FACTORY_SURFACE", "")
+	t.Setenv("FACTORY_STAGE", "")
 	t.Setenv("FACTORY_OUT", "")
 	t.Setenv("FACTORY_ASK_SOCKET", "")
 	t.Setenv("FACTORY_ENV", "")
@@ -159,10 +160,10 @@ func runAskCLI(app *cli.App, args ...string) (string, string, error) {
 	return out.String(), errb.String(), err
 }
 
-func TestAskSendOnlyAndImplicitContextFromBegin(t *testing.T) {
+func TestAskReadsFactoryEnvAndFlagsWin(t *testing.T) {
 	dir, ch, app := writeAskFactory(t)
 
-	// 1. factory begin writes RunContext and includes `ask` metadata for ask-enabled role.
+	// 1. factory begin includes `ask` metadata for an ask-enabled role.
 	beginOut, _, err := runAskCLI(app, "-C", dir, "begin", "--env", "main", "--task", "T-1", "--node", "implement")
 	if err != nil {
 		t.Fatalf("begin failed: %v\n%s", err, beginOut)
@@ -176,8 +177,18 @@ func TestAskSendOnlyAndImplicitContextFromBegin(t *testing.T) {
 		t.Fatalf("begin ask metadata = %+v, want enabled=true", beginJSON["ask"])
 	}
 
-	// 2. factory ask with no --env/--task/--node and default channels uses RunContext + role defaults.
-	askOut, _, err := runAskCLI(app, "-C", dir, "ask", "Keep v1 API?")
+	// 2. begin leaves no run identity behind: without flags or FACTORY_TASK, ask has no task.
+	_, _, err = runAskCLI(app, "-C", dir, "ask", "Keep v1 API?")
+	var exitErr *cli.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(err.Error(), "task ID is required") {
+		t.Fatalf("ask without identity err = %v, want task ID is required", err)
+	}
+
+	// 3. ask reads FACTORY_ENV and FACTORY_NODE; the explicit --task wins over FACTORY_TASK.
+	t.Setenv("FACTORY_ENV", "main")
+	t.Setenv("FACTORY_NODE", "implement")
+	t.Setenv("FACTORY_TASK", "T-from-env")
+	askOut, _, err := runAskCLI(app, "-C", dir, "ask", "Keep v1 API?", "--task", "T-1")
 	if err != nil {
 		t.Fatalf("ask failed: %v\n%s", err, askOut)
 	}

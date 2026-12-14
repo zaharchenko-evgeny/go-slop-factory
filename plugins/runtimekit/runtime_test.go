@@ -392,22 +392,6 @@ func TestOutcomeFileKeepsDataFlat(t *testing.T) {
 	}
 }
 
-func TestRunContextRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("FACTORY_OUT", dir)
-	want := RunContext{Dir: dir, Surface: "air", Env: "engine", Task: "42", Tracker: "issues", Node: "implement", LaunchStage: "in-dev"}
-	if err := WriteRunContext(dir, want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ReadRunContext(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
 type bareSurface struct{ core.Surface }
 
 type stubRuntimeSurface struct {

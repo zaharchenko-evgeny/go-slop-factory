@@ -16,7 +16,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -38,9 +37,6 @@ func resolveAskDir(dir string) string {
 	if envDir := os.Getenv("FACTORY_DIR"); envDir != "" {
 		return envDir
 	}
-	if rc, err := runtimekit.ReadRunContext(dir); err == nil && rc.Dir != "" {
-		return rc.Dir
-	}
 	return dir
 }
 
@@ -54,10 +50,10 @@ func (a *App) cmdAsk(ctx context.Context, dir, surfaceOverride string, args []st
 	fs.SetOutput(a.Stderr)
 	waitStr := fs.String("wait", "", "wait duration for a human reply in the tracker (e.g. 30m); omit to send only")
 	intervalStr := fs.String("interval", "", "tracker poll interval while waiting (default from role/factory, 5m)")
-	envFlag := fs.String("env", "", "environment name (defaults to FACTORY_ENV or run context)")
-	taskFlag := fs.String("task", "", "task ID or tracker:id (defaults to FACTORY_TASK or run context)")
-	trackerFlag := fs.String("tracker", "", "tracker name (defaults to FACTORY_TRACKER or run context)")
-	nodeFlag := fs.String("node", "", "workflow node name (defaults to FACTORY_NODE or run context)")
+	envFlag := fs.String("env", "", "environment name (defaults to FACTORY_ENV)")
+	taskFlag := fs.String("task", "", "task ID or tracker:id (defaults to FACTORY_TASK)")
+	trackerFlag := fs.String("tracker", "", "tracker name (defaults to FACTORY_TRACKER)")
+	nodeFlag := fs.String("node", "", "workflow node name (defaults to FACTORY_NODE)")
 	recipientFlag := fs.String("recipient", "", "override notification recipient")
 	titleFlag := fs.String("title", "", "override notification title")
 	if err := parseFlagsFlexible(fs, args); err != nil {
@@ -142,24 +138,20 @@ func askQuestion(pos []string) (string, string, error) {
 	return channelsArg, question, nil
 }
 
-// resolveAskTarget fills the task, environment, node and surface from flags, then the environment and the run context.
+// resolveAskTarget fills the task, environment, node and surface from flags, then the FACTORY_* environment variables.
 func (a *App) resolveAskTarget(ctx context.Context, dir, surfaceOverride, envFlag, taskFlag, trackerFlag, nodeFlag string) (askTarget, error) {
 	resolvedDir := resolveAskDir(dir)
-	rc, _ := runtimekit.ReadRunContext(resolvedDir)
 
-	envName := firstNonEmpty(envFlag, os.Getenv("FACTORY_ENV"), rc.Env)
-	taskArg := firstNonEmpty(taskFlag, os.Getenv("FACTORY_TASK"), rc.Task)
-	trackerName := firstNonEmpty(trackerFlag, os.Getenv("FACTORY_TRACKER"), rc.Tracker)
+	envName := firstNonEmpty(envFlag, os.Getenv("FACTORY_ENV"))
+	taskArg := firstNonEmpty(taskFlag, os.Getenv("FACTORY_TASK"))
+	trackerName := firstNonEmpty(trackerFlag, os.Getenv("FACTORY_TRACKER"))
 	t := askTarget{
-		nodeName:        firstNonEmpty(nodeFlag, os.Getenv("FACTORY_NODE"), rc.Node),
-		surfaceOverride: surfaceOverride,
-		launchStage:     rc.LaunchStage,
-	}
-	if t.surfaceOverride == "" && rc.Surface != "" {
-		t.surfaceOverride = rc.Surface
+		nodeName:        firstNonEmpty(nodeFlag, os.Getenv("FACTORY_NODE")),
+		surfaceOverride: firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE")),
+		launchStage:     os.Getenv("FACTORY_STAGE"),
 	}
 	if taskArg == "" {
-		return askTarget{}, &ExitError{Code: 2, Err: errors.New("task ID is required (pass --task, set FACTORY_TASK, or run factory begin first)")}
+		return askTarget{}, &ExitError{Code: 2, Err: errors.New("task ID is required (pass --task or set FACTORY_TASK)")}
 	}
 
 	def, err := plugins.LoadDefinition(resolvedDir)
