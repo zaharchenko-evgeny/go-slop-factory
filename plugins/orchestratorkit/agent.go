@@ -1,7 +1,6 @@
 package orchestratorkit
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -22,27 +21,6 @@ func (s *Runtime) Isolation(def core.Definition) (string, error) {
 
 // RunsHarness reports whether the hosting surface can run agent: every registered harness.
 func (s *Runtime) RunsHarness(agent runtimekit.Agent) bool { return agent != nil }
-
-// checkAgent returns the role and the harness of the node's agent after checking that a harness runs
-// it here. An agent without a role is a scripted node: it gets no prompt, skills or MCP servers.
-func (d *driver) checkAgent(meta runtimekit.RunMeta, node core.NodeSpec) (string, runtimekit.Agent, error) {
-	rk := runtimekit.Config(d.def)
-	agentSpec, ok := rk.Agents[node.Agent]
-	if !ok {
-		return "", nil, fmt.Errorf("node %q: unknown agent %q", meta.Node, node.Agent)
-	}
-	if meta.Harness == runtimekit.HarnessHuman {
-		return "", nil, fmt.Errorf("node %q is run by a human", meta.Node)
-	}
-	harness, ok := runtimekit.LookupAgent(d.s.reg, meta.Harness)
-	if !ok {
-		return "", nil, fmt.Errorf("node %q: unknown harness %q", meta.Node, meta.Harness)
-	}
-	if _, ok = rk.Roles[agentSpec.Role]; !ok && agentSpec.Role != "" {
-		return "", nil, fmt.Errorf("agent %q: unknown role %q", node.Agent, agentSpec.Role)
-	}
-	return agentSpec.Role, harness, nil
-}
 
 // shortcut: caps full-log usage scans at 64 MiB; upgrade to streaming line parsing if single runs exceed that.
 const maxUsageLogBytes = 64 << 20

@@ -116,3 +116,19 @@ environments:
 		t.Fatalf("template = %q, %v", got, err)
 	}
 }
+
+func TestLoadDefinitionFindsANestedFactoryDirectory(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	team := t.TempDir()
+	nested := writeDefinition(t, "name: f\n")
+	if err := os.Rename(nested, filepath.Join(team, "factory")); err != nil {
+		t.Fatal(err)
+	}
+	def, err := plugins.LoadDefinition(team)
+	if err != nil {
+		t.Fatalf("team root with a nested definition: %v", err)
+	}
+	if want := filepath.Join(team, "factory"); def.Dir != want {
+		t.Fatalf("definition dir = %q, want %q", def.Dir, want)
+	}
+}

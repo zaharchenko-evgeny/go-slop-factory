@@ -8,11 +8,23 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+// resolveRun resolves the run's inputs once, before anything is prepared: the trusted definition,
+// the environment, agent, role, harness, tools and declared skills.
+func (d *driver) resolveRun(ctx context.Context, meta runtimekit.RunMeta) (runtimekit.Resolved, error) {
+	return runtimekit.Resolve(ctx, d.def, d.s.reg, runtimekit.ResolveInput{
+		Environment: meta.Environment, Node: meta.Node, Harness: d.s.cfg.Harness,
+		Executor: d.exName, ProjectRoot: d.wm.FactoryRoot(d.def.Factory.Name),
+	})
+}
+
 // prepare fills the host paths every run carries into its workspace spec, then prepares the
 // workspace: the definition, which a container mounts read-only at its host path, and for an
 // executor that mounts it, the linux engine binary the container puts first on PATH.
 func (d *driver) prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
 	spec.DefinitionDir = d.def.Dir
+	if spec.Resolved != nil {
+		spec.DefinitionDir = spec.Resolved.DefinitionDir
+	}
 	// the tool image installs the environment union with `setup` and no `--role`, so the tag and the
 	// build secrets must cover that same union, role tools included
 	spec.Tools = runtimekit.EnvTools(d.def, spec.EnvironmentName)

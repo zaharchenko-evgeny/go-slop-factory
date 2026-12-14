@@ -118,7 +118,7 @@ func latestTaskRun(ctx context.Context, rs runtimekit.RunStore, ref core.TaskRef
 	return nil
 }
 
-func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName, agentName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
+func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, resolved *runtimekit.Resolved) (runtimekit.Workspace, error) {
 	d := tw.d
 	taskKey, taskRoot, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
 	for _, p := range []string{skillsDir, configDir} {
@@ -128,18 +128,23 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 	}
 	cex, isContainer := d.containerExecutor()
 	restore := isContainer && cex.ReusesTask() && tw.hasWrite
-	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
+	spec := runtimekit.WorkspaceSpec{
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
 		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir,
-		RoleName: roleName, AgentName: agentName,
-	})
+		Resolved: resolved,
+	}
+	tools := runtimekit.ResolveTools(d.def, tw.envName, "", nil)
+	if resolved != nil {
+		spec.RoleName, spec.AgentName, tools = resolved.Role, resolved.Agent, resolved.Tools
+	}
+	ws, err := d.prepare(ctx, spec)
 	if err != nil {
 		return runtimekit.Workspace{}, err
 	}
 	if d.ex.Caps().Isolation == "host" {
-		bins, err := d.installHostTools(ctx, ws, runtimekit.ResolveTools(d.def, tw.envName, roleName, agent))
+		bins, err := d.installHostTools(ctx, ws, tools)
 		if err != nil {
 			return runtimekit.Workspace{}, err
 		}
@@ -179,7 +184,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	defer tw.close(ctx)
 
 	runID := core.RunID("exec-" + strings.TrimPrefix(newRunID(), "run-"))
-	ws, err := tw.prepareWorkspace(ctx, runID, "", "", nil)
+	ws, err := tw.prepareWorkspace(ctx, runID, nil)
 	if err != nil {
 		return runtimekit.ExecResult{}, fmt.Errorf("prepare workspace: %w", err)
 	}
