@@ -163,7 +163,7 @@ agents:
       binary: /bin/sh
       args:
         - -c
-        - 'echo working; sleep 20; printf "{\"outcome\":\"done\",\"summary\":\"scripted\"}" > "\$FACTORY_OUT/outcome.json"'
+        - 'echo working; sleep 20; factory outcome done --note scripted'
   quick:
     role: worker
     harness: command
@@ -171,7 +171,7 @@ agents:
       binary: /bin/sh
       args:
         - -c
-        - 'echo quick; printf "{\"outcome\":\"done\",\"summary\":\"scripted\"}" > "\$FACTORY_OUT/outcome.json"'
+        - 'echo quick; factory outcome done --note scripted'
   asker:
     role: worker
     harness: command
@@ -179,7 +179,7 @@ agents:
       binary: /bin/sh
       args:
         - -c
-        - 'echo asking; printf "{\"outcome\":\"ask\"}" > "\$FACTORY_OUT/outcome.json"'
+        - 'echo asking; factory outcome ask'
 
 environments:
   main:

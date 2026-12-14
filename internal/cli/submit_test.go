@@ -221,7 +221,7 @@ func (f *submitFactory) daemonPass() {
 
 func TestOutcomeApplyIsDurableOnTheLocalSurface(t *testing.T) {
 	f := newSubmitFactory(t, 1)
-	out, err := f.run("outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "implement")
+	out, err := f.run("outcome", "done", "--env", "main", "--task", "T-1", "--node", "implement")
 	if err == nil || !strings.Contains(err.Error(), "flaky effect failed") {
 		t.Fatalf("first attempt: err = %v\n%s", err, out)
 	}
@@ -248,7 +248,7 @@ func TestOutcomeApplyRunsRunCancel(t *testing.T) {
 	if ok, err := f.journal().ClaimRun(ctx, runtimekit.RunRecord{RunID: "r1", Environment: "main", Tracker: "md", TaskID: "T-1", Node: "implement", State: core.RunStateRunning}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if out, err := f.run("outcome", "stop", "--apply", "--env", "main", "--task", "T-1", "--node", "implement"); err != nil {
+	if out, err := f.run("outcome", "stop", "--env", "main", "--task", "T-1", "--node", "implement"); err != nil {
 		t.Fatalf("outcome with run.cancel: %v\n%s", err, out)
 	}
 	if got, err := f.journal().GetRun(ctx, "r1"); err != nil || got.State != core.RunStateCancelled {
@@ -269,7 +269,7 @@ func TestOutcomeApplyQueuesWhileAnotherDriverHoldsTheTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := f.run("outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "implement")
+	out, err := f.run("outcome", "done", "--env", "main", "--task", "T-1", "--node", "implement")
 	if err != nil || !strings.Contains(out, "queued") {
 		t.Fatalf("outcome while the task is locked: err %v\n%s", err, out)
 	}

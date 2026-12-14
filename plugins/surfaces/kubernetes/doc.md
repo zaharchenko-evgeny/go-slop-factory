@@ -59,7 +59,7 @@ An unknown key fails. `worktree_root` is not read.
 
 ## Commands that read the state
 
-The journal, task locks and executor live on the PVC, in the orchestrator pod. The CLI therefore runs every state command there, with `kubectl exec -i` into `factory-<factory>-0` against the deployed definition, and streams its output and exit code back: `task *`, `run`, `tick`, `reconcile`, `halt`, `resume`, `outcome --apply`, `replay`, `analyze`, `logs` and `tui`.
+The journal, task locks and executor live on the PVC, in the orchestrator pod. The CLI therefore runs every state command there, with `kubectl exec -i` into `factory-<factory>-0` against the deployed definition, and streams its output and exit code back: `task *`, `run`, `tick`, `reconcile`, `halt`, `resume`, `outcome` outside an agent run, `replay`, `analyze`, `logs` and `tui`.
 Laptop files named by `--body @file`, `--prompt @file`, `--batch file` and the `outcome` payload flags are read on the laptop and sent through stdin.
 Run these with `factory --surface <name> ...` as for any other surface; the factory must be started, or the command fails and says to run `factory start`.
 

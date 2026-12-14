@@ -1,6 +1,6 @@
 // Package cli implements the factory binary commands for both engine-driven
 // orchestration (deploy/start/stop/undeploy/run) and agent-driven transitions
-// (begin/outcome --apply/tick/mcp).
+// (begin/outcome/tick/mcp).
 package cli
 
 import (

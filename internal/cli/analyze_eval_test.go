@@ -299,12 +299,12 @@ func TestCLIOutcomeTwiceRecordsTwoRunsAndBeginWritesNoHalfRun(t *testing.T) {
 		t.Fatalf("begin should not emit half-run records, got %+v (err=%v)", recs, err)
 	}
 
-	// Two outcome --apply rounds should record two distinct runs and fix_rounds=1.
+	// Two outcome rounds should record two distinct runs and fix_rounds=1.
 	for i := 0; i < 2; i++ {
 		if err := os.WriteFile(taskFile, []byte(taskContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "1", "--node", "work"); err != nil {
+		if _, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "1", "--node", "work"); err != nil {
 			t.Fatalf("outcome %d: %v", i, err)
 		}
 	}

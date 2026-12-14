@@ -48,6 +48,7 @@ type openedFactory struct {
 	Workflow    *core.CompiledWorkflow
 	SurfaceName string
 	SurfaceCfg  core.SurfaceConfig
+	Surface     core.Surface // nil when the surface type is not registered
 	Engine      *core.Engine
 	StateDir    *statekit.StateDir
 	Workspaces  *workspacekit.Manager
@@ -149,6 +150,7 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 		if err != nil {
 			return nil, err
 		}
+		f.Surface = surf
 	}
 	if sd, err := statekit.NewStateDir(def.Factory.Name); err == nil {
 		f.StateDir = sd
@@ -158,7 +160,7 @@ func (a *App) openCompiledFactory(ctx context.Context, cw *core.CompiledWorkflow
 		}
 	}
 	var stats core.RunStatsProvider
-	if provider, ok := surf.(core.RunStatsSurface); ok {
+	if provider, ok := surf.(runtimekit.RunStatsSurface); ok {
 		stats, f.statsCloser, err = provider.OpenRunStats(ctx, cw, f.Journal)
 		if err != nil {
 			return nil, err

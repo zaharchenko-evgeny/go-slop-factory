@@ -199,12 +199,6 @@ printf '%s\n%s\n' `+common.ShQuote(engineBin)+` `+common.ShQuote(toolBin)+`
 	if want := "-v " + defDir + ":" + defDir + ":ro"; !strings.Contains(gotRun, want) {
 		t.Fatalf("docker run missing read-only team checkout mount %q:\n%s", want, gotRun)
 	}
-	for _, forbidden := range []string{"FACTORY_OUT", "outcome.json"} {
-		if strings.Contains(gotRun, forbidden) {
-			t.Fatalf("unexpected %q in docker run args: %s", forbidden, gotRun)
-		}
-	}
-
 	out, err := e.Collect(ctx, ws)
 	if err != nil {
 		t.Fatalf("Collect: %v", err)

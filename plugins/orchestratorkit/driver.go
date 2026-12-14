@@ -262,31 +262,18 @@ func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, fa
 }
 
 // CancelTaskRuns applies a run.cancel effect from outside a running driver (for example, `factory
-// outcome` inside a sibling agent run) by opening the surface's journal and stopping matching
-// active runs via their recorded process groups.
-func CancelTaskRuns(ctx context.Context, def core.Definition, surfaceName string, reg *core.Registry, eff core.Effect, facts core.Facts) error {
-	sc, ok := def.Factory.Surfaces[surfaceName]
-	if !ok {
-		return fmt.Errorf("unknown surface %q", surfaceName)
-	}
-	var cfg Config
-	cfg.SurfaceConfig = sc
-	if err := sc.Decode(&cfg); err != nil {
-		return fmt.Errorf("decode surface %q: %w", surfaceName, err)
-	}
-	rt, err := New(Options{Name: surfaceName, Config: cfg, Registry: reg, DefaultExecutorType: "worktree", Logf: func(string, ...any) {}})
+// outcome` inside a sibling agent run) by opening the journal and stopping matching active runs
+// through the surface's executor.
+func (s *Runtime) CancelTaskRuns(ctx context.Context, def core.Definition, eff core.Effect, facts core.Facts) error {
+	cw, err := s.Validate(def)
 	if err != nil {
 		return err
 	}
-	cw, err := rt.Validate(def)
+	sd, err := s.StateDir(def)
 	if err != nil {
 		return err
 	}
-	sd, err := rt.StateDir(def)
-	if err != nil {
-		return err
-	}
-	d, err := rt.newDriver(ctx, def, cw, sd)
+	d, err := s.newDriver(ctx, def, cw, sd)
 	if err != nil {
 		return err
 	}

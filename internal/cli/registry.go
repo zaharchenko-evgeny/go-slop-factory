@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 func factoryRecordFromDef(def core.Definition) state.FactoryRecord {
@@ -283,7 +284,7 @@ func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride stri
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
 	if def, err := plugins.LoadDefinition(dir); err == nil {
 		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
-			if remote, ok := surf.(core.RemoteSurface); ok {
+			if remote, ok := surf.(runtimekit.RemoteSurface); ok {
 				if st, tasks, handled, err := remoteSnapshot(ctx, def, surf, remote); handled {
 					return st, tasks, err
 				}

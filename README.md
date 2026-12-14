@@ -232,7 +232,7 @@ A factory runs in one of two modes. Both use the same compiled rules from `workf
    to a waiting or final stage.
 2. **Agent-driven CLI transitions.** An agent or operator works one node directly, for testing, recovery,
    or hosted sessions. `factory begin --node <N>` checks eligibility and opens a run record (exits `10`
-   when ineligible); `factory outcome <name> --apply` applies the outcome's effects through the surface.
+   when ineligible); `factory outcome <name>` applies the outcome's effects: synchronously inside an agent run, through the surface outside one.
 
 ## Commands
 
@@ -256,7 +256,7 @@ Agent and automation:
 | --- | --- |
 | `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
 | `describe [--node <N>]` | Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes, effects, guards, and CLI flags. |
-| `outcome <name> [--apply]` | Validate inputs and apply the node outcome transition synchronously (or via `Surface.Submit` outside a run). |
+| `outcome <name>` | Validate inputs and apply the node outcome transition synchronously (or via `Surface.Submit` outside a run). |
 | `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
 | `mcp [--out <dir>]` | Serve stdio JSON-RPC MCP tools (`factory_outcome`, `factory_status`). |
 
@@ -587,8 +587,9 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | Node heartbeats (`schedule.tick` in `on:` without `schedule:`) | Sent by the daemon pass | Only with `surfaces.<name>.heartbeat: "<cron>"` (one Air session per node per tick); otherwise `validate` fails |
 | Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
 
-All mutating CLI commands (`outcome --apply`, `task handback --outcome`, `tick`, and local `trigger`)
-submit their event through `Surface.Submit` rather than building a separate engine. On `local`, if another
+All mutating CLI commands (`outcome` outside an agent run, `task handback --outcome`, `tick`, and local `trigger`)
+submit their event through `Surface.Submit` rather than building a separate engine. Inside an agent run,
+`outcome` applies its effects synchronously, because the driver holds the task lock while it waits for the run. On `local`, if another
 driver already holds the task lock, `Submit` stores the delivery as pending and returns
 `SubmitResult{Queued: true}` for the daemon to apply on its next pass.
 

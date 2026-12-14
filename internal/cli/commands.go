@@ -16,7 +16,7 @@ const (
 	// PlaceLaptop runs here, from the local definition.
 	PlaceLaptop Placement = iota
 	// PlaceState runs where the state lives (journal, task locks, executor, logs). A surface that
-	// implements core.RemoteSurface forwards it there.
+	// implements runtimekit.RemoteSurface forwards it there.
 	PlaceState
 	// PlaceAgent runs inside an agent run and is never forwarded.
 	PlaceAgent

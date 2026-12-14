@@ -177,22 +177,13 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	return &out, nil, nil
 }
 
-// runIdentityEnv exports the run identity `factory outcome` and `factory ask` read inside the run.
-func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID) {
-	if d.def.Dir != "" {
-		env["FACTORY_DIR"] = d.def.Dir
-	}
-	env["FACTORY_SURFACE"] = d.s.name
-	env["FACTORY_ENV"] = envName
-	env["FACTORY_RUN_ID"] = string(runID)
-	if node != "" {
-		env["FACTORY_NODE"] = node
-	}
+// runIdentityEnv exports the run binding `factory` commands and command-harness placeholders read inside the run.
+func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID, branch string) {
+	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(runID), Branch: branch}
 	if ref.ID != "" {
-		env["FACTORY_TASK"] = ref.ID
-		env["FACTORY_TRACKER"] = ref.Tracker
-		env["FACTORY_STAGE"] = stage
+		run.Task, run.Tracker, run.Stage = ref.ID, ref.Tracker, stage
 	}
+	run.Apply(env)
 }
 
 // agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
@@ -236,7 +227,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err != nil {
 		return out, err
 	}
-	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID)
+	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID, branch)
 	if askPol.Enabled && meta.Task.ID != "" {
 		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
 			if ev.Environment == "" {
@@ -258,7 +249,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 			return out, fmt.Errorf("start ask server: %w", err)
 		}
 		defer stopAsk()
-		env["FACTORY_ASK_SOCKET"] = sockPath
+		env[runtimekit.EnvAskSocket] = sockPath
 	}
 	maps.Copy(env, obsEnv)
 	trackSession := meta.Task.ID != "" && d.ex.Caps().RestoreWorkspace

@@ -72,7 +72,7 @@ func TestCLIPluginsDoctorInitAndAgentDrivenFlow(t *testing.T) {
 		}
 	}
 
-	// 2. Build a minimal markdown-tracker definition to test deploy, begin (eligible + exit 10), outcome --apply, tick, ui --export.
+	// 2. Build a minimal markdown-tracker definition to test deploy, begin (eligible + exit 10), outcome, tick, ui --export.
 	dir := t.TempDir()
 	tasksDir := filepath.Join(dir, "tasks")
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
@@ -187,7 +187,7 @@ nodes:
 	}
 
 	// Undeclared outcome is rejected with valid choices.
-	_, _, err = runCLI(t, "-C", dir, "outcome", "not-real", "--apply", "--env", "main", "--task", "T-1", "--node", "implement")
+	_, _, err = runCLI(t, "-C", dir, "outcome", "not-real", "--env", "main", "--task", "T-1", "--node", "implement")
 	if err == nil || !strings.Contains(err.Error(), "valid: done") {
 		t.Fatalf("expected unknown outcome rejection listing valid outcomes, got %v", err)
 	}
@@ -198,15 +198,15 @@ nodes:
 		t.Fatalf("expected exit 10 for ineligible review node, got %v", err)
 	}
 
-	// Agent-driven outcome --apply moves T-1 from in-dev -> in-review! It reads FACTORY_ENV,
+	// Agent-driven outcome moves T-1 from in-dev -> in-review! It reads FACTORY_ENV,
 	// FACTORY_TRACKER and FACTORY_NODE; the explicit --task wins over FACTORY_TASK.
 	t.Setenv("FACTORY_ENV", "main")
 	t.Setenv("FACTORY_TRACKER", "md")
 	t.Setenv("FACTORY_NODE", "implement")
 	t.Setenv("FACTORY_TASK", "T-from-env")
-	out, _, err = runCLI(t, "-C", dir, "outcome", "done", "--apply", "--task", "T-1", "--summary", "Implemented cleanly")
+	out, _, err = runCLI(t, "-C", dir, "outcome", "done", "--task", "T-1", "--summary", "Implemented cleanly")
 	if err != nil {
-		t.Fatalf("outcome --apply: %v\n%s", err, out)
+		t.Fatalf("outcome: %v\n%s", err, out)
 	}
 	updated, err := os.ReadFile(filepath.Join(tasksDir, "T-1.md"))
 	if err != nil {
@@ -738,15 +738,15 @@ nodes:
 	}
 
 	// Candidate A finishes in in-dev.
-	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
 		t.Fatalf("outcome impl-a: %v\n%s", err, out)
 	}
 	// Candidate B finishes in in-dev: derived label.added triggers join-all -> stage moves to in-dev-select.
-	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
 		t.Fatalf("outcome impl-b: %v\n%s", err, out)
 	}
 	// Late stale outcome with launch-stage=in-dev is ignored now that task is in in-dev-select.
-	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--apply", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
 		t.Fatalf("stale outcome: %v\n%s", err, out)
 	} else if !strings.Contains(out, "applied: 0/0") {
 		t.Fatalf("expected stale outcome to apply 0 effects, got:\n%s", out)
@@ -1437,7 +1437,7 @@ nodes:
 	if data := previewRunData(t, out); data["summary"] != "Fixed it" {
 		t.Fatalf("data=%v, want summary='Fixed it'", data)
 	}
-	// 3. Outside a run, --task and --node apply it without --apply.
+	// 3. Outside a run, --task and --node apply it.
 	if _, errOut, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "fix", "--summary", "Applied summary"); err != nil {
 		t.Fatalf("outcome: %v (%s)", err, errOut)
 	}

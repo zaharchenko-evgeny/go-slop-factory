@@ -62,7 +62,7 @@ func TestRenderNodeInstructions(t *testing.T) {
 	for _, want := range []string{
 		"## Node `review`",
 		"launched in stage `in-review`",
-		"never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`",
+		"never pass `--task`, `--node`, `--env` or `--tracker`",
 		"#### `approve`",
 		"- Command: `factory outcome approve --summary \"...\"`",
 		"- Flag `--summary` (string): review summary text",

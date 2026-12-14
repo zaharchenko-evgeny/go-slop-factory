@@ -108,7 +108,7 @@ func (a *App) buildFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride
 func surfaceCapabilities(surf core.Surface, surfCfg core.SurfaceConfig) cliSurfaceCapabilities {
 	caps := cliSurfaceCapabilities{}
 	_, caps.Halt = surf.(core.HaltSurface)
-	_, caps.Remote = surf.(core.RemoteSurface)
+	_, caps.Remote = surf.(runtimekit.RemoteSurface)
 	_, hasTaskWork := surf.(runtimekit.TaskWorkSurface)
 	caps.Followup = hasTaskWork
 	caps.Exec = hasTaskWork

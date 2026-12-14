@@ -7,11 +7,13 @@ import (
 )
 
 // TaskWorkSurface is an optional Surface capability that runs ad-hoc agent follow-ups and
-// commands inside a task's configured executor (host worktree, Docker container, or sandbox).
+// commands inside a task's configured executor (host worktree, Docker container, or sandbox), and
+// stops a task's active runs from outside the driver.
 type TaskWorkSurface interface {
 	core.Surface
 	FollowupTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts FollowupOpts) (FollowupResult, error)
 	ExecTask(ctx context.Context, def core.Definition, ref core.TaskRef, opts ExecOpts) (ExecResult, error)
+	CancelTaskRuns(ctx context.Context, def core.Definition, eff core.Effect, facts core.Facts) error
 }
 
 // FollowupOpts configures one ad-hoc follow-up agent run for a task.

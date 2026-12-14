@@ -183,7 +183,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	if err != nil {
 		return runtimekit.ExecResult{}, err
 	}
-	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, "", runID)
+	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, "", runID, tw.branch)
 	handle, err := tw.d.ex.Start(ctx, ws, runtimekit.AgentCmd{
 		Binary: opts.Command[0], Args: opts.Command[1:], WorkDir: ws.WorkDir, Env: env,
 	})

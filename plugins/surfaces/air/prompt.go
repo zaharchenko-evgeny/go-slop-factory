@@ -22,7 +22,7 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 	bound := task + " " + runtimekit.EnvStage + "=<launch_stage>"
 	var b strings.Builder
 	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
-	b.WriteString("Start every `factory` command below with the variables shown in it, never with `export`, so each task keeps its own task id and launch stage. They bind the run, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n")
+	b.WriteString("Start every `factory` command below with the variables shown in it, never with `export`, so each task keeps its own task id and launch stage. They bind the run, so never pass `--task`, `--node`, `--env` or `--tracker`.\n\n")
 	b.WriteString("1. Take the task id from the event that triggered this run.\n")
 	if heartbeat {
 		fmt.Fprintf(&b, "   If the run was started by the schedule and carries no task id, run `factory --surface %s tick --node %s --env %s --dry-run` to list the tasks that start this node, and do steps 2-4 for each of them in turn, each with its own task id and launch stage.\n",

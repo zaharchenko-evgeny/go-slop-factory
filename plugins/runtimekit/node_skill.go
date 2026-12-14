@@ -28,7 +28,7 @@ func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *
 	} else {
 		fmt.Fprintf(&b, "This is a run of node `%s`.", desc.Node)
 	}
-	b.WriteString(" The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n")
+	b.WriteString(" The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env` or `--tracker`.\n\n")
 	b.WriteString("- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n")
 	b.WriteString("- `factory outcome <name> [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n")
 	if ask != nil {

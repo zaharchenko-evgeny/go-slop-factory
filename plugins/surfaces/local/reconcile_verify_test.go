@@ -381,8 +381,6 @@ func TestLocalJournalModesSynchronousOutcomeAndCleanCheckout(t *testing.T) {
 		t.Run("journal="+journalMode, func(t *testing.T) {
 			logFile := filepath.Join(t.TempDir(), "runs.log")
 			devMulti := fmt.Sprintf(`set -e
-test -z "${FACTORY_OUT:-}"
-test ! -e outcome.json
 test ! -e run-context.json
 test ! -e scratch-from-prev-run.tmp
 echo "scratch" > scratch-from-prev-run.tmp
@@ -395,8 +393,6 @@ factory outcome done --note "dev done"`, logFile)
 
 			reviewFlag := filepath.Join(t.TempDir(), "reviewed-once")
 			reviewMulti := fmt.Sprintf(`set -e
-test -z "${FACTORY_OUT:-}"
-test ! -e outcome.json
 test ! -e run-context.json
 printf 'review:%%s\n' "$FACTORY_RUN_ID" >> %q
 if [ ! -f %q ]; then
@@ -466,15 +462,13 @@ fi`, logFile, reviewFlag, reviewFlag)
 
 			// Verify zero artifacts left in the merged repo tree or definition checkout.
 			tree := f.appGit("ls-tree", "-r", "--name-only", "main")
-			for _, forbidden := range []string{"outcome.json", "run-context.json", "scratch-from-prev-run.tmp"} {
+			for _, forbidden := range []string{"run-context.json", "scratch-from-prev-run.tmp"} {
 				if strings.Contains(tree, forbidden) {
 					t.Fatalf("merged repo tree contains forbidden artifact %q:\n%s", forbidden, tree)
 				}
 			}
-			for _, forbidden := range []string{"outcome.json", "run-context.json"} {
-				if _, err := os.Stat(filepath.Join(f.def.Dir, forbidden)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("definition dir contains forbidden artifact %q", forbidden)
-				}
+			if _, err := os.Stat(filepath.Join(f.def.Dir, "run-context.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("definition dir contains forbidden artifact run-context.json")
 			}
 			if left := f.worktreeLeftovers(); len(left) != 0 {
 				t.Fatalf("worktree leftovers = %v, want none", left)

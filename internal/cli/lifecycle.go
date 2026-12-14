@@ -157,7 +157,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 // isRemote reports whether surf hosts its loop elsewhere, in a cluster: a plain `start` then starts it
 // there, and only an explicit `start --foreground` runs the loop in this process.
 func isRemote(surf core.Surface) bool {
-	_, ok := surf.(core.RemoteSurface)
+	_, ok := surf.(runtimekit.RemoteSurface)
 	return ok
 }
 

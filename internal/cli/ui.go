@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -31,7 +32,7 @@ func (a *App) cmdUI(ctx context.Context, dir, surfaceOverride string, args []str
 	}
 	if *exportDir == "" {
 		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
-			if remote, ok := surf.(core.RemoteUISurface); ok {
+			if remote, ok := surf.(runtimekit.RemoteUISurface); ok {
 				sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 				defer stop()
 				if served, err := remote.ServeUI(sigCtx, def, *addr, a.Stdout); served || err != nil {

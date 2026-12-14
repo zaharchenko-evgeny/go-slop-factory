@@ -144,7 +144,7 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 ## Rollout status (2026-12-14)
 
 - Single team setup entry point (`setup.sh` beside `factory.yaml`) shipped for worktree, Docker, Docker Sandbox, Kubernetes pod, and Air (`.air/cloud/startup.sh` delegates to `setup.sh`).
-- Checked-in skills resolve in place with `sha256` verification; source skills cache outside repositories; no project checkout receives `.factory/`, skills, `outcome.json`, or `run-context.json`.
+- Checked-in skills resolve in place with `sha256` verification; source skills cache outside repositories; no project checkout receives `.factory/`, skills, or `run-context.json`.
 - Runtime access (`tools`, `mcps`, `env`) lives on `agents`, `environments`, and `defaults`; roles carry only identity and guidance.
 - Every run exports `FACTORY_*` env vars and reports transitions synchronously via `factory outcome <name> [flags]`.
 - Crash and host-sleep recovery is stateless (dead runs are marked `lost`, workspaces cleaned, and reconcile restarts from tracker state); `journal: none` is supported alongside `journal: sqlite` on `local`.

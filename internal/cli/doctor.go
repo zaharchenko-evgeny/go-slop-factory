@@ -314,7 +314,7 @@ func surfaceSuppliesEnv(reg *core.Registry, def core.Definition, surfName string
 	if err != nil {
 		return false
 	}
-	es, ok := surf.(core.EnvSupplyingSurface)
+	es, ok := surf.(runtimekit.EnvSupplyingSurface)
 	return ok && es.SuppliesEnv()
 }
 

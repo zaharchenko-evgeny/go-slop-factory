@@ -517,7 +517,7 @@ nodes:
 		t.Fatalf("submit: %v\n%s", err, errOut)
 	}
 	// Agent asks a question and moves the task into needs-answers.
-	if _, errOut, err := execCLI(t, "-C", dir, "outcome", "ask", "--apply", "--env", "main", "--task", "T-1", "--node", "work"); err != nil {
+	if _, errOut, err := execCLI(t, "-C", dir, "outcome", "ask", "--env", "main", "--task", "T-1", "--node", "work"); err != nil {
 		t.Fatalf("outcome ask: %v\n%s", err, errOut)
 	}
 

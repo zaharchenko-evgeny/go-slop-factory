@@ -7,7 +7,7 @@ description: How a factory role starts a step, inspects the current node's valid
 
 Never change labels, stages, reviews, or comments directly. Inspect the current node's declared outcomes and report one outcome through `factory`; the engine checks preconditions and applies the effects.
 
-Inside a run, the `FACTORY_*` environment variables bind the task, node, environment, tracker, surface, and launch stage. Never pass `--task`, `--node`, `--env`, `--tracker`, or `--apply`, and never unset `FACTORY_*`. Your prompt and the generated `factory-node` skill hold the node instructions: every outcome with its exact command, flags and types, `if`/`else` guard, effects, and the stage it moves the task to.
+Inside a run, the `FACTORY_*` environment variables bind the task, node, environment, tracker, surface, and launch stage. Never pass `--task`, `--node`, `--env`, or `--tracker`, and never unset `FACTORY_*`. Your prompt and the generated `factory-node` skill hold the node instructions: every outcome with its exact command, flags and types, `if`/`else` guard, effects, and the stage it moves the task to.
 
 | Intention | Command |
 | --- | --- |

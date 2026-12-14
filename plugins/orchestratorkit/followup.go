@@ -152,7 +152,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
-	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, ag.nodeName, runID)
+	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, ag.nodeName, runID, tw.branch)
 	var nodeSettings map[string]any
 	if ag.nodeName != "" {
 		nodeSettings = tw.d.def.Workflow.Nodes[ag.nodeName].Settings

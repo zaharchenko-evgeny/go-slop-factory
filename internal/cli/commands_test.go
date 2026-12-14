@@ -45,7 +45,6 @@ func TestCommandPlacements(t *testing.T) {
 		{"trigger", []string{"h", "--url", "http://x"}, PlaceLaptop},
 		{"trigger", []string{"h", "--url=http://x", "--local"}, PlaceLaptop},
 		{"outcome", []string{"done"}, PlaceState},
-		{"outcome", []string{"done", "--apply"}, PlaceState},
 		{"tui", nil, PlaceLaptop}, // no terminal in a test
 		{"begin", nil, PlaceAgent}, {"ask", nil, PlaceAgent}, {"mcp", nil, PlaceAgent},
 		{"setup", nil, PlaceAgent},
@@ -63,7 +62,7 @@ func TestCommandPlacements(t *testing.T) {
 
 func TestOutcomeInsideARunStaysWithTheAgent(t *testing.T) {
 	t.Setenv("FACTORY_RUN_ID", "run-1")
-	if got := commands()["outcome"].place(&App{}, []string{"done", "--apply"}); got != PlaceAgent {
+	if got := commands()["outcome"].place(&App{}, []string{"done"}); got != PlaceAgent {
 		t.Fatalf("placement %v, want agent", got)
 	}
 }

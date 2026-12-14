@@ -376,7 +376,7 @@ func buildFallbackOutcomeCmd(surface, outcome, envName string, ref core.TaskRef,
 		b.WriteString(" --surface ")
 		b.WriteString(surface)
 	}
-	fmt.Fprintf(&b, " outcome %s --apply --env %s --task %s", outcome, envName, ref.ID)
+	fmt.Fprintf(&b, " outcome %s --env %s --task %s", outcome, envName, ref.ID)
 	if nodeName != "" {
 		b.WriteString(" --node ")
 		b.WriteString(nodeName)

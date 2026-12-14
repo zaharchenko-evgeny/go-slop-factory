@@ -132,7 +132,7 @@ flowchart LR
     CR --> DES[desired automations]
     NM --> DES
     DES --> AIR[Air automations + triggers]
-    AIR -- "agent runs factory begin / outcome --apply" --> SUB[Surface.Submit]
+    AIR -- "agent runs factory begin / outcome" --> SUB[Surface.Submit]
     SUB --> ENG2[Engine, no journal]
   end
 ```
@@ -169,7 +169,7 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
-| `factory outcome <name> [--field value]` | report; `--apply` submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
+| `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the outcome synchronously through the engine; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
 | `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
 | per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, effects, commands) | built |
 
@@ -192,10 +192,10 @@ PVC, so the one-driver rule holds by structure: the loop starts only inside its 
 `factory-<factory>-0`), and `start` from any other machine scales the StatefulSet. The manifests are embedded
 templates rendered by a pure function, and every call to the cluster is a `kubectl` subprocess (`plugins/surfaces/kubernetes`).
 
-A surface whose state lives elsewhere implements `core.RemoteSurface`. The CLI's command table (`internal/cli/commands.go`)
+A surface whose state lives elsewhere implements `runtimekit.RemoteSurface`. The CLI's command table (`internal/cli/commands.go`)
 sorts each command into laptop, state or agent placement; a state command is handed to `Forward`, which runs the same CLI
 next to the journal (`kubectl exec` into the orchestrator pod) and returns its exit code. Inside that pod `Forward` reports
-`forwarded: false` and the command runs in process. `describe` reports this as `capabilities.remote`. `core.RemoteUISurface`
+`forwarded: false` and the command runs in process. `describe` reports this as `capabilities.remote`. `runtimekit.RemoteUISurface`
 serves the progress UI the same way, with a port-forward to a read-only `ui` container of the pod.
 
 Fail-closed contract for `runtimekit.RuntimeSurface`: when a workflow has agent-running (non-human)

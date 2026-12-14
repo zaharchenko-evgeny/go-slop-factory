@@ -16,7 +16,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -51,7 +50,8 @@ func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw
 	if len(o.data) > 0 {
 		rep.Data = o.data
 	}
-	inRun := os.Getenv("FACTORY_RUN_ID") != ""
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	inRun := run.RunID != ""
 	if inRun && o.taskArg == "" {
 		// A taskless run has no task state to update; only validate when the node declares outcomes.
 		if cw != nil && rep.Node != "" && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) > 0 {
@@ -69,7 +69,7 @@ func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw
 	if o.taskArg == "" || rep.Node == "" {
 		return &ExitError{Code: 2, Err: errors.New("outside an agent run, factory outcome needs --task ID and --node NODE")}
 	}
-	return a.applyOutcome(ctx, dir, firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE")), o, rep, inRun, jsonOut)
+	return a.applyOutcome(ctx, dir, firstNonEmpty(surfaceOverride, run.Surface), o, rep, run.RunID, jsonOut)
 }
 
 func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field string) bool {
@@ -93,7 +93,7 @@ func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field str
 // outcomeOpts holds the core flags and dynamically generated payload fields of `factory outcome`.
 type outcomeOpts struct {
 	outcome, nodeName, note, envName, taskArg, trackerName, launchStage string
-	applyNow, dryRun                                                    bool
+	dryRun                                                              bool
 	fields                                                              stringSliceFlag
 	data                                                                map[string]any
 }
@@ -109,7 +109,7 @@ func (f *dynFlag) IsBoolFlag() bool   { return f.isBool }
 
 func (a *App) tryCompileWorkflow(dir string) (*core.CompiledWorkflow, bool) {
 	candidates := []string{dir}
-	if envDir := os.Getenv("FACTORY_DIR"); envDir != "" && envDir != dir {
+	if envDir := runtimekit.ReadRunEnv(os.Getenv).Dir; envDir != "" && envDir != dir {
 		candidates = append(candidates, envDir)
 	}
 	for _, d := range candidates {
@@ -154,21 +154,21 @@ func peekFlag(args []string, name string) string {
 
 func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.CompiledWorkflow, error) {
 	o := &outcomeOpts{data: map[string]any{}}
+	run := runtimekit.ReadRunEnv(os.Getenv)
 	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	fs.StringVar(&o.nodeName, "node", os.Getenv("FACTORY_NODE"), "node name")
+	fs.StringVar(&o.nodeName, "node", run.Node, "node name")
 	fs.StringVar(&o.note, "note", "", "note text (or @path to file)")
-	fs.BoolVar(&o.applyNow, "apply", false, "kept for compatibility: the outcome is always applied")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "preview the effects without writing")
-	fs.StringVar(&o.envName, "env", os.Getenv("FACTORY_ENV"), "environment name (for --apply)")
-	fs.StringVar(&o.taskArg, "task", os.Getenv("FACTORY_TASK"), "task ID (for --apply)")
-	fs.StringVar(&o.trackerName, "tracker", os.Getenv("FACTORY_TRACKER"), "tracker name (for --apply)")
-	fs.StringVar(&o.launchStage, "launch-stage", os.Getenv("FACTORY_STAGE"), "stage the run launched in (guards against stale late outcomes)")
+	fs.StringVar(&o.envName, "env", run.Env, "environment name")
+	fs.StringVar(&o.taskArg, "task", run.Task, "task ID")
+	fs.StringVar(&o.trackerName, "tracker", run.Tracker, "tracker name")
+	fs.StringVar(&o.launchStage, "launch-stage", run.Stage, "stage the run launched in (guards against stale late outcomes)")
 	fs.Var(&o.fields, "field", "repeatable extra payload field as key=value")
 
 	nodeHint := peekFlag(args, "node")
 	if nodeHint == "" {
-		nodeHint = os.Getenv("FACTORY_NODE")
+		nodeHint = run.Node
 	}
 	cw, _ := a.tryCompileWorkflow(dir)
 	inputs := core.DescribeInputs(cw, nodeHint)
@@ -276,7 +276,7 @@ func parseOutcomeValue(typ core.ArgType, raw string, fileOnly bool) (any, error)
 }
 
 // applyOutcome applies the outcome in the run or submits it to the surface, or previews it with --dry-run.
-func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, inRun, jsonOut bool) error {
+func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, runID string, jsonOut bool) error {
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
 		return err
@@ -292,8 +292,8 @@ func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *
 	if o.dryRun {
 		return a.previewOutcome(ctx, cw, surfaceOverride, o.envName, ref, rep, jsonOut)
 	}
-	if inRun {
-		return a.applyOutcomeInRun(ctx, cw, surfaceOverride, o.envName, ref, rep, jsonOut)
+	if runID != "" {
+		return a.applyOutcomeInRun(ctx, cw, surfaceOverride, o.envName, ref, rep, runID, jsonOut)
 	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
@@ -312,8 +312,9 @@ func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *
 
 // applyOutcomeInRun applies the running agent's outcome straight to the tracker and VCS. The surface
 // drives the task while it waits for this run, so a Submit would only queue the outcome; the
-// launch_stage guard of the outcome rules drops one the task already moved past.
-func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride, envName string, ref core.TaskRef, rep core.OutcomeReport, jsonOut bool) error {
+// launch_stage guard of the outcome rules drops one the task already moved past. The driver owns the
+// run's observer session, so this path records none.
+func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride, envName string, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) error {
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
 		return err
@@ -324,14 +325,15 @@ func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, 
 		return err
 	}
 	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
-	d.Run.ActiveRunID = os.Getenv("FACTORY_RUN_ID")
-	surfName := firstNonEmpty(surfaceOverride, cw.Definition.Factory.Surface)
-	opts := core.ProcessOpts{Runs: cliRunControl{def: cw.Definition, surface: surfName, reg: a.Reg}}
+	d.Run.ActiveRunID = runID
+	var opts core.ProcessOpts
+	if tws, ok := f.Surface.(runtimekit.TaskWorkSurface); ok {
+		opts.Runs = cliRunControl{def: cw.Definition, surf: tws}
+	}
 	pr, err := f.Engine.ProcessEvent(ctx, d.Event, d.Run, opts)
 	if err != nil {
 		return fmt.Errorf("apply outcome %s of %s: %w", rep.Outcome, rep.Node, err)
 	}
-	a.observeCLIOutcome(ctx, cw.Definition, surfaceOverride, envResolved, ref, &rep, pr.Tick)
 	if jsonOut {
 		return writeJSON(a.Stdout, pr.Tick)
 	}
@@ -341,16 +343,16 @@ func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, 
 	return nil
 }
 
+// cliRunControl stops sibling runs through the surface; a run.start is left to the driver.
 type cliRunControl struct {
-	def     core.Definition
-	surface string
-	reg     *core.Registry
+	def  core.Definition
+	surf runtimekit.TaskWorkSurface
 }
 
 func (cliRunControl) StartRun(context.Context, core.Effect, core.Facts) error { return nil }
 
 func (c cliRunControl) CancelRun(ctx context.Context, eff core.Effect, facts core.Facts) error {
-	return orchestratorkit.CancelTaskRuns(ctx, c.def, c.surface, c.reg, eff, facts)
+	return c.surf.CancelTaskRuns(ctx, c.def, eff, facts)
 }
 
 // previewOutcome runs the outcome through the engine as a dry run and prints the tick.
@@ -389,12 +391,9 @@ func (a *App) observeCLIOutcome(ctx context.Context, def core.Definition, surfac
 	}
 	_ = sc.Decode(&sh)
 	id := runtimekit.ResolveRunIdentity(def, sh.Harness, rep.Node)
-	runID := core.RunID(os.Getenv("FACTORY_RUN_ID"))
-	if runID == "" {
-		var b [4]byte
-		_, _ = rand.Read(b[:])
-		runID = core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID, hex.EncodeToString(b[:])))
-	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	runID := core.RunID(core.EffectKey("cli", rep.Node, ref.Tracker, ref.ID, hex.EncodeToString(b[:])))
 	stage := ""
 	if tick != nil {
 		if tick.Event.Environment != "" {

@@ -10,11 +10,12 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 var (
-	_ core.RemoteSurface   = (*Surface)(nil)
-	_ core.RemoteUISurface = (*Surface)(nil)
+	_ runtimekit.RemoteSurface   = (*Surface)(nil)
+	_ runtimekit.RemoteUISurface = (*Surface)(nil)
 )
 
 // execArgs is the kubectl line that runs one factory command in the orchestrator container, against
@@ -35,7 +36,7 @@ func (s *Surface) execArgs(def core.Definition, stdin, tty bool, factoryArgs []s
 // Forward runs the factory CLI in the orchestrator pod, where the journal, task locks and executor
 // are. It runs nothing and reports forwarded false inside that pod, where the CLI runs the command
 // itself.
-func (s *Surface) Forward(ctx context.Context, def core.Definition, req core.ForwardRequest) (int, bool, error) {
+func (s *Surface) Forward(ctx context.Context, def core.Definition, req runtimekit.ForwardRequest) (int, bool, error) {
 	if s.inOwnPod(def) {
 		return 0, false, nil
 	}

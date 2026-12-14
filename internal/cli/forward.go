@@ -12,6 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // forward runs a state command through the surface's RemoteSurface, when it has one. It reports false
@@ -26,7 +27,7 @@ func (a *App) forward(ctx context.Context, c invocation, name string) (exit int,
 	if err != nil {
 		return 0, false, nil
 	}
-	remote, ok := surf.(core.RemoteSurface)
+	remote, ok := surf.(runtimekit.RemoteSurface)
 	if !ok {
 		return 0, false, nil
 	}
@@ -42,7 +43,7 @@ func (a *App) forward(ctx context.Context, c invocation, name string) (exit int,
 	if c.json {
 		global = append(global, "--json")
 	}
-	req := core.ForwardRequest{
+	req := runtimekit.ForwardRequest{
 		Args:   append(append(global, name), args...),
 		Stdin:  stdin,
 		Stdout: a.Stdout,
@@ -55,12 +56,12 @@ func (a *App) forward(ctx context.Context, c invocation, name string) (exit int,
 // remoteSnapshot reads one factory's status and tasks from a surface whose state lives elsewhere: the
 // surface's own status, and `task list` run next to the journal. A stopped factory has no tasks to
 // read. It reports handled false inside the surface's own pod, where the caller reads the state directly.
-func remoteSnapshot(ctx context.Context, def core.Definition, surf core.Surface, remote core.RemoteSurface) (st core.SurfaceStatus, tasks ui.TasksInfo, handled bool, err error) {
+func remoteSnapshot(ctx context.Context, def core.Definition, surf core.Surface, remote runtimekit.RemoteSurface) (st core.SurfaceStatus, tasks ui.TasksInfo, handled bool, err error) {
 	if st, err = surf.Status(ctx, def); err != nil || !st.Running {
 		return st, tasks, true, err
 	}
 	var out, errOut bytes.Buffer
-	exit, forwarded, err := remote.Forward(ctx, def, core.ForwardRequest{
+	exit, forwarded, err := remote.Forward(ctx, def, runtimekit.ForwardRequest{
 		Args: []string{"--json", "task", "list"}, Stdout: &out, Stderr: &errOut,
 	})
 	switch {

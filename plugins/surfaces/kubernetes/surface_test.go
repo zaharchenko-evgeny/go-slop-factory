@@ -260,7 +260,7 @@ func TestForwardBuildsTheExecLine(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			kube := &fakeKube{reply: podReady("true", 0, "")}
 			s, def := newSurface(t, kube, nil)
-			exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{
+			exit, forwarded, err := s.Forward(context.Background(), def, runtimekit.ForwardRequest{
 				Args: []string{"--json", "task", "show", "T-1"}, Stdin: strings.NewReader("in"), TTY: tc.tty,
 			})
 			if err != nil || exit != 0 || !forwarded {
@@ -279,7 +279,7 @@ func TestForwardBuildsTheExecLine(t *testing.T) {
 
 func TestForwardReturnsTheRemoteExitCode(t *testing.T) {
 	s, def := newSurface(t, &fakeKube{reply: podReady("true", 7, "")}, nil)
-	exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+	exit, forwarded, err := s.Forward(context.Background(), def, runtimekit.ForwardRequest{Args: []string{"tick"}})
 	if err != nil || exit != 7 || !forwarded {
 		t.Fatalf("forward = %d, %v, %v", exit, forwarded, err)
 	}
@@ -289,7 +289,7 @@ func TestForwardNeedsARunningPod(t *testing.T) {
 	for _, ready := range []string{"", "false", "notfound"} {
 		kube := &fakeKube{reply: podReady(ready, 0, "")}
 		s, def := newSurface(t, kube, nil)
-		_, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+		_, forwarded, err := s.Forward(context.Background(), def, runtimekit.ForwardRequest{Args: []string{"tick"}})
 		if err == nil || !forwarded || !strings.Contains(err.Error(), "factory --surface cluster start") {
 			t.Fatalf("ready=%q: forwarded=%v err=%v", ready, forwarded, err)
 		}
@@ -302,7 +302,7 @@ func TestForwardNeedsARunningPod(t *testing.T) {
 func TestForwardRunsNothingInsideItsOwnPod(t *testing.T) {
 	kube := &fakeKube{reply: podReady("true", 0, "")}
 	s, def := newSurface(t, kube, map[string]string{"POD_NAME": "factory-demo-0", "POD_NAMESPACE": "factory"})
-	exit, forwarded, err := s.Forward(context.Background(), def, core.ForwardRequest{Args: []string{"tick"}})
+	exit, forwarded, err := s.Forward(context.Background(), def, runtimekit.ForwardRequest{Args: []string{"tick"}})
 	if err != nil || exit != 0 || forwarded || len(kube.calls) != 0 {
 		t.Fatalf("forward = %d, %v, %v, calls %v", exit, forwarded, err, kube.calls)
 	}

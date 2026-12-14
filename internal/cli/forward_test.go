@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/cli"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -35,7 +36,7 @@ func (*remoteSurface) Status(context.Context, core.Definition) (core.SurfaceStat
 	return core.SurfaceStatus{Surface: "remote"}, nil
 }
 
-func (r *remoteSurface) Forward(_ context.Context, _ core.Definition, req core.ForwardRequest) (int, bool, error) {
+func (r *remoteSurface) Forward(_ context.Context, _ core.Definition, req runtimekit.ForwardRequest) (int, bool, error) {
 	in, _ := io.ReadAll(req.Stdin)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -100,10 +101,10 @@ func TestStateCommandsAreForwardedToARemoteSurface(t *testing.T) {
 		{"logs", []string{"logs", "--run", "X"}, []string{"logs", "--run", "X"}, "laptop stdin"},
 		{"trigger without url", []string{"trigger", "hook", "--payload", "{}"},
 			[]string{"trigger", "hook", "--payload", "{}"}, "laptop stdin"},
-		{"outcome apply", []string{"outcome", "done", "--apply", "--task", "T-1", "--node", "closer", "--note", "@" + body},
-			[]string{"outcome", "done", "--apply", "--task", "T-1", "--node", "closer", "--note", "multi\nline body"}, "laptop stdin"},
-		{"outcome apply keeps a flag value that is not a file", []string{"outcome", "--apply", "--note", "@" + body, "done"},
-			[]string{"outcome", "--apply", "--note", "multi\nline body", "done"}, "laptop stdin"},
+		{"outcome", []string{"outcome", "done", "--task", "T-1", "--node", "closer", "--note", "@" + body},
+			[]string{"outcome", "done", "--task", "T-1", "--node", "closer", "--note", "multi\nline body"}, "laptop stdin"},
+		{"outcome keeps a flag value that is not a file", []string{"outcome", "--note", "@" + body, "done"},
+			[]string{"outcome", "--note", "multi\nline body", "done"}, "laptop stdin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			surf := &remoteSurface{forwards: true}
