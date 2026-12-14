@@ -5,16 +5,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
-	"text/template"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// RenderRolePrompt renders a role's prompt template with data.
-// Template functions: include (recursive, cycle-checked), join, default.
-func RenderRolePrompt(def core.Definition, roleName string, data map[string]any) (string, error) {
+var includeDirective = regexp.MustCompile(`\{\{\s*include\s+"([^"]+)"\s*\}\}`)
+
+// LoadRolePrompt returns a role's Markdown identity: its prompt file (default roles/<name>/role.md) with
+// every {{ include "path" }} replaced by that file, recursively. Nothing else in the file is interpreted.
+func LoadRolePrompt(def core.Definition, roleName string) (string, error) {
 	role, ok := Config(def).Roles[roleName]
 	if !ok {
 		return "", fmt.Errorf("unknown role %q", roleName)
@@ -23,10 +25,10 @@ func RenderRolePrompt(def core.Definition, roleName string, data map[string]any)
 	if rel == "" {
 		rel = filepath.Join("roles", roleName, "role.md")
 	}
-	return renderFile(def, rel, data, nil)
+	return loadPromptFile(def, rel, nil)
 }
 
-func renderFile(def core.Definition, rel string, data map[string]any, stack []string) (string, error) {
+func loadPromptFile(def core.Definition, rel string, stack []string) (string, error) {
 	p, err := core.SafeJoin(def.Dir, rel)
 	if err != nil {
 		return "", err
@@ -42,25 +44,18 @@ func renderFile(def core.Definition, rel string, data map[string]any, stack []st
 		return "", err
 	}
 	stack = append(append([]string(nil), stack...), p)
-	funcs := template.FuncMap{
-		"include": func(name string) (string, error) { return renderFile(def, name, data, stack) },
-		"join":    func(sep string, items []string) string { return strings.Join(items, sep) },
-		"default": func(def, v any) any {
-			if v == nil || v == "" || v == false {
-				return def
-			}
-			return v
-		},
-	}
-	t, err := template.New(filepath.Base(p)).Funcs(funcs).Option("missingkey=zero").Parse(string(src))
-	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", rel, err)
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		return "", fmt.Errorf("render %s: %w", rel, err)
-	}
-	return buf.String(), nil
+	var firstErr error
+	out := includeDirective.ReplaceAllStringFunc(string(src), func(m string) string {
+		if firstErr != nil {
+			return m
+		}
+		text, err := loadPromptFile(def, includeDirective.FindStringSubmatch(m)[1], stack)
+		if err != nil {
+			firstErr = fmt.Errorf("include in %s: %w", rel, err)
+		}
+		return text
+	})
+	return out, firstErr
 }
 
 func lineCount(path string) (int, error) {

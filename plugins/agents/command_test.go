@@ -123,9 +123,7 @@ func TestCommandEnvPlaceholdersAndSessionRegex(t *testing.T) {
 		"resume_args":   []any{"--resume={session_id}"},
 	})
 	spec.TrackSession = true
-	spec.Env["FACTORY_TASK_ID"] = "T-42"
-	spec.Env["FACTORY_ENV"] = "main"
-	spec.Env["FACTORY_BRANCH"] = "feat/t-42"
+	runtimekit.RunEnv{Task: "T-42", Env: "main", Branch: "feat/t-42"}.Apply(spec.Env)
 	cmd, err := command{}.BuildCommand(spec)
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)

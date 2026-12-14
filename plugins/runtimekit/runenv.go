@@ -1,0 +1,48 @@
+package runtimekit
+
+// The FACTORY_* variables that bind an agent run: the surface sets them on the agent process and
+// `factory` commands inside the run read them.
+const (
+	EnvDir       = "FACTORY_DIR"
+	EnvSurface   = "FACTORY_SURFACE"
+	EnvEnv       = "FACTORY_ENV"
+	EnvTracker   = "FACTORY_TRACKER"
+	EnvTask      = "FACTORY_TASK"
+	EnvNode      = "FACTORY_NODE"
+	EnvStage     = "FACTORY_STAGE"
+	EnvRunID     = "FACTORY_RUN_ID"
+	EnvBranch    = "FACTORY_BRANCH"
+	EnvSkillsDir = "FACTORY_SKILLS_DIR"
+	EnvAskSocket = "FACTORY_ASK_SOCKET"
+)
+
+// RunEnv is the run binding the FACTORY_* variables carry. Stage is the stage the run launched in.
+type RunEnv struct {
+	Dir, Surface, Env, Tracker, Task, Node, Stage, RunID, Branch, SkillsDir, AskSocket string
+}
+
+func (r *RunEnv) fields() map[string]*string {
+	return map[string]*string{
+		EnvDir: &r.Dir, EnvSurface: &r.Surface, EnvEnv: &r.Env, EnvTracker: &r.Tracker, EnvTask: &r.Task,
+		EnvNode: &r.Node, EnvStage: &r.Stage, EnvRunID: &r.RunID, EnvBranch: &r.Branch,
+		EnvSkillsDir: &r.SkillsDir, EnvAskSocket: &r.AskSocket,
+	}
+}
+
+// Apply sets the variable of every non-empty field in env, so a partial binding keeps the rest of env.
+func (r RunEnv) Apply(env map[string]string) {
+	for k, v := range r.fields() {
+		if *v != "" {
+			env[k] = *v
+		}
+	}
+}
+
+// ReadRunEnv reads the run binding through getenv (os.Getenv, or a lookup in a command's env map).
+func ReadRunEnv(getenv func(string) string) RunEnv {
+	var r RunEnv
+	for k, v := range r.fields() {
+		*v = getenv(k)
+	}
+	return r
+}

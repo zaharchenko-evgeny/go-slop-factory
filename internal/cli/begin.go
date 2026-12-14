@@ -19,14 +19,15 @@ import (
 func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
 	fs := flag.NewFlagSet("begin", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	envName := fs.String("env", os.Getenv("FACTORY_ENV"), "environment name")
-	taskArg := fs.String("task", os.Getenv("FACTORY_TASK"), "task ID (or tracker:id)")
-	trackerName := fs.String("tracker", os.Getenv("FACTORY_TRACKER"), "tracker name")
-	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	envName := fs.String("env", run.Env, "environment name")
+	taskArg := fs.String("task", run.Task, "task ID (or tracker:id)")
+	trackerName := fs.String("tracker", run.Tracker, "tracker name")
+	nodeName := fs.String("node", run.Node, "workflow node name")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	surfaceOverride = firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE"))
+	surfaceOverride = firstNonEmpty(surfaceOverride, run.Surface)
 	if *nodeName == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
@@ -98,25 +99,26 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		return nil, err
 	}
 	cliDesc := formatNodeDescription(cw, desc, facts.Task.Stage, askkit.NodeAsk(def, envResolved, nodeName))
-	data := runtimekit.PromptData(def, cw, envResolved, nodeName, facts, map[string]any{
-		"ask": askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride), "branch": vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
-	})
 	out := map[string]any{
 		"eligible":     eligible,
 		"node":         nodeName,
 		"environment":  envResolved,
-		"branch":       data["branch"],
+		"branch":       vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
 		"launch_stage": facts.Task.Stage,
 		"output":       vcs.NodeOutput(def.Workflow.Nodes[nodeName]),
-		"settings":     data["settings"],
+		"settings":     runtimekit.NodeSettings(def, envResolved, nodeName),
 		"outcomes":     cliDesc.Outcomes,
 		"instructions": cliDesc.Instructions,
 		"task":         facts.Task,
 		"env":          facts.Env,
 	}
+	ask := askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride)
 	for _, ns := range cw.FactNamespaces {
-		if v, ok := data[ns]; ok {
-			out[ns] = v
+		switch {
+		case ns != "ask":
+			out[ns] = facts.Namespaces[ns]
+		case ask != nil:
+			out[ns] = ask // the node's ask policy, never the ask fact
 		}
 	}
 	return out, nil

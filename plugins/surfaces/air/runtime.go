@@ -134,6 +134,7 @@ type nodeAgent struct {
 	harness    string
 	spec       runtimekit.AgentSpec
 	connectors []string
+	role       string // the identity of the agent's role, "" for a roleless agent
 }
 
 // agentOf resolves the agent of a node in envName. It reports false for a node run by a human when
@@ -147,6 +148,11 @@ func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, envName s
 		return na, false, nil
 	}
 	var err error
+	if na.spec.Role != "" {
+		if na.role, err = runtimekit.LoadRolePrompt(def, na.spec.Role); err != nil {
+			return na, false, fmt.Errorf("agent %q: %w", node.Agent, err)
+		}
+	}
 	na.connectors, err = mcpConnectors(def, envName, node.Agent)
 	return na, err == nil, err
 }

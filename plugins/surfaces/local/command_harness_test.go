@@ -18,7 +18,7 @@ func TestCommandHarnessScriptDrivesTask(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "agent.sh")
 	body := `#!/bin/sh
 set -e
-grep -q 'Implement Add main' # the rendered prompt arrives on stdin
+grep -q 'You are the developer.' # the prompt arrives on stdin
 echo "$1 $#" > args.txt      # run id and argument count; the unset model group was dropped
 echo 'package main' > main.go
 git add main.go args.txt

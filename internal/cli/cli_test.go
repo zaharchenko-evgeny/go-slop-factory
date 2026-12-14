@@ -687,7 +687,7 @@ agents:
 environments:
   main: { tracker: tasks }
 `)
-	write("roles/dev/role.md", "Do {{.task.title}}\n")
+	write("roles/dev/role.md", "You implement tasks.\n")
 	write("workflow.yaml", `
 stages:
   final: [done]

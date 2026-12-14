@@ -153,7 +153,7 @@ func newFixture(t *testing.T, dev string) *fixture {
 	f.writeTask("T-1", "Add main", "in-dev")
 
 	defDir := filepath.Join(root, "def")
-	for role, body := range map[string]string{"dev": "Implement {{.task.title}} on {{.branch}} in {{.write_repo}}.\n", "reviewer": "Review {{.task.title}}.\n"} {
+	for role, body := range map[string]string{"dev": "You are the developer.\n", "reviewer": "You are the reviewer.\n"} {
 		p := filepath.Join(defDir, "roles", role, "role.md")
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

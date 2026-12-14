@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -35,7 +36,7 @@ func resolveRunDir(dir string) string {
 	if _, err := os.Stat(filepath.Join(dir, "factory.yaml")); err == nil {
 		return dir
 	}
-	if envDir := os.Getenv("FACTORY_DIR"); envDir != "" {
+	if envDir := os.Getenv(runtimekit.EnvDir); envDir != "" {
 		return envDir
 	}
 	return dir
@@ -143,13 +144,14 @@ func askQuestion(pos []string) (string, string, error) {
 func (a *App) resolveAskTarget(ctx context.Context, dir, surfaceOverride, envFlag, taskFlag, trackerFlag, nodeFlag string) (askTarget, error) {
 	resolvedDir := resolveRunDir(dir)
 
-	envName := firstNonEmpty(envFlag, os.Getenv("FACTORY_ENV"))
-	taskArg := firstNonEmpty(taskFlag, os.Getenv("FACTORY_TASK"))
-	trackerName := firstNonEmpty(trackerFlag, os.Getenv("FACTORY_TRACKER"))
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	envName := firstNonEmpty(envFlag, run.Env)
+	taskArg := firstNonEmpty(taskFlag, run.Task)
+	trackerName := firstNonEmpty(trackerFlag, run.Tracker)
 	t := askTarget{
-		nodeName:        firstNonEmpty(nodeFlag, os.Getenv("FACTORY_NODE")),
-		surfaceOverride: firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE")),
-		launchStage:     os.Getenv("FACTORY_STAGE"),
+		nodeName:        firstNonEmpty(nodeFlag, run.Node),
+		surfaceOverride: firstNonEmpty(surfaceOverride, run.Surface),
+		launchStage:     run.Stage,
 	}
 	if taskArg == "" {
 		return askTarget{}, &ExitError{Code: 2, Err: errors.New("task ID is required (pass --task or set FACTORY_TASK)")}
@@ -251,7 +253,7 @@ func newAskEvent(t askTarget, question string, channels []string, pol askkit.Ask
 
 // sendAsk hands the ask event to the ask socket, or submits it to the surface.
 func (a *App) sendAsk(ctx context.Context, t askTarget, ev core.Event) error {
-	if sock := os.Getenv("FACTORY_ASK_SOCKET"); sock != "" {
+	if sock := os.Getenv(runtimekit.EnvAskSocket); sock != "" {
 		if _, err := askkit.SendViaAskSocket(ctx, sock, ev); err != nil {
 			return fmt.Errorf("send ask: %w", err)
 		}
@@ -365,7 +367,7 @@ func checkHumanReplies(ctx context.Context, tr core.Tracker, ref core.TaskRef, q
 }
 
 func buildFallbackOutcomeCmd(surface, outcome, envName string, ref core.TaskRef, nodeName, launchStage string) string {
-	if os.Getenv("FACTORY_RUN_ID") != "" {
+	if os.Getenv(runtimekit.EnvRunID) != "" {
 		return fmt.Sprintf(`factory outcome %s --questions "<question>"`, outcome)
 	}
 	var b strings.Builder

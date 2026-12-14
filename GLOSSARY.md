@@ -49,7 +49,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Agent (Harness).** In config, `runtimekit.AgentSpec` binds a role (optional for scripted nodes), a model alias, a `harness`, a reasoning budget, and agent-scoped runtime access (`tools`, `mcps`, `env`). The harness is the CLI adapter that runs it: `runtimekit.Agent` turns a `runtimekit.AgentRunSpec` into a `runtimekit.AgentCmd`, optionally exposes a repo skill path via `runtimekit.SkillDirProvider`, and optionally marks itself local-only via `runtimekit.LocalOnlyAgent` (`shell`, `command`). Built-in harnesses are `claude`, `codex`, `pi`, `junie`, `shell`, `command` (YAML-configurable CLI harness), and `human` (a person, never run).
 
-**Role.** A pure identity and guidance template, `runtimekit.RoleSpec`. It names a `description`, a `prompt` template (default `roles/<name>/role.md`), `skills`, and `settings`. Runtime access (`tools`, `mcps`, `env`) belongs on `agents`, `environments`, or `defaults`.
+**Role.** A pure identity and guidance, `runtimekit.RoleSpec`. It names a `description`, a `prompt` file of plain Markdown (default `roles/<name>/role.md`, the same on every surface; `{{ include "path" }}` is the only directive), `skills`, and `settings`. Runtime access (`tools`, `mcps`, `env`) belongs on `agents`, `environments`, or `defaults`.
 
 **Skill.** A file package the agent can read, `runtimekit.SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 

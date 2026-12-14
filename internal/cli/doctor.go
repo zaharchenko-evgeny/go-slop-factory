@@ -222,7 +222,7 @@ func doctorAirStartup(report *DoctorReport, def core.Definition, selected string
 	}
 }
 
-// doctorPrompts checks that each role prompt renders and fits the prompt_lines budget.
+// doctorPrompts checks that each role prompt loads and fits the prompt_lines budget.
 func doctorPrompts(report *DoctorReport, def core.Definition) {
 	rk := runtimekit.Config(def)
 	roleNames := make([]string, 0, len(rk.Roles))
@@ -231,17 +231,13 @@ func doctorPrompts(report *DoctorReport, def core.Definition) {
 	}
 	sort.Strings(roleNames)
 	for _, r := range roleNames {
-		if _, err := runtimekit.RenderRolePrompt(def, r, map[string]any{
-			"settings":    rk.Defaults.Settings,
-			"environment": map[string]any{"repositories": []any{}},
-			"node":        map[string]any{},
-		}); err != nil {
+		if _, err := runtimekit.LoadRolePrompt(def, r); err != nil {
 			report.OK = false
 			report.Findings = append(report.Findings, DoctorFinding{
 				Level:   "error",
 				Check:   "prompts",
-				Message: fmt.Sprintf("role %q prompt failed to render: %v", r, err),
-				Fix:     fmt.Sprintf("create or fix roles/%s/role.md template syntax", r),
+				Message: fmt.Sprintf("role %q prompt failed to load: %v", r, err),
+				Fix:     fmt.Sprintf("create roles/%s/role.md or fix its includes", r),
 			})
 		}
 	}

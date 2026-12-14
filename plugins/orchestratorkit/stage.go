@@ -12,12 +12,12 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// preparePromptAndSkills renders the role prompt and appends the node instructions generated from
+// preparePromptAndSkills loads the role identity and appends the node instructions generated from
 // core.DescribeNode, the absolute SKILL.md path of every skill of the run and the task context, so
 // every agent run receives its role instructions, its outcomes, its skills and the task data (including offline trackers unreachable from inside sandboxes). Team
 // skills are read in place, never copied; only the embedded factory-step and the generated
 // factory-node skills are written, into the run's skills directory outside every checkout.
-func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string, facts core.Facts, ws runtimekit.Workspace, branch string) (string, error) {
+func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string, facts core.Facts, ws runtimekit.Workspace, _ string) (string, error) {
 	var prompt string
 	var teamSkills []runtimekit.Skill
 	if roleName != "" {
@@ -25,17 +25,8 @@ func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string
 		if teamSkills, err = runtimekit.ResolveSkills(d.def, roleName, d.sd.SkillsCacheDir()); err != nil {
 			return "", fmt.Errorf("resolve skills: %w", err)
 		}
-		envSpec := d.def.Factory.Environments[meta.Environment]
-		repoNames := make([]string, 0, len(envSpec.Repos))
-		for _, r := range envSpec.Repos {
-			repoNames = append(repoNames, r.Name)
-		}
-		promptData := runtimekit.PromptData(d.def, d.cw, meta.Environment, meta.Node, facts, map[string]any{
-			"ask": askkit.PromptEntry(d.def, meta.Environment, meta.Node, d.s.name), "branch": branch, "run_id": string(meta.RunID),
-			"repos": repoNames, "write_repo": ws.WriteRepo, "write_repos": ws.WritableRepos(), "work_dir": ws.WorkDir,
-		})
-		if prompt, err = runtimekit.RenderRolePrompt(d.def, roleName, promptData); err != nil {
-			return "", fmt.Errorf("render prompt: %w", err)
+		if prompt, err = runtimekit.LoadRolePrompt(d.def, roleName); err != nil {
+			return "", fmt.Errorf("load role prompt: %w", err)
 		}
 	}
 	skills, err := runtimekit.WriteEmbeddedSkills(ws.SkillsDir, d.embedded)

@@ -73,9 +73,9 @@ func TestChangingOnlyRoleChangesGuidanceAndKeepsProcessAccessUnchanged(t *testin
 		if err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
-		prompt, err := RenderRolePrompt(d, res.Role, nil)
+		prompt, err := LoadRolePrompt(d, res.Role)
 		if err != nil {
-			t.Fatalf("RenderRolePrompt(%q): %v", res.Role, err)
+			t.Fatalf("LoadRolePrompt(%q): %v", res.Role, err)
 		}
 		mcps, err := ResolveLocalMCPs(d, "main", res.Agent, func(string) string { return "" })
 		if err != nil {

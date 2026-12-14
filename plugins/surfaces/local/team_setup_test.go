@@ -86,7 +86,7 @@ func TestWorktreeRunsPrepareFromTheTeamCheckout(t *testing.T) {
 
 	dev := filepath.Join(t.TempDir(), "dev.sh")
 	writeFile(t, dev, "#!/bin/sh\n"+checks+fmt.Sprintf(`prompt=$(cat)
-for want in 'Implement Add main' %q '## Node `+"`dev`"+`' 'factory outcome done'; do
+for want in 'You are the developer.' 'Add main' %q '## Node `+"`dev`"+`' 'factory outcome done'; do
 	printf '%%s' "$prompt" | grep -qF "$want" || fail "prompt lacks $want"
 done
 `, skill)+devScript+"\n", 0o755)

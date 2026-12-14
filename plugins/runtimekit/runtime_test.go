@@ -32,27 +32,30 @@ func newDef(t *testing.T) core.Definition {
 	return core.Definition{Dir: dir, Factory: Set(core.FactoryConfig{}, Declared{Roles: map[string]RoleSpec{"dev": {}}})}
 }
 
-func TestRenderRolePromptIncludeAndCycle(t *testing.T) {
+func TestLoadRolePromptIncludeAndCycle(t *testing.T) {
 	def := newDef(t)
-	write(t, def.Dir, "roles/dev/role.md", `Hi {{.name}}.{{include "shared/a.md"}} {{join ", " .items}} {{default "x" .missing}}`)
-	write(t, def.Dir, "shared/a.md", `[A {{.name}}{{include "shared/b.md"}}]`)
+	write(t, def.Dir, "roles/dev/role.md", `Hi {{ .name }}.{{ include "shared/a.md" }} {{if x}}`)
+	write(t, def.Dir, "shared/a.md", `[A{{include "shared/b.md"}}]`)
 	write(t, def.Dir, "shared/b.md", `[B]`)
-	got, err := RenderRolePrompt(def, "dev", map[string]any{"name": "Bob", "items": []string{"a", "b"}})
+	got, err := LoadRolePrompt(def, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "Hi Bob.[A Bob[B]] a, b x"; got != want {
+	if want := "Hi {{ .name }}.[A[B]] {{if x}}"; got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 
 	write(t, def.Dir, "shared/b.md", `{{include "shared/a.md"}}`)
-	if _, err := RenderRolePrompt(def, "dev", map[string]any{"name": "Bob"}); err == nil || !strings.Contains(err.Error(), "cycle") {
+	if _, err := LoadRolePrompt(def, "dev"); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("want cycle error, got %v", err)
 	}
 
 	write(t, def.Dir, "roles/dev/role.md", `{{include "../../etc/passwd"}}`)
-	if _, err := RenderRolePrompt(def, "dev", nil); err == nil {
+	if _, err := LoadRolePrompt(def, "dev"); err == nil {
 		t.Fatal("want escape error")
+	}
+	if _, err := LoadRolePrompt(def, "nobody"); err == nil {
+		t.Fatal("want unknown role error")
 	}
 }
 

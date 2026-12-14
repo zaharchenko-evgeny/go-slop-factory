@@ -28,8 +28,8 @@ func NodeAsk(def core.Definition, envName, nodeName string) *runtimekit.NodeAsk 
 	return &runtimekit.NodeAsk{Command: AskCommandExample(p, ""), FallbackOutcome: p.FallbackOutcome}
 }
 
-// PromptEntry is the ask entry of prompt data: the policy when the node may ask, nil otherwise.
-// A nil entry keeps the ask fact namespace out of the prompt data.
+// PromptEntry is the ask entry of the `factory begin` report: the policy when the node may ask, nil
+// otherwise. A nil entry keeps the ask fact namespace out of the report.
 func PromptEntry(def core.Definition, envName, nodeName, surface string) any {
 	p, err := ResolveAskPolicy(def, envName, nodeName)
 	if err != nil || !p.Enabled {

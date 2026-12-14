@@ -244,7 +244,7 @@ type ToolSpec struct {
 // Decode unmarshals t.Config into dst via YAML.
 func (t ToolSpec) Decode(dst any) error { return decodeMap(t.Config, dst) }
 
-// RoleSpec defines a role's identity and guidance: description, prompt template, skills, and settings.
+// RoleSpec defines a role's identity and guidance: description, prompt file, skills, and settings.
 // Runtime access (tools, mcps, env) belongs on agents, environments, or defaults.
 type RoleSpec struct {
 	Description string         `yaml:"description,omitempty" json:"description,omitempty"`

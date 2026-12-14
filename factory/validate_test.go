@@ -90,9 +90,8 @@ func TestValidateAgainstRegistry(t *testing.T) {
 func TestRuntimeChecks(t *testing.T) {
 	def, _ := load(t)
 	for name := range runtimekit.Config(def).Roles {
-		// The render must tolerate a node without settings: a role template may read .settings.mode.
-		if out, err := runtimekit.RenderRolePrompt(def, name, map[string]any{"settings": map[string]any{}}); err != nil || out == "" {
-			t.Errorf("render role %q: %q, %v", name, out, err)
+		if out, err := runtimekit.LoadRolePrompt(def, name); err != nil || out == "" {
+			t.Errorf("load role %q: %q, %v", name, out, err)
 		}
 	}
 	for _, err := range runtimekit.VerifySkillChecksums(def) {

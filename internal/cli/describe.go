@@ -22,7 +22,7 @@ import (
 func (a *App) cmdDescribe(dir, surfaceOverride string, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
+	nodeName := fs.String("node", os.Getenv(runtimekit.EnvNode), "workflow node name")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -191,7 +191,8 @@ func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jso
 		return err
 	}
 	// Inside a run, FACTORY_ENV and FACTORY_STAGE make the instructions match the run prompt.
-	cliDesc := formatNodeDescription(cw, desc, os.Getenv("FACTORY_STAGE"), askkit.NodeAsk(cw.Definition, os.Getenv("FACTORY_ENV"), target))
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	cliDesc := formatNodeDescription(cw, desc, run.Stage, askkit.NodeAsk(cw.Definition, run.Env, target))
 	if jsonOut {
 		return writeJSON(a.Stdout, cliDesc)
 	}

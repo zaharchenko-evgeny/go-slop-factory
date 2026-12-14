@@ -14,11 +14,12 @@ import (
 // nodePrompt is the prompt of a node automation. A heartbeat run starts from a schedule, so it carries no task id.
 // Every command carries its task's FACTORY_* variables as a prefix, so tasks of one batch never share a
 // binding, and FACTORY_STAGE makes `factory outcome` drop an outcome once the task left the launch stage.
-func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec, heartbeat bool) string {
-	rk := runtimekit.Config(def)
-	role := rk.Roles[rk.Agents[node.Agent].Role]
-	task := fmt.Sprintf("FACTORY_SURFACE=%s FACTORY_ENV=%s FACTORY_NODE=%s FACTORY_TASK=<task id>", surface, envName, nodeName)
-	bound := task + " FACTORY_STAGE=<launch_stage>"
+// role is the agent's role identity (runtimekit.LoadRolePrompt), embedded because the automation's
+// checkout may not hold the definition.
+func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec, role string, heartbeat bool) string {
+	task := fmt.Sprintf("%s=%s %s=%s %s=%s %s=<task id>", runtimekit.EnvSurface, surface, runtimekit.EnvEnv, envName,
+		runtimekit.EnvNode, nodeName, runtimekit.EnvTask)
+	bound := task + " " + runtimekit.EnvStage + "=<launch_stage>"
 	var b strings.Builder
 	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
 	b.WriteString("Start every `factory` command below with the variables shown in it, never with `export`, so each task keeps its own task id and launch stage. They bind the run, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n")
@@ -28,8 +29,8 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 			surface, nodeName, envName)
 	}
 	fmt.Fprintf(&b, "2. Run `%s factory begin`. If it exits non-zero (10: the node is not eligible now), stop work on this task and change nothing. Otherwise <launch_stage> is the `launch_stage` it prints, and its `instructions` list this node's outcomes with their flags, guards and stage moves.\n", task)
-	if role.Prompt != "" {
-		fmt.Fprintf(&b, "3. Read %s and follow it.\n", role.Prompt)
+	if role != "" {
+		b.WriteString("3. Do the work the begin output describes, as the role under `## Role` below.\n")
 	} else {
 		b.WriteString("3. Do the work the begin output describes.\n")
 	}
@@ -42,6 +43,9 @@ func nodePrompt(def core.Definition, surface, envName, nodeName string, node cor
 		fmt.Fprintf(&b, ", where <outcome> is one of: %s", strings.Join(slices.Sorted(maps.Keys(node.Outcomes)), ", "))
 	}
 	b.WriteString(". If the task left <launch_stage> meanwhile, the outcome changes nothing. `factory describe` lists the flags of each outcome.\n")
+	if role != "" {
+		b.WriteString("\n## Role\n\n" + strings.TrimRight(role, "\n") + "\n")
+	}
 	return b.String()
 }
 

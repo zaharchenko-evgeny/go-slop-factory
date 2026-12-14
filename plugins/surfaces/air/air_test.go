@@ -557,6 +557,7 @@ func newEnv(t *testing.T) *env {
 			},
 		},
 	}
+	writeRoles(t, e.def.Dir)
 	e.reg = core.NewRegistry()
 	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), localgit.Plugin(), runtimekit.Plugin(), markdown.Plugin(), agents.Plugin(), none.Plugin(), air.Plugin()} {
 		if err := e.reg.Register(p); err != nil {
@@ -741,7 +742,10 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		}
 	}
 	prompt := dev["prompt"].(string)
-	for _, want := range []string{"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> factory begin`", "roles/dev/role.md",
+	if strings.Contains(prompt, "{{") {
+		t.Errorf("prompt carries a raw include:\n%s", prompt)
+	}
+	for _, want := range []string{"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> factory begin`", "## Role\n\nYou are the developer.\nShared rules.\n",
 		"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> FACTORY_STAGE=<launch_stage> factory outcome <outcome> [flags]`"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
@@ -751,6 +755,9 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	review := e.fake.auto("fx/review@main")
 	if got := strip(review["triggers"], "id"); !reflect.DeepEqual(got, []any{obj{"triggerType": "EVENT", "source": "github", "eventType": "pull_request.synchronize", "filters": obj{"is_pr_draft": "false"}}}) {
 		t.Errorf("review triggers = %v", got)
+	}
+	if p := review["prompt"].(string); !strings.Contains(p, "## Role\n\nYou are the reviewer.\n") {
+		t.Errorf("review prompt lacks the role at the default path:\n%s", p)
 	}
 	if got := review["agentAndModel"].(obj); got["agentId"] != "codex" || got["id"] != "model-fast-1" {
 		t.Errorf("review agent = %v (model falls back to defaults.model)", got)
@@ -1767,9 +1774,28 @@ func TestDefaultsGitExportsVariables(t *testing.T) {
 func TestPrimaryDefinitionKeepsPlainPrompt(t *testing.T) {
 	e := newEnv(t)
 	e.def.Dir = filepath.Join(t.TempDir(), "app")
+	writeRoles(t, e.def.Dir)
 	e.apply()
 	if prompt := e.fake.auto("fx/dev@main")["prompt"].(string); strings.Contains(prompt, "-C ") {
 		t.Errorf("primary definition prompt must not pass -C:\n%s", prompt)
+	}
+}
+
+// writeRoles writes the fixture's role files: dev at its declared path, reviewer at the default path.
+func writeRoles(t *testing.T, dir string) {
+	t.Helper()
+	for rel, body := range map[string]string{
+		"roles/dev/role.md":      "You are the developer.\n{{ include \"roles/_common.md\" }}",
+		"roles/reviewer/role.md": "You are the reviewer.\n",
+		"roles/_common.md":       "Shared rules.\n",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
