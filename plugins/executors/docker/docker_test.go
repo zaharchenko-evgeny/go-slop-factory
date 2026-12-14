@@ -88,7 +88,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
-		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		SkillsDir:   filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 		DefinitionDir: t.TempDir(),
 	}
 }
@@ -131,7 +131,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := runtimekit.AgentCmd{Binary: "claude", Args: []string{"-p", "--model", "m"}, Env: map[string]string{"FACTORY_OUT": ws.OutDir}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
+	cmd := runtimekit.AgentCmd{Binary: "claude", Args: []string{"-p", "--model", "m"}, Env: map[string]string{"FACTORY_RUN_ID": "run-1"}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md")}
 	h, err := e.Start(ctx, ws, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		t.Fatalf("handle = %+v", h)
 	}
 	secrets, err := os.ReadFile(filepath.Join(ws.ConfigDir, "secrets.env"))
-	if want := "API_KEY=tok\nEXTRA=1\nFACTORY_OUT=" + ws.OutDir + "\n"; err != nil || string(secrets) != want {
+	if want := "API_KEY=tok\nEXTRA=1\nFACTORY_RUN_ID=run-1\n"; err != nil || string(secrets) != want {
 		t.Fatalf("secrets.env = %q, %v", secrets, err)
 	}
 	if st, _ := os.Stat(filepath.Join(ws.ConfigDir, "secrets.env")); st.Mode().Perm() != 0o600 {
@@ -156,7 +156,6 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		"-v", ws.RepoDirs["app"] + ":" + ws.RepoDirs["app"] + ":rw",
 		"-v", ws.RepoDirs["docs"] + ":" + ws.RepoDirs["docs"] + ":ro",
-		"-v", ws.OutDir + ":" + ws.OutDir + ":rw",
 		"-v", ws.SkillsDir + ":" + ws.SkillsDir + ":ro",
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
@@ -322,15 +321,12 @@ func TestDockerfileIsBuiltOnce(t *testing.T) {
 	}
 }
 
-func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
+func TestCollectReadsExitAndLogs(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
 	e := newExec(t, Config{Image: "img"}, fr)
 	sp := spec(t, "r", core.NetworkPolicy{})
 	ws, _ := e.Prepare(ctx, sp)
-	if err := os.WriteFile(filepath.Join(ws.OutDir, "outcome.json"), []byte(`{"node":"dev","outcome":"done"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	fr.fn = func(args []string) (Result, error) {
 		switch args[0] {
 		case "wait":
@@ -344,7 +340,7 @@ func TestCollectReadsExitLogsAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != core.RunStateSucceeded || out.Stdout != "hello" || out.Stderr != "warn" || out.Outcome == nil || out.Outcome.Outcome != "done" {
+	if out.State != core.RunStateSucceeded || out.Stdout != "hello" || out.Stderr != "warn" {
 		t.Fatalf("out = %+v", out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(sp.StateDir, "logs", "r", "output.log")); string(b) != "hellowarn" {

@@ -3,7 +3,6 @@ package orchestratorkit
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,11 +34,10 @@ func (d *driver) execRun(runCtx context.Context, runID core.RunID, envName strin
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, StartKey: eff.Key,
 	}
-	_, fin, err := d.runAgent(runCtx, meta, facts, branchOverride, nil)
-	return fin, err
+	return d.runAgent(runCtx, meta, facts, branchOverride)
 }
 
-func (d *driver) runAgent(runCtx context.Context, meta runtimekit.RunMeta, facts core.Facts, branchOverride string, recovery *runtimekit.RunRecovery) (core.RunID, *core.Delivery, error) {
+func (d *driver) runAgent(runCtx context.Context, meta runtimekit.RunMeta, facts core.Facts, branchOverride string) (*core.Delivery, error) {
 	runID, ref, nodeName := meta.RunID, meta.Task, meta.Node
 	select {
 	case d.sem <- struct{}{}:
@@ -47,53 +45,38 @@ func (d *driver) runAgent(runCtx context.Context, meta runtimekit.RunMeta, facts
 	case <-runCtx.Done():
 	}
 	if err := runCtx.Err(); err != nil {
-		if recovery != nil && errors.Is(context.Cause(runCtx), errRunCancelled) {
-			return runID, nil, errors.Join(err, d.cancelRecoveredRun(context.WithoutCancel(runCtx), runID, "run cancelled"))
-		}
-		return "", nil, err
+		return nil, err
 	}
 	if err := d.checkHalt(runCtx, meta.StartKey); err != nil {
-		if recovery != nil && errors.Is(context.Cause(runCtx), errRunCancelled) {
-			return runID, nil, errors.Join(err, d.cancelRecoveredRun(context.WithoutCancel(runCtx), runID, "run cancelled"))
-		}
-		return "", nil, err
+		return nil, err
 	}
 	if d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
-		return "", nil, errTaskLeased
+		return nil, errTaskLeased
 	}
 	if ref.ID == "" {
 		lock, err := d.lockRun(runCtx, meta.Record())
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 		defer lock.Release()
 	}
-	if recovery == nil {
-		meta.StartedAt = time.Now()
-		claimed, err := d.j.ClaimRun(runCtx, meta.Record())
-		if err != nil {
-			return "", nil, fmt.Errorf("claim run %s: %w", runID, err)
-		}
-		if !claimed {
-			return "", nil, d.refused(runCtx, ref, nodeName)
-		}
+	meta.StartedAt = time.Now()
+	claimed, err := d.j.ClaimRun(runCtx, meta.Record())
+	if err != nil {
+		return nil, fmt.Errorf("claim run %s: %w", runID, err)
+	}
+	if !claimed {
+		return nil, d.refused(runCtx, ref, nodeName)
 	}
 	sess := runtimekit.ObserveRun(runCtx, nil, d.obs, meta)
-	out, publication, runErr := d.execute(sess.Ctx, meta, facts, sess.Env, branchOverride, recovery)
-	if errors.Is(runErr, errRecoveryDeferred) || errors.Is(runErr, common.ErrAgentProcessActive) {
-		sess.Interrupt(runtimekit.RunResult{State: core.RunStateRunning, Note: "recovery deferred", Err: runErr})
-		return runID, nil, runErr
-	}
+	out, publication, runErr := d.execute(sess.Ctx, meta, facts, sess.Env, branchOverride)
 	if runCtx.Err() != nil && runErr != nil && !errors.Is(context.Cause(runCtx), errRunCancelled) {
-		bg := context.WithoutCancel(runCtx)
-		record, err := d.j.GetRun(bg, runID)
-		if err != nil || record.Completion != nil || (record.Recovery != nil && recoverable(record.Recovery)) {
-			stopErr := d.ex.Stop(bg, runID)
-			sess.Interrupt(runtimekit.RunResult{State: core.RunStateRunning, Note: "execution interrupted", Err: runCtx.Err()})
-			return runID, nil, errors.Join(runCtx.Err(), err, stopErr)
-		}
+		// A shutdown leaves the run active: the next start settles it as lost (recoverStale).
+		stopErr := d.ex.Stop(context.WithoutCancel(runCtx), runID)
+		sess.Interrupt(runtimekit.RunResult{State: core.RunStateRunning, Note: "execution interrupted", Err: runCtx.Err()})
+		return nil, errors.Join(runCtx.Err(), stopErr)
 	}
-	return d.completeAgent(runCtx, sess, meta, facts, out, publication, runErr)
+	return d.completeAgent(runCtx, sess, meta, out, publication, runErr)
 }
 
 // refused explains a refused ClaimRun: an active run of the task and node, else errStarted.
@@ -141,7 +124,7 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 // A non-nil error means the run failed (the caller turns it into the "failed" outcome). The output is
 // returned once the agent was collected, also on a later failure, so the exit code and usage are known.
 // obsEnv carries the observer's trace context (TRACEPARENT, OTEL_*) into the agent process.
-func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string, recovery *runtimekit.RunRecovery) (*runtimekit.RunOutput, *runPublication, error) {
+func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, branchOverride string) (*agentOutput, *runPublication, error) {
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	fc := d.def.Factory
 	node, ok := d.def.Workflow.Nodes[nodeName]
@@ -160,20 +143,18 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 	envSpec := fc.Environments[envName]
 	writeRepos := envSpec.WriteRepos()
 	branch := ""
-	if recovery != nil {
-		branch = recovery.Branch
-	} else if len(writeRepos) > 0 {
+	if len(writeRepos) > 0 {
 		branch = firstNonEmpty(branchOverride, vcs.RunBranchForRun(d.def, envName, nodeName, facts.Task, runID))
 	}
-	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
-	for _, p := range []string{outDir, skillsDir, configDir} {
+	taskKey, taskRoot, skillsDir, configDir := d.runDirs(envName, meta.Task.ID, runID)
+	for _, p := range []string{skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return nil, nil, err
 		}
 	}
 	ws, err := d.prepare(ctx, runtimekit.WorkspaceSpec{
-		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Restore: recovery != nil, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
-		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir, RoleName: roleName, AgentName: node.Agent,
+		FactoryName: fc.Name, RunID: runID, EnvironmentName: envName, Environment: envSpec, Branch: branch, Detach: vcs.NodeOutput(node) == vcs.OutputReadOnly,
+		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot, TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, RoleName: roleName, AgentName: node.Agent,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -185,54 +166,40 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		}
 		ws.Meta["tool_path"] = strings.Join(bins, string(os.PathListSeparator))
 	}
-	var savedCompletion *runtimekit.RunCompletion
-	var savedPub savedAgentCompletion
-	if recovery != nil {
-		if rec, gerr := d.j.GetRun(ctx, runID); gerr == nil && rec.Completion != nil {
-			if derr := json.Unmarshal(rec.Completion.PublishData, &savedPub); derr == nil {
-				savedCompletion = rec.Completion
-			}
-		}
+	out, err := d.executeAgent(ctx, meta, facts, obsEnv, ws, branch)
+	if err != nil {
+		return &out, nil, err
 	}
-	var out runtimekit.RunOutput
-	var publish bool
-	if savedCompletion != nil {
-		out = runtimekit.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: &savedPub.Outcome, Usage: savedCompletion.Usage}
-		publish = savedPub.Publish
-	} else {
-		var checkpoint *runtimekit.RunRecovery
-		out, checkpoint, err = d.executeAgent(ctx, meta, facts, obsEnv, recovery, ws, branch)
-		if err != nil {
-			return &out, nil, err
-		}
-		bg := context.WithoutCancel(ctx)
-		if publish, err = d.shouldPublish(bg, node, len(writeRepos) > 0, ws, facts); err != nil {
-			return &out, nil, err
-		}
-		if checkpoint != nil {
-			if err := d.checkpoint(bg, runID, checkpoint); err != nil {
-				return &out, nil, fmt.Errorf("%w: %w", errRecoveryDeferred, err)
-			}
-			pubRaw, _ := json.Marshal(savedAgentCompletion{Publish: publish, Outcome: *out.Outcome})
-			if _, err := d.j.ClaimRunCompletion(bg, runID, runtimekit.RunCompletion{
-				State:       core.RunStateSucceeded,
-				Outcome:     out.Outcome.Outcome,
-				Note:        out.Outcome.Note,
-				Usage:       out.Usage,
-				PublishData: pubRaw,
-			}); err != nil {
-				return &out, nil, fmt.Errorf("%w: %w", errRecoveryDeferred, err)
-			}
-		}
+	publish, err := d.shouldPublish(context.WithoutCancel(ctx), node, len(writeRepos) > 0, ws, facts)
+	if err != nil {
+		return &out, nil, err
 	}
 	if err := d.verifyWorkspaceHygiene(ctx, ws); err != nil {
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, out.Outcome)
+		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, runtimekit.FinalMessage(out.Stdout))
 		return &out, publication, err
 	}
 	return &out, nil, nil
+}
+
+// runIdentityEnv exports the run identity `factory outcome` and `factory ask` read inside the run.
+func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID) {
+	if d.def.Dir != "" {
+		env["FACTORY_DIR"] = d.def.Dir
+	}
+	env["FACTORY_SURFACE"] = d.s.name
+	env["FACTORY_ENV"] = envName
+	env["FACTORY_RUN_ID"] = string(runID)
+	if node != "" {
+		env["FACTORY_NODE"] = node
+	}
+	if ref.ID != "" {
+		env["FACTORY_TASK"] = ref.ID
+		env["FACTORY_TRACKER"] = ref.Tracker
+		env["FACTORY_STAGE"] = stage
+	}
 }
 
 // agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
@@ -247,8 +214,8 @@ func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Durat
 	return limit
 }
 
-func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, recovery *runtimekit.RunRecovery, ws runtimekit.Workspace, branch string) (runtimekit.RunOutput, *runtimekit.RunRecovery, error) {
-	var out runtimekit.RunOutput
+func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, facts core.Facts, obsEnv map[string]string, ws runtimekit.Workspace, branch string) (agentOutput, error) {
+	var out agentOutput
 	var err error
 	envName, nodeName, runID := meta.Environment, meta.Node, meta.RunID
 	rk := runtimekit.Config(d.def)
@@ -257,57 +224,30 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	harness, _ := runtimekit.LookupAgent(d.s.reg, meta.Harness)
 	nodeSettings := runtimekit.NodeSettings(d.def, envName, nodeName)
 	askPol, _ := askkit.ResolveAskPolicy(d.def, envName, nodeName)
-	outDir, skillsDir, configDir := ws.OutDir, ws.SkillsDir, ws.ConfigDir
+	skillsDir, configDir := ws.SkillsDir, ws.ConfigDir
 	var (
 		prompt string
 		mcps   map[string]runtimekit.LocalMCPBinding
 	)
-	if recovery != nil {
-		prompt = "Continue the interrupted Factory run in this workspace. Check the existing work and follow the original task and outcome instructions."
-	} else {
-		if prompt, err = d.preparePromptAndSkills(meta, roleName, facts, ws, branch); err != nil {
-			return out, recovery, err
-		}
+	if prompt, err = d.preparePromptAndSkills(meta, roleName, facts, ws, branch); err != nil {
+		return out, err
 	}
 	if roleName != "" {
 		if mcps, err = runtimekit.ResolveLocalMCPs(d.def, roleName, os.Getenv); err != nil {
-			return out, recovery, fmt.Errorf("resolve mcps: %w", err)
+			return out, fmt.Errorf("resolve mcps: %w", err)
 		}
 	}
 	promptFile := filepath.Join(configDir, "prompt.md")
-	var sessionID string
-	if recovery != nil {
-		promptFile = filepath.Join(configDir, "resume.md")
-		sessionID = recovery.SessionID
-		if rep, err := common.ReadOutcome(outDir); err == nil && rep != nil {
-			// The orphan finished while the daemon was down: collect its outcome, do not run it again.
-			out = runtimekit.RunOutput{RunID: runID, State: core.RunStateSucceeded, Outcome: rep}
-			if rep.Usage != nil {
-				out.Usage = *rep.Usage
-			}
-			return out, recovery, nil
-		}
-		if err := os.Remove(filepath.Join(outDir, "outcome.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return out, recovery, fmt.Errorf("clear interrupted outcome: %w", err)
-		}
-	}
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
-		return out, recovery, err
+		return out, err
 	}
 	env, err := agentEnv(ctx, d.def.Dir, rk.Defaults, role)
 	if err != nil {
-		return out, recovery, err
+		return out, err
 	}
-	if d.def.Dir != "" {
-		env["FACTORY_DIR"] = d.def.Dir
-	}
-	env["FACTORY_ENV"] = envName
-	if meta.Task.ID != "" {
-		env["FACTORY_TASK"] = meta.Task.ID
-		env["FACTORY_TRACKER"] = meta.Task.Tracker
-	}
+	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID)
 	if askPol.Enabled && meta.Task.ID != "" {
-		sockPath, stopAsk, err := askkit.StartAskServer(ctx, outDir, func(reqCtx context.Context, ev core.Event) (int, error) {
+		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
 			if ev.Environment == "" {
 				ev.Environment = envName
 			}
@@ -324,7 +264,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 			return pr.Tick.Applied, nil
 		})
 		if err != nil {
-			return out, recovery, fmt.Errorf("start ask server: %w", err)
+			return out, fmt.Errorf("start ask server: %w", err)
 		}
 		defer stopAsk()
 		env["FACTORY_ASK_SOCKET"] = sockPath
@@ -332,48 +272,39 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	maps.Copy(env, obsEnv)
 	trackSession := meta.Task.ID != "" && d.ex.Caps().RestoreWorkspace
 	cmd, err := harness.BuildCommand(runtimekit.AgentRunSpec{
-		RunID: runID, Node: nodeName, Model: meta.Model, TrackSession: trackSession, ResumeSessionID: sessionID, Reasoning: agentSpec.Reasoning,
-		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		RunID: runID, Node: nodeName, Model: meta.Model, TrackSession: trackSession, Reasoning: agentSpec.Reasoning,
+		PromptText: prompt, PromptFile: promptFile, WorkDir: ws.WorkDir, SkillsDir: skillsDir, ConfigDir: configDir,
 		MCPs: mcps, Env: env,
 		Settings: nodeSettings,
 	})
 	if err != nil {
-		return out, recovery, err
+		return out, err
 	}
 
-	if recovery != nil && cmd.SessionID != sessionID {
-		return out, recovery, fmt.Errorf("harness %q did not accept the saved session", meta.Harness)
-	}
-	if trackSession && recovery == nil && (cmd.SessionID != "" || cmd.SessionFromLine != nil) {
-		hash, err := d.recoveryHash(meta)
-		if err != nil {
-			return out, recovery, err
+	if trackSession && (cmd.SessionID != "" || cmd.SessionFromLine != nil) {
+		if err := d.j.UpdateRun(ctx, runID, runtimekit.RunUpdate{SessionID: cmd.SessionID, Branch: branch}); err != nil {
+			return out, fmt.Errorf("save session of %s: %w", runID, err)
 		}
-		recovery = &runtimekit.RunRecovery{SessionID: cmd.SessionID, Branch: branch, DefinitionHash: hash}
-		if err := d.checkpoint(ctx, runID, recovery); err != nil {
-			return out, recovery, err
+		if cmd.SessionFromLine != nil {
+			cmd.Stdout = &sessionCapture{parse: cmd.SessionFromLine, save: func(id string) error {
+				return d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{SessionID: id})
+			}}
 		}
-	}
-	if cmd.SessionFromLine != nil && recovery != nil {
-		cmd.Stdout = &sessionCapture{parse: cmd.SessionFromLine, save: func(id string) error {
-			recovery.SessionID = id
-			return d.checkpoint(context.WithoutCancel(ctx), runID, recovery)
-		}}
 	}
 	if err := ctx.Err(); err != nil {
-		return out, recovery, fmt.Errorf("start agent: %w", err)
+		return out, fmt.Errorf("start agent: %w", err)
 	}
-	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
-		return out, recovery, err
+	if err := d.refuseCancelledRun(ctx, runID); err != nil {
+		return out, err
 	}
 	preHead := d.preRunHead(ctx, ws)
 	handle, err := d.ex.Start(ctx, ws, cmd)
 	if err != nil {
-		return out, recovery, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
+		return out, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
 	}
 	d.s.logf("run %s: start node=%s env=%s task=%s agent=%s", runID, nodeName, envName, meta.Task.ID, meta.Agent)
-	if err := d.checkpointBeforeLaunch(ctx, runID); err != nil {
-		return out, recovery, err
+	if err := d.refuseCancelledRun(ctx, runID); err != nil {
+		return out, err
 	}
 	// The run limit starts after Start, so a pod that waits for capacity does not consume it.
 	runCtx := ctx
@@ -384,25 +315,24 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	}
 	if err := d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{State: core.RunStateRunning, ExternalID: handle.ExternalID}); err != nil {
 		stopErr := d.ex.Stop(context.WithoutCancel(ctx), runID)
-		return out, recovery, errors.Join(err, stopErr)
+		return out, errors.Join(err, stopErr)
 	}
 	collectCtx, stopCollect := context.WithCancel(runCtx)
 	defer stopCollect()
 	go d.watchRunCancellation(collectCtx, runID, stopCollect)
-	out, err = d.ex.Collect(collectCtx, ws)
+	out.RunOutput, err = d.ex.Collect(collectCtx, ws)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
-			return out, recovery, errors.New("agent run timed out")
+			return out, errors.New("agent run timed out")
 		}
-		return out, recovery, fmt.Errorf("collect agent output: %w", err)
+		return out, fmt.Errorf("collect agent output: %w", err)
 	}
-	if out.Outcome != nil && out.Outcome.Usage != nil {
-		out.Usage = *out.Outcome.Usage
-	} else if parsed, ok := d.parseRunUsage(harness, runID, out); ok {
+	if parsed, ok := d.parseRunUsage(harness, runID, out.RunOutput); ok {
 		out.Usage = parsed
 	}
-	return out, recovery, d.checkRunResult(ctx, meta, ws, preHead, &out)
+	out.evidenceStage, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
+	return out, err
 }
 
 func tail(s string, n int) string {

@@ -100,7 +100,7 @@ func buildCustom(spec runtimekit.AgentRunSpec) (runtimekit.AgentCmd, error) {
 		"{session_id}": cmd.SessionID,
 		"{model}":      spec.Model, "{reasoning}": spec.Reasoning, "{prompt_file}": spec.PromptFile,
 		"{prompt}": spec.PromptText, "{mcp_config}": cmd.ConfigFile, "{run_id}": string(spec.RunID),
-		"{node}": spec.Node, "{out_dir}": spec.OutDir, "{skills_dir}": spec.SkillsDir,
+		"{node}": spec.Node, "{skills_dir}": spec.SkillsDir,
 		"{work_dir}": spec.WorkDir, "{task_id}": spec.Env["FACTORY_TASK_ID"],
 		"{env}": spec.Env["FACTORY_ENV"], "{branch}": spec.Env["FACTORY_BRANCH"],
 	}

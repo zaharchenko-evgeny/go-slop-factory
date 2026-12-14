@@ -83,6 +83,8 @@ func TestForwardToAStoppedFactoryTellsToStart(t *testing.T) {
 }
 
 func TestDescribeReportsRemoteOnlyForARemoteSurface(t *testing.T) {
+	t.Setenv("FACTORY_NODE", "")
+	t.Setenv("FACTORY_DIR", "")
 	type caps struct {
 		Capabilities map[string]bool `json:"capabilities"`
 	}

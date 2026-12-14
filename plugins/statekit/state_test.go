@@ -39,7 +39,7 @@ func TestStateDirResolution(t *testing.T) {
 	if s.Root() != "/x/home/.local/state/factory/a" {
 		t.Fatal(s.Root())
 	}
-	if s.RunOutDir("r1") != "/x/home/.local/state/factory/a/runs/r1/out" || s.WorktreeRoot("/w") != "/w" {
+	if s.RunConfigDir("r1") != "/x/home/.local/state/factory/a/runs/r1/config" || s.WorktreeRoot("/w") != "/w" {
 		t.Fatal("paths")
 	}
 }

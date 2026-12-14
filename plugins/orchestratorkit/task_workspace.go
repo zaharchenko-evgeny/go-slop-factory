@@ -43,16 +43,16 @@ func (d *driver) taskMetaRoot(taskKey string) string {
 	return filepath.Join(d.sd.Root(), "tasks", vcs.Slugify(taskKey, 64))
 }
 
-func (d *driver) runDirs(envName, taskID string, runID core.RunID) (taskKey, taskRoot, outDir, skillsDir, configDir string) {
+func (d *driver) runDirs(envName, taskID string, runID core.RunID) (taskKey, taskRoot, skillsDir, configDir string) {
 	taskKey = taskWorkspaceKey(envName, taskID)
 	if cex, ok := d.containerExecutor(); ok && cex.ReusesTask() && taskKey != "" {
 		if _, hasWrite := d.def.Factory.Environments[envName].WriteRepo(); hasWrite {
 			taskRoot = d.taskMetaRoot(taskKey)
 			runBase := filepath.Join(taskRoot, "runs", string(runID))
-			return taskKey, taskRoot, filepath.Join(runBase, "out"), filepath.Join(runBase, "skills"), filepath.Join(runBase, "cfg")
+			return taskKey, taskRoot, filepath.Join(runBase, "skills"), filepath.Join(runBase, "cfg")
 		}
 	}
-	return taskKey, "", d.sd.RunOutDir(string(runID)), d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
+	return taskKey, "", d.sd.RunSkillsDir(string(runID)), d.sd.RunConfigDir(string(runID))
 }
 
 func (d *driver) shouldPublish(ctx context.Context, node core.NodeSpec, hasWrite bool, ws runtimekit.Workspace, facts core.Facts) (bool, error) {
@@ -221,93 +221,61 @@ func (d *driver) readPreWriteHead(ws runtimekit.Workspace, hostPreHead string) s
 	return strings.Join(lines, "\n")
 }
 
-func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) error {
-	if out.State != core.RunStateSucceeded {
-		msg := tail(out.Stderr+out.Stdout, 600)
-		d.s.logf("run %s: failed node=%s state=%s exit=%d: %s", meta.RunID, meta.Node, out.State, out.ExitCode, msg)
-		return fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, msg)
-	}
-	if out.Outcome != nil {
-		d.s.logf("run %s: done node=%s outcome=%s", meta.RunID, meta.Node, out.Outcome.Outcome)
-		return nil
-	}
-	// No outcome.json: accept clean exit if the agent moved the stage itself or stage evidence holds.
-	if meta.Task.ID != "" {
-		if fresh, err := d.eng.ReadFacts(context.WithoutCancel(ctx), meta.Environment, meta.Task, nil); err == nil {
-			if fresh.Task.Stage != "" && fresh.Task.Stage != meta.Stage {
-				out.Outcome = &core.OutcomeReport{Node: meta.Node}
-				d.s.logf("run %s: done node=%s (stage moved %s -> %s)", meta.RunID, meta.Node, meta.Stage, fresh.Task.Stage)
-				return nil
-			}
-			pre := d.readPreWriteHead(ws, preHead)
-			post := d.workspaceHead(context.WithoutCancel(ctx), ws)
-			if fresh.Extras == nil {
-				fresh.Extras = map[string]any{}
-			}
-			fresh.Extras["head_changed"] = pre != "" && post != "" && post != pre
-			if effs, traces := core.ReconcileDecide(d.cw, fresh, meta.Environment, time.Now().UTC()); len(effs) > 0 && len(traces) > 0 && strings.HasPrefix(traces[0].RuleID, "reconcile:evidence:") {
-				if next := trackerkit.ArgValue(effs[0]); next != "" {
-					out.Outcome = &core.OutcomeReport{Node: meta.Node, Data: map[string]any{"evidence_next_stage": next}}
-					d.s.logf("run %s: done node=%s (evidence satisfied -> %s)", meta.RunID, meta.Node, next)
-					return nil
-				}
-			}
-		}
-	}
-	d.s.logf("run %s: missing outcome node=%s", meta.RunID, meta.Node)
-	return errors.New("agent finished without reporting an outcome or satisfying stage evidence (outcome.json is missing)")
+// agentOutput is a collected run with the stage its evidence moves the task to, when it does.
+type agentOutput struct {
+	runtimekit.RunOutput
+	evidenceStage string
 }
 
-func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta, out *runtimekit.RunOutput, runErr error) (runtimekit.RunResult, *core.Delivery, core.OutcomeReport) {
-	bg := context.WithoutCancel(runCtx)
-	runID, envName, ref := meta.RunID, meta.Environment, meta.Task
-	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
-	if out != nil {
-		result.ExitCode, result.Usage = out.ExitCode, out.Usage
-	}
-	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
-		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
-		return result, nil, core.OutcomeReport{}
-	}
-	if errors.Is(runErr, errInfraLaunch) {
-		result.State, result.Outcome, result.Note = core.RunStateLost, "lost", runErr.Error()
-		d.s.logf("run %s: infrastructure failure (will retry): %v", runID, runErr)
-		return result, nil, core.OutcomeReport{}
-	}
-	rep := &core.OutcomeReport{}
-	if runErr != nil {
-		result.State = core.RunStateFailed
-		rep.Outcome, rep.Note = failedOutcome, runErr.Error()
-	} else {
-		rep = out.Outcome
-	}
-	rep.Node = meta.Node
-	result.Outcome, result.Note = rep.Outcome, runNote(rep.Note, rep.Data)
-	if runErr == nil && rep.Outcome == "" {
-		if nextStage := rep.DataString("evidence_next_stage"); nextStage != "" {
-			delivery := &core.Delivery{
-				Event: core.Event{
-					Key:         core.EffectKey("evidence.stage", string(runID), nextStage),
-					Kind:        trackerkit.EventStageSetRequested,
-					Environment: envName,
-					Task:        ref,
-					At:          result.At,
-					Data:        map[string]any{"value": nextStage},
-				},
+// checkRunResult accepts a run that exited 0 when it is taskless, when its agent moved the task with
+// `factory outcome`, when stage evidence holds (returned as the stage to move to), or when its node
+// has an outcome that does not move the stage. A run that did none of these failed.
+func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) (string, error) {
+	bg := context.WithoutCancel(ctx)
+	var fresh *core.Facts
+	if meta.Task.ID != "" {
+		if f, err := d.eng.ReadFacts(bg, meta.Environment, meta.Task, nil); err == nil {
+			fresh = &f
+			if d.agentMovedStage(bg, meta, f) && out.State == core.RunStateSucceeded {
+				d.s.logf("run %s: done node=%s (stage moved %s -> %s)", meta.RunID, meta.Node, meta.Stage, f.Task.Stage)
+				return "", nil
 			}
-			return result, delivery, *rep
 		}
-		return result, nil, *rep
 	}
-	delivery := &core.Delivery{
-		Event: core.Event{
-			Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: result.At,
-			Data: map[string]any{"node": meta.Node, "outcome": rep.Outcome, "run_id": string(runID),
-				"launch_stage": meta.Stage, "run_state": string(result.State)},
-		},
-		Run: d.runFacts(bg, ref, runID, rep),
+	if out.State != core.RunStateSucceeded {
+		msg := tail(out.Stderr+out.Stdout, 600)
+		if isTransientRunOutput(out.Stderr, out.Stdout) {
+			return "", fmt.Errorf("%w: agent run %s (exit %d): %s", errInfraLaunch, out.State, out.ExitCode, msg)
+		}
+		d.s.logf("run %s: failed node=%s state=%s exit=%d: %s", meta.RunID, meta.Node, out.State, out.ExitCode, msg)
+		return "", fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, msg)
 	}
-	return result, delivery, *rep
+	if meta.Task.ID == "" {
+		return "", nil
+	}
+	if fresh != nil {
+		pre := d.readPreWriteHead(ws, preHead)
+		post := d.workspaceHead(bg, ws)
+		if fresh.Extras == nil {
+			fresh.Extras = map[string]any{}
+		}
+		fresh.Extras["head_changed"] = pre != "" && post != "" && post != pre
+		if effs, traces := core.ReconcileDecide(d.cw, *fresh, meta.Environment, time.Now().UTC()); len(effs) > 0 && len(traces) > 0 && strings.HasPrefix(traces[0].RuleID, "reconcile:evidence:") {
+			if next := trackerkit.ArgValue(effs[0]); next != "" {
+				d.s.logf("run %s: done node=%s (evidence satisfied -> %s)", meta.RunID, meta.Node, next)
+				return next, nil
+			}
+		}
+	}
+	if !nodeAlwaysMovesStage(d.cw, meta.Node) {
+		d.s.logf("run %s: done node=%s", meta.RunID, meta.Node)
+		return "", nil
+	}
+	if isTransientRunOutput(out.Stderr, out.Stdout) {
+		return "", fmt.Errorf("%w: agent interrupted by transient network/auth error: %s", errInfraLaunch, tail(out.Stderr+out.Stdout, 300))
+	}
+	d.s.logf("run %s: no transition node=%s", meta.RunID, meta.Node)
+	return "", errors.New("agent finished without reporting an outcome or satisfying stage evidence")
 }
 
 func effectKindsSummary(tr *core.TickResult) string {
@@ -348,13 +316,6 @@ func (l *loop) collectKeepTaskKeys(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("list active runs: %w", err)
 	}
 	for _, r := range activeRuns {
-		add(taskWorkspaceKey(r.Environment, r.TaskID))
-	}
-	completions, err := d.j.ListPendingCompletions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list pending completions: %w", err)
-	}
-	for _, r := range completions {
 		add(taskWorkspaceKey(r.Environment, r.TaskID))
 	}
 	lockedIDs, err := d.sd.ListLockedTaskIDs()

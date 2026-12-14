@@ -38,8 +38,9 @@ const defaultJournal = "sqlite"
 // DefaultJournal returns the default durable journal plugin name for hosting surfaces.
 func (s *Runtime) DefaultJournal() string { return defaultJournal }
 
-// OpenJournal opens the journal plugin the surface is configured with. The delivery guarantee
-// needs a durable journal, so any other journal is refused.
+// OpenJournal opens the journal plugin the surface is configured with. A journal that is not
+// durable, such as "none", gets in-memory runs: the tracker holds the task state and the delivery
+// guarantee does not hold. A durable journal must keep its runs, so a replayed run.start finds them.
 func (s *Runtime) OpenJournal(sd *statekit.StateDir) (Journal, error) {
 	kind := s.cfg.Journal
 	if kind == "" {
@@ -49,14 +50,12 @@ func (s *Runtime) OpenJournal(sd *statekit.StateDir) (Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !j.Durable() {
-		_ = j.Close()
-		return nil, fmt.Errorf("surface %q: journal %q stores nothing across restarts, so this surface cannot keep its delivery guarantee; use journal %q", s.name, kind, defaultJournal)
+	if lj, ok := j.(Journal); ok {
+		return lj, nil
 	}
-	lj, ok := j.(Journal)
-	if !ok {
+	if j.Durable() {
 		_ = j.Close()
-		return nil, fmt.Errorf("surface %q: journal %q keeps no runs or run completions, which this surface needs; use journal %q", s.name, kind, defaultJournal)
+		return nil, fmt.Errorf("surface %q: durable journal %q keeps no runs, which this surface needs; use journal %q", s.name, kind, defaultJournal)
 	}
-	return lj, nil
+	return newMemRuns(j), nil
 }

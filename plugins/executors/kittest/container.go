@@ -51,7 +51,7 @@ func ContainerSpec(t *testing.T, factory string, id core.RunID, taskKey string) 
 	t.Helper()
 	state := t.TempDir()
 	run := filepath.Join(state, "runs", string(id))
-	for _, d := range []string{"out", "skills", "config"} {
+	for _, d := range []string{"skills", "config"} {
 		if err := os.MkdirAll(filepath.Join(run, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func ContainerSpec(t *testing.T, factory string, id core.RunID, taskKey string) 
 		FactoryName: factory, RunID: id, TaskKey: taskKey, Branch: "factory/" + taskKey, StateDir: state,
 		EnvironmentName: "main",
 		Environment:     core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://example.com/app.git", Branch: "main", Write: true}}},
-		OutDir:          filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		SkillsDir:       filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 		DefinitionDir: t.TempDir(), RoleName: "dev", AgentName: "dev",
 	}
 }

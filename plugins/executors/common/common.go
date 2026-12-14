@@ -191,18 +191,6 @@ func OpenLog(stateDir string, id core.RunID) (*os.File, error) {
 	return os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 }
 
-// ReadOutcome loads outcome.json from outDir; a missing file yields (nil, nil).
-func ReadOutcome(outDir string) (*core.OutcomeReport, error) {
-	if outDir == "" {
-		return nil, nil
-	}
-	r, err := runtimekit.ReadOutcome(outDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return r, err
-}
-
 // SafeWriter serializes writes from several goroutines (stdout and stderr share one log file).
 type SafeWriter struct {
 	mu sync.Mutex
@@ -352,9 +340,9 @@ func Mounts(spec runtimekit.WorkspaceSpec, ws runtimekit.Workspace, cfg Config, 
 	for _, n := range names {
 		out = append(out, RepoMount{Path: ws.RepoDirs[n], ReadOnly: ws.ReadOnlySet[n]})
 	}
-	for _, p := range []string{ws.OutDir, ws.SkillsDir, ws.ConfigDir} {
+	for _, p := range []string{ws.SkillsDir, ws.ConfigDir} {
 		if p != "" {
-			out = append(out, RepoMount{Path: p, ReadOnly: p == ws.SkillsDir || p == ws.ConfigDir})
+			out = append(out, RepoMount{Path: p, ReadOnly: true})
 		}
 	}
 	if spec.DefinitionDir != "" {

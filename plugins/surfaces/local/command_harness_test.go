@@ -23,7 +23,7 @@ echo "$1 $#" > args.txt      # run id and argument count; the unset model group 
 echo 'package main' > main.go
 git add main.go args.txt
 git commit -q -m 'feat: add main'
-printf '{"outcome":"done","summary":"scripted"}' > "$FACTORY_OUT/outcome.json"
+factory outcome done --note 'scripted'
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ printf '{"outcome":"done","summary":"scripted"}' > "$FACTORY_OUT/outcome.json"
 		"args": []any{"{run_id}", []any{"--model", "{model}"}},
 	}})
 
-	if _, err := f.surf.RunTask(context.Background(), f.def, f.ref(), core.RunOpts{}); err != nil {
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	task := f.task()

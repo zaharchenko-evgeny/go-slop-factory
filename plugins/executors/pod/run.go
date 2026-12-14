@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -37,9 +36,6 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	entry, ok := e.book.Get(ws.RunID)
 	if !ok {
 		return runtimekit.RunHandle{}, fmt.Errorf("run %s was not prepared by executor %s", ws.RunID, e.name)
-	}
-	if ws.OutDir == "" {
-		return runtimekit.RunHandle{}, fmt.Errorf("run %s has no out dir", ws.RunID)
 	}
 	if err := e.Begin(ws.RunID); err != nil {
 		return runtimekit.RunHandle{}, err
@@ -128,26 +124,6 @@ func (e *Executor) copyIn(ctx context.Context, pod string, dirs []string, files 
 	return err
 }
 
-// copyOut brings the pod's out dir back to the same path on this host.
-func (e *Executor) copyOut(ctx context.Context, pod, outDir string) error {
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return err
-	}
-	pr, pw := io.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		err := extractTar(pr, outDir)
-		_, _ = io.Copy(io.Discard, pr) // keep the stream flowing after an extract error
-		done <- err
-	}()
-	_, err := e.run(ctx, e.execCall(pod, nil, pw, "tar", "-cf", "-", "-C", outDir, "."))
-	pw.CloseWithError(err)
-	if x := <-done; x != nil {
-		return x
-	}
-	return err
-}
-
 // countWriter forwards agent output and counts delivered bytes, the offset of the next reconnect.
 type countWriter struct {
 	w   io.Writer
@@ -214,9 +190,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	r := e.getRun(ws.RunID)
 	if r == nil {
 		out.State = core.RunStateLost
-		var err error
-		out.Outcome, err = common.ReadOutcome(ws.OutDir)
-		return out, err
+		return out, nil
 	}
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -274,12 +248,6 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 	if err != nil {
 		return out, err
 	}
-	if err := e.copyOut(ctx, r.pod, ws.OutDir); err != nil {
-		if kubekit.IsNotFound(err) {
-			return e.lost(out, ws)
-		}
-		return out, fmt.Errorf("copy out dir from pod: %w", err)
-	}
 	e.End(ws.RunID)
 	out.ExitCode = code
 	switch {
@@ -299,15 +267,12 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 			f.Close()
 		}
 	}
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }
 
 // lost reports a run whose pod vanished; whatever outcome reached the host is still read.
 func (e *Executor) lost(out runtimekit.RunOutput, ws runtimekit.Workspace) (runtimekit.RunOutput, error) {
 	e.End(ws.RunID)
 	out.State = core.RunStateLost
-	var err error
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }

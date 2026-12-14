@@ -176,9 +176,7 @@ func (e *Executor) collectContainerMode(ctx context.Context, ws runtimekit.Works
 	e.mu.Unlock()
 	if r == nil {
 		out.State = core.RunStateLost
-		var err error
-		out.Outcome, err = common.ReadOutcome(ws.OutDir)
-		return out, err
+		return out, nil
 	}
 	select {
 	case <-r.done:
@@ -213,9 +211,7 @@ func (e *Executor) collectContainerMode(ctx context.Context, ws runtimekit.Works
 			f.Close()
 		}
 	}
-	var err error
-	out.Outcome, err = common.ReadOutcome(ws.OutDir)
-	return out, err
+	return out, nil
 }
 
 // containerExec runs a script in the run's container; withEnv passes the run's env-file.

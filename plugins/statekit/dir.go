@@ -150,7 +150,6 @@ func (s *StateDir) ReadHalt() (core.HaltState, error) {
 func (s *StateDir) runsDir() string { return filepath.Join(s.root, "runs") }
 
 func (s *StateDir) RunDir(runID string) string       { return filepath.Join(s.runsDir(), runID) }
-func (s *StateDir) RunOutDir(runID string) string    { return filepath.Join(s.RunDir(runID), "out") }
 func (s *StateDir) RunSkillsDir(runID string) string { return filepath.Join(s.RunDir(runID), "skills") }
 func (s *StateDir) RunConfigDir(runID string) string { return filepath.Join(s.RunDir(runID), "config") }
 

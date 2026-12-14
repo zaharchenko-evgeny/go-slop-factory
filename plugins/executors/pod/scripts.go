@@ -35,8 +35,8 @@ func runDir(ws runtimekit.Workspace) string {
 func envPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "secrets.sh") }
 func launcherPath(ws runtimekit.Workspace) string { return path.Join(runDir(ws), "run.sh") }
 func pidPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.pid") }
-func logPath(ws runtimekit.Workspace) string      { return path.Join(ws.OutDir, "agent.log") }
-func exitPath(ws runtimekit.Workspace) string     { return path.Join(ws.OutDir, "exit") }
+func logPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.log") }
+func exitPath(ws runtimekit.Workspace) string     { return path.Join(runDir(ws), "exit") }
 
 // envScript renders env as export lines. Values are single-quoted, so they may hold any byte
 // but NUL, and the file is the only place a secret is written: never a command line.
@@ -66,7 +66,7 @@ func sourceEnv(ws runtimekit.Workspace) string {
 }
 
 // launcher is run.sh: it runs the agent with output in agent.log and publishes the exit code
-// in OutDir/exit only after the log is complete.
+// in exit only after the log is complete.
 func launcher(ws runtimekit.Workspace, workDir string, argv []string, withFactoryBin bool) []byte {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
@@ -122,10 +122,9 @@ done
 `, shQuote(logPath(ws)), shQuote(exitPath(ws)), off)
 }
 
-// mkdirScript creates the run's directories; OutDir is world-writable so an agent running as
-// another user can still write its outcome.
+// mkdirScript creates the run's directories.
 func mkdirScript(ws runtimekit.Workspace) string {
-	dirs := []string{ws.OutDir, runDir(ws), ws.ConfigDir, ws.SkillsDir}
+	dirs := []string{runDir(ws), ws.ConfigDir, ws.SkillsDir}
 	var q []string
 	seen := map[string]bool{}
 	for _, d := range dirs {
@@ -134,5 +133,5 @@ func mkdirScript(ws runtimekit.Workspace) string {
 			q = append(q, shQuote(d))
 		}
 	}
-	return fmt.Sprintf("#op:mkdirs\nmkdir -p %s && chmod 0777 %s\n", strings.Join(q, " "), shQuote(ws.OutDir))
+	return fmt.Sprintf("#op:mkdirs\nmkdir -p %s\n", strings.Join(q, " "))
 }

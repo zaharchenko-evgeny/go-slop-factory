@@ -32,8 +32,8 @@ func TestReconcileRedrivesAStartLostWithItsDelivery(t *testing.T) {
 				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"stage.set": "done"}}}}},
 		},
 	}
-	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "reconcile did not re-derive the lost start", func([]runtimekit.RunRecord) bool {
-		return f.task().Stage == "done"
+	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "reconcile did not re-derive the lost start", func(runs []runtimekit.RunRecord) bool {
+		return f.task().Stage == "done" && succeeded(runs, "bot", "T-1") == 1
 	})
 	if n := succeeded(runs, "bot", "T-1"); n != 1 {
 		t.Fatalf("bot ran %d times, runs = %+v; the re-derived start must run the node once", n, runs)
@@ -59,7 +59,7 @@ func TestStartLostBetweenAcceptAndExecuteIsRederivedAfterARestart(t *testing.T) 
 	}
 	ctx := context.Background()
 	lost := core.Delivery{Event: core.Event{Key: "label-go", Kind: trackerkit.EventLabelAdded, Task: f.ref(), Data: map[string]any{"label": "go"}}}
-	if res, err := f.surf.Submit(ctx, f.def, lost); err != nil || !res.Queued {
+	if res, err := f.surf.Submit(ctx, f.sync(), lost); err != nil || !res.Queued {
 		t.Fatalf("Submit = %+v, %v; want it queued with its run.start pending", res, err)
 	}
 	j := f.journal()
@@ -72,8 +72,8 @@ func TestStartLostBetweenAcceptAndExecuteIsRederivedAfterARestart(t *testing.T) 
 	if runs := f.runs(); len(runs) != 0 {
 		t.Fatalf("runs before the restart = %+v, want none", runs)
 	}
-	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the lost start was not re-derived", func([]runtimekit.RunRecord) bool {
-		return f.task().Stage == "done"
+	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the lost start was not re-derived", func(runs []runtimekit.RunRecord) bool {
+		return f.task().Stage == "done" && succeeded(runs, "bot", "T-1") == 1
 	})
 	if n := succeeded(runs, "bot", "T-1"); n != 1 {
 		t.Fatalf("bot ran %d times, runs = %+v; the re-derived start must run the node once", n, runs)
@@ -113,87 +113,6 @@ func TestReconcileDoesNotRestartANodeThatAlreadyRanInTheStage(t *testing.T) {
 	stop()
 	if runs := f.runs(); len(runs) != 1 || runs[0].RunID != "run-cancelled" || f.task().Stage != "in-dev" {
 		t.Fatalf("runs = %+v, stage %q; want only the cancelled run", runs, f.task().Stage)
-	}
-}
-
-// TestStartRefusedByARestoredRunLeavesItsDeliveryPending covers a due run.start that cannot launch
-// because a restored run of the same node holds it. The delivery must stay pending instead of being
-// completed with nothing applied; with the poll interval at an hour, only the next daemon start can
-// pick it up again.
-func TestStartRefusedByARestoredRunLeavesItsDeliveryPending(t *testing.T) {
-	f := newFixture(t, devScript)
-	started := filepath.Join(t.TempDir(), "started")
-	script := filepath.Join(t.TempDir(), "agent.sh")
-	body := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "start" ]; then
-  echo "sess-held-1"
-  touch %q
-  trap 'exit 0' TERM INT
-  while :; do sleep 0.05; done
-fi
-printf '{"outcome":"done","summary":"resumed ok"}' > "$FACTORY_OUT/outcome.json"
-`, started)
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	delete(f.def.Workflow.Nodes, "review")
-	f.setAgent("dev", runtimekit.AgentSpec{Role: "dev", Harness: "command", Settings: map[string]any{
-		"binary":        script,
-		"session_regex": `^(sess-\S+)$`,
-		"args":          []any{"start"},
-		"resume_args":   []any{"{session_id}"},
-	}})
-	log := f.logSettles()
-	f.slowPoll()
-
-	stop := startDaemon(t, f)
-	waitFor(t, "agent did not start", func() bool {
-		_, err := os.Stat(started)
-		return err == nil
-	})
-	stop()
-	if runs := f.runs(); len(runs) != 1 || !runs[0].Active() || runs[0].Recovery == nil {
-		t.Fatalf("runs after shutdown = %+v, want one active recoverable run", runs)
-	}
-
-	// A start that is due for the node the restored run holds.
-	j := f.journal()
-	wake := core.Delivery{Event: core.Event{Key: "wake-held", Kind: core.EventStageChanged, Environment: "main", Task: f.ref(),
-		Data: map[string]any{"stage": "in-dev"}}}
-	if ok, err := j.AcceptEvent(context.Background(), wake); !ok || err != nil {
-		t.Fatalf("accept: %v %v", ok, err)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	stop = startDaemon(t, f)
-	waitFor(t, "restored run did not finish the task", func() bool { return f.task().Stage == "in-review" })
-	sd, err := statekit.NewStateDir(f.def.Factory.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the drive did not end", func() bool { // the drive holds the task lock until it settles its delivery
-		lock, err := sd.AcquireTaskLock(f.ref().Tracker, f.ref().ID)
-		if err != nil {
-			return false
-		}
-		lock.Release()
-		return true
-	})
-	log.mu.Lock()
-	completed := log.completed[wake.Event.Key]
-	log.mu.Unlock()
-	if completed || !pendingKey(f, wake.Event.Key) {
-		t.Fatalf("delivery %s completed = %v, pending = %v; a start that did not launch must leave it pending", wake.Event.Key, completed, pendingKey(f, wake.Event.Key))
-	}
-	stop()
-
-	stop = startDaemon(t, f)
-	waitFor(t, "the next daemon start did not settle the delivery", func() bool { return !pendingKey(f, wake.Event.Key) })
-	stop()
-	if n := succeeded(f.runs(), "dev", "T-1"); n != 1 {
-		t.Fatalf("dev succeeded %d times, runs = %+v; want only the restored run", n, f.runs())
 	}
 }
 

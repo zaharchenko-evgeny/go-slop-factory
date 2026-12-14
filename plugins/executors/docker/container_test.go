@@ -78,8 +78,8 @@ func TestDockerContainerCheckoutAndReuse(t *testing.T) {
 	taskRoot := filepath.Join(stateDir, "tasks", "app-T-1")
 	specFor := func(runID core.RunID) runtimekit.WorkspaceSpec {
 		base := filepath.Join(taskRoot, "runs", string(runID))
-		outDir, cfgDir := filepath.Join(base, "out"), filepath.Join(base, "cfg")
-		for _, p := range []string{outDir, cfgDir} {
+		cfgDir := filepath.Join(base, "cfg")
+		for _, p := range []string{cfgDir} {
 			if err := os.MkdirAll(p, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +91,6 @@ func TestDockerContainerCheckoutAndReuse(t *testing.T) {
 			TaskRoot:      taskRoot,
 			Branch:        "ez/T-1",
 			StateDir:      stateDir,
-			OutDir:        outDir,
 			ConfigDir:     cfgDir,
 			DefinitionDir: t.TempDir(),
 			Environment: core.EnvironmentSpec{
@@ -205,8 +204,8 @@ func TestDockerReadOnlyEnvSkipsReuseAndRemovesOnTeardown(t *testing.T) {
 	}
 
 	stateDir := t.TempDir()
-	outDir, cfgDir := filepath.Join(stateDir, "out"), filepath.Join(stateDir, "cfg")
-	for _, p := range []string{outDir, cfgDir} {
+	cfgDir := filepath.Join(stateDir, "cfg")
+	for _, p := range []string{cfgDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +216,6 @@ func TestDockerReadOnlyEnvSkipsReuseAndRemovesOnTeardown(t *testing.T) {
 		EnvironmentName: "intake",
 		TaskKey:         "intake-T-1",
 		StateDir:        stateDir,
-		OutDir:          outDir,
 		ConfigDir:       cfgDir,
 		DefinitionDir:   t.TempDir(),
 		Environment: core.EnvironmentSpec{
@@ -303,13 +301,11 @@ func TestDockerContainerRestorePreparesOnlyWhenCreated(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	specFor := func(id core.RunID) runtimekit.WorkspaceSpec {
-		outDir := filepath.Join(stateDir, string(id), "out")
 		cfgDir := filepath.Join(stateDir, string(id), "cfg")
-		_ = os.MkdirAll(outDir, 0o755)
 		_ = os.MkdirAll(cfgDir, 0o755)
 		return runtimekit.WorkspaceSpec{
 			FactoryName: "demo", RunID: id, EnvironmentName: "app", TaskKey: "app-T-9",
-			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, OutDir: outDir, ConfigDir: cfgDir,
+			TaskRoot: stateDir, Branch: "ez/T-9", Restore: true, StateDir: stateDir, ConfigDir: cfgDir,
 			DefinitionDir: t.TempDir(),
 			Environment:   core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "repo", URL: "https://example.com/r.git", Write: true}}},
 		}
@@ -413,8 +409,8 @@ func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := t.TempDir()
-	outDir, cfgDir := filepath.Join(base, "out"), filepath.Join(base, "cfg")
-	for _, p := range []string{outDir, cfgDir} {
+	cfgDir := filepath.Join(base, "cfg")
+	for _, p := range []string{cfgDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -426,7 +422,7 @@ func TestContainerCheckoutMountsDefinitionAndEngine(t *testing.T) {
 	}
 	sp := runtimekit.WorkspaceSpec{
 		FactoryName: "demo", RunID: "run-m", Branch: "ez/T-1", StateDir: base,
-		OutDir: outDir, ConfigDir: cfgDir, DefinitionDir: defDir, EngineBinary: bin,
+		ConfigDir: cfgDir, DefinitionDir: defDir, EngineBinary: bin,
 		Environment: core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true}}},
 	}
 	ws, err := ex.Prepare(ctx, sp)

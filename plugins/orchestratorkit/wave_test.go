@@ -2,10 +2,14 @@ package orchestratorkit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
 // pendingJournal is a DeliveryJournal that holds accepted events until they are completed.
@@ -79,7 +83,7 @@ func TestWaveTrackerReleasesADeliveryWhoseStartDidNotLaunch(t *testing.T) {
 			if fresh, err := d.dl.Accept(ctx, dl); err != nil || !fresh {
 				t.Fatalf("Accept = %v, %v", fresh, err)
 			}
-			wt := newWaveTracker(d)
+			wt := newWaveTracker(d, nil)
 			wt.recordTick(ctx, dl.Event.Key, nil, tc.startsLeft, nil)
 			wt.settleAll(ctx)
 
@@ -113,5 +117,50 @@ func TestNullResultKeepsATickThatCollectedStarts(t *testing.T) {
 		if got := nullResult(tc.pr); got != tc.want {
 			t.Errorf("%s: nullResult = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestSettleStaleRunSkipsActiveAgentProcess(t *testing.T) {
+	ctx := context.Background()
+	sd := statekit.NewStateDirAt(t.TempDir(), "fx")
+	runID := core.RunID("followup-20261214T000000-live")
+	lock, err := common.LockAgentProcess(ctx, sd.Root(), runID)
+	if err != nil {
+		t.Fatalf("LockAgentProcess: %v", err)
+	}
+	defer lock.Close()
+	runs := newMemRuns(nil)
+	if ok, err := runs.ClaimRun(ctx, runtimekit.RunRecord{RunID: runID, TaskID: "59", Node: "fix"}); !ok || err != nil {
+		t.Fatalf("ClaimRun: %v %v", ok, err)
+	}
+	d := &driver{sd: sd, j: runs}
+	if err := d.settleStaleRun(ctx, runID); !errors.Is(err, common.ErrAgentProcessActive) {
+		t.Fatalf("settleStaleRun = %v, want ErrAgentProcessActive", err)
+	}
+	if r, _ := runs.GetRun(ctx, runID); !r.Active() {
+		t.Fatalf("a live agent's run must stay active, got %s", r.State)
+	}
+}
+
+func TestTransientRunOutputDetectsSleepInterruptions(t *testing.T) {
+	if !isTransientRunOutput("", `{"finalError":"401 token refresh failed"}`) {
+		t.Fatal("expected token refresh failure to be transient")
+	}
+	if !isTransientRunOutput("dial tcp: lookup api.github.com: no such host", "") {
+		t.Fatal("expected DNS failure to be transient")
+	}
+	if isTransientRunOutput("syntax error in main.go", "exit status 1") {
+		t.Fatal("ordinary failure must not be classified as transient")
+	}
+}
+
+func TestBlockerWaitingStagesExcludesHumanReviewStages(t *testing.T) {
+	got := blockerWaitingStages(map[string]core.WaitingStageSpec{
+		"ready":        {Wait: "task.blockers_closed"},
+		"needs-review": {Wait: `pr != null && pr.merged`},
+		"pr-checks":    {Wait: `pr != null && pr.ci == "green"`},
+	})
+	if !got["ready"] || got["needs-review"] || got["pr-checks"] {
+		t.Fatalf("blockerWaitingStages = %v, want only ready", got)
 	}
 }

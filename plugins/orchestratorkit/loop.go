@@ -239,23 +239,9 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 		return
 	}
 	now := time.Now()
-	if err := d.recoverCompletions(ctx, nil); err != nil {
-		d.s.logf("recover completions: %v", err)
-	}
-	d.recoverStale(ctx)
+	d.recoverStale(ctx, nil)
 	l.recover(ctx)
 	l.pruneIdle(ctx, now)
-	runs, err := d.j.ListActiveRuns(ctx)
-	if err != nil {
-		d.s.logf("list active runs for recovery: %v", err)
-	}
-	for _, r := range runs {
-		if r.Recovery != nil && r.TaskID != "" {
-			if _, ok := d.def.Factory.Environments[r.Environment]; ok {
-				l.spawn(ctx, r.Environment, core.TaskRef{Tracker: r.Tracker, ID: r.TaskID}, nil)
-			}
-		}
-	}
 	for _, envName := range d.envNames() {
 		env := d.def.Factory.Environments[envName]
 		tr, ok := d.eng.Tracker(env.Tracker)
@@ -380,15 +366,8 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 				dl = nil
 			}
 			started := time.Now()
-			_, deferred, err := l.d.drive(ctx, envName, ref, false, dl)
+			_, err := l.d.drive(ctx, envName, ref, false, dl)
 			l.noteDrive(ctx, key, ref, dl != nil, started, err)
-			if dl != nil {
-				if deferred {
-					l.d.dl.Release(dl.Event.Key) // a due run.start this wave did not launch: retry
-				} else {
-					l.d.settle(ctx, dl.Event.Key, err)
-				}
-			}
 			l.mu.Lock()
 			q := l.queued[key]
 			if len(q) == 0 || ctx.Err() != nil {

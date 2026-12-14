@@ -191,7 +191,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	return nil
 }
 
-// Stop scales the StatefulSet to zero: SIGTERM and the grace period let active runs checkpoint. With
+// Stop scales the StatefulSet to zero: SIGTERM and the grace period let active runs stop. With
 // now the pod is force-deleted at once.
 func (s *Surface) Stop(ctx context.Context, def core.Definition, now bool) error {
 	if err := s.refuseInPod(def, "stop"); err != nil {

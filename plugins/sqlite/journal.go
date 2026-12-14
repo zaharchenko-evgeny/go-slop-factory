@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	start_key   TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
-	recovery_json TEXT NOT NULL DEFAULT '',
-	completion_json TEXT NOT NULL DEFAULT '',
+	session_id  TEXT NOT NULL DEFAULT '',
+	branch      TEXT NOT NULL DEFAULT '',
 	started_at  TEXT NOT NULL,
 	finished_at TEXT,
 	outcome     TEXT NOT NULL DEFAULT '',
@@ -49,8 +49,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_per_task_node
 CREATE INDEX IF NOT EXISTS runs_task ON runs (tracker, task_id);
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_run_per_start_key
 	ON runs (start_key) WHERE start_key != '' AND state NOT IN ('cancelled', 'lost');
-CREATE INDEX IF NOT EXISTS runs_pending_completion
-	ON runs (started_at) WHERE completion_json != '';
+DROP INDEX IF EXISTS runs_pending_completion;
 CREATE TABLE IF NOT EXISTS events (
 	event_key    TEXT PRIMARY KEY,
 	kind         TEXT NOT NULL,
@@ -111,12 +110,11 @@ DROP TABLE inbox;`
 type Journal struct{ db *sql.DB }
 
 var (
-	_ core.DeliveryJournal          = (*Journal)(nil)
-	_ runtimekit.RunStore           = (*Journal)(nil)
-	_ runtimekit.RunCompletionStore = (*Journal)(nil)
-	_ runtimekit.UsageRecorder      = (*Journal)(nil)
-	_ core.RunStatsProvider         = (*Journal)(nil)
-	_ core.LimitResetter            = (*Journal)(nil)
+	_ core.DeliveryJournal     = (*Journal)(nil)
+	_ runtimekit.RunStore      = (*Journal)(nil)
+	_ runtimekit.UsageRecorder = (*Journal)(nil)
+	_ core.RunStatsProvider    = (*Journal)(nil)
+	_ core.LimitResetter       = (*Journal)(nil)
 )
 
 // openJournal opens or creates the journal at path (WAL mode, 5s busy timeout).
@@ -141,9 +139,9 @@ const schemaCurrent = `SELECT
 	(SELECT journal_mode FROM pragma_journal_mode) = 'wal'
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions', 'task_limit_resets', 'stage_entries') OR
-		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'runs_pending_completion', 'events_pending', 'task_limit_resets_task')) = 12
-	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'recovery_json', 'completion_json')) = 11
-	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'inbox', 'outbox'))`
+		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending', 'task_limit_resets_task')) = 11
+	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'session_id', 'branch')) = 11
+	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'runs_pending_completion', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
 // in one BEGIN IMMEDIATE transaction, which waits out a concurrent opener through the busy timeout;
@@ -227,8 +225,8 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 			{"agent", "TEXT NOT NULL DEFAULT ''"},
 			{"model", "TEXT NOT NULL DEFAULT ''"},
 			{"harness", "TEXT NOT NULL DEFAULT ''"},
-			{"recovery_json", "TEXT NOT NULL DEFAULT ''"},
-			{"completion_json", "TEXT NOT NULL DEFAULT ''"},
+			{"session_id", "TEXT NOT NULL DEFAULT ''"},
+			{"branch", "TEXT NOT NULL DEFAULT ''"},
 			{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},
@@ -239,6 +237,15 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 			}
 			if _, err := conn.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN `+col.name+` `+col.ddl); err != nil {
 				return fmt.Errorf("add runs.%s: %w", col.name, err)
+			}
+		}
+		// A journal written before session_id kept the session in recovery_json; the column stays, unread.
+		if existing["recovery_json"] && !existing["session_id"] {
+			if _, err := conn.ExecContext(ctx, `UPDATE runs SET
+				session_id = COALESCE(json_extract(recovery_json, '$.session_id'), ''),
+				branch = COALESCE(json_extract(recovery_json, '$.branch'), '')
+				WHERE recovery_json != '' AND json_valid(recovery_json)`); err != nil {
+				return fmt.Errorf("copy runs.recovery_json: %w", err)
 			}
 		}
 	}

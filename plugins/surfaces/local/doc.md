@@ -14,7 +14,7 @@ It applies every standard effect kind.
 | `poll_interval` | duration | no | `30s` | Go duration between daemon passes, for example `1m`. Must be positive. |
 | `reconcile_interval` | duration | no | `poll_interval` | Go duration between full active-task reconcile passes (`ListActive`), for example `5m`. Must be positive. Tracker event polling still runs on every `poll_interval`; pollable/bridged rules (CI, PR state) and trackers whose `Poll` does not emit new tasks re-evaluate on `reconcile_interval`. Repeated synthetic reconcile failures back off exponentially up to `15m` until a durable event arrives or the task succeeds. |
 | `worktree_root` | string | no | `<state>/worktrees` | Where run worktrees are created. |
-| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. A journal that is not durable, such as `none`, fails. |
+| `journal` | string | no | `sqlite` | Journal plugin. The journal file lives in the state dir. `none` keeps nothing on disk: the tracker holds the task state, runs live in memory, and the delivery guarantee does not hold. |
 | `extra` | map | no | | Passed to the journal and to every event source. The `webhook` source reads `listen_addr`. |
 
 `project_id` is not read.
@@ -37,10 +37,8 @@ It applies every standard effect kind.
 - A delivery whose `run.start` could not launch stays pending for the next pass instead of being completed: a full `max_parallel`, a held task lock or a refused `ClaimRun` never retires the delivery. The journal's `run.start` key stops a retry from starting the same run twice.
 - A reconcile pass re-derives a missing start: a task in a working stage with no pending or running run and no queued delivery is probed through the start triggers of the stage's node, with the node's filter values as event data. That covers a start lost to a retired delivery or to a restart between accept and execute.
 - When one finished run of a task fails to process, the other runs of the task go on. Each `run.finished` is settled with its own result, and the drive returns the first error once no run is left.
-- For tasks using the worktree executor, Claude Code, Codex, Pi, Junie, and configured command harnesses can resume an interrupted run in its original checkout. Factory saves the session ID in the journal and reuses the run ID. Recovery waits while the old agent process still holds the run lock.
-- A task must still be in the run's launch stage and available for automation. An accepted `run.finished` delivery takes precedence over resuming the session. A saved agent outcome lets Factory finish publication without launching the agent again.
-- Sessions must remain available to the same CLI on the same host. Runs without saved sessions, including interrupted shell or container runs, use the existing lost-run recovery after a crash.
-- Local checkpoints terminal results before publication and journal settlement. The daemon and manual task runs can finish a checkpointed attempt after a restart or a journal write failure. Cleanup is retried independently.
+- A run that a restart, crash or host sleep interrupted is not resumed. On start, on every pass and before a manual task run, Factory finishes a run whose `run.finished` delivery was already accepted, and otherwise stops the orphan, marks the run lost and removes its workspace, so the reconcile pass starts a fresh run from the tracker state. A run whose agent process still holds its run lock is left alone until it exits.
+- The journal keeps each run's agent session ID and branch, so `factory task followup` can resume the latest session.
 
 ## Example
 

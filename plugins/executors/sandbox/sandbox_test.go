@@ -88,7 +88,7 @@ func spec(t *testing.T, id string, net core.NetworkPolicy, repos ...core.RepoSpe
 	return runtimekit.WorkspaceSpec{
 		FactoryName: "fx", RunID: core.RunID(id), Branch: "factory/t-1", StateDir: state,
 		Environment: core.EnvironmentSpec{Repos: repos, Network: net},
-		OutDir:      filepath.Join(run, "out"), SkillsDir: filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
+		SkillsDir:   filepath.Join(run, "skills"), ConfigDir: filepath.Join(run, "config"),
 		DefinitionDir: t.TempDir(),
 	}
 }
@@ -126,7 +126,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := runtimekit.AgentCmd{Binary: "codex", Args: []string{"exec", "-"}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md"), Env: map[string]string{"FACTORY_OUT": ws.OutDir}}
+	cmd := runtimekit.AgentCmd{Binary: "codex", Args: []string{"exec", "-"}, PromptFile: filepath.Join(ws.ConfigDir, "prompt.md"), Env: map[string]string{"FACTORY_RUN_ID": "run-1"}}
 	h, err := e.Start(ctx, ws, cmd)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	wantCreate := []string{"create", "--name", "factory-fx-run-1", "--cpus", "4", "--memory", "8g",
 		"-e", "FACTORY_NAME=fx", "-e", "FACTORY_RUN=run-1",
 		"shell",
-		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.OutDir, ws.SkillsDir + ":ro", ws.ConfigDir + ":ro", sp.DefinitionDir + ":ro",
+		ws.RepoDirs["app"], ws.RepoDirs["docs"] + ":ro", ws.SkillsDir + ":ro", ws.ConfigDir + ":ro", sp.DefinitionDir + ":ro",
 		common.ToolsDir(sp, e.cfg.Config) + ":" + common.ContainerToolsRoot, mirrors, "/home/u/.claude.json:ro", "/home/u/.codex/auth.json:ro"}
 	if got := f.find("create"); len(got) != 1 || !reflect.DeepEqual(got[0], wantCreate) {
 		t.Fatalf("create differs\n got: %q\nwant: %q", got, wantCreate)
@@ -159,7 +159,7 @@ func TestStartCreatesSandboxWithPolicyAndMounts(t *testing.T) {
 	if st, err := os.Stat(envFile); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("env.sh mode = %v, err=%v; want 0600", st.Mode(), err)
 	}
-	if wantEnv := "export API_KEY='tok'\nexport FACTORY_OUT='" + ws.OutDir + "'\n"; string(envData) != wantEnv {
+	if wantEnv := "export API_KEY='tok'\nexport FACTORY_RUN_ID='run-1'\n"; string(envData) != wantEnv {
 		t.Fatalf("env.sh = %q, want %q", string(envData), wantEnv)
 	}
 	wantExec := []string{"exec", "-w", ws.RepoDirs["app"], "factory-fx-run-1",
@@ -245,12 +245,6 @@ func TestCollectResults(t *testing.T) {
 	e := newExec(t, Config{}, f)
 	sp := spec(t, "r", core.NetworkPolicy{})
 	ws, _ := e.Prepare(ctx, sp)
-	if err := os.MkdirAll(ws.OutDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws.OutDir, "outcome.json"), []byte(`{"outcome":"done"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	f.setFn(func(_ context.Context, args []string) (Result, error) {
 		if isAgentExec(args) {
 			return Result{Stdout: "out", Stderr: "err"}, nil
@@ -261,7 +255,7 @@ func TestCollectResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := e.Collect(ctx, ws)
-	if err != nil || out.State != core.RunStateSucceeded || out.Stdout != "out" || out.Stderr != "err" || out.Outcome == nil || out.Outcome.Outcome != "done" {
+	if err != nil || out.State != core.RunStateSucceeded || out.Stdout != "out" || out.Stderr != "err" {
 		t.Fatalf("out = %+v, %v", out, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(sp.StateDir, "logs", "r", "output.log")); string(b) != "outerr" {

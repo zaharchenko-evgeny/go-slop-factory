@@ -3,6 +3,9 @@ package local_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,20 +18,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/webhook"
 )
-
-type spyNotifyChannel struct {
-	mu   sync.Mutex
-	msgs []notifications.Message
-}
-
-func (s *spyNotifyChannel) Name() string { return "chat" }
-func (s *spyNotifyChannel) Send(_ context.Context, m notifications.Message) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.msgs = append(s.msgs, m)
-	return nil
-}
 
 // TestRunTaskServesAskSocketWhileHoldingTaskLock verifies that an ask-enabled role running
 // under the local driver receives FACTORY_ASK_SOCKET + FACTORY_ENV/TASK/DIR and can apply
@@ -39,24 +30,35 @@ func TestRunTaskServesAskSocketWhileHoldingTaskLock(t *testing.T) {
 	script := `set -e
 printf '{"dir":"%s","env":"%s","task":"%s","sock":"%s"}\n' "$FACTORY_DIR" "$FACTORY_ENV" "$FACTORY_TASK" "$FACTORY_ASK_SOCKET" > "` + markerFile + `"
 while [ ! -f "` + releaseFile + `" ]; do sleep 0.02; done
-printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outcome.json"
+factory outcome done --note 'continued after ask'
 `
 	f := newFixture(t, script)
-	ch := &spyNotifyChannel{}
+	var mu sync.Mutex
+	var notifyBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		notifyBodies = append(notifyBodies, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
 	if err := f.reg.Register(notifications.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(webhook.Plugin()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.reg.Register(ask.Plugin()); err != nil {
 		t.Fatal(err)
 	}
-	notifications.RegisterChannel(f.reg, "chat", func(string, map[string]any) (notifications.Channel, error) {
-		return ch, nil
-	})
 
 	rk := runtimekit.Config(f.def)
 	f.def.Factory.Config[notifications.Section] = notifications.Config{
 		DefaultChannel: "chat",
-		Channels:       map[string]map[string]any{"chat": {}},
+		Channels: map[string]map[string]any{
+			"chat": {"type": "webhook", "url": srv.URL},
+		},
 	}
 	f.def.Factory.Effects = map[string]core.EffectPluginConfig{
 		"ask": {Config: map[string]any{"channels": []any{"chat", "tracker"}, "wait_timeout": "30m", "poll_interval": "5m"}},
@@ -81,7 +83,7 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 
 	doneCh := make(chan error, 1)
 	go func() {
-		_, err := f.surf.RunTask(context.Background(), f.def, core.TaskRef{Tracker: "tasks", ID: "T-1"}, core.RunOpts{Step: true})
+		_, err := f.surf.RunTask(context.Background(), f.sync(), core.TaskRef{Tracker: "tasks", ID: "T-1"}, core.RunOpts{Step: true})
 		doneCh <- err
 	}()
 
@@ -128,11 +130,11 @@ printf '{"outcome":"done","summary":"continued after ask"}' > "$FACTORY_OUT/outc
 		t.Fatalf("RunTask failed: %v", err)
 	}
 
-	ch.mu.Lock()
-	msgCount := len(ch.msgs)
-	ch.mu.Unlock()
-	if msgCount != 1 {
-		t.Fatalf("chat notifications = %d, want 1", msgCount)
+	mu.Lock()
+	gotBodies := append([]string(nil), notifyBodies...)
+	mu.Unlock()
+	if len(gotBodies) != 1 || !strings.Contains(gotBodies[0], "Approve live question?") {
+		t.Fatalf("chat webhook notifications = %q, want 1 live question", gotBodies)
 	}
 	rawTask, err := os.ReadFile(filepath.Join(f.tasksDir, "T-1.md"))
 	if err != nil {

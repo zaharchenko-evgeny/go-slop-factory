@@ -251,14 +251,12 @@ func (s *Runtime) RunTask(ctx context.Context, def core.Definition, ref core.Tas
 		return nil, err
 	}
 	defer lock.Release()
-	if err := d.recoverCompletions(ctx, &ref); err != nil {
-		return nil, err
-	}
+	d.recoverStale(ctx, &ref)
 	last, err := d.drivePending(ctx, envName, ref, opts.Step)
 	if err != nil {
 		return last, err
 	}
-	res, _, err := d.drive(ctx, envName, ref, opts.Step, nil)
+	res, err := d.drive(ctx, envName, ref, opts.Step, nil)
 	return cmp.Or(res, last), err
 }
 

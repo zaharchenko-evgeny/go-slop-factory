@@ -41,13 +41,13 @@ Agent & automation commands:
                                   (--task may be omitted for schedule, webhook and after: nodes)
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
   describe [--node N | N]         Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes and CLI flags
-  outcome <name> [flags]          Write FACTORY_OUT or apply verified transition (--apply)
+  outcome <name> [flags]          Validate and apply a node outcome (in a run, or with --task and --node)
   ask [channels] "<question>" [--wait 30m] [--interval 5m]
                                   Send a question to tracker/notify channels and optionally wait for a reply
   tick [--all | --env E --task ID | --env E --node N] [--dry-run]
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
-  mcp [--out dir]                 Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
+  mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
   setup --env E --root D [--role R] [--agent A] [--skills-dir S]
                                   Install the environment's tools under D (or one role's), and the skills
                                   with --skills-dir (every role of the environment when --role is omitted)

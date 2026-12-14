@@ -103,7 +103,6 @@ func indexOf(calls []string, sub string) int {
 
 func TestPolicyAppliedAfterCheckoutBeforeAgentAndDeletedAtTeardown(t *testing.T) {
 	k := newFakeKube(t)
-	k.outFiles = map[string]string{}
 	e := netExec(t, k, common.Config{Network: core.NetworkPolicy{Mode: "none"}})
 	ws := startNet(t, e, specFor(t, "r1", core.RepoSpec{Name: "app", URL: "u", Write: true}))
 	calls := k.callStrings()

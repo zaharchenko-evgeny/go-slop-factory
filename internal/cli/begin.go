@@ -67,9 +67,6 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if err != nil {
 		return err
 	}
-	if eligible {
-		a.saveRunContext(def, surfaceOverride, envResolved, ref, *nodeName, facts.Task.Stage)
-	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
 	}
@@ -120,19 +117,4 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		}
 	}
 	return out, nil
-}
-
-// saveRunContext records the launch context of an eligible node for the agent that runs it next.
-func (a *App) saveRunContext(def core.Definition, surfaceOverride, envResolved string, ref core.TaskRef, nodeName, stage string) {
-	if err := runtimekit.WriteRunContext(def.Dir, runtimekit.RunContext{
-		Dir:         def.Dir,
-		Surface:     surfaceOverride,
-		Env:         envResolved,
-		Task:        ref.ID,
-		Tracker:     ref.Tracker,
-		Node:        nodeName,
-		LaunchStage: stage,
-	}); err != nil {
-		fmt.Fprintf(a.Stderr, "warning: save run context: %v\n", err)
-	}
 }

@@ -101,9 +101,9 @@ func Selector(factory string) string {
 	return kubekit.LabelPartOf + "=" + factory + "," + kubekit.LabelManagedBy + "=" + kubekit.ManagedBy
 }
 
-// DefinitionHash is a stable digest of the definition files. A changed definition changes the pod
+// DefinitionDigest is a stable digest of the definition files. A changed definition changes the pod
 // template annotation, which rolls the pod.
-func DefinitionHash(files map[string][]byte) string {
+func DefinitionDigest(files map[string][]byte) string {
 	h := sha256.New()
 	for _, p := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(h, "%d:%s\n%d:", len(p), p, len(files[p]))
@@ -192,7 +192,7 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 		"Data":           data,
 		"BinaryData":     binary,
 		"Items":          items,
-		"PodAnnotations": map[string]string{annDefinition: DefinitionHash(in.Files)},
+		"PodAnnotations": map[string]string{annDefinition: DefinitionDigest(in.Files)},
 		"Command":        []string{"factory", "-C", kubekit.DefinitionDir, "--surface", in.Surface, "start", "--foreground"},
 		"Env": []map[string]any{
 			{"name": "FACTORY_STATE", "value": StateBase},

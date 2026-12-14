@@ -32,10 +32,6 @@ func TestRunStoreKit(t *testing.T) {
 	kittest.RunStoreSuite(t, func(t *testing.T, path string) kittest.RunStoreCloser { return openJ(t, path) })
 }
 
-func TestRunCompletionKit(t *testing.T) {
-	kittest.RunCompletionSuite(t, func(t *testing.T, path string) kittest.RunStoreCloser { return openJ(t, path) })
-}
-
 func delivery(key string) core.Delivery {
 	return core.Delivery{Event: core.Event{Key: key, Kind: core.EventManual, Task: core.TaskRef{Tracker: "t", ID: "1"}}}
 }
@@ -96,6 +92,45 @@ func TestLegacySingleTaskIndexIsMigrated(t *testing.T) {
 	}
 	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "r2", Tracker: "t", TaskID: "1", Node: "b"}); !ok || err != nil {
 		t.Fatalf("migrated journal must allow parallel nodes on same task: ok=%v err=%v", ok, err)
+	}
+}
+
+// A journal written before session_id kept the session in recovery_json and pending output in
+// completion_json. It opens, its runs keep their session and branch, and the old columns are ignored.
+func TestJournalWithRecoveryAndCompletionColumnsIsMigrated(t *testing.T) {
+	p := jpath(t)
+	j := openJ(t, p)
+	if _, err := j.db.Exec(`ALTER TABLE runs DROP COLUMN session_id;
+		ALTER TABLE runs DROP COLUMN branch;
+		ALTER TABLE runs ADD COLUMN recovery_json TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN completion_json TEXT NOT NULL DEFAULT '';
+		CREATE INDEX runs_pending_completion ON runs (started_at) WHERE completion_json != '';
+		INSERT INTO runs (run_id, tracker, task_id, node, state, started_at, recovery_json, completion_json) VALUES
+			('saved', 't', '1', 'a', 'succeeded', '2026-01-01T00:00:00Z', '{"session_id":"s1","branch":"b1","definition_hash":"h"}', ''),
+			('broken', 't', '2', 'a', 'running', '2026-01-01T00:00:00Z', 'not json', '{"state":"succeeded"}')`); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	j = openJ(t, p)
+	defer j.Close()
+	ctx := context.Background()
+	if got, err := j.GetRun(ctx, "saved"); err != nil || got.SessionID != "s1" || got.Branch != "b1" {
+		t.Fatalf("saved run = %+v, %v; want session s1 on branch b1", got, err)
+	}
+	if got, err := j.GetRun(ctx, "broken"); err != nil || got.SessionID != "" || !got.Active() {
+		t.Fatalf("run with unreadable recovery = %+v, %v; want it active without a session", got, err)
+	}
+	if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "new", Tracker: "t", TaskID: "3", Node: "a", SessionID: "s3"}); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	var index int
+	if err := j.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'runs_pending_completion'`).Scan(&index); err != nil || index != 0 {
+		t.Fatalf("runs_pending_completion index left: %d, %v", index, err)
+	}
+	var current bool
+	if err := j.db.QueryRow(schemaCurrent).Scan(&current); err != nil || !current {
+		t.Fatalf("migrated schema current = %v, %v", current, err)
 	}
 }
 

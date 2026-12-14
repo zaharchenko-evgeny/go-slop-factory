@@ -14,7 +14,7 @@ import (
 // plugins/runtimekit, output modes in plugins/vcs, the schedule grammar and webhooks in plugins/triggerkit.
 var kernelForbidden = map[string]bool{
 	"Executor": true, "Agent": true, "Workspace": true, "WorkspaceSpec": true, "AgentCmd": true,
-	"AgentRunSpec": true, "Caps": true, "IsolationRank": true, "RunRecord": true, "RunCompletion": true,
+	"AgentRunSpec": true, "Caps": true, "IsolationRank": true, "RunRecord": true,
 	"SkillSpec": true, "MCPSpec": true, "ToolSpec": true, "RoleSpec": true, "AgentSpec": true,
 	"HarnessHuman": true, "ExecutorConfig": true, "LocalMCPBinding": true, "DefaultsConfig": true,
 	"OutputMode": true, "OutputReadOnly": true, "OutputCreatePR": true,

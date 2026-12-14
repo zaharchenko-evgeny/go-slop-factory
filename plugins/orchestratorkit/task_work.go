@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"strings"
 
@@ -81,8 +80,8 @@ func (s *Runtime) openTaskWork(ctx context.Context, def core.Definition, ref cor
 	envSpec := d.def.Factory.Environments[envName]
 	_, hasWrite := envSpec.WriteRepo()
 	branch := branchOverride
-	if branch == "" && latest != nil && latest.Recovery != nil && latest.Recovery.Branch != "" {
-		branch = latest.Recovery.Branch
+	if branch == "" && latest != nil && latest.Branch != "" {
+		branch = latest.Branch
 	}
 	if branch == "" && hasWrite {
 		branch = vcs.CanonicalBranch(d.def, envName, facts.Task)
@@ -121,8 +120,8 @@ func latestTaskRun(ctx context.Context, rs runtimekit.RunStore, ref core.TaskRef
 
 func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunID, roleName, agentName string, agent runtimekit.Agent) (runtimekit.Workspace, error) {
 	d := tw.d
-	taskKey, taskRoot, outDir, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
-	for _, p := range []string{outDir, skillsDir, configDir} {
+	taskKey, taskRoot, skillsDir, configDir := d.runDirs(tw.envName, tw.ref.ID, runID)
+	for _, p := range []string{skillsDir, configDir} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return runtimekit.Workspace{}, err
 		}
@@ -133,7 +132,7 @@ func (tw *taskWorkContext) prepareWorkspace(ctx context.Context, runID core.RunI
 		FactoryName: d.def.Factory.Name, RunID: runID, EnvironmentName: tw.envName,
 		Environment: tw.envSpec, Branch: tw.branch, Restore: restore,
 		StateDir: d.sd.Root(), WorkDirRoot: d.s.cfg.WorktreeRoot,
-		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir, OutDir: outDir,
+		TaskKey: taskKey, TaskRoot: taskRoot, SkillsDir: skillsDir, ConfigDir: configDir,
 		RoleName: roleName, AgentName: agentName,
 	})
 	if err != nil {
@@ -191,12 +190,7 @@ func (s *Runtime) ExecTask(ctx context.Context, def core.Definition, ref core.Ta
 	if err != nil {
 		return runtimekit.ExecResult{}, err
 	}
-	if tw.d.def.Dir != "" {
-		env["FACTORY_DIR"] = tw.d.def.Dir
-	}
-	maps.Copy(env, map[string]string{
-		"FACTORY_ENV": tw.envName, "FACTORY_TASK": tw.ref.ID, "FACTORY_TRACKER": tw.ref.Tracker,
-	})
+	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, "", runID)
 	handle, err := tw.d.ex.Start(ctx, ws, runtimekit.AgentCmd{
 		Binary: opts.Command[0], Args: opts.Command[1:], WorkDir: ws.WorkDir, Env: env,
 	})

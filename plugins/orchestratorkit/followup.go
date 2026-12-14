@@ -122,8 +122,8 @@ func (tw *taskWorkContext) resolveResumeSession(opts runtimekit.FollowupOpts, ha
 	if !wantResume || !tw.d.ex.Caps().RestoreWorkspace {
 		return ""
 	}
-	if tw.latest != nil && tw.latest.Recovery != nil && tw.latest.Recovery.SessionID != "" && tw.latest.Harness == harnessName {
-		return tw.latest.Recovery.SessionID
+	if tw.latest != nil && tw.latest.SessionID != "" && tw.latest.Harness == harnessName {
+		return tw.latest.SessionID
 	}
 	return ""
 }
@@ -171,12 +171,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
-	if tw.d.def.Dir != "" {
-		env["FACTORY_DIR"] = tw.d.def.Dir
-	}
-	env["FACTORY_ENV"] = tw.envName
-	env["FACTORY_TASK"] = tw.ref.ID
-	env["FACTORY_TRACKER"] = tw.ref.Tracker
+	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, ag.nodeName, runID)
 	var nodeSettings map[string]any
 	if ag.nodeName != "" {
 		nodeSettings = tw.d.def.Workflow.Nodes[ag.nodeName].Settings
@@ -193,7 +188,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 		RunID: runID, Node: ag.nodeName, Model: ag.model, Reasoning: ag.agentSpec.Reasoning,
 		TrackSession: true, ResumeSessionID: resumeID,
 		PromptText: prompt, PromptFile: promptFile,
-		WorkDir: ws.WorkDir, SkillsDir: ws.SkillsDir, ConfigDir: ws.ConfigDir, OutDir: ws.OutDir,
+		WorkDir: ws.WorkDir, SkillsDir: ws.SkillsDir, ConfigDir: ws.ConfigDir,
 		MCPs: mcps, Env: env, Settings: settings,
 	})
 }
@@ -253,14 +248,13 @@ func followupReport(node, outcome, note, stdout string) core.OutcomeReport {
 	return rep
 }
 
-func (tw *taskWorkContext) finalizeFollowupRun(runID core.RunID, ag resolvedFollowupAgent, cmd runtimekit.AgentCmd, recovery *runtimekit.RunRecovery, capturedSession string, out *runtimekit.RunOutput, requestedOutcome string) string {
+func (tw *taskWorkContext) finalizeFollowupRun(runID core.RunID, ag resolvedFollowupAgent, cmd runtimekit.AgentCmd, capturedSession string, out *runtimekit.RunOutput, requestedOutcome string) string {
 	d := tw.d
 	bg := context.WithoutCancel(context.Background())
 	if capturedSession == "" {
 		if parsed := scanSessionFromOutput(out.Stdout, cmd.SessionFromLine); parsed != "" {
 			capturedSession = parsed
-			recovery.SessionID = parsed
-			_ = d.checkpoint(bg, runID, recovery)
+			_ = d.j.UpdateRun(bg, runID, runtimekit.RunUpdate{SessionID: parsed})
 		}
 	}
 	if parsed, ok := d.parseRunUsage(ag.harness, runID, *out); ok {
@@ -296,13 +290,11 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		return runtimekit.FollowupResult{}, err
 	}
 	capturedSession := cmd.SessionID
-	recovery := &runtimekit.RunRecovery{SessionID: capturedSession, Branch: tw.branch}
-	_ = d.checkpoint(ctx, runID, recovery)
+	_ = d.j.UpdateRun(ctx, runID, runtimekit.RunUpdate{SessionID: capturedSession, Branch: tw.branch})
 	if cmd.SessionFromLine != nil {
 		cmd.Stdout = &sessionCapture{parse: cmd.SessionFromLine, save: func(id string) error {
 			capturedSession = id
-			recovery.SessionID = id
-			return d.checkpoint(context.WithoutCancel(ctx), runID, recovery)
+			return d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{SessionID: id})
 		}}
 	}
 	handle, err := d.ex.Start(ctx, ws, cmd)
@@ -317,7 +309,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		_ = d.j.FinishRun(context.WithoutCancel(ctx), runID, core.RunStateFailed, "failed", err.Error())
 		return runtimekit.FollowupResult{}, fmt.Errorf("collect followup output: %w", err)
 	}
-	capturedSession = tw.finalizeFollowupRun(runID, ag, cmd, recovery, capturedSession, &out, opts.Outcome)
+	capturedSession = tw.finalizeFollowupRun(runID, ag, cmd, capturedSession, &out, opts.Outcome)
 	res := runtimekit.FollowupResult{
 		RunID: runID, Tracker: tw.ref.Tracker, TaskID: tw.ref.ID, Environment: tw.envName,
 		Node: ag.nodeName, Agent: ag.agentName, Model: ag.model, Harness: ag.harnessName,

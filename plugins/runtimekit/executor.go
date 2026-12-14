@@ -64,10 +64,9 @@ type WorkspaceSpec struct {
 	StateDir        string
 	WorkDirRoot     string
 	TaskKey         string // stable per-task key ("<env>-<task>") for optional container/workspace reuse
-	TaskRoot        string // host directory mounted once for reused task containers (holds per-run out/cfg/skills)
+	TaskRoot        string // host directory mounted once for reused task containers (holds per-run cfg/skills)
 	SkillsDir       string
 	ConfigDir       string
-	OutDir          string
 	DefinitionDir   string // host path of the definition, mounted read-only at the same path
 	EngineBinary    string // host path of a linux/<arch> factory binary for container executors
 	RoleName        string // role of the run, so a container target installs its tools
@@ -85,7 +84,6 @@ type Workspace struct {
 	WriteRepos  []string          // names of all writable repos, in declaration order
 	RepoDirs    map[string]string // repo name -> path
 	ReadOnlySet map[string]bool
-	OutDir      string
 	SkillsDir   string
 	ConfigDir   string
 	Meta        map[string]string // executor-specific metadata (e.g., container ID)
@@ -129,7 +127,6 @@ type AgentRunSpec struct {
 	WorkDir         string
 	SkillsDir       string
 	ConfigDir       string
-	OutDir          string
 	MCPs            map[string]LocalMCPBinding
 	Env             map[string]string
 	Settings        map[string]any
@@ -142,14 +139,13 @@ type RunHandle struct {
 	StartedAt  time.Time
 }
 
-// RunOutput holds the collected exit status, logs, usage, and parsed OutcomeReport from a finished run.
+// RunOutput holds the collected exit status, logs and usage of a finished run.
 type RunOutput struct {
 	RunID    core.RunID
 	State    core.RunState
 	ExitCode int
 	Stdout   string
 	Stderr   string
-	Outcome  *core.OutcomeReport
 	Usage    core.RunUsage
 }
 

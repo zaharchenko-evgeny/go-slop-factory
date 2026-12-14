@@ -30,12 +30,11 @@ var errTaskLeased = errors.New("task is leased locally")
 // errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
 var errStarted = errors.New("run.start key already ran")
 
-// Journal is what the runtime needs from its journal plugin: the delivery inbox and ledger,
-// the run store, and durable run completions.
+// Journal is what the runtime needs from its journal plugin: the delivery inbox and ledger, and
+// the run store.
 type Journal interface {
 	core.DeliveryJournal
 	runtimekit.RunStore
-	runtimekit.RunCompletionStore
 }
 
 // stageEntriesOf is j as the engine's stage-entry reader, when the journal records entries.
@@ -264,6 +263,39 @@ func (d *driver) cancelRuns(ctx context.Context, rs *runSet, eff core.Effect, fa
 	return nil
 }
 
+// CancelTaskRuns applies a run.cancel effect from outside a running driver (for example, `factory
+// outcome` inside a sibling agent run) by opening the surface's journal and stopping matching
+// active runs via their recorded process groups.
+func CancelTaskRuns(ctx context.Context, def core.Definition, surfaceName string, reg *core.Registry, eff core.Effect, facts core.Facts) error {
+	sc, ok := def.Factory.Surfaces[surfaceName]
+	if !ok {
+		return fmt.Errorf("unknown surface %q", surfaceName)
+	}
+	var cfg Config
+	cfg.SurfaceConfig = sc
+	if err := sc.Decode(&cfg); err != nil {
+		return fmt.Errorf("decode surface %q: %w", surfaceName, err)
+	}
+	rt, err := New(Options{Name: surfaceName, Config: cfg, Registry: reg, DefaultExecutorType: "worktree", Logf: func(string, ...any) {}})
+	if err != nil {
+		return err
+	}
+	cw, err := rt.Validate(def)
+	if err != nil {
+		return err
+	}
+	sd, err := rt.StateDir(def)
+	if err != nil {
+		return err
+	}
+	d, err := rt.newDriver(ctx, def, cw, sd)
+	if err != nil {
+		return err
+	}
+	defer d.close(ctx)
+	return d.cancelRuns(ctx, nil, eff, facts)
+}
+
 // drivePending drives and settles the pending deliveries of ref, such as a Submit that left run.start
 // effects to launch, before the caller probes the task. The lock of ref must be held.
 func (d *driver) drivePending(ctx context.Context, envName string, ref core.TaskRef, step bool) (*core.TickResult, error) {
@@ -292,12 +324,7 @@ func (d *driver) drivePending(ctx context.Context, envName string, ref core.Task
 			}
 			continue
 		}
-		res, deferred, err := d.drive(ctx, envName, ref, step, &dl)
-		if deferred {
-			d.dl.Release(dl.Event.Key)
-		} else {
-			d.settle(ctx, dl.Event.Key, err)
-		}
+		res, err := d.drive(ctx, envName, ref, step, &dl)
 		last = cmp.Or(res, last)
 		if err != nil {
 			for _, left := range mine[i+1:] {

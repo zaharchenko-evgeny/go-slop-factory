@@ -25,7 +25,7 @@ type runPublication struct {
 	Body      string            `json:"body,omitempty"`
 }
 
-func (d *driver) runPublication(ctx context.Context, envName string, repos []core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, rep *core.OutcomeReport) (*runPublication, error) {
+func (d *driver) runPublication(ctx context.Context, envName string, repos []core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, summary string) (*runPublication, error) {
 	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
@@ -55,11 +55,11 @@ func (d *driver) runPublication(ctx context.Context, envName string, repos []cor
 			return nil, nil
 		}
 	}
-	body := firstNonEmpty(rep.DataString("summary"), rep.Note)
+	body := summary
 	if strings.HasPrefix(facts.Task.URL, "http://") || strings.HasPrefix(facts.Task.URL, "https://") {
 		body += "\n\nTask: " + facts.Task.URL
 	}
-	title := firstNonEmpty(rep.DataString("title"), facts.Task.Title)
+	title := facts.Task.Title
 	return &runPublication{
 		VCS: name, Targets: targets, ConfigDir: ws.ConfigDir, Branch: branch, OpenPR: openPR,
 		Title: title, Body: strings.TrimSpace(body),
@@ -101,7 +101,9 @@ func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPub
 		if err != nil {
 			return fmt.Errorf("read task %s for publication: %w", run.TaskID, err)
 		}
-		if task.Closed || task.Stage != run.Stage {
+		// Skip publication only if the task was closed externally without reaching a workflow final stage
+		// (an agent's own `factory outcome` moving to a final stage such as `done` still publishes its commits).
+		if task.Closed && d.cw.Stages[task.Stage].Kind != core.StageFinal {
 			return nil
 		}
 	}
