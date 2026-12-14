@@ -142,7 +142,7 @@ surfaces:
   local:
     type: local
     executor: worktree
-    max_parallel: 2
+    max_parallel: 4
     poll_interval: 1m
     reconcile_interval: 5m
     journal: sqlite
