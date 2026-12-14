@@ -1,6 +1,7 @@
 package orchestratorkit
 
 import (
+	"context"
 	"sync"
 	"testing"
 
@@ -34,4 +35,31 @@ func openMemRuns(t *testing.T) kittest.OpenRuns {
 
 func TestMemRunsPassesRunStoreSuite(t *testing.T) {
 	kittest.RunStoreSuite(t, openMemRuns(t))
+}
+
+func TestMemRunsStageEntries(t *testing.T) {
+	reg := core.NewRegistry()
+	if err := reg.Register(none.Plugin()); err != nil {
+		t.Fatal(err)
+	}
+	j, err := reg.NewJournal(none.Name, core.JournalConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMemRuns(j)
+	ctx := context.Background()
+	ref := core.TaskRef{Tracker: "tasks", ID: "T-1"}
+	other := core.TaskRef{Tracker: "tasks", ID: "T-2"}
+	if got, err := m.StageEntries(ctx, "main", ref); err != nil || got != 1 {
+		t.Fatalf("initial StageEntries = %d, %v; want 1", got, err)
+	}
+	if err := m.EnterStage(ctx, "main", ref); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.StageEntries(ctx, "main", ref); err != nil || got != 2 {
+		t.Fatalf("after EnterStage = %d, %v; want 2", got, err)
+	}
+	if got, err := m.StageEntries(ctx, "main", other); err != nil || got != 1 {
+		t.Fatalf("other task StageEntries = %d, %v; want 1", got, err)
+	}
 }

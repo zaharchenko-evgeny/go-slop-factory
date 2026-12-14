@@ -16,13 +16,35 @@ import (
 // process tracks its own runs, and a restart forgets them.
 type memRuns struct {
 	core.DeliveryJournal
-	mu   sync.Mutex
-	runs []runtimekit.RunRecord // in claim order
+	mu           sync.Mutex
+	runs         []runtimekit.RunRecord // in claim order
+	stageEntries map[string]int
 }
 
-var _ Journal = (*memRuns)(nil)
+var (
+	_ Journal                = (*memRuns)(nil)
+	_ core.StageEntryJournal = (*memRuns)(nil)
+)
 
-func newMemRuns(j core.DeliveryJournal) *memRuns { return &memRuns{DeliveryJournal: j} }
+func newMemRuns(j core.DeliveryJournal) *memRuns {
+	return &memRuns{DeliveryJournal: j, stageEntries: map[string]int{}}
+}
+
+func (m *memRuns) StageEntries(_ context.Context, envName string, ref core.TaskRef) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stageEntries[envName+"|"+ref.String()] + 1, nil
+}
+
+func (m *memRuns) EnterStage(_ context.Context, envName string, ref core.TaskRef) error {
+	if ref.ID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stageEntries[envName+"|"+ref.String()]++
+	return nil
+}
 
 func (m *memRuns) find(id core.RunID) int {
 	return slices.IndexFunc(m.runs, func(r runtimekit.RunRecord) bool { return r.RunID == id })

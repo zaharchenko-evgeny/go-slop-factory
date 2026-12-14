@@ -35,11 +35,16 @@ func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.Ta
 		if pr, err = d.probeTask(ctx, envName, ref, facts.Task.Stage, probeCount, rs); err != nil {
 			return nil, ref, false, err
 		}
-	}
-	if nullResult(pr) {
-		// Self-heal: a due start stays undecided when no event reproduces its filter data.
-		if pr, err = d.probeStageStart(ctx, envName, ref, facts, probeCount, rs, first); err != nil {
-			return nil, ref, false, err
+		if pr == nil || (!pr.StageChanged && len(pr.Starts) == 0) {
+			// Self-heal: a due start stays undecided when no event reproduces its filter data,
+			// even when a probe produced a repeating non-moving effect such as pr.mirror_stage.
+			stagePr, err := d.probeStageStart(ctx, envName, ref, facts, probeCount, rs, first)
+			if err != nil {
+				return nil, ref, false, err
+			}
+			if !nullResult(stagePr) {
+				pr = stagePr
+			}
 		}
 	}
 	return pr, ref, false, nil
