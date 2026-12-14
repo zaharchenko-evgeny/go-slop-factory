@@ -12,15 +12,17 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// preparePromptAndSkills materializes role skills, writes the generated per-run factory-node skill,
-// renders the role prompt, and appends the task context so every agent run receives both its role
-// instructions and the task data (including offline trackers unreachable from inside sandboxes).
+// preparePromptAndSkills writes the embedded and per-run node skills, renders the role prompt, and
+// appends the absolute path of every skill and the task context so every agent run receives its
+// instructions, the skills it can read, and the task data (including offline trackers unreachable
+// from inside sandboxes). Checked-in and cached skills are read where they are: no run copies them
+// into the project checkout or into the run directory.
 func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string, facts core.Facts, ws runtimekit.Workspace, branch string) (string, error) {
+	if err := runtimekit.WriteEmbeddedSkills(ws.SkillsDir, d.embedded); err != nil {
+		return "", fmt.Errorf("write embedded skills: %w", err)
+	}
 	var prompt string
 	if roleName != "" {
-		if _, err := runtimekit.MaterializeSkills(d.def, roleName, d.sd.SkillsCacheDir(), ws.SkillsDir, d.embedded); err != nil {
-			return "", fmt.Errorf("materialize skills: %w", err)
-		}
 		envSpec := d.def.Factory.Environments[meta.Environment]
 		repoNames := make([]string, 0, len(envSpec.Repos))
 		for _, r := range envSpec.Repos {
@@ -35,22 +37,47 @@ func (d *driver) preparePromptAndSkills(meta runtimekit.RunMeta, roleName string
 		if err != nil {
 			return "", fmt.Errorf("render prompt: %w", err)
 		}
-	} else if err := runtimekit.WriteEmbeddedSkills(ws.SkillsDir, d.embedded); err != nil {
-		return "", fmt.Errorf("write embedded skills: %w", err)
 	}
+	nodeSkill := ""
 	if desc, err := core.DescribeNode(d.cw, meta.Node); err == nil {
-		if err := runtimekit.WriteNodeSkill(ws.SkillsDir, desc, facts.Task.Stage); err != nil {
+		if nodeSkill, err = runtimekit.WriteNodeSkill(ws.SkillsDir, desc, facts.Task.Stage); err != nil {
 			return "", fmt.Errorf("write node skill: %w", err)
 		}
 	}
-	if taskBlock := formatTaskPromptSection(facts); taskBlock != "" {
-		if strings.TrimSpace(prompt) != "" {
-			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + taskBlock
-		} else {
-			prompt = taskBlock
-		}
+	skills, err := runtimekit.ResolveSkills(d.def, roleName, d.sd.SkillsCacheDir(), ws.SkillsDir, d.embedded)
+	if err != nil {
+		return "", fmt.Errorf("resolve skills: %w", err)
 	}
-	return prompt, nil
+	return appendSection(appendSection(prompt, formatSkillsPromptSection(skills, nodeSkill)), formatTaskPromptSection(facts)), nil
+}
+
+// formatSkillsPromptSection names every skill by the absolute path of its SKILL.md, so a harness
+// with no sibling skill discovery still finds it. nodeSkill is empty when none was written.
+func formatSkillsPromptSection(skills []runtimekit.SkillPath, nodeSkill string) string {
+	if len(skills) == 0 && nodeSkill == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Skills\n\n")
+	b.WriteString("Read a skill's `SKILL.md` before you use it. Every path below is absolute and readable from any working directory; a path a skill names resolves from that skill's own directory.\n\n")
+	if nodeSkill != "" {
+		fmt.Fprintf(&b, "- `factory-node`: %s\n", nodeSkill)
+	}
+	for _, s := range skills {
+		fmt.Fprintf(&b, "- `%s`: %s\n", s.Name, s.Path)
+	}
+	return b.String()
+}
+
+// appendSection adds section to prompt, keeping one blank line between them.
+func appendSection(prompt, section string) string {
+	if strings.TrimSpace(section) == "" {
+		return prompt
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return section
+	}
+	return strings.TrimRight(prompt, "\n") + "\n\n" + section
 }
 
 func formatTaskPromptSection(facts core.Facts) string {

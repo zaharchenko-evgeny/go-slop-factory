@@ -108,6 +108,77 @@ func TestMaterializeSkills(t *testing.T) {
 	}
 }
 
+func TestResolveSkillsReadsInPlace(t *testing.T) {
+	def := newDef(t)
+	write(t, def.Dir, "skills/gates/SKILL.md", "gates")
+	write(t, def.Dir, "skills/gates/gates.sh", "#!/bin/sh\n")
+	sum, err := HashPath(filepath.Join(def.Dir, "skills/gates"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(t.TempDir(), "skills-cache")
+	write(t, cache, "ext/SKILL.md", "external")
+	embeddedFS := map[string][]byte{"factory-step/SKILL.md": []byte("step")}
+	runSkills := filepath.Join(t.TempDir(), "run-skills")
+	if err := WriteEmbeddedSkills(runSkills, embeddedFS); err != nil {
+		t.Fatal(err)
+	}
+	def.Factory = Set(def.Factory, Declared{
+		Skills: map[string]SkillSpec{
+			"gates": {Path: "skills/gates", SHA256: sum},
+			"ext":   {Source: "github.com/example/skills"},
+		},
+		Roles: map[string]RoleSpec{"dev": {Skills: []string{"gates", "ext"}}},
+	})
+	got, err := ResolveSkills(def, "dev", cache, runSkills, embeddedFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.Abs(def.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SkillPath{
+		{Name: "factory-step", Path: filepath.Join(runSkills, "factory-step", "SKILL.md")},
+		{Name: "gates", Path: filepath.Join(dir, "skills", "gates", "SKILL.md")},
+		{Name: "ext", Path: filepath.Join(cache, "ext", "SKILL.md")},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("skills = %v, want %v", got, want)
+	}
+	for _, s := range got {
+		if !filepath.IsAbs(s.Path) {
+			t.Errorf("%s: %q is not absolute", s.Name, s.Path)
+		}
+		if _, err := os.Stat(s.Path); err != nil {
+			t.Errorf("%s: %v", s.Name, err)
+		}
+	}
+	// A relative reference inside a definition skill keeps working: the skill is read where it is.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(got[1].Path), "gates.sh")); err != nil {
+		t.Fatalf("sibling file: %v", err)
+	}
+	// A roleless node gets the embedded guidance and no role error.
+	if bare, err := ResolveSkills(def, "", cache, runSkills, embeddedFS); err != nil || len(bare) != 1 || bare[0].Name != "factory-step" {
+		t.Fatalf("roleless skills = %v, %v", bare, err)
+	}
+	if _, err := ResolveSkills(def, "nope", cache, runSkills, embeddedFS); err == nil || !strings.Contains(err.Error(), `unknown role "nope"`) {
+		t.Fatalf("want unknown role, got %v", err)
+	}
+
+	write(t, def.Dir, "skills/gates/SKILL.md", "tampered")
+	if _, err := ResolveSkills(def, "dev", cache, runSkills, embeddedFS); err == nil || !strings.Contains(err.Error(), `skill "gates"`) {
+		t.Fatalf("want gates mismatch, got %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(cache, "ext")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, def.Dir, "skills/gates/SKILL.md", "gates")
+	if _, err := ResolveSkills(def, "dev", cache, runSkills, embeddedFS); err == nil || !strings.Contains(err.Error(), `skill "ext"`) {
+		t.Fatalf("want missing cache entry, got %v", err)
+	}
+}
+
 func TestEmbeddedSkillFiles(t *testing.T) {
 	files, err := EmbeddedSkillFiles()
 	if err != nil {

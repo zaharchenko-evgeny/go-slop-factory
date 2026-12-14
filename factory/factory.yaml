@@ -78,7 +78,7 @@ skills:
   pr: { path: skills/pr, sha256: d7579b2cc9ebcfac9815a95326a20f27461b0e5bfd89253099b15c14d39aa5a4 }
   principle-test-behavior-not-implementation: { path: skills/principle-test-behavior-not-implementation, sha256: 51fef59c544f3ae961919dce0acc8790256e05fbf04fec8f4aa7a8e21d5fd81a }
   quality-gates: { path: skills/quality-gates, sha256: 2ac540a39aed6b85354acda7f8321a411a9638a227bda87611e3028e36a7761f }
-  resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: fe09252e63af7ccfa37498cd194af3097e1ce40467343dee44d245a98f7e6c80 }
+  resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: c6fea67c7ecc469a16a840306115cfb77c4c81f72af34054c9d5807fd55c59b1 }
   review-plan: { path: skills/review-plan, sha256: 2de68ccbeeff60bbba929095e27f17930e2e2c251c4e5ccc8f1b87ba285d7440 }
   simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
   to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }

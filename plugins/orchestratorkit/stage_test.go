@@ -5,9 +5,33 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
+
+func TestFormatSkillsPromptSectionNamesAbsolutePaths(t *testing.T) {
+	if got := formatSkillsPromptSection(nil, ""); got != "" {
+		t.Fatalf("empty skills = %q", got)
+	}
+	got := formatSkillsPromptSection([]runtimekit.SkillPath{{Name: "gates", Path: "/def/skills/gates/SKILL.md"}}, "/state/runs/r1/skills/factory-node/SKILL.md")
+	for _, want := range []string{
+		"## Skills",
+		"- `factory-node`: /state/runs/r1/skills/factory-node/SKILL.md",
+		"- `gates`: /def/skills/gates/SKILL.md",
+		"resolves from that skill's own directory",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("skills section missing %q:\n%s", want, got)
+		}
+	}
+	if !strings.HasPrefix(appendSection("role prompt", got), "role prompt\n\n## Skills") {
+		t.Fatalf("prompt = %q", appendSection("role prompt", got))
+	}
+	if appendSection("only role", "") != "only role" || appendSection("", got) != got {
+		t.Fatal("appendSection must keep an empty section out and a prompt-less run intact")
+	}
+}
 
 func TestFormatTaskPromptSectionIncludesTitleBodyAndComments(t *testing.T) {
 	tf := core.TaskFacts{

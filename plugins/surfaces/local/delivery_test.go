@@ -251,6 +251,11 @@ func TestAgentWithoutRoleRunsAsScriptedNode(t *testing.T) {
 	if n := succeeded(f.runs(), "script", "T-1"); n != 1 || f.task().Stage != "done" {
 		t.Fatalf("script ran %d times, stage %q: %+v", n, f.task().Stage, f.runs())
 	}
+	// No role means no role prompt, but the embedded guidance still reaches the run by its path.
+	got := prompts(t, f)
+	if len(got) != 1 || !strings.Contains(got[0], "factory-step/SKILL.md") {
+		t.Fatalf("roleless prompt = %q", got)
+	}
 }
 
 // A run refused because a human took the task lease never started. The run.finished whose tick

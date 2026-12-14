@@ -87,7 +87,7 @@ Outcomes: `opened`, `updated`.
 The branch `arch/fixture-investigate` already passed local review and is pushed on `origin`. Do not modify code.
 
 1. **No PR yet (`gh pr view` finds none)**:
-   - Follow the `pr` skill (`$FACTORY_SKILLS_DIR/pr/SKILL.md`) to write a clean PR title and body (`## Summary`, `## Evidence`, `## Merge Danger`, closing `#<ticket>`).
+   - Follow the `pr` skill (`$FACTORY_DIR/skills/pr/SKILL.md`) to write a clean PR title and body (`## Summary`, `## Evidence`, `## Merge Danger`, closing `#<ticket>`).
    - Open the PR directly with `gh pr create --head arch/fixture-investigate --title "..." --body "..."`.
    - Report `opened` with the PR URL and short summary in `--summary`.
 2. **PR already exists**:

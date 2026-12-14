@@ -29,10 +29,14 @@ func TestWriteNodeSkill(t *testing.T) {
 		}},
 	}
 	dir := t.TempDir()
-	if err := runtimekit.WriteNodeSkill(dir, desc, "in-review"); err != nil {
+	path, err := runtimekit.WriteNodeSkill(dir, desc, "in-review")
+	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "factory-node", "SKILL.md"))
+	if path != filepath.Join(dir, "factory-node", "SKILL.md") {
+		t.Fatalf("path = %q", path)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

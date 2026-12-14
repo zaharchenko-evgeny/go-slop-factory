@@ -25,7 +25,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Placeholders
 
-`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{skills_dir}` (path of the materialized skills, same as `$FACTORY_SKILLS_DIR`), `{work_dir}`, `{task_id}`, `{env}`, `{branch}`.
+`{model}`, `{reasoning}`, `{prompt_file}` (path of the rendered prompt), `{prompt}` (prompt text), `{mcp_config}` (path of the MCP config file), `{run_id}`, `{node}`, `{skills_dir}` (path of the run's embedded and node skills, same as `$FACTORY_SKILLS_DIR`; the prompt names every skill by its absolute `SKILL.md` path), `{work_dir}`, `{task_id}`, `{env}`, `{branch}`.
 
 - An unknown lowercase placeholder such as `{modle}` fails the run. Text like `{"a":1}` is not a placeholder.
 - A plain string argument keeps an empty expansion as an empty argument.
