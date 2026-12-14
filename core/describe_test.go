@@ -47,6 +47,9 @@ func TestDescribeNodeExtractsOutcomesEffectsAndInputs(t *testing.T) {
 	if len(ch.Inputs) != 2 || ch.Inputs[0].Field != "reason" || ch.Inputs[1].Field != "summary" {
 		t.Fatalf("expected reason and summary inputs, got %+v", ch.Inputs)
 	}
+	if ch.Inputs[0].Flag != "--reason" || ch.Stage != "changes-requested" || ch.Command != `factory outcome changes --reason "..." --summary "..."` {
+		t.Fatalf("unexpected flag, stage or command: %+v", ch)
+	}
 
 	if err := core.ValidateOutcome(cw, "review", "approve"); err != nil {
 		t.Fatalf("expected valid outcome approve, got %v", err)

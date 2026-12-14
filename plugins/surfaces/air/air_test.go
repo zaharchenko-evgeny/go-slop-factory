@@ -741,7 +741,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		}
 	}
 	prompt := dev["prompt"].(string)
-	for _, want := range []string{"factory --surface air begin --task <task id> --node dev --env main", "roles/dev/role.md", "factory --surface air outcome"} {
+	for _, want := range []string{"FACTORY_SURFACE=air FACTORY_NODE=dev FACTORY_TASK=<task id>", "Run `factory begin`.", "roles/dev/role.md", "`factory outcome <outcome> [flags]`"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -1659,7 +1659,7 @@ func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	devPrompt, _ := e.fake.auto("fx/dev@main")["prompt"].(string)
-	if !strings.Contains(devPrompt, `factory --surface air ask tracker "<question>" --wait 30m`) {
+	if !strings.Contains(devPrompt, `factory ask tracker "<question>" --wait 30m`) {
 		t.Fatalf("dev automation prompt missing role-driven ask command:\n%s", devPrompt)
 	}
 	reviewAuto := e.fake.auto("fx/review@main")

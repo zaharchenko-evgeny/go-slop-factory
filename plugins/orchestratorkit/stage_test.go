@@ -58,6 +58,9 @@ func TestPreparePromptNamesSkillsInPlace(t *testing.T) {
 				t.Fatalf("role %q: skill %s is not readable: %v", role, m[1], err)
 			}
 		}
+		if !strings.Contains(prompt, "## Node `dev`") {
+			t.Fatalf("role %q: the prompt lacks the generated node instructions:\n%s", role, prompt)
+		}
 		if strings.Join(got, ",") != strings.Join(wantSkills, ",") {
 			t.Fatalf("role %q: prompt names skills %v, want %v\n%s", role, got, wantSkills, prompt)
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -189,7 +190,8 @@ func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jso
 	if err != nil {
 		return err
 	}
-	cliDesc := formatNodeDescription(cw, desc)
+	// Inside a run, FACTORY_ENV and FACTORY_STAGE make the instructions match the run prompt.
+	cliDesc := formatNodeDescription(cw, desc, os.Getenv("FACTORY_STAGE"), askkit.NodeAsk(cw.Definition, os.Getenv("FACTORY_ENV"), target))
 	if jsonOut {
 		return writeJSON(a.Stdout, cliDesc)
 	}
@@ -223,59 +225,25 @@ func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jso
 			}
 			fmt.Fprintf(a.Stdout, "    inputs: %s\n", strings.Join(flags, ", "))
 		}
-		fmt.Fprintf(a.Stdout, "    cmd:    %s\n", o.ExampleCmd)
+		fmt.Fprintf(a.Stdout, "    cmd:    %s\n", o.Command)
 	}
 	return nil
 }
 
-type cliInputSpec struct {
-	Var   string `json:"var"`
-	Field string `json:"field"`
-	Flag  string `json:"flag"`
-}
-
-type cliOutcomeDescription struct {
-	Name       string                   `json:"name"`
-	If         string                   `json:"if,omitempty"`
-	Else       string                   `json:"else,omitempty"`
-	Inputs     []cliInputSpec           `json:"inputs,omitempty"`
-	Effects    []core.EffectDescription `json:"effects,omitempty"`
-	ExampleCmd string                   `json:"example_cmd"`
-}
-
+// cliNodeDescription is the `factory --json describe --node` answer: core.DescribeNode plus the node's
+// output mode and the instructions generated from it.
 type cliNodeDescription struct {
-	Node         string                  `json:"node"`
-	Agent        string                  `json:"agent"`
-	Output       vcs.OutputMode          `json:"output,omitempty"`
-	When         string                  `json:"when,omitempty"`
-	Environments []string                `json:"environments,omitempty"`
-	Settings     map[string]any          `json:"settings,omitempty"`
-	Outcomes     []cliOutcomeDescription `json:"outcomes"`
+	Node         string                    `json:"node"`
+	Agent        string                    `json:"agent"`
+	Output       vcs.OutputMode            `json:"output,omitempty"`
+	When         string                    `json:"when,omitempty"`
+	Environments []string                  `json:"environments,omitempty"`
+	Settings     map[string]any            `json:"settings,omitempty"`
+	Outcomes     []core.OutcomeDescription `json:"outcomes"`
+	Instructions string                    `json:"instructions"`
 }
 
-func formatNodeDescription(cw *core.CompiledWorkflow, desc core.NodeDescription) cliNodeDescription {
-	outcomes := make([]cliOutcomeDescription, 0, len(desc.Outcomes))
-	for _, o := range desc.Outcomes {
-		inputs := make([]cliInputSpec, 0, len(o.Inputs))
-		parts := []string{"factory", "outcome", o.Name}
-		for _, in := range o.Inputs {
-			fl := "--" + strings.ReplaceAll(in.Field, "_", "-")
-			inputs = append(inputs, cliInputSpec{
-				Var:   in.Var,
-				Field: in.Field,
-				Flag:  fl,
-			})
-			parts = append(parts, fmt.Sprintf("%s <%s>", fl, in.Field))
-		}
-		outcomes = append(outcomes, cliOutcomeDescription{
-			Name:       o.Name,
-			If:         o.If,
-			Else:       o.Else,
-			Inputs:     inputs,
-			Effects:    o.Effects,
-			ExampleCmd: strings.Join(parts, " "),
-		})
-	}
+func formatNodeDescription(cw *core.CompiledWorkflow, desc core.NodeDescription, launchStage string, ask *runtimekit.NodeAsk) cliNodeDescription {
 	return cliNodeDescription{
 		Node:         desc.Node,
 		Agent:        desc.Agent,
@@ -283,6 +251,7 @@ func formatNodeDescription(cw *core.CompiledWorkflow, desc core.NodeDescription)
 		When:         desc.When,
 		Environments: desc.Environments,
 		Settings:     desc.Settings,
-		Outcomes:     outcomes,
+		Outcomes:     desc.Outcomes,
+		Instructions: runtimekit.RenderNodeInstructions(desc, launchStage, ask),
 	}
 }

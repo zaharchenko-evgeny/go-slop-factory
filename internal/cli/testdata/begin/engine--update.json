@@ -5,6 +5,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `update`\n\nThis run of node `update` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n\n### Outcomes\n\n#### `resolved`\n\n- Command: `factory outcome resolved --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `local-review`.\n\n#### `unresolvable`\n\n- Command: `factory outcome unresolvable --reason \"...\"`\n- Flag `--reason` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `blocked`.\n",
   "launch_stage": "ready",
   "node": "update",
   "outcomes": [
@@ -14,7 +15,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -32,7 +35,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome resolved --summary \u003csummary\u003e"
+      "stage": "local-review",
+      "command": "factory outcome resolved --summary \"...\""
     },
     {
       "name": "unresolvable",
@@ -40,7 +44,9 @@
         {
           "var": "$run.reason",
           "field": "reason",
-          "flag": "--reason"
+          "flag": "--reason",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -58,7 +64,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome unresolvable --reason \u003creason\u003e"
+      "stage": "blocked",
+      "command": "factory outcome unresolvable --reason \"...\""
     }
   ],
   "output": "as-instructed",

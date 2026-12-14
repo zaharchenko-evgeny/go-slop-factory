@@ -5,6 +5,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `publish`\n\nThis run of node `publish` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n\n### Outcomes\n\n#### `opened`\n\n- Command: `factory outcome opened --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `pr-checks`.\n\n#### `updated`\n\n- Command: `factory outcome updated --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `pr-checks`.\n",
   "launch_stage": "ready",
   "node": "publish",
   "outcomes": [
@@ -14,7 +15,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -32,7 +35,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome opened --summary \u003csummary\u003e"
+      "stage": "pr-checks",
+      "command": "factory outcome opened --summary \"...\""
     },
     {
       "name": "updated",
@@ -40,7 +44,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -58,7 +64,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome updated --summary \u003csummary\u003e"
+      "stage": "pr-checks",
+      "command": "factory outcome updated --summary \"...\""
     }
   ],
   "output": "as-instructed",

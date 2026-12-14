@@ -5,6 +5,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `review`\n\nThis run of node `review` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n\n### Outcomes\n\n#### `approve`\n\n- Command: `factory outcome approve --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `pr-publish`.\n\n#### `changes`\n\n- Command: `factory outcome changes --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `local-fix`.\n",
   "launch_stage": "ready",
   "node": "review",
   "outcomes": [
@@ -14,7 +15,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -32,7 +35,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome approve --summary \u003csummary\u003e"
+      "stage": "pr-publish",
+      "command": "factory outcome approve --summary \"...\""
     },
     {
       "name": "changes",
@@ -40,7 +44,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -58,7 +64,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome changes --summary \u003csummary\u003e"
+      "stage": "local-fix",
+      "command": "factory outcome changes --summary \"...\""
     }
   ],
   "output": "read-only",

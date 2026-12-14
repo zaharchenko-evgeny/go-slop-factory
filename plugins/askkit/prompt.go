@@ -1,6 +1,9 @@
 package askkit
 
-import "github.com/zaharchenko-evgeny/go-slop-factory/core"
+import (
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+)
 
 // AskPromptData exposes an AskPolicy as a template-friendly map for prompts and JSON output.
 func AskPromptData(p AskPolicy, surface string) map[string]any {
@@ -13,6 +16,16 @@ func AskPromptData(p AskPolicy, surface string) map[string]any {
 		"example_cmd":      AskCommandExample(p, surface),
 		"send_cmd":         AskSendExample(p, surface),
 	}
+}
+
+// NodeAsk is the ask guidance of the generated node instructions, nil when the node may not ask. Its
+// command names no surface: inside a run FACTORY_SURFACE binds it.
+func NodeAsk(def core.Definition, envName, nodeName string) *runtimekit.NodeAsk {
+	p, err := ResolveAskPolicy(def, envName, nodeName)
+	if err != nil || !p.Enabled {
+		return nil
+	}
+	return &runtimekit.NodeAsk{Command: AskCommandExample(p, ""), FallbackOutcome: p.FallbackOutcome}
 }
 
 // PromptEntry is the ask entry of prompt data: the policy when the node may ask, nil otherwise.

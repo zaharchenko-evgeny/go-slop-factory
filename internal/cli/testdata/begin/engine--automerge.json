@@ -5,6 +5,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `automerge`\n\nThis run of node `automerge` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n\n### Outcomes\n\n#### `merge`\n\n- Command: `factory outcome merge --summary \"...\"`\n- Flag `--summary` (string): comment text\n- If `hasLabel(\"risk:low\") \u0026\u0026 pr != null \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind \u0026\u0026 !pr.human_changes_requested_at_head \u0026\u0026 !pr.bot_changes_requested_at_head`: effects `comment.upsert`, `merge`, `stage.set`; moves the task to stage `done`.\n- Otherwise (the effects of `needs-review`): effects `comment.upsert`, `stage.set`; moves the task to stage `needs-review`.\n\n#### `needs-review`\n\n- Command: `factory outcome needs-review --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `needs-review`.\n",
   "launch_stage": "ready",
   "node": "automerge",
   "outcomes": [
@@ -16,7 +17,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -40,7 +43,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome merge --summary \u003csummary\u003e"
+      "stage": "done",
+      "command": "factory outcome merge --summary \"...\""
     },
     {
       "name": "needs-review",
@@ -48,7 +52,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -66,7 +72,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome needs-review --summary \u003csummary\u003e"
+      "stage": "needs-review",
+      "command": "factory outcome needs-review --summary \"...\""
     }
   ],
   "output": "read-only",

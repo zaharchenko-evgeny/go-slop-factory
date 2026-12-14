@@ -5,6 +5,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `intake`\n\nThis run of node `intake` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n\n### Outcomes\n\n#### `ask`\n\n- Command: `factory outcome ask --questions \"...\"`\n- Flag `--questions` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `needs-answers`.\n\n#### `investigate`\n\n- Command: `factory outcome investigate --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `investigating`.\n\n#### `ready-high`\n\n- Command: `factory outcome ready-high --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `label.set`, `comment.upsert`, `stage.set`; moves the task to stage `ready`.\n\n#### `ready-low`\n\n- Command: `factory outcome ready-low --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `label.set`, `comment.upsert`, `stage.set`; moves the task to stage `ready`.\n\n#### `reject`\n\n- Command: `factory outcome reject --reason \"...\"`\n- Flag `--reason` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `not-actionable`.\n",
   "launch_stage": "ready",
   "node": "intake",
   "outcomes": [
@@ -14,7 +15,9 @@
         {
           "var": "$run.questions",
           "field": "questions",
-          "flag": "--questions"
+          "flag": "--questions",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -32,7 +35,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
+      "stage": "needs-answers",
+      "command": "factory outcome ask --questions \"...\""
     },
     {
       "name": "investigate",
@@ -40,7 +44,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -58,7 +64,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome investigate --summary \u003csummary\u003e"
+      "stage": "investigating",
+      "command": "factory outcome investigate --summary \"...\""
     },
     {
       "name": "ready-high",
@@ -66,7 +73,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -90,7 +99,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome ready-high --summary \u003csummary\u003e"
+      "stage": "ready",
+      "command": "factory outcome ready-high --summary \"...\""
     },
     {
       "name": "ready-low",
@@ -98,7 +108,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -122,7 +134,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome ready-low --summary \u003csummary\u003e"
+      "stage": "ready",
+      "command": "factory outcome ready-low --summary \"...\""
     },
     {
       "name": "reject",
@@ -130,7 +143,9 @@
         {
           "var": "$run.reason",
           "field": "reason",
-          "flag": "--reason"
+          "flag": "--reason",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -148,7 +163,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome reject --reason \u003creason\u003e"
+      "stage": "not-actionable",
+      "command": "factory outcome reject --reason \"...\""
     }
   ],
   "output": "read-only",

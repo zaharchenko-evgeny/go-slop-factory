@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
@@ -18,13 +19,14 @@ import (
 func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
 	fs := flag.NewFlagSet("begin", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	envName := fs.String("env", "", "environment name")
-	taskArg := fs.String("task", "", "task ID (or tracker:id)")
-	trackerName := fs.String("tracker", "", "tracker name")
-	nodeName := fs.String("node", "", "workflow node name")
+	envName := fs.String("env", os.Getenv("FACTORY_ENV"), "environment name")
+	taskArg := fs.String("task", os.Getenv("FACTORY_TASK"), "task ID (or tracker:id)")
+	trackerName := fs.String("tracker", os.Getenv("FACTORY_TRACKER"), "tracker name")
+	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
+	surfaceOverride = firstNonEmpty(surfaceOverride, os.Getenv("FACTORY_SURFACE"))
 	if *nodeName == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
@@ -95,7 +97,7 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 	if err != nil {
 		return nil, err
 	}
-	cliDesc := formatNodeDescription(cw, desc)
+	cliDesc := formatNodeDescription(cw, desc, facts.Task.Stage, askkit.NodeAsk(def, envResolved, nodeName))
 	data := runtimekit.PromptData(def, cw, envResolved, nodeName, facts, map[string]any{
 		"ask": askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride), "branch": vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
 	})
@@ -108,6 +110,7 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		"output":       vcs.NodeOutput(def.Workflow.Nodes[nodeName]),
 		"settings":     data["settings"],
 		"outcomes":     cliDesc.Outcomes,
+		"instructions": cliDesc.Instructions,
 		"task":         facts.Task,
 		"env":          facts.Env,
 	}

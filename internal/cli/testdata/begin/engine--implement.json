@@ -17,6 +17,7 @@
     "name": "engine"
   },
   "environment": "engine",
+  "instructions": "## Node `implement`\n\nThis run of node `implement` launched in stage `ready`. The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n- `factory outcome \u003cname\u003e [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n- `factory ask desktop,tracker \"\u003cquestion\u003e\" --wait 30m` asks a person (omit `--wait` to notify without waiting). If the wait times out (exit 124), report outcome `ask`: `factory outcome ask --questions \"...\"`.\n\n### Outcomes\n\n#### `ask`\n\n- Command: `factory outcome ask --questions \"...\"`\n- Flag `--questions` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `needs-answers`.\n\n#### `blocked`\n\n- Command: `factory outcome blocked --reason \"...\"`\n- Flag `--reason` (string): comment text\n- Result: effects `comment.put`, `stage.set`; moves the task to stage `blocked`.\n\n#### `done`\n\n- Command: `factory outcome done --summary \"...\"`\n- Flag `--summary` (string): comment text\n- Result: effects `comment.upsert`, `stage.set`; moves the task to stage `local-review`.\n",
   "launch_stage": "ready",
   "node": "implement",
   "outcomes": [
@@ -26,7 +27,9 @@
         {
           "var": "$run.questions",
           "field": "questions",
-          "flag": "--questions"
+          "flag": "--questions",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -44,7 +47,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome ask --questions \u003cquestions\u003e"
+      "stage": "needs-answers",
+      "command": "factory outcome ask --questions \"...\""
     },
     {
       "name": "blocked",
@@ -52,7 +56,9 @@
         {
           "var": "$run.reason",
           "field": "reason",
-          "flag": "--reason"
+          "flag": "--reason",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -70,7 +76,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome blocked --reason \u003creason\u003e"
+      "stage": "blocked",
+      "command": "factory outcome blocked --reason \"...\""
     },
     {
       "name": "done",
@@ -78,7 +85,9 @@
         {
           "var": "$run.summary",
           "field": "summary",
-          "flag": "--summary"
+          "flag": "--summary",
+          "type": "string",
+          "description": "comment text"
         }
       ],
       "effects": [
@@ -96,7 +105,8 @@
           }
         }
       ],
-      "example_cmd": "factory outcome done --summary \u003csummary\u003e"
+      "stage": "local-review",
+      "command": "factory outcome done --summary \"...\""
     }
   ],
   "output": "as-instructed",

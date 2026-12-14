@@ -12,6 +12,7 @@ import (
 type InputSpec struct {
 	Var         string  `json:"var"`                   // e.g. "$run.summary"
 	Field       string  `json:"field"`                 // e.g. "summary"
+	Flag        string  `json:"flag"`                  // e.g. "--summary"
 	Type        ArgType `json:"type,omitempty"`        // e.g. "string", "integer", "string_list", "json"
 	Description string  `json:"description,omitempty"` // from EffectSpec.Args[argName]
 }
@@ -25,12 +26,16 @@ type EffectDescription struct {
 }
 
 // OutcomeDescription describes one valid outcome for a node, its guard, required inputs, and effects.
+// Stage is the stage its task-targeted stage.set moves the task to, empty when it declares no move.
+// Command is a `factory outcome` call with a sample value of the right type for every input.
 type OutcomeDescription struct {
 	Name    string              `json:"name"`
 	If      string              `json:"if,omitempty"`
 	Else    string              `json:"else,omitempty"`
 	Inputs  []InputSpec         `json:"inputs,omitempty"`
 	Effects []EffectDescription `json:"effects,omitempty"`
+	Stage   string              `json:"stage,omitempty"`
+	Command string              `json:"command"`
 }
 
 // NodeDescription is the machine- and human-readable contract for one workflow node.
@@ -67,7 +72,11 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 		}
 		effDescs := make([]EffectDescription, 0, len(compiled))
 		inputSet := map[string]InputSpec{}
+		var stage string
 		for _, cef := range compiled {
+			if cef.Kind == EffectStageSet && (cef.Target == "" || cef.Target == "task") {
+				stage = fmt.Sprint(cef.Args["value"])
+			}
 			effDescs = append(effDescs, EffectDescription{
 				Kind:   cef.Kind,
 				Target: cef.Target,
@@ -87,6 +96,8 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 			Else:    spec.Else,
 			Inputs:  inputs,
 			Effects: effDescs,
+			Stage:   stage,
+			Command: outcomeCommand(oname, inputs),
 		})
 	}
 
@@ -138,12 +149,33 @@ func ValidateOutcomeInputs(cw *CompiledWorkflow, nodeName, outcome, note string,
 		if outcomeInputPresent(in.Field, note, data) {
 			continue
 		}
-		missing = append(missing, "--"+strings.ReplaceAll(in.Field, "_", "-"))
+		missing = append(missing, in.Flag)
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("outcome %q for node %q requires %s", outcome, nodeName, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// outcomeCommand writes a shell command whose sample values parse as their input types, so an agent
+// can run it after replacing the values.
+func outcomeCommand(outcome string, inputs []InputSpec) string {
+	parts := []string{"factory", "outcome", outcome}
+	for _, in := range inputs {
+		switch in.Type {
+		case ArgBool:
+			parts = append(parts, in.Flag+"=true")
+		case ArgInt:
+			parts = append(parts, in.Flag, "1")
+		case ArgStringList:
+			parts = append(parts, in.Flag, `"a,b"`)
+		case ArgJSON:
+			parts = append(parts, in.Flag, `'{}'`)
+		default:
+			parts = append(parts, in.Flag, `"..."`)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func outcomeInputPresent(field, note string, data map[string]any) bool {
@@ -196,6 +228,7 @@ func collectRunInputs(v any, hint ArgSpec, out map[string]InputSpec) {
 		cur := out[field]
 		cur.Var = s
 		cur.Field = field
+		cur.Flag = "--" + strings.ReplaceAll(field, "_", "-")
 		if hint.Type != "" && (cur.Type == "" || cur.Type == ArgString) {
 			cur.Type = hint.Type
 		}

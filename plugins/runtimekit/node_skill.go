@@ -9,68 +9,108 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// RenderNodeSkill renders a per-run SKILL.md describing a node's stage, valid outcomes, effects,
-// and exact CLI/MCP inputs from core.DescribeNode.
-func RenderNodeSkill(desc core.NodeDescription, stage string) string {
+// NodeAsk is the `factory ask` guidance of node instructions: the command to run and the outcome to
+// report when the wait times out.
+type NodeAsk struct {
+	Command         string
+	FallbackOutcome string
+}
+
+// RenderNodeInstructions renders the run instructions of a node from core.DescribeNode: the stage the
+// run launched in, the commands it may run, and every outcome with its command, flags, guard, effects
+// and stage move. ask is nil when the node may not ask. The run prompt, the factory-node skill,
+// `factory begin` and `factory describe` all show this text.
+func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *NodeAsk) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\nname: factory-node\ndescription: Valid outcomes, effects, and exact flags for node %s.\n---\n\n", desc.Node)
-	fmt.Fprintf(&b, "# Node `%s`\n\n", desc.Node)
-	if desc.Agent != "" {
-		fmt.Fprintf(&b, "- Agent: `%s`\n", desc.Agent)
+	fmt.Fprintf(&b, "## Node `%s`\n\n", desc.Node)
+	if launchStage != "" {
+		fmt.Fprintf(&b, "This run of node `%s` launched in stage `%s`.", desc.Node, launchStage)
+	} else {
+		fmt.Fprintf(&b, "This is a run of node `%s`.", desc.Node)
 	}
-	if stage != "" {
-		fmt.Fprintf(&b, "- Stage: `%s`\n", stage)
+	b.WriteString(" The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env`, `--tracker` or `--apply`.\n\n")
+	b.WriteString("- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n")
+	b.WriteString("- `factory outcome <name> [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n")
+	if ask != nil {
+		fmt.Fprintf(&b, "- `%s` asks a person (omit `--wait` to notify without waiting).", ask.Command)
+		if ask.FallbackOutcome != "" {
+			fmt.Fprintf(&b, " If the wait times out (exit 124), report outcome `%s`", ask.FallbackOutcome)
+			if fb, ok := findOutcome(desc, ask.FallbackOutcome); ok {
+				fmt.Fprintf(&b, ": `%s`", fb.Command)
+			}
+			b.WriteString(".")
+		}
+		b.WriteString("\n")
 	}
-	if len(desc.Environments) > 0 {
-		fmt.Fprintf(&b, "- Environments: %s\n", strings.Join(desc.Environments, ", "))
+	b.WriteString("\n### Outcomes\n")
+	if len(desc.Outcomes) == 0 {
+		b.WriteString("\nThis node declares no outcomes.\n")
 	}
-	b.WriteString("\n## Outcomes\n")
 	for _, o := range desc.Outcomes {
-		fmt.Fprintf(&b, "\n### `%s`\n", o.Name)
-		if o.If != "" {
-			if o.Else != "" {
-				fmt.Fprintf(&b, "- Guard: `if: %s` (else: `%s`)\n", o.If, o.Else)
-			} else {
-				fmt.Fprintf(&b, "- Guard: `if: %s`\n", o.If)
-			}
-		}
-		if len(o.Effects) > 0 {
-			kinds := make([]string, len(o.Effects))
-			for i, ef := range o.Effects {
-				if ef.Target != "" {
-					kinds[i] = fmt.Sprintf("`%s` (on `%s`)", ef.Kind, ef.Target)
-				} else {
-					kinds[i] = fmt.Sprintf("`%s`", ef.Kind)
-				}
-			}
-			fmt.Fprintf(&b, "- Effects: %s\n", strings.Join(kinds, ", "))
-		}
-		cmd := []string{"factory", "outcome", o.Name}
+		fmt.Fprintf(&b, "\n#### `%s`\n\n", o.Name)
+		fmt.Fprintf(&b, "- Command: `%s`\n", o.Command)
 		for _, in := range o.Inputs {
-			fl := "--" + strings.ReplaceAll(in.Field, "_", "-")
-			typ := string(in.Type)
-			if typ == "" {
-				typ = string(core.ArgString)
-			}
+			fmt.Fprintf(&b, "- Flag `%s` (%s)", in.Flag, in.Type)
 			if in.Description != "" {
-				fmt.Fprintf(&b, "- Input `%s` (`%s`, `%s`): %s\n", in.Field, fl, typ, in.Description)
-			} else {
-				fmt.Fprintf(&b, "- Input `%s` (`%s`, `%s`)\n", in.Field, fl, typ)
+				fmt.Fprintf(&b, ": %s", in.Description)
 			}
-			cmd = append(cmd, fmt.Sprintf("%s <%s>", fl, in.Field))
+			b.WriteString("\n")
 		}
-		fmt.Fprintf(&b, "- Command: `%s`\n", strings.Join(cmd, " "))
+		if o.If == "" {
+			fmt.Fprintf(&b, "- Result: %s\n", outcomeResult(o))
+			continue
+		}
+		fmt.Fprintf(&b, "- If `%s`: %s\n", o.If, outcomeResult(o))
+		if o.Else == "" {
+			b.WriteString("- Otherwise: nothing is applied.\n")
+		} else if fb, ok := findOutcome(desc, o.Else); ok {
+			fmt.Fprintf(&b, "- Otherwise (the effects of `%s`): %s\n", o.Else, outcomeResult(fb))
+		}
 	}
-	b.WriteString("\nPass extra payload fields with `--field key=value` or the `factory_outcome` MCP tool.\n")
 	return b.String()
 }
 
+// outcomeResult names the effects of o and the stage it moves the task to.
+func outcomeResult(o core.OutcomeDescription) string {
+	kinds := make([]string, 0, len(o.Effects))
+	for _, ef := range o.Effects {
+		if ef.Target != "" {
+			kinds = append(kinds, fmt.Sprintf("`%s` on `%s`", ef.Kind, ef.Target))
+		} else {
+			kinds = append(kinds, fmt.Sprintf("`%s`", ef.Kind))
+		}
+	}
+	effects := "no effects"
+	if len(kinds) > 0 {
+		effects = "effects " + strings.Join(kinds, ", ")
+	}
+	if o.Stage == "" {
+		return effects + "; no stage move is declared, so the task stays in its stage."
+	}
+	return fmt.Sprintf("%s; moves the task to stage `%s`.", effects, o.Stage)
+}
+
+func findOutcome(desc core.NodeDescription, name string) (core.OutcomeDescription, bool) {
+	for _, o := range desc.Outcomes {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return core.OutcomeDescription{}, false
+}
+
+// RenderNodeSkill renders the per-run factory-node SKILL.md: the node instructions under a skill header.
+func RenderNodeSkill(desc core.NodeDescription, launchStage string, ask *NodeAsk) string {
+	return fmt.Sprintf("---\nname: factory-node\ndescription: Valid outcomes, effects, and exact flags for node %s.\n---\n\n", desc.Node) +
+		RenderNodeInstructions(desc, launchStage, ask)
+}
+
 // WriteNodeSkill writes the generated per-run node skill to destDir/factory-node/SKILL.md.
-func WriteNodeSkill(destDir string, desc core.NodeDescription, stage string) (Skill, error) {
+func WriteNodeSkill(destDir string, desc core.NodeDescription, launchStage string, ask *NodeAsk) (Skill, error) {
 	dir := filepath.Join(destDir, "factory-node")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Skill{}, err
 	}
 	skill := Skill{Name: "factory-node", Path: filepath.Join(dir, "SKILL.md")}
-	return skill, os.WriteFile(skill.Path, []byte(RenderNodeSkill(desc, stage)), 0o644)
+	return skill, os.WriteFile(skill.Path, []byte(RenderNodeSkill(desc, launchStage, ask)), 0o644)
 }

@@ -362,7 +362,8 @@ nodes:
 	}
 	hasBegin, hasReconcile := false, false
 	for _, p := range gotPrompts {
-		if strings.Contains(p, "--surface air begin") && strings.Contains(p, "--surface air outcome") {
+		if strings.Contains(p, "FACTORY_SURFACE=air FACTORY_NODE=implement FACTORY_TASK=<task id>") && strings.Contains(p, "`factory begin`") &&
+			strings.Contains(p, "`factory outcome <outcome> [flags]`") {
 			hasBegin = true
 		}
 		if strings.Contains(p, "--surface air tick --all") {
@@ -373,9 +374,14 @@ nodes:
 		t.Fatalf("expected node prompt (begin/outcome) and reconcile prompt, got: %v", gotPrompts)
 	}
 	// Verify the CLI commands embedded in the deployed prompts actually run.
-	if _, _, err := runCLI(t, "-C", dir, "--surface", "air", "begin", "--task", "T-1", "--node", "implement", "--env", "main"); err != nil {
-		t.Fatalf("begin from prompt: %v", err)
-	}
+	t.Run("bound begin", func(t *testing.T) {
+		for k, v := range map[string]string{"FACTORY_SURFACE": "air", "FACTORY_NODE": "implement", "FACTORY_TASK": "T-1", "FACTORY_ENV": "main"} {
+			t.Setenv(k, v)
+		}
+		if _, _, err := runCLI(t, "-C", dir, "begin"); err != nil {
+			t.Fatalf("begin from prompt: %v", err)
+		}
+	})
 	if _, _, err := runCLI(t, "-C", dir, "--surface", "air", "tick", "--all", "--dry-run"); err != nil {
 		t.Fatalf("tick --all from prompt: %v", err)
 	}
