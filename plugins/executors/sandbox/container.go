@@ -84,7 +84,8 @@ func (e *Executor) createArgs(entry common.Entry, ws runtimekit.Workspace, tmpl,
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config, !tools)
+	mountTools := !tools && teamSetupScript(entry.Spec.DefinitionDir) == ""
+	mounts := common.Mounts(entry.Spec, ws, e.cfg.Config, mountTools)
 	sortPrimary(mounts, ws.WorkDir)
 	for _, m := range mounts {
 		args = append(args, pathSpec(m))
@@ -128,12 +129,16 @@ func (e *Executor) createContainerArgs(name string, entry common.Entry, ws runti
 	if e.cfg.Memory != "" {
 		args = append(args, "--memory", e.cfg.Memory)
 	}
-	args = append(args, "-e", "FACTORY_NAME="+e.name, "-e", "FACTORY_RUN="+string(ws.RunID))
+	args = append(args, "-e", "FACTORY_NAME="+e.name)
+	if !e.cfg.ReusesSpec(entry.Spec) {
+		args = append(args, "-e", "FACTORY_RUN="+string(ws.RunID))
+	}
 	if m := common.NetworkMode(entry.Spec, e.cfg.Config).Mode; m == "none" {
 		args = append(args, "--deny-network", "**")
 	}
 	args = append(args, agent)
-	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config, !tools) {
+	mountTools := !tools && teamSetupScript(entry.Spec.DefinitionDir) == ""
+	for _, m := range common.ContainerMounts(entry.Spec, ws, e.cfg.Config, mountTools) {
 		args = append(args, pathSpec(m))
 	}
 	for _, f := range e.authFiles() {
@@ -188,8 +193,15 @@ func (e *Executor) ensureSandbox(ctx context.Context, name string, entry common.
 }
 
 func (e *Executor) execShell(ctx context.Context, ws runtimekit.Workspace, envFile, script string) (Result, error) {
-	name := e.Target(ws.RunID)
-	args := []string{"exec", name, "sh", "-c"}
+	return e.execShellEnv(ctx, ws, envFile, nil, script)
+}
+
+func (e *Executor) execShellEnv(ctx context.Context, ws runtimekit.Workspace, envFile string, envFlags []string, script string) (Result, error) {
+	args := []string{"exec"}
+	for _, kv := range envFlags {
+		args = append(args, "-e", kv)
+	}
+	args = append(args, e.Target(ws.RunID), "sh", "-c")
 	if envFile != "" {
 		args = append(args, `. "$1" && shift && sh -c "$1"`, "sh", envFile, script)
 	} else {

@@ -177,8 +177,10 @@ func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name)
 func (e *Executor) sandboxName(id core.RunID) string { return e.prefix() + common.Sanitize(string(id)) }
 
 func (e *Executor) Prepare(ctx context.Context, spec runtimekit.WorkspaceSpec) (runtimekit.Workspace, error) {
-	if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
-		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	if teamSetupScript(spec.DefinitionDir) == "" {
+		if err := common.EnsureToolsDir(spec, e.cfg.Config); err != nil {
+			return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+		}
 	}
 	if e.cfg.ContainerCheckout() {
 		ws, err := common.ContainerWorkspace(spec)
@@ -207,8 +209,7 @@ func (e *Executor) writeEnvFile(ws runtimekit.Workspace, cmd runtimekit.AgentCmd
 	var b strings.Builder
 	for _, kv := range common.FormatEnv(vars) {
 		k, v, _ := strings.Cut(kv, "=")
-		quoted := "'" + strings.ReplaceAll(v, "'", `'"'"'`) + "'"
-		fmt.Fprintf(&b, "export %s=%s\n", k, quoted)
+		fmt.Fprintf(&b, "export %s=%s\n", k, shQuote(v))
 	}
 	p := filepath.Join(ws.ConfigDir, "env.sh")
 	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
@@ -220,8 +221,8 @@ func (e *Executor) writeEnvFile(ws runtimekit.Workspace, cmd runtimekit.AgentCmd
 	return p, nil, nil
 }
 
-// execArgs builds `sbx exec` for the agent command, with pathDir first on PATH when it is set.
-func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags []string, pathDir string) []string {
+// execArgs builds `sbx exec` for the agent command, with setupDirs and pathDir first on PATH.
+func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, envFile string, envFlags, setupDirs []string, pathDir string) []string {
 	workDir := cmd.WorkDir
 	if workDir == "" {
 		workDir = ws.WorkDir
@@ -231,16 +232,7 @@ func (e *Executor) execArgs(ws runtimekit.Workspace, cmd runtimekit.AgentCmd, en
 		args = append(args, "-e", kv)
 	}
 	args = append(args, e.Target(ws.RunID))
-	prologue := common.PathPrologue(pathDir)
-	if envFile != "" {
-		if cmd.PromptFile != "" {
-			out := append(args, "sh", "-c", prologue+`e="$1"; p="$2"; shift 2; . "$e" && exec "$@" < "$p"`, "sh", envFile, cmd.PromptFile, cmd.Binary)
-			return append(out, cmd.Args...)
-		}
-		out := append(args, "sh", "-c", prologue+`e="$1"; shift; . "$e" && exec "$@"`, "sh", envFile, cmd.Binary)
-		return append(out, cmd.Args...)
-	}
-	return append(args, common.WrapPrompt(cmd, pathDir)...)
+	return append(args, execCommandArgs(cmd, envFile, setupDirs, pathDir)...)
 }
 
 func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -284,13 +276,14 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
-	if err := e.Preflight(ctx, ws, cmd); err != nil {
+	setupDirs, err := e.prepareRun(ctx, entry.Spec, ws, cmd, envFile, envFlags)
+	if err != nil {
 		releaseRun()
 		return runtimekit.RunHandle{}, err
 	}
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
-	args := e.execArgs(ws, cmd, envFile, envFlags, common.EnginePathDir(entry.Spec))
+	args := e.execArgs(ws, cmd, envFile, envFlags, setupDirs, common.EnginePathDir(entry.Spec))
 	go func() {
 		defer close(r.done)
 		defer cancel()
@@ -405,9 +398,15 @@ func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	delete(e.runs, id)
 	e.mu.Unlock()
 	e.End(id)
+	entry, hasEntry := e.book.Get(id)
+	if hasEntry && entry.WS.ConfigDir != "" {
+		if err := os.Remove(filepath.Join(entry.WS.ConfigDir, "env.sh")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rerr = errors.Join(rerr, fmt.Errorf("remove sandbox env.sh: %w", err))
+		}
+	}
 	if !reusedTask {
 		rerr = errors.Join(rerr, e.removeSandbox(ctx, targetName))
-		if entry, ok := e.book.Get(id); ok {
+		if hasEntry {
 			rerr = errors.Join(rerr, common.RemoveToolsDir(entry.Spec, e.cfg.Config))
 		}
 	}

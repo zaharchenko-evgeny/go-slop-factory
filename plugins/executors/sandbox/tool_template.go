@@ -33,6 +33,21 @@ func (e *Executor) ensureBaseTemplate(ctx context.Context, spec runtimekit.Works
 			pull = "never"
 		}
 	}
+	if teamSetupScript(spec.DefinitionDir) != "" {
+		if !fromDockerfile {
+			return base, pull, false, nil
+		}
+		if e.templateLoaded(ctx, base) {
+			return base, "never", false, nil
+		}
+		if !e.tools.Has(ctx, base) {
+			if err := e.buildBase(ctx, base); err != nil {
+				return "", "", false, err
+			}
+		}
+		tmpl, err = e.publishTemplate(ctx, base)
+		return tmpl, "never", false, err
+	}
 	toolSpec := common.EnvToolImageSpec(spec, base, e.cfg.Config, e.getenv)
 	tag := common.ToolImageTag(toolSpec)
 	if tag == "" {
