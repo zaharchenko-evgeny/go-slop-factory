@@ -1,0 +1,114 @@
+# Every ask-enabled node declares the `ask` fallback outcome, because ask validation refuses a
+# fallback the node does not declare.
+# The sample pipeline: a small and a medium implementation node, a read-only review and a
+# guarded fix. `ask` and `ask-human` land in different stages with different comment slots so a
+# test can tell "the agent asked a question" from "the agent handed the ticket to a person".
+stages:
+  final: [done, not-actionable]
+  waiting:
+    needs-answers:
+      wait: 'false'
+    blocked:
+      wait: 'false'
+  working:
+    in-dev:
+      node: implement-small
+      timeout: 5m
+    in-dev-medium:
+      node: implement-medium
+      timeout: 5m
+    in-review:
+      node: review
+      timeout: 5m
+    in-fix:
+      node: fix
+      timeout: 5m
+
+nodes:
+  # The small implementation node accepts `error`; no other node does.
+  implement-small:
+    agent: runner
+    on: [stage.changed]
+    when: 'task.stage == "in-dev"'
+    settings: {mode: implement}
+    outcomes:
+      done-low:
+        do:
+          - comment.put: {slot: dev-summary, body: "$run.summary"}
+          - stage.set: in-review
+      done-high:
+        do:
+          - comment.put: {slot: dev-summary, body: "$run.summary"}
+          - stage.set: in-review
+      ask:
+        do:
+          - comment.put: {slot: blocked, body: "$run.questions"}
+          - stage.set: blocked
+      ask-human:
+        do:
+          - comment.put: {slot: questions, body: "$run.questions"}
+          - stage.set: needs-answers
+      error:
+        do:
+          - comment.put: {slot: blocked, body: "$run.reason"}
+          - stage.set: blocked
+
+  implement-medium:
+    agent: runner
+    on: [stage.changed]
+    when: 'task.stage == "in-dev-medium"'
+    settings: {mode: implement}
+    outcomes:
+      done:
+        do:
+          - comment.put: {slot: dev-summary, body: "$run.summary"}
+          - stage.set: in-review
+      ask-human:
+        do:
+          - comment.put: {slot: questions, body: "$run.questions"}
+          - stage.set: needs-answers
+      ask:
+        do:
+          - comment.put: {slot: blocked, body: "$run.questions"}
+          - stage.set: blocked
+
+  review:
+    agent: runner
+    on: [stage.changed]
+    when: 'task.stage == "in-review"'
+    output: read-only
+    outcomes:
+      approve:
+        do:
+          - comment.upsert: {slot: review, body: "$run.summary"}
+          - stage.set: done
+      changes:
+        do:
+          - comment.put: {slot: review-findings, body: "$run.summary"}
+          - stage.set: in-fix
+      ask:
+        do:
+          - comment.put: {slot: blocked, body: "$run.questions"}
+          - stage.set: blocked
+
+  # Guarded fallback: the agent reports done-low; without the low-risk label the engine applies
+  # done-high's effects instead, which the comment slot makes visible.
+  fix:
+    agent: runner
+    on: [stage.changed]
+    when: 'task.stage == "in-fix"'
+    outcomes:
+      done-low:
+        if: 'hasLabel("risk:low")'
+        else: done-high
+        do:
+          - comment.put: {slot: fix-low, body: "$run.summary"}
+          - stage.set: in-review
+      done-high:
+        do:
+          - comment.put: {slot: fix-high, body: "$run.summary"}
+          - stage.set: in-review
+      ask:
+        do:
+          - comment.put: {slot: blocked, body: "$run.questions"}
+          - stage.set: blocked
