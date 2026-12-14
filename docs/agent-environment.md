@@ -56,7 +56,7 @@ The engine and the definition are read-only, so a pull request checkout cannot r
 - **Layout.** Each tool installs into `<root>/<tool>/<tool hash>/`, with its own `.ready` marker, and `bin/` goes on `PATH`. The hash covers that tool's spec only. An image can then hold the union of tools while a run checks only its own tools, and both see the same markers.
 - **Platform URLs.** `BinToolSpec` gains `urls` keyed by `os/arch`. `url` stays for single-platform tools, and there is no URL templating.
 - **Installer.** `runtimekit.EnsureHostTools` becomes `EnsureTools`, which takes a root dir, a tool list and a work dir. A `script` tool runs in that work dir: a run passes its workspace (`ws.WorkDir`), after `Prepare`, so a dirty definition checkout cannot fail a run, and the tool's bin dirs go on `PATH` from there. `factory setup` passes the definition dir, because it has no workspace.
-- **`factory setup`.** `factory setup --env E [--role R] [--agent A] --root D [--skills-dir S]` calls it. The placement table runs `setup` as an agent command, so a remote surface never forwards it. `--skills-dir` is for Air only.
+- **`factory setup`.** `factory setup --env E [--role R] [--agent A] --root D [--skills-dir S] [--offline] [--json]` calls it. The placement table runs `setup` as an agent command, so a remote surface never forwards it. `--skills-dir` is for Air only. `--json` prints the bin dirs it installed, which is how the team setup script puts them on the agent's `PATH` without guessing the install layout.
 - **Loud dirty tree.** `factory doctor` reports a dirty definition checkout as a `warn` finding. A `script` tool is a smoke test with a global `.ready` marker, so it measures the first run's workspace only; a check that must gate every run belongs in the workflow, not in a tool.
 - **Download hosts.** One `runtimekit` function lists the hosts of the tool downloads, for the Air and sandbox allowlists.
 
@@ -112,8 +112,9 @@ Each executor's `Start` calls `Preflight` after the container is ready and the c
 
 - `FACTORY_ENV` is added to every Air env-config.
 - Under `allowlist`, the tool and engine download hosts from D4 are added to `allowedDomains`.
-- `factory init` scaffolds `.air/cloud/startup.sh` for Air, and `factory doctor` checks that it exists and is executable.
-- The script downloads the pinned engine, then runs `factory setup --env "$FACTORY_ENV" --root "$HOME/.local/factory-tools" --skills-dir "$HOME/.agents/skills"`, and links the engine and tools into `$HOME/.jbcontext/bin` so a non-interactive agent command finds them.
+- `factory init` scaffolds `factory-setup.sh` beside `factory.yaml` for every surface, and `.air/cloud/startup.sh` as a wrapper that hands over to it for Air. `factory doctor` checks that the team script exists and is executable, and that the Air wrapper does too.
+- One entry point. `factory-setup.sh` reads the engine pin from `factory.yaml` with `sh`, before any factory binary exists. It maps `uname -s` and `uname -m` to the `factory-<goos>-<goarch>` asset, verifies the `.sha256` sidecar, installs into `runtimekit.EngineCacheDir()` so a container run reuses the download, then runs `factory setup --env "$FACTORY_ENV" --root "$TOOLS" --skills-dir "$SKILLS" --json` and writes the returned bin dirs into `~/.config/factory/env.sh`. A second run skips the download and passes offline, and an unsupported platform, a corrupt digest or an unfetchable tool stops it before any agent work.
+- No role at startup. An environment shared by several roles starts before a node picks its role, so the script installs every role's tools. A node narrows to its own role with `factory setup --role` in its run.
 - Air clones only the environment's primary repository, so an environment with additional repos is rejected at validate and deploy.
 
 ## Order

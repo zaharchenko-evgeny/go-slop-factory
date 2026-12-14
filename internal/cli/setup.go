@@ -13,7 +13,8 @@ import (
 )
 
 // cmdSetup installs the tools a run needs under --root, and its skills when --skills-dir is set.
-// Without --role it covers the whole environment, which is what the Air startup script asks for.
+// Without --role it covers the whole environment, which is what the team setup script asks for, and
+// --json prints the bin dirs it installed, which is how that script builds the agent's PATH.
 // It runs inside an agent run, so a remote surface never forwards it. A script tool runs in the
 // definition dir here, because setup has no workspace; a run installs its tools in its workspace.
 func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
@@ -25,11 +26,12 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 	root := fs.String("root", "", "tool install root")
 	skillsDir := fs.String("skills-dir", "", "skills directory (Air only)")
 	offline := fs.Bool("offline", false, "require the tools instead of installing them (network mode none)")
+	jsonOut := fs.Bool("json", false, "print the bin dirs as JSON")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
 	if *envName == "" || *root == "" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory setup --env ENV --root DIR [--role R] [--agent A] [--skills-dir S] [--offline]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: factory setup --env ENV --root DIR [--role R] [--agent A] [--skills-dir S] [--offline] [--json]")}
 	}
 	def, err := plugins.LoadDefinition(dir)
 	if err != nil {
@@ -59,12 +61,16 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 			roles = []string{""}
 		}
 	}
+	var bins []string
 	if *offline {
 		if missing := runtimekit.MissingTools(*root, tools); len(missing) > 0 {
 			return fmt.Errorf("setup: network mode none and tool %s is missing from this target", strings.Join(missing, ", "))
 		}
-	} else if _, err := runtimekit.EnsureTools(ctx, *root, tools, def.Dir); err != nil {
+		bins = runtimekit.BinDirs(*root, tools)
+	} else if installed, err := runtimekit.EnsureTools(ctx, *root, tools, def.Dir); err != nil {
 		return fmt.Errorf("setup: install tools: %w", err)
+	} else {
+		bins = installed
 	}
 	if *skillsDir != "" {
 		files, err := embedded.SkillFiles()
@@ -77,5 +83,17 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string) error {
 			}
 		}
 	}
+	if *jsonOut {
+		return writeJSON(a.Stdout, setupReport{Environment: *envName, Role: *roleName, Root: *root, Bins: bins})
+	}
 	return nil
+}
+
+// setupReport is what `factory setup --json` prints: the bin dirs a caller puts on PATH, so a
+// startup script does not guess the install layout.
+type setupReport struct {
+	Environment string   `json:"environment"`
+	Role        string   `json:"role"`
+	Root        string   `json:"root"`
+	Bins        []string `json:"bins"`
 }

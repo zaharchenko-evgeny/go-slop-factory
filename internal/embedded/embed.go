@@ -27,6 +27,17 @@ const AirStartupScript = ".air/cloud/startup.sh"
 
 const airStartupAsset = "assets/air/startup.sh"
 
+// TeamSetupScript is the one setup entry point of a team definition, beside factory.yaml. Every
+// surface starts a target from it, and it works before a factory binary is installed.
+const TeamSetupScript = "factory-setup.sh"
+
+const teamSetupAsset = "assets/setup/factory-setup.sh"
+
+// TeamSetupPath is where the team setup script of the definition in defDir lives.
+func TeamSetupPath(defDir string) string {
+	return filepath.Join(defDir, TeamSetupScript)
+}
+
 // AirStartupPath is where Air runs the startup script for a definition in defDir: the root of the
 // git checkout that holds it, since Air runs the script from each repository root. The result keeps
 // defDir's own form, absolute or relative.
@@ -92,10 +103,10 @@ type templateData struct {
 }
 
 // InitTemplate renders the named template (minimal or multi-repo) into destDir. Empty tracker
-// and surface default to "github" and "local". An Air surface also scaffolds the executable
-// .air/cloud/startup.sh in the repository root that holds destDir. It refuses to overwrite
-// existing files, and it writes nothing unless every target path is free. It returns the paths it
-// wrote.
+// and surface default to "github" and "local". It always scaffolds the executable team setup
+// script in destDir, and an Air surface also scaffolds .air/cloud/startup.sh in the repository root
+// that holds destDir, which hands over to the team script. It refuses to overwrite existing files,
+// and it writes nothing unless every target path is free. It returns the paths it wrote.
 func InitTemplate(templateName, destDir, factoryName, tracker, surface string) ([]string, error) {
 	root := path.Join(templatesRoot, templateName)
 	if _, err := fs.Stat(assets, root); err != nil || templateName == "" {
@@ -140,6 +151,11 @@ func InitTemplate(templateName, destDir, factoryName, tracker, surface string) (
 	if err != nil {
 		return nil, fmt.Errorf("render template %s: %w", templateName, err)
 	}
+	team, err := assets.ReadFile(teamSetupAsset)
+	if err != nil {
+		return nil, fmt.Errorf("read team setup script: %w", err)
+	}
+	outs = append(outs, output{dest: TeamSetupPath(destDir), body: team, perm: 0o755})
 	if surface == "air" {
 		raw, err := assets.ReadFile(airStartupAsset)
 		if err != nil {

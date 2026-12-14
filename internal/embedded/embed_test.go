@@ -2,11 +2,17 @@ package embedded
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -237,6 +243,14 @@ func TestInitTemplateScaffoldsAirStartupScript(t *testing.T) {
 			if out, err := exec.Command("sh", "-n", p).CombinedOutput(); err != nil {
 				t.Fatalf("sh -n: %v\n%s", err, out)
 			}
+			// Air hands over to the team script beside factory.yaml, the one entry point.
+			body, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(body, []byte(TeamSetupScript)) {
+				t.Fatalf("Air startup script does not hand over to %s:\n%s", TeamSetupScript, body)
+			}
 		})
 	}
 
@@ -283,18 +297,49 @@ func TestInitTemplateScaffoldsAirStartupScriptAtRepositoryRoot(t *testing.T) {
 	}
 }
 
-// TestAirStartupScriptParsesEnginePin runs the pin parser of the Air startup script on every form
+// TestInitTemplateScaffoldsTeamSetupScript pins the one setup entry point: `factory init` writes an
+// executable script beside factory.yaml for every surface, so a target starts before Factory is
+// installed.
+func TestInitTemplateScaffoldsTeamSetupScript(t *testing.T) {
+	for _, name := range []string{"minimal", "multi-repo"} {
+		for _, surface := range []string{"local", "air"} {
+			t.Run(name+"/"+surface, func(t *testing.T) {
+				dir := t.TempDir()
+				written, err := InitTemplate(name, dir, "demo", "", surface)
+				if err != nil {
+					t.Fatalf("InitTemplate: %v", err)
+				}
+				p := TeamSetupPath(dir)
+				if !slices.Contains(written, p) {
+					t.Fatalf("written = %v, want %s", written, p)
+				}
+				info, err := os.Stat(p)
+				if err != nil {
+					t.Fatalf("team setup script: %v", err)
+				}
+				if info.Mode().Perm()&0o111 == 0 {
+					t.Fatalf("team setup script mode = %v, want executable", info.Mode().Perm())
+				}
+				if out, err := exec.Command("sh", "-n", p).CombinedOutput(); err != nil {
+					t.Fatalf("sh -n: %v\n%s", err, out)
+				}
+			})
+		}
+	}
+}
+
+// TestAirStartupScriptParsesEnginePin runs the pin parser of the team setup script on every form
 // runtimekit.EngineSpec accepts, plus an inline comment, a nested `engine:` section and no pin.
 func TestAirStartupScriptParsesEnginePin(t *testing.T) {
-	raw, err := assets.ReadFile(airStartupAsset)
+	raw, err := assets.ReadFile(teamSetupAsset)
 	if err != nil {
-		t.Fatalf("read startup script: %v", err)
+		t.Fatalf("read team setup script: %v", err)
 	}
 	const open, closing = "# >>> engine-pin-parser\n", "# <<< engine-pin-parser"
 	start := strings.Index(string(raw), open)
 	end := strings.Index(string(raw), closing)
 	if start < 0 || end < start {
-		t.Fatal("startup script has no engine-pin-parser markers")
+		t.Fatal("team setup script has no engine-pin-parser markers")
 	}
 	dir := t.TempDir()
 	prog := filepath.Join(dir, "pin.awk")
@@ -352,5 +397,170 @@ func TestInitTemplateValidatesInput(t *testing.T) {
 	}
 	if _, err := InitTemplate("minimal", t.TempDir(), " ", "", ""); err == nil {
 		t.Fatal("blank factory name accepted")
+	}
+}
+
+// teamSetupEnv prepares a definition with the given engine line, the scaffolded team setup script,
+// a clean HOME, and returns the script path plus the HOME and engine cache dir.
+func teamSetupEnv(t *testing.T, engineLine string) (script, home string) {
+	t.Helper()
+	if goruntime.GOARCH != "amd64" && goruntime.GOARCH != "arm64" {
+		t.Skipf("the script maps uname -m; this host is %s", goruntime.GOARCH)
+	}
+	dir := t.TempDir()
+	factoryYAML := "name: demo\nsurface: air\n" + engineLine
+	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, err := assets.ReadFile(teamSetupAsset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = TeamSetupPath(dir)
+	if err := os.WriteFile(script, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("FACTORY_ENV", "engine")
+	t.Setenv("FACTORY_ENGINE_BASE_URL", "")
+	return script, home
+}
+
+// releaseServer serves the engine asset and its digest for the host platform, plus the fake engine
+// binary that answers `version` and `setup --json`.
+func releaseServer(t *testing.T, script []byte) *httptest.Server {
+	t.Helper()
+	sum := sha256.Sum256(script)
+	asset := "factory-" + goruntime.GOOS + "-" + goruntime.GOARCH
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case asset:
+			_, _ = w.Write(script)
+		case asset + ".sha256":
+			fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(sum[:]), asset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// engineCacheBin is where the script installs the engine, matching runtimekit.EnsureEngineBinary.
+func engineCacheBin(home, version string) string {
+	cache := os.Getenv("XDG_CACHE_HOME")
+	if cache == "" {
+		cache = filepath.Join(home, ".cache")
+	}
+	return filepath.Join(cache, "factory", "engine", version, goruntime.GOOS+"-"+goruntime.GOARCH, "factory")
+}
+
+// runTeamSetup runs the script with a PATH that has no factory binary on it.
+func runTeamSetup(t *testing.T, script, pathDir string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("sh", script)
+	cmd.Env = append(os.Environ(), "PATH="+pathDir+":/usr/bin:/bin:/usr/local/bin")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// A clean target installs the pinned engine, runs setup and writes the bin dirs into the env file;
+// the second run needs no network because the verified engine is already there.
+func TestTeamSetupScriptInstallsEngineAndWarmsOffline(t *testing.T) {
+	fake := []byte("#!/bin/sh\nif [ \"${1:-}\" = version ]; then echo 9.9.9; exit 0; fi\n" +
+		"echo '{\"environment\": \"engine\", \"role\": \"\", \"root\": \"/tmp/tools\", \"bins\": [\"/tmp/tools/hello/bin\"]}'\n")
+	script, home := teamSetupEnv(t, "engine: 9.9.9\n")
+	srv := releaseServer(t, fake)
+	t.Setenv("FACTORY_ENGINE_BASE_URL", srv.URL)
+	if out, err := runTeamSetup(t, script, t.TempDir()); err != nil {
+		t.Fatalf("first run: %v\n%s", err, out)
+	}
+	bin := engineCacheBin(home, "9.9.9")
+	if got, err := os.ReadFile(bin); err != nil || !bytes.Equal(got, fake) {
+		t.Fatalf("installed engine = %v, want the release asset", err)
+	}
+	envFile := filepath.Join(home, ".config", "factory", "env.sh")
+	envSh, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("env loader: %v", err)
+	}
+	for _, want := range []string{filepath.Dir(bin), "/tmp/tools/hello/bin"} {
+		if !bytes.Contains(envSh, []byte(want)) {
+			t.Fatalf("env loader does not put %s on PATH:\n%s", want, envSh)
+		}
+	}
+	// The loader has to be valid shell that an agent command can source.
+	sourced, err := exec.Command("sh", "-c", `. "$1"; printf '%s' "$PATH"`, "sh", envFile).Output()
+	if err != nil {
+		t.Fatalf("source the env loader: %v\n%s", err, sourced)
+	}
+	if !strings.Contains(string(sourced), filepath.Dir(bin)) {
+		t.Fatalf("sourced PATH = %s, want the engine dir first", sourced)
+	}
+	// Warm offline: the server is gone, and the verified engine already answers the pin.
+	srv.Close()
+	if out, err := runTeamSetup(t, script, t.TempDir()); err != nil {
+		t.Fatalf("warm run with no network: %v\n%s", err, out)
+	}
+}
+
+// A digest that does not match the asset stops the run before any agent work.
+func TestTeamSetupScriptRejectsACorruptDigest(t *testing.T) {
+	script, home := teamSetupEnv(t, "engine: 9.9.9\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			fmt.Fprintln(w, strings.Repeat("0", 64))
+			return
+		}
+		_, _ = w.Write([]byte("#!/bin/sh\nexit 0\n"))
+	}))
+	defer srv.Close()
+	t.Setenv("FACTORY_ENGINE_BASE_URL", srv.URL)
+	out, err := runTeamSetup(t, script, t.TempDir())
+	if err == nil {
+		t.Fatalf("corrupt digest accepted:\n%s", out)
+	}
+	if _, err := os.Stat(engineCacheBin(home, "9.9.9")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("corrupt engine landed at the cache path: %v", err)
+	}
+}
+
+// An unsupported platform and an unsupported architecture both stop before a download.
+func TestTeamSetupScriptRejectsAnUnsupportedPlatform(t *testing.T) {
+	cases := map[string][2]string{
+		"platform":     {"FreeBSD", "x86_64"},
+		"architecture": {"linux", "mips"},
+	}
+	for name, uname := range cases {
+		t.Run(name, func(t *testing.T) {
+			script, _ := teamSetupEnv(t, "engine: 9.9.9\n")
+			shim := t.TempDir()
+			shimBody := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n%%s\\n' '%s' '%s'\n", uname[0], uname[1])
+			if err := os.WriteFile(filepath.Join(shim, "uname"), []byte(shimBody), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runTeamSetup(t, script, shim)
+			if err == nil || !strings.Contains(out, "unsupported") {
+				t.Fatalf("unsupported target = %v, want a failure that names it:\n%s", err, out)
+			}
+		})
+	}
+}
+
+// A tool that setup cannot fetch fails the run before the agent starts.
+func TestTeamSetupScriptFailsWhenSetupFails(t *testing.T) {
+	fake := []byte("#!/bin/sh\nif [ \"${1:-}\" = version ]; then echo 9.9.9; exit 0; fi\n" +
+		"echo 'setup: install tools: tool hello: 404' >&2\nexit 1\n")
+	script, _ := teamSetupEnv(t, "engine: 9.9.9\n")
+	srv := releaseServer(t, fake)
+	t.Setenv("FACTORY_ENGINE_BASE_URL", srv.URL)
+	out, err := runTeamSetup(t, script, t.TempDir())
+	if err == nil {
+		t.Fatalf("a failing setup passed:\n%s", out)
+	}
+	if !strings.Contains(out, "install tools") {
+		t.Fatalf("failure does not name the tool install:\n%s", out)
 	}
 }

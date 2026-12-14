@@ -61,6 +61,7 @@ func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, args [
 	doctorSkills(&report, def)
 	doctorPrompts(&report, def)
 	doctorAirStartup(&report, def, name)
+	doctorSetupScript(&report, def, name)
 	a.doctorCredentials(&report, def, name)
 	doctorDefinitionTree(&report, def)
 	a.doctorGraph(ctx, &report, cw)
@@ -217,6 +218,36 @@ func doctorAirStartup(report *DoctorReport, def core.Definition, selected string
 			Level:   "error",
 			Check:   "air-startup",
 			Message: fmt.Sprintf("surface %s: %s is not executable", selected, embedded.AirStartupScript),
+			Fix:     "chmod +x " + p,
+		})
+	}
+}
+
+// doctorSetupScript checks the team setup script beside the definition: every surface starts a
+// target from it, and it must work before a factory binary is installed.
+func doctorSetupScript(report *DoctorReport, def core.Definition, selected string) {
+	p := embedded.TeamSetupPath(def.Dir)
+	info, err := os.Stat(p)
+	if err != nil {
+		msg := fmt.Sprintf("surface %s: %s is missing from the definition directory", selected, embedded.TeamSetupScript)
+		if !errors.Is(err, fs.ErrNotExist) {
+			msg = fmt.Sprintf("surface %s: cannot read %s: %v", selected, embedded.TeamSetupScript, err)
+		}
+		report.OK = false
+		report.Findings = append(report.Findings, DoctorFinding{
+			Level:   "error",
+			Check:   "setup-script",
+			Message: msg,
+			Fix:     fmt.Sprintf("add %s (factory init scaffolds it)", p),
+		})
+		return
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		report.OK = false
+		report.Findings = append(report.Findings, DoctorFinding{
+			Level:   "error",
+			Check:   "setup-script",
+			Message: fmt.Sprintf("surface %s: %s is not executable", selected, embedded.TeamSetupScript),
 			Fix:     "chmod +x " + p,
 		})
 	}

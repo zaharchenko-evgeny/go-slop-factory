@@ -160,6 +160,19 @@ func MissingTools(root string, tools []Tool) []string {
 	return out
 }
 
+// BinDirs returns the bin dir of each tool under root that a target already holds, so a caller can
+// put on PATH what is installed without a second install pass.
+func BinDirs(root string, tools []Tool) []string {
+	bins := make([]string, 0, len(tools))
+	for _, t := range tools {
+		dir := filepath.Join(toolDir(root, t), "bin")
+		if _, err := os.Stat(dir); err == nil {
+			bins = append(bins, dir)
+		}
+	}
+	return bins
+}
+
 // EnsureTools installs each tool into <root>/<tool>/<tool hash>/ once and returns each tool's bin
 // directory. A script tool runs in workDir, so a run measures its own workspace.
 // shortcut: no cross-process lock, concurrent first runs may duplicate work; add flock if that bites.

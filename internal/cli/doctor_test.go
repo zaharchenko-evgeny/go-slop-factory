@@ -241,3 +241,28 @@ func TestDoctorWarnsAboutADirtyDefinitionCheckout(t *testing.T) {
 		t.Errorf("doctor missed a dirty definition checkout:\n%s", out)
 	}
 }
+
+// The team setup script is the one setup entry point, so doctor reports it for every surface, not
+// only for Air.
+func TestDoctorChecksTeamSetupScript(t *testing.T) {
+	dir := doctorFactory(t, `    GH_TOKEN: { required: true, secret: true, provided_by: surface }
+`)
+	for _, surface := range []string{"local", "air"} {
+		if out := doctorFindings(t, dir, surface); !strings.Contains(out, "setup-script") || !strings.Contains(out, "is missing") {
+			t.Fatalf("doctor missed the missing team setup script on %s:\n%s", surface, out)
+		}
+	}
+	p := embedded.TeamSetupPath(dir)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "local"); !strings.Contains(out, "not executable") {
+		t.Fatalf("doctor missed a non-executable team setup script:\n%s", out)
+	}
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := doctorFindings(t, dir, "local"); strings.Contains(out, "setup-script") {
+		t.Fatalf("doctor flagged an executable team setup script:\n%s", out)
+	}
+}
