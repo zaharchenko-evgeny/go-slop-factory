@@ -21,7 +21,19 @@ func subset(want, have any) bool {
 	case map[string]any:
 		h, _ := have.(map[string]any)
 		for k, wv := range w {
+			if k == "filters" {
+				if !equalStringMap(wv, h[k]) {
+					return false
+				}
+				continue
+			}
 			if !subset(wv, h[k]) {
+				return false
+			}
+		}
+		// Removing all filters from a trigger must also drift against a filtered remote trigger.
+		if _, hasType := w["triggerType"]; hasType {
+			if _, wantFilters := w["filters"]; !wantFilters && !equalStringMap(nil, h["filters"]) {
 				return false
 			}
 		}
@@ -39,6 +51,15 @@ func subset(want, have any) bool {
 		return true
 	}
 	return reflect.DeepEqual(want, have)
+}
+
+func equalStringMap(a, b any) bool {
+	am, _ := a.(map[string]any)
+	bm, _ := b.(map[string]any)
+	if len(am) == 0 && len(bm) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(am, bm)
 }
 
 // comparable drops what Air never echoes back: the request id and secret values (masked on read).
