@@ -271,43 +271,6 @@ func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]co
 	return out, nil
 }
 
-// ensureTags resolves tag ids by name using YouTrack's tag search (with an in-process cache)
-// instead of paging every tag on the server, creating any tag that does not exist yet.
-func (t *Tracker) ensureTags(ctx context.Context, names ...string) (map[string]string, error) {
-	ids := make(map[string]string, len(names))
-	for _, n := range names {
-		t.tagMu.Lock()
-		id := t.tagIDs[n]
-		t.tagMu.Unlock()
-		if id != "" {
-			ids[n] = id
-			continue
-		}
-		var found []ytTag
-		if _, err := t.c.Do(ctx, http.MethodGet, "/api/tags?fields=id,name&query="+url.QueryEscape(n)+fmt.Sprintf("&$top=%d", pageSize), nil, &found); err != nil {
-			return nil, err
-		}
-		t.tagMu.Lock()
-		for _, tg := range found {
-			t.tagIDs[tg.Name] = tg.ID
-		}
-		id = t.tagIDs[n]
-		t.tagMu.Unlock()
-		if id == "" {
-			var created ytTag
-			if _, err := t.c.Do(ctx, http.MethodPost, "/api/tags?fields=id,name", map[string]string{"name": n}, &created); err != nil {
-				return nil, err
-			}
-			id = created.ID
-			t.tagMu.Lock()
-			t.tagIDs[n] = id
-			t.tagMu.Unlock()
-		}
-		ids[n] = id
-	}
-	return ids, nil
-}
-
 func (t *Tracker) EnsureStages(ctx context.Context, stages []string) error {
 	names := make([]string, 0, len(stages))
 	for _, s := range stages {

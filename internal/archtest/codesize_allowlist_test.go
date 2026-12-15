@@ -12,7 +12,7 @@ var oversizedFiles = map[string]int{
 	"plugins/observers/otel/otel.go": 675,
 	"plugins/surfaces/air/air.go":    568,
 	"plugins/vcs/vcs.go":             451,
-	"plugins/youtrack/youtrack.go":   606,
+	"plugins/youtrack/youtrack.go":   572,
 }
 
 // oversizedFuncs maps "path:Func" or "path:Type.Method" of a function over 80 lines to its current line count.
