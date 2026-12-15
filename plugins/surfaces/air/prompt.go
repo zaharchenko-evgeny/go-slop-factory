@@ -46,13 +46,26 @@ func definitionRepo(def core.Definition, envs []string, repos map[string]envRepo
 	return additionalRepo{Repository: r.primary, Branch: r.branch}, true
 }
 
-// extraDefinitionCheckout attaches the definition repository to an automation whose primary repo
-// is another repository, returning its Air workspace path (/workspaces/<repo>) for FACTORY_DIR.
-func extraDefinitionCheckout(primary repository, defRepo additionalRepo, hasDefRepo bool) ([]additionalRepo, string) {
-	if !hasDefRepo || strings.EqualFold(primary.FullName, defRepo.Repository.FullName) {
-		return nil, ""
+// extraCheckouts returns the automation's additionalRepositories (the environment's read-only
+// repos plus the factory definition repository when it is not already primary or listed) and
+// the Air workspace path (/workspaces/<repo>) for FACTORY_DIR when the definition is not primary.
+func extraCheckouts(r envRepo, defRepo additionalRepo, hasDefRepo bool) ([]additionalRepo, string) {
+	var extra []additionalRepo
+	hasDef := !hasDefRepo || strings.EqualFold(r.primary.FullName, defRepo.Repository.FullName)
+	for _, o := range r.others {
+		if hasDefRepo && strings.EqualFold(o.Repository.FullName, defRepo.Repository.FullName) {
+			hasDef = true
+		}
+		extra = append(extra, o)
 	}
-	return []additionalRepo{defRepo}, "/workspaces/" + path.Base(defRepo.Repository.FullName)
+	defDir := ""
+	if hasDefRepo && !strings.EqualFold(r.primary.FullName, defRepo.Repository.FullName) {
+		defDir = "/workspaces/" + path.Base(defRepo.Repository.FullName)
+		if !hasDef {
+			extra = append(extra, defRepo)
+		}
+	}
+	return extra, defDir
 }
 
 // nodePrompt is the prompt of a node automation. FACTORY_SURFACE, FACTORY_ENV, and (for project

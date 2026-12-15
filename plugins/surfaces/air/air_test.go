@@ -1714,41 +1714,46 @@ func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
 	}
 }
 
-func TestAirRejectsAdditionalRepositories(t *testing.T) {
-	// Air checks the primary repository out and runs the startup hook nowhere else, so a definition
-	// that needs another checkout cannot be deployed.
-	for name, repos := range map[string][]core.RepoSpec{
-		"read-only extra": {
-			{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
-			{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main"},
-		},
-		"two writable": {
-			{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
-			{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main", Write: true},
-		},
-	} {
-		e := newEnv(t)
-		env := e.def.Factory.Environments["main"]
-		env.Repos = repos
-		e.def.Factory.Environments["main"] = env
+func TestAirAllowsReadOnlyAdditionalReposAndRejectsTwoWritable(t *testing.T) {
+	// Read-only extra repos attach to the automation's additionalRepositories (not the env-config).
+	e := newEnv(t)
+	env := e.def.Factory.Environments["main"]
+	env.Repos = []core.RepoSpec{
+		{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
+		{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "master"},
+	}
+	e.def.Factory.Environments["main"] = env
+	e.apply()
+	extra, _ := e.fake.auto("fx/dev@main")["additionalRepositories"].([]any)
+	if len(extra) != 1 || extra[0].(obj)["repository"].(obj)["fullName"] != "acme/lib" || extra[0].(obj)["branch"] != "master" {
+		t.Fatalf("dev@main additionalRepositories = %v, want [acme/lib@master]", extra)
+	}
+	if _, leaked := e.fake.env("fx/main")["additionalRepositories"]; leaked {
+		t.Fatalf("env-config should not send additionalRepositories: %v", e.fake.env("fx/main"))
+	}
 
-		cw, err := core.Compile(e.def, e.reg)
-		if err != nil {
-			t.Fatalf("%s: Compile should allow several repos: %v", name, err)
-		}
-		errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
-		if len(errs) == 0 || !strings.Contains(errs[0].Error(), "clones only 1 repository") {
-			t.Fatalf("%s: ValidateAgainstRegistry(air) = %v, want the single-repo error", name, errs)
-		}
-		if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), "clones only 1 repository") {
-			t.Fatalf("%s: Plan err = %v, want the single-repo error", name, err)
-		}
-
-		// Only Air is restricted: local and Kubernetes still check out several repos.
-		for _, verr := range core.ValidateAgainstRegistry(cw, e.reg, "local") {
-			if strings.Contains(verr.Error(), "clones only 1 repository") {
-				t.Fatalf("%s: local surface should not hit the Air repo limit: %v", name, verr)
-			}
+	// Two writable repos still fail validate and Plan on Air, while local allows them.
+	e2 := newEnv(t)
+	env2 := e2.def.Factory.Environments["main"]
+	env2.Repos = []core.RepoSpec{
+		{Name: "app", URL: "https://github.com/acme/app.git", Branch: "main", Write: true},
+		{Name: "lib", URL: "https://github.com/acme/lib.git", Branch: "main", Write: true},
+	}
+	e2.def.Factory.Environments["main"] = env2
+	cw, err := core.Compile(e2.def, e2.reg)
+	if err != nil {
+		t.Fatalf("Compile should allow several writable repos: %v", err)
+	}
+	errs := core.ValidateAgainstRegistry(cw, e2.reg, "air")
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "at most 1 writable repo") {
+		t.Fatalf("ValidateAgainstRegistry(air) = %v, want writable repo error", errs)
+	}
+	if _, err := e2.surf.Plan(context.Background(), e2.def); err == nil || !strings.Contains(err.Error(), "at most 1 writable repo") {
+		t.Fatalf("Plan err = %v, want writable repo error", err)
+	}
+	for _, verr := range core.ValidateAgainstRegistry(cw, e2.reg, "local") {
+		if strings.Contains(verr.Error(), "at most 1 writable repo") {
+			t.Fatalf("local surface should not hit the Air repo limit: %v", verr)
 		}
 	}
 }

@@ -223,6 +223,7 @@ func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName, defDir string) (
 type envRepo struct {
 	primary repository
 	branch  string
+	others  []additionalRepo
 }
 
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
@@ -250,7 +251,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 				continue
 			}
 			r := repos[envName]
-			extra, _ := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
+			extra, _ := extraCheckouts(r, defRepo, hasDefRepo)
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
@@ -279,7 +280,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		}
 		recEnv := s.reconcileEnv(def, envs, repos)
 		r := repos[recEnv]
-		extra, _ := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
+		extra, _ := extraCheckouts(r, defRepo, hasDefRepo)
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + recEnv, triggers: []Trigger{t},
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
 			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def),
@@ -335,7 +336,8 @@ func (s *Surface) compileEnvs(cw *core.CompiledWorkflow, envs []string, prefix s
 	def, fc := cw.Definition, cw.Definition.Factory
 	repos := map[string]envRepo{}
 	for _, envName := range envs {
-		primary, err := primaryRepo(envName, fc.Environments[envName])
+		env := fc.Environments[envName]
+		primary, err := primaryRepo(envName, env)
 		if err != nil {
 			return nil, additionalRepo{}, false, err
 		}
@@ -343,11 +345,22 @@ func (s *Surface) compileEnvs(cw *core.CompiledWorkflow, envs []string, prefix s
 		if err != nil {
 			return nil, additionalRepo{}, false, fmt.Errorf("environment %q: %w", envName, err)
 		}
-		repos[envName] = envRepo{primary: p, branch: cmp.Or(primary.Branch, "main")}
+		var others []additionalRepo
+		for _, spec := range env.Repos {
+			if spec.URL == primary.URL && spec.Name == primary.Name {
+				continue
+			}
+			parsed, err := parseRepo(spec.URL)
+			if err != nil {
+				return nil, additionalRepo{}, false, fmt.Errorf("environment %q: %w", envName, err)
+			}
+			others = append(others, additionalRepo{Repository: parsed, Branch: cmp.Or(spec.Branch, "main")})
+		}
+		repos[envName] = envRepo{primary: p, branch: cmp.Or(primary.Branch, "main"), others: others}
 	}
 	defRepo, hasDefRepo := definitionRepo(def, envs, repos)
 	for _, envName := range envs {
-		_, defDir := extraDefinitionCheckout(repos[envName].primary, defRepo, hasDefRepo)
+		_, defDir := extraCheckouts(repos[envName], defRepo, hasDefRepo)
 		body, err := s.envConfig(cw, envName, defDir)
 		if err != nil {
 			return nil, additionalRepo{}, false, err
