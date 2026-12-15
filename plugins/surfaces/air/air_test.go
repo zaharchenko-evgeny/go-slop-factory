@@ -1978,13 +1978,16 @@ func TestDedupeTriggersAndReconcileEnv(t *testing.T) {
 	if aaaVars["FACTORY_DIR"] != "/workspaces/team-def" || aaaVars["FACTORY_SURFACE"] != "air" {
 		t.Errorf("fx/aaa vars = %v, want FACTORY_DIR=/workspaces/team-def and FACTORY_SURFACE=air", aaaVars)
 	}
-	if p := devOther["prompt"].(string); !strings.Contains(p, "FACTORY_NODE=dev FACTORY_TASK=<id> factory begin") || strings.Contains(p, "-C ") {
-		t.Errorf("dev@aaa prompt should stay short without -C:\n%s", p)
+	if p := devOther["prompt"].(string); !strings.Contains(p, "FACTORY_NODE=dev FACTORY_TASK=<id> factory begin") || !strings.Contains(p, `$FACTORY_DIR/.air/cloud/startup.sh`) || strings.Contains(p, "-C ") {
+		t.Errorf("dev@aaa prompt should carry step-0 startup bootstrap without -C:\n%s", p)
 	}
 	// Definition-repo automation does not duplicate itself and sets no FACTORY_DIR.
 	devTeam := e.fake.auto("fx/dev@team")
 	if _, hasExtra := devTeam["additionalRepositories"]; hasExtra {
 		t.Errorf("dev@team should not duplicate definition repo in additionalRepositories: %v", devTeam["additionalRepositories"])
+	}
+	if p := devTeam["prompt"].(string); strings.Contains(p, `startup.sh`) {
+		t.Errorf("dev@team prompt should not carry step-0 startup bootstrap:\n%s", p)
 	}
 	for _, raw := range e.fake.env("fx/team")["variables"].([]any) {
 		if raw.(obj)["key"] == "FACTORY_DIR" {

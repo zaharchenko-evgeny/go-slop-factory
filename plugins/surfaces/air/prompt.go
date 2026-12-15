@@ -70,13 +70,17 @@ func extraCheckouts(r envRepo, defRepo additionalRepo, hasDefRepo bool) ([]addit
 
 // nodePrompt is the prompt of a node automation. FACTORY_SURFACE, FACTORY_ENV, and (for project
 // repos) FACTORY_DIR are injected by the Air env-config, so commands only prefix per-node/per-task
-// variables (never `export`, so heartbeat batches never share a task binding).
-func nodePrompt(def core.Definition, envName, nodeName string, node core.NodeSpec, role string, heartbeat bool) string {
+// variables (never `export`, so heartbeat batches never share a task binding). When bootStartup is
+// true (definition is an additional repo, whose startup hook Air skips), step 0 runs it if needed.
+func nodePrompt(def core.Definition, envName, nodeName string, node core.NodeSpec, role string, heartbeat, bootStartup bool) string {
 	task := fmt.Sprintf("%s=%s %s=<id>", runtimekit.EnvNode, nodeName, runtimekit.EnvTask)
 	bound := task + " " + runtimekit.EnvStage + "=<launch_stage>"
 	var b strings.Builder
 	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
 	b.WriteString("Prefix each `factory` command below as shown (never `export`; never pass `--task`, `--node`, `--env`, or `--tracker`).\n\n")
+	if bootStartup {
+		b.WriteString("0. Ensure `factory` is installed: `command -v factory >/dev/null || \"$FACTORY_DIR/.air/cloud/startup.sh\"`.\n")
+	}
 	b.WriteString("1. Take `<id>` from the triggering event.\n")
 	if heartbeat {
 		fmt.Fprintf(&b, "   If started by schedule with no task id, run `factory tick --node %s --env %s --dry-run` and run steps 2-4 per task.\n",
