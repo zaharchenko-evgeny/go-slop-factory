@@ -16,11 +16,6 @@ func mapTrigger(req triggerkit.Request) ([]triggerkit.Native, bool) {
 	if f["projectShortName"] == "" && req.Tracker.Project != "" {
 		f["projectShortName"] = req.Tracker.Project
 	}
-	for k, v := range req.Scope {
-		if v != "" && f[k] == "" {
-			f[k] = v
-		}
-	}
 	if f["tagAdded"] == "" && f["tag"] != "" {
 		f["tagAdded"] = f["tag"]
 		delete(f, "tag")

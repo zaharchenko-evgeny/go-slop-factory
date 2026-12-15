@@ -70,3 +70,35 @@ func TestOutcomeReportToRunFacts(t *testing.T) {
 		t.Fatal("ToRunFacts must copy Data")
 	}
 }
+
+func TestDecideEnforcesEnvironmentScope(t *testing.T) {
+	def := core.Definition{
+		Factory: core.FactoryConfig{
+			Name: "fx",
+			Environments: map[string]core.EnvironmentSpec{
+				"jbeval":       {Tracker: "lme", Scope: map[string]string{"Subsystem": "JBeval"}},
+				"harbor-infra": {Tracker: "lme", Scope: map[string]string{"Subsystem": "Harbor"}},
+			},
+		},
+		Workflow: core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"done"}},
+			Nodes: map[string]core.NodeSpec{
+				"dev": {Agent: "a", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`},
+			},
+		},
+	}
+	cw, err := core.Compile(def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := core.Facts{Task: core.TaskFacts{ID: "LME-1950", Tracker: "lme", Stage: "in-dev", Fields: map[string]string{"Subsystem": "Harbor"}}}
+
+	effs, traces := core.Decide(cw, facts, core.Event{Kind: core.EventStageChanged, Environment: "jbeval", Task: core.TaskRef{Tracker: "lme", ID: "LME-1950"}})
+	if len(effs) != 0 || len(traces) != 1 || traces[0].RuleID != "env:scope" {
+		t.Fatalf("wrong subsystem: effs=%v traces=%+v, want empty effects and env:scope trace", effs, traces)
+	}
+	effs, _ = core.Decide(cw, facts, core.Event{Kind: core.EventStageChanged, Environment: "harbor-infra", Task: core.TaskRef{Tracker: "lme", ID: "LME-1950"}})
+	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart {
+		t.Fatalf("matching subsystem: effs=%v, want 1 run.start", effs)
+	}
+}

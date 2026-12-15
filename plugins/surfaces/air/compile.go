@@ -397,7 +397,7 @@ func (s *Surface) mapEvent(cw *core.CompiledWorkflow, envName string, t core.Com
 	if node, ok := def.Workflow.Nodes[t.Node]; ok {
 		stages, labels = whenStages(node.When), whenLabels(node.When)
 	}
-	trigs, ok := triggerkit.Map(s.reg, owner, triggerkit.Request{Event: kind, Filters: t.Filters, Stages: stages, Labels: labels, Scope: env.Scope, Tracker: tracker},
+	trigs, ok := triggerkit.Map(s.reg, owner, triggerkit.Request{Event: kind, Filters: t.Filters, Stages: stages, Labels: labels, Tracker: tracker},
 		triggerkit.Bound{Via: triggerkit.ViaTracker, Adapter: tracker.Adapter},
 		triggerkit.Bound{Via: triggerkit.ViaVCS, Adapter: vcskit.Provider(def.Factory, env.VCS).Adapter})
 	if !ok {

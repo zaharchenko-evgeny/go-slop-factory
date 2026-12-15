@@ -1,6 +1,9 @@
 package core
 
 import (
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"cel.dev/cel-go/cel"
@@ -17,6 +20,16 @@ type RuleTrace struct {
 func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace) {
 	if wf == nil {
 		return nil, nil
+	}
+	if ev.Environment != "" && facts.Task.ID != "" {
+		if env, ok := wf.Definition.Factory.Environments[ev.Environment]; ok {
+			for _, k := range slices.Sorted(maps.Keys(env.Scope)) {
+				if got, want := facts.Task.Fields[k], env.Scope[k]; got != want {
+					return nil, []RuleTrace{{RuleID: "env:scope", Matched: false,
+						Reason: fmt.Sprintf("environment %q scope %s=%q does not match task %q", ev.Environment, k, want, got)}}
+				}
+			}
+		}
 	}
 	now := ev.At
 	if now.IsZero() {

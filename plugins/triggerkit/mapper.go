@@ -31,8 +31,6 @@ type Request struct {
 	// node's `when` guard when a surface narrows stage.changed / label.added subscriptions.
 	Stages []string
 	Labels []string
-	// Scope narrows tracker subscriptions to the environment's scope fields (e.g. YouTrack Subsystem).
-	Scope map[string]string
 	// Via and Adapter say which binding of the environment (its tracker or its VCS, and the adapter
 	// name) led to the mapper; both are empty for a mapper registered for a whole domain.
 	Via     Binding

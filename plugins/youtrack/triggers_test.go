@@ -48,10 +48,10 @@ func TestYouTrackMapper(t *testing.T) {
 	runTriggerCases(t, triggerMapper(t, "youtrack"), []triggerCase{
 		{"stage", triggerkit.Request{Event: core.EventStageChanged, Tracker: tracker, Filters: map[string]string{"state": "Open", "assignee": "bot"}},
 			native("youtrack", "issueUpdated", map[string]string{"state": "Open", "assignee": "bot", "projectShortName": "FX"})},
-		{"stage per when stage", triggerkit.Request{Event: core.EventStageChanged, Tracker: trackerkit.Config{Project: "LME", LabelPrefix: "factory:"}, Stages: []string{"triage", "blocked"}, Scope: map[string]string{"Subsystem": "Harbor"}},
+		{"stage per when stage", triggerkit.Request{Event: core.EventStageChanged, Tracker: trackerkit.Config{Project: "LME", LabelPrefix: "factory:"}, Stages: []string{"triage", "blocked"}},
 			[]triggerkit.Native{
-				{Source: "youtrack", Type: "issueUpdated", Filters: map[string]string{"projectShortName": "LME", "Subsystem": "Harbor", "tagAdded": "factory:triage"}},
-				{Source: "youtrack", Type: "issueUpdated", Filters: map[string]string{"projectShortName": "LME", "Subsystem": "Harbor", "tagAdded": "factory:blocked"}},
+				{Source: "youtrack", Type: "issueUpdated", Filters: map[string]string{"projectShortName": "LME", "tagAdded": "factory:triage"}},
+				{Source: "youtrack", Type: "issueUpdated", Filters: map[string]string{"projectShortName": "LME", "tagAdded": "factory:blocked"}},
 			}},
 		{"label as tagAdded", triggerkit.Request{Event: trackerkit.EventLabelAdded, Filters: map[string]string{"label": "ai"}},
 			native("youtrack", "issueUpdated", map[string]string{"tagAdded": "ai"})},
