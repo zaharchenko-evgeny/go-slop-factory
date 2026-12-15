@@ -27,11 +27,15 @@ type doer interface {
 // client is a JSON-over-HTTP client that revalidates GETs with ETags and keeps a
 // short-lived PR snapshot cache. It is safe for concurrent use.
 type client struct {
-	BaseURL string
-	Token   string
-	HTTP    *http.Client
-	Accept  string
-	cache   *cache
+	BaseURL       string
+	Token         string
+	HTTP          *http.Client
+	Accept        string
+	cache         *cache
+	useGHCLI      bool
+	workspaceRoot string
+	repoMu        sync.Mutex
+	repoTokens    map[string]string
 }
 
 // ghCLIToken reuses the operator's `gh` login when the configured token env var is empty, so a local
@@ -53,10 +57,12 @@ func newClient(baseURL, defaultURL, tokenEnv string, extra map[string]any) (*cli
 		baseURL = defaultURL
 	}
 	tok := ""
+	useGHCLI := false
 	if tokenEnv != "" {
 		tok = strings.TrimSpace(os.Getenv(tokenEnv))
 		if tok == "" && strings.TrimRight(baseURL, "/") == defaultURL {
 			tok = ghCLIToken()
+			useGHCLI = true
 		}
 	}
 	opts, err := cacheOptions(extra, baseURL, tok)
@@ -64,12 +70,68 @@ func newClient(baseURL, defaultURL, tokenEnv string, extra map[string]any) (*cli
 		return nil, err
 	}
 	return &client{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Token:   tok,
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
-		Accept:  "application/vnd.github+json",
-		cache:   opts,
+		BaseURL:       strings.TrimRight(baseURL, "/"),
+		Token:         tok,
+		HTTP:          &http.Client{Timeout: 30 * time.Second},
+		Accept:        "application/vnd.github+json",
+		cache:         opts,
+		useGHCLI:      useGHCLI,
+		workspaceRoot: "/workspaces",
+		repoTokens:    map[string]string{},
 	}, nil
+}
+
+// tokenFor returns the bearer token for a request. When using the gh CLI without an exported token
+// (for example inside JetBrains Air, where gh picks a repo-scoped App token from $PWD's git origin),
+// it resolves and caches `gh auth token` inside /workspaces/<repo> when that checkout exists.
+func (c *client) tokenFor(path string, body any) string {
+	if !c.useGHCLI || c.workspaceRoot == "" {
+		return c.Token
+	}
+	repoName := requestRepoName(path, body)
+	if repoName == "" {
+		return c.Token
+	}
+	c.repoMu.Lock()
+	tok, cached := c.repoTokens[repoName]
+	c.repoMu.Unlock()
+	if cached {
+		if tok != "" {
+			return tok
+		}
+		return c.Token
+	}
+	dir := filepath.Join(c.workspaceRoot, repoName)
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		tok = runtimekit.GHAuthTokenInDir(dir)
+	}
+	c.repoMu.Lock()
+	c.repoTokens[repoName] = tok
+	c.repoMu.Unlock()
+	if tok != "" {
+		return tok
+	}
+	return c.Token
+}
+
+func requestRepoName(path string, body any) string {
+	if rest, ok := strings.CutPrefix(path, "/repos/"); ok {
+		parts := strings.SplitN(rest, "/", 3)
+		if len(parts) >= 2 && parts[1] != "" {
+			name, _, _ := strings.Cut(parts[1], "?")
+			return name
+		}
+	}
+	if path == "/graphql" {
+		if m, ok := body.(map[string]any); ok {
+			if vars, ok := m["variables"].(map[string]any); ok {
+				if name, ok := vars["name"].(string); ok {
+					return name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func cacheOptions(extra map[string]any, baseURL, token string) (*cache, error) {
@@ -130,8 +192,8 @@ func (c *client) Do(ctx context.Context, method, path string, body, out any) (*h
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	if tok := c.tokenFor(path, body); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	key := method + " " + url
 	var cached *etagEntry

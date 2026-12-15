@@ -252,10 +252,14 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			}
 			r := repos[envName]
 			extra, defDir := extraCheckouts(r, defRepo, hasDefRepo)
+			primaryDir := ""
+			if defDir != "" {
+				primaryDir = "/workspaces/" + r.primary.repoBase()
+			}
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), defDir != ""),
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), primaryDir),
 					Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {

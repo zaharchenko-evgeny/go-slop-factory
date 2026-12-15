@@ -67,3 +67,33 @@ func TestExplicitTokenEnvWinsOverGhCLI(t *testing.T) {
 		t.Fatal("gh was consulted even though the env var was set")
 	}
 }
+
+func TestGHCLITokenResolvesPerWorkspaceRepo(t *testing.T) {
+	ws := t.TempDir()
+	repoDir := filepath.Join(ws, "harbor-infra")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nprintf 'tok-%s\\n' \"$(basename \"$PWD\")\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+	t.Setenv("GH_TOKEN_EMPTY_TEST", "")
+
+	c, err := newClient("", defaultURL, "GH_TOKEN_EMPTY_TEST", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.workspaceRoot = ws
+
+	if got := c.tokenFor("/repos/JetBrains/harbor-infra/pulls?state=all", nil); got != "tok-harbor-infra" {
+		t.Fatalf("REST repo token = %q, want tok-harbor-infra", got)
+	}
+	gql := map[string]any{"variables": map[string]any{"owner": "JetBrains", "name": "harbor-infra", "number": 391}}
+	if got := c.tokenFor("/graphql", gql); got != "tok-harbor-infra" {
+		t.Fatalf("GraphQL repo token = %q, want tok-harbor-infra", got)
+	}
+}
