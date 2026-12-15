@@ -717,6 +717,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 		"variables": []any{
 			obj{"key": "API_KEY", "value": "s3cret", "isSecret": true, "description": "api"},
 			obj{"key": "FACTORY_ENV", "value": "main", "isSecret": false},
+			obj{"key": "FACTORY_SURFACE", "value": "air", "isSecret": false},
 			obj{"key": "GOFLAGS", "value": "-mod=mod", "isSecret": false},
 			obj{"key": "LOG_LEVEL", "value": "debug", "isSecret": false},
 		},
@@ -766,8 +767,8 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	if strings.Contains(prompt, "{{") {
 		t.Errorf("prompt carries a raw include:\n%s", prompt)
 	}
-	for _, want := range []string{"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> factory begin`", "## Role\n\nYou are the developer.\nShared rules.\n",
-		"`FACTORY_SURFACE=air FACTORY_ENV=main FACTORY_NODE=dev FACTORY_TASK=<task id> FACTORY_STAGE=<launch_stage> factory outcome <outcome> [flags]`"} {
+	for _, want := range []string{"`FACTORY_NODE=dev FACTORY_TASK=<id> factory begin`", "## Role\n\nYou are the developer.\nShared rules.\n",
+		"`FACTORY_NODE=dev FACTORY_TASK=<id> FACTORY_STAGE=<launch_stage> factory outcome <outcome> [flags]`"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -1958,22 +1959,32 @@ func TestDedupeTriggersAndReconcileEnv(t *testing.T) {
 	if got := rec["environmentConfigId"]; got != e.fake.env("fx/team")["id"] {
 		t.Errorf("auto reconcile env = %v, want fx/team (%v)", got, e.fake.env("fx/team")["id"])
 	}
-	// Project-repo automations automatically attach the definition repo and pass -C ../team-def.
+	// Project-repo automations automatically attach the definition repo and set FACTORY_DIR on the env-config.
 	devOther := e.fake.auto("fx/dev@aaa")
 	extra, _ := devOther["additionalRepositories"].([]any)
 	if len(extra) != 1 || extra[0].(obj)["repository"].(obj)["fullName"] != "acme/team-def" {
 		t.Errorf("dev@aaa additionalRepositories = %v, want [acme/team-def]", extra)
 	}
-	if p := devOther["prompt"].(string); !strings.Contains(p, "factory -C ../team-def begin") {
-		t.Errorf("dev@aaa prompt missing -C ../team-def:\n%s", p)
+	aaaVars := map[string]string{}
+	for _, raw := range e.fake.env("fx/aaa")["variables"].([]any) {
+		v := raw.(obj)
+		aaaVars[v["key"].(string)] = v["value"].(string)
 	}
-	// Definition-repo automation does not duplicate itself and keeps plain cwd-relative commands.
+	if aaaVars["FACTORY_DIR"] != "/workspaces/team-def" || aaaVars["FACTORY_SURFACE"] != "air" {
+		t.Errorf("fx/aaa vars = %v, want FACTORY_DIR=/workspaces/team-def and FACTORY_SURFACE=air", aaaVars)
+	}
+	if p := devOther["prompt"].(string); !strings.Contains(p, "FACTORY_NODE=dev FACTORY_TASK=<id> factory begin") || strings.Contains(p, "-C ") {
+		t.Errorf("dev@aaa prompt should stay short without -C:\n%s", p)
+	}
+	// Definition-repo automation does not duplicate itself and sets no FACTORY_DIR.
 	devTeam := e.fake.auto("fx/dev@team")
 	if _, hasExtra := devTeam["additionalRepositories"]; hasExtra {
 		t.Errorf("dev@team should not duplicate definition repo in additionalRepositories: %v", devTeam["additionalRepositories"])
 	}
-	if p := devTeam["prompt"].(string); strings.Contains(p, "-C ") {
-		t.Errorf("dev@team prompt should stay cwd-relative:\n%s", p)
+	for _, raw := range e.fake.env("fx/team")["variables"].([]any) {
+		if raw.(obj)["key"] == "FACTORY_DIR" {
+			t.Errorf("fx/team should not set FACTORY_DIR")
+		}
 	}
 
 	// Explicit reconcile_env overrides auto-pick.

@@ -12,7 +12,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object {
+func (s *Surface) variables(cw *core.CompiledWorkflow, envName, defDir string) []object {
 	def := cw.Definition
 	rk := runtimekit.Config(def)
 	specs, _ := runtimekit.EnvSpecs(def, envName, "")
@@ -24,7 +24,11 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName string) []object 
 			specs[k] = v
 		}
 	}
-	specs["FACTORY_ENV"] = runtimekit.EnvVarSpec{Value: envName} // the startup script reads it
+	specs[runtimekit.EnvEnv] = runtimekit.EnvVarSpec{Value: envName}       // startup.sh and factory CLI read it
+	specs[runtimekit.EnvSurface] = runtimekit.EnvVarSpec{Value: s.name}    // binds factory commands to this surface
+	if defDir != "" {
+		specs["FACTORY_DIR"] = runtimekit.EnvVarSpec{Value: defDir} // sibling definition checkout on project envs
+	}
 	if name := strings.TrimSpace(rk.Defaults.Git.Name); name != "" {
 		for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
 			if spec, ok := specs[k]; !ok || (!spec.Secret && spec.Value == "" && s.getenv(k) == "") {

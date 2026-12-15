@@ -176,7 +176,7 @@ var envPassthrough = map[string]bool{
 	"externalSecrets": true,
 }
 
-func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName string) (object, error) {
+func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName, defDir string) (object, error) {
 	def := cw.Definition
 	env := def.Factory.Environments[envName]
 	primary, err := primaryRepo(envName, env)
@@ -206,7 +206,7 @@ func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName string) (object, 
 	if allow := allowedDomains(cw, envName); len(allow) > 0 {
 		body["allowedDomains"] = allow
 	}
-	if vars := s.variables(cw, envName); len(vars) > 0 {
+	if vars := s.variables(cw, envName, defDir); len(vars) > 0 {
 		body["variables"] = vars
 	}
 	if extra := s.cfg.Environments[envName]; len(extra) > 0 {
@@ -233,24 +233,10 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
 	all := map[string]*autoSpec{}
 	envs := slices.Sorted(maps.Keys(fc.Environments))
-	repos := map[string]envRepo{}
-	for _, envName := range envs {
-		body, err := s.envConfig(cw, envName)
-		if err != nil {
-			return d, err
-		}
-		d.envs[prefix+envName] = body
-		primary, err := primaryRepo(envName, fc.Environments[envName])
-		if err != nil {
-			return d, err
-		}
-		p, err := parseRepo(primary.URL)
-		if err != nil {
-			return d, fmt.Errorf("environment %q: %w", envName, err)
-		}
-		repos[envName] = envRepo{primary: p, branch: cmp.Or(primary.Branch, "main")}
+	repos, defRepo, hasDefRepo, err := s.compileEnvs(cw, envs, prefix, d.envs)
+	if err != nil {
+		return d, err
 	}
-	defRepo, hasDefRepo := definitionRepo(def, envs, repos)
 	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
 	for _, nodeName := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[nodeName]
@@ -264,11 +250,11 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 				continue
 			}
 			r := repos[envName]
-			extra, defDir := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
+			extra, _ := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), defDir),
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName)),
 					Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {
@@ -293,10 +279,10 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		}
 		recEnv := s.reconcileEnv(def, envs, repos)
 		r := repos[recEnv]
-		extra, defDir := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
+		extra, _ := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + recEnv, triggers: []Trigger{t},
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
-			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name, defDir),
+			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def),
 				Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
 				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
@@ -343,6 +329,32 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		}
 	}
 	return d, nil
+}
+
+func (s *Surface) compileEnvs(cw *core.CompiledWorkflow, envs []string, prefix string, out map[string]object) (map[string]envRepo, additionalRepo, bool, error) {
+	def, fc := cw.Definition, cw.Definition.Factory
+	repos := map[string]envRepo{}
+	for _, envName := range envs {
+		primary, err := primaryRepo(envName, fc.Environments[envName])
+		if err != nil {
+			return nil, additionalRepo{}, false, err
+		}
+		p, err := parseRepo(primary.URL)
+		if err != nil {
+			return nil, additionalRepo{}, false, fmt.Errorf("environment %q: %w", envName, err)
+		}
+		repos[envName] = envRepo{primary: p, branch: cmp.Or(primary.Branch, "main")}
+	}
+	defRepo, hasDefRepo := definitionRepo(def, envs, repos)
+	for _, envName := range envs {
+		_, defDir := extraDefinitionCheckout(repos[envName].primary, defRepo, hasDefRepo)
+		body, err := s.envConfig(cw, envName, defDir)
+		if err != nil {
+			return nil, additionalRepo{}, false, err
+		}
+		out[prefix+envName] = body
+	}
+	return repos, defRepo, hasDefRepo, nil
 }
 
 // reconcileEnv picks the environment for the generated reconcile automation: explicit

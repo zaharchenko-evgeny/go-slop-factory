@@ -47,61 +47,50 @@ func definitionRepo(def core.Definition, envs []string, repos map[string]envRepo
 }
 
 // extraDefinitionCheckout attaches the definition repository to an automation whose primary repo
-// is another repository, returning the sibling directory (-C ../<repo>) for factory commands.
+// is another repository, returning its Air workspace path (/workspaces/<repo>) for FACTORY_DIR.
 func extraDefinitionCheckout(primary repository, defRepo additionalRepo, hasDefRepo bool) ([]additionalRepo, string) {
 	if !hasDefRepo || strings.EqualFold(primary.FullName, defRepo.Repository.FullName) {
 		return nil, ""
 	}
-	return []additionalRepo{defRepo}, "../" + path.Base(defRepo.Repository.FullName)
+	return []additionalRepo{defRepo}, "/workspaces/" + path.Base(defRepo.Repository.FullName)
 }
 
-func factoryCmd(defDir, rest string) string {
-	if defDir == "" {
-		return "factory " + rest
-	}
-	return "factory -C " + defDir + " " + rest
-}
-
-// nodePrompt is the prompt of a node automation. A heartbeat run starts from a schedule, so it carries no task id.
-// Every command carries its task's FACTORY_* variables as a prefix, so tasks of one batch never share a
-// binding, and FACTORY_STAGE makes `factory outcome` drop an outcome once the task left the launch stage.
-// role is the agent's role identity (runtimekit.LoadRolePrompt), embedded because the automation's
-// checkout may not hold the definition. When defDir is non-empty (Air checked the definition repo
-// out as an additional repository beside a project repo), factory commands pass -C <defDir>.
-func nodePrompt(def core.Definition, surface, envName, nodeName string, node core.NodeSpec, role string, heartbeat bool, defDir string) string {
-	task := fmt.Sprintf("%s=%s %s=%s %s=%s %s=<task id>", runtimekit.EnvSurface, surface, runtimekit.EnvEnv, envName,
-		runtimekit.EnvNode, nodeName, runtimekit.EnvTask)
+// nodePrompt is the prompt of a node automation. FACTORY_SURFACE, FACTORY_ENV, and (for project
+// repos) FACTORY_DIR are injected by the Air env-config, so commands only prefix per-node/per-task
+// variables (never `export`, so heartbeat batches never share a task binding).
+func nodePrompt(def core.Definition, envName, nodeName string, node core.NodeSpec, role string, heartbeat bool) string {
+	task := fmt.Sprintf("%s=%s %s=<id>", runtimekit.EnvNode, nodeName, runtimekit.EnvTask)
 	bound := task + " " + runtimekit.EnvStage + "=<launch_stage>"
 	var b strings.Builder
 	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
-	b.WriteString("Start every `factory` command below with the variables shown in it, never with `export`, so each task keeps its own task id and launch stage. They bind the run, so never pass `--task`, `--node`, `--env` or `--tracker`.\n\n")
-	b.WriteString("1. Take the task id from the event that triggered this run.\n")
+	b.WriteString("Prefix each `factory` command below as shown (never `export`; never pass `--task`, `--node`, `--env`, or `--tracker`).\n\n")
+	b.WriteString("1. Take `<id>` from the triggering event.\n")
 	if heartbeat {
-		fmt.Fprintf(&b, "   If the run was started by the schedule and carries no task id, run `%s` to list the tasks that start this node, and do steps 2-4 for each of them in turn, each with its own task id and launch stage.\n",
-			factoryCmd(defDir, fmt.Sprintf("--surface %s tick --node %s --env %s --dry-run", surface, nodeName, envName)))
+		fmt.Fprintf(&b, "   If started by schedule with no task id, run `factory tick --node %s --env %s --dry-run` and run steps 2-4 per task.\n",
+			nodeName, envName)
 	}
-	fmt.Fprintf(&b, "2. Run `%s %s`. If it exits non-zero (10: the node is not eligible now), stop work on this task and change nothing. Otherwise <launch_stage> is the `launch_stage` it prints, and its `instructions` list this node's outcomes with their flags, guards and stage moves.\n", task, factoryCmd(defDir, "begin"))
+	fmt.Fprintf(&b, "2. Run `%s factory begin`. Exit 10 means not eligible: stop and change nothing. Otherwise note `launch_stage` and follow its `instructions`.\n", task)
 	if role != "" {
-		b.WriteString("3. Do the work the begin output describes, as the role under `## Role` below.\n")
+		b.WriteString("3. Do the work as the role under `## Role` below.\n")
 	} else {
-		b.WriteString("3. Do the work the begin output describes.\n")
+		b.WriteString("3. Do the work described by `begin`.\n")
 	}
 	if ask := askkit.NodeAsk(def, envName, nodeName); ask != nil {
-		fmt.Fprintf(&b, "   If you need a person's decision, run `%s %s` (omit `--wait` to notify without waiting). If waiting times out (exit 124), finish with outcome `%s`.\n",
-			bound, factoryCmd(defDir, strings.TrimPrefix(ask.Command, "factory ")), ask.FallbackOutcome)
+		fmt.Fprintf(&b, "   To ask a person, run `%s %s` (omit `--wait` to not block). On timeout (exit 124), finish with `%s`.\n",
+			bound, ask.Command, ask.FallbackOutcome)
 	}
-	fmt.Fprintf(&b, "4. Finish with `%s %s`", bound, factoryCmd(defDir, "outcome <outcome> [flags]"))
+	fmt.Fprintf(&b, "4. Finish with `%s factory outcome <outcome> [flags]`", bound)
 	if len(node.Outcomes) > 0 {
-		fmt.Fprintf(&b, ", where <outcome> is one of: %s", strings.Join(slices.Sorted(maps.Keys(node.Outcomes)), ", "))
+		fmt.Fprintf(&b, " (`<outcome>`: %s)", strings.Join(slices.Sorted(maps.Keys(node.Outcomes)), ", "))
 	}
-	fmt.Fprintf(&b, ". If the task left <launch_stage> meanwhile, the outcome changes nothing. `%s` lists the flags of each outcome.\n", factoryCmd(defDir, "describe"))
+	b.WriteString(". Run `factory describe` for outcome flags.\n")
 	if role != "" {
 		b.WriteString("\n## Role\n\n" + strings.TrimRight(role, "\n") + "\n")
 	}
 	return b.String()
 }
 
-func reconcilePrompt(def core.Definition, surface, defDir string) string {
-	return fmt.Sprintf("You are the reconcile pass of factory %q. Run `%s`, then stop. Do not change any repository.\n",
-		def.Factory.Name, factoryCmd(defDir, fmt.Sprintf("--surface %s tick --all", surface)))
+func reconcilePrompt(def core.Definition) string {
+	return fmt.Sprintf("You are the reconcile pass of factory %q. Run `factory tick --all`, then stop. Do not change any repository.\n",
+		def.Factory.Name)
 }

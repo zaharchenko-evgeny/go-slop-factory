@@ -100,12 +100,30 @@ nodes:
 	return f
 }
 
-// run runs the factory CLI with only vars of the FACTORY_* binding set, so no command inherits the
-// binding of the command before it.
+// run runs the factory CLI with the deployed env-config's FACTORY_SURFACE/FACTORY_ENV plus the
+// command's own FACTORY_* prefix, so no command inherits the previous task's binding.
 func (f *promptFlow) run(vars map[string]string, args ...string) (string, error) {
 	f.t.Helper()
-	for _, k := range []string{"FACTORY_SURFACE", "FACTORY_ENV", "FACTORY_NODE", "FACTORY_TASK", "FACTORY_STAGE"} {
-		f.t.Setenv(k, vars[k])
+	base := map[string]string{}
+	if envCfg := f.fake.env("fx/main"); envCfg != nil {
+		if list, ok := envCfg["variables"].([]any); ok {
+			for _, raw := range list {
+				if m, ok := raw.(obj); ok {
+					k, _ := m["key"].(string)
+					v, _ := m["value"].(string)
+					if k == "FACTORY_SURFACE" || k == "FACTORY_ENV" || k == "FACTORY_DIR" {
+						base[k] = v
+					}
+				}
+			}
+		}
+	}
+	for _, k := range []string{"FACTORY_SURFACE", "FACTORY_ENV", "FACTORY_DIR", "FACTORY_NODE", "FACTORY_TASK", "FACTORY_STAGE"} {
+		val := base[k]
+		if v, ok := vars[k]; ok {
+			val = v
+		}
+		f.t.Setenv(k, val)
 	}
 	var out, errOut bytes.Buffer
 	app, err := cli.NewApp(strings.NewReader(""), &out, &errOut)
@@ -164,7 +182,7 @@ func readFile(t *testing.T, path string) string {
 // begin runs the prompt's begin command for task and returns the launch stage it printed.
 func (f *promptFlow) begin(task string) (string, error) {
 	f.t.Helper()
-	vars, args := f.command(f.node, "factory begin", map[string]string{"<task id>": task})
+	vars, args := f.command(f.node, "factory begin", map[string]string{"<id>": task})
 	out, err := f.run(vars, args...)
 	var rep struct {
 		LaunchStage string `json:"launch_stage"`
@@ -178,7 +196,7 @@ func (f *promptFlow) begin(task string) (string, error) {
 // outcome runs the prompt's outcome command for task, bound to launchStage.
 func (f *promptFlow) outcome(task, launchStage, outcome string) error {
 	f.t.Helper()
-	vars, args := f.command(f.node, "factory outcome", map[string]string{"<task id>": task, "<launch_stage>": launchStage, "<outcome> [flags]": outcome})
+	vars, args := f.command(f.node, "factory outcome", map[string]string{"<id>": task, "<launch_stage>": launchStage, "<outcome> [flags]": outcome})
 	_, err := f.run(vars, args...)
 	return err
 }
