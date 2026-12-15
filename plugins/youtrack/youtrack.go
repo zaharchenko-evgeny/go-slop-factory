@@ -42,7 +42,11 @@ type Tracker struct {
 	botLogin string
 	simple   map[string]bool
 	inherit  []string
+	stages   trackerkit.StageSet
 }
+
+// SetStages records the workflow's declared stage names so non-stage factory:* tags stay intact.
+func (t *Tracker) SetStages(stages []string) { t.stages.Set(stages) }
 
 // New builds a YouTrack tracker. Optional cfg.Extra keys: bot_login (string),
 // simple_fields ([]string of fields written as plain values), inherit_fields
@@ -168,15 +172,7 @@ func (t *Tracker) coreComment(c ytComment) trackerkit.Comment {
 	return cc
 }
 
-func (t *Tracker) stageOf(tags []string) string {
-	for _, l := range tags {
-		// The lesson tag shares the factory: prefix but is metadata, not a stage.
-		if l != trackerkit.LessonLabel && strings.HasPrefix(l, t.prefix) {
-			return strings.TrimPrefix(l, t.prefix)
-		}
-	}
-	return ""
-}
+func (t *Tracker) stageOf(tags []string) string { return t.stages.Of(t.prefix, tags) }
 
 func (t *Tracker) issue(ctx context.Context, id string) (ytIssue, error) {
 	var is ytIssue
@@ -381,9 +377,8 @@ func (t *Tracker) removeTag(ctx context.Context, id, tagID string) error {
 	return err
 }
 
-// replaceTag ensures tag name is on the issue and removes other tags whose name
-// starts with one of dropPrefixes.
-func (t *Tracker) replaceTag(ctx context.Context, is ytIssue, name string, dropPrefixes []string) error {
+// replaceTag ensures tag name is on the issue and removes any other tag for which drop returns true.
+func (t *Tracker) replaceTag(ctx context.Context, is ytIssue, name string, drop func(string) bool) error {
 	ids, err := t.ensureTags(ctx, name)
 	if err != nil {
 		return err
@@ -392,14 +387,9 @@ func (t *Tracker) replaceTag(ctx context.Context, is ytIssue, name string, dropP
 	for _, tg := range is.Tags {
 		if tg.Name == name {
 			has = true
-			continue
-		}
-		for _, p := range dropPrefixes {
-			if p != "" && strings.HasPrefix(name, p) && strings.HasPrefix(tg.Name, p) {
-				if err := t.removeTag(ctx, is.ID, tg.ID); err != nil {
-					return err
-				}
-				break
+		} else if drop != nil && drop(tg.Name) {
+			if err := t.removeTag(ctx, is.ID, tg.ID); err != nil {
+				return err
 			}
 		}
 	}
@@ -407,6 +397,17 @@ func (t *Tracker) replaceTag(ctx context.Context, is ytIssue, name string, dropP
 		return nil
 	}
 	return t.addTag(ctx, is.ID, ids[name])
+}
+
+func prefixDrop(name string, prefixes []string) func(string) bool {
+	return func(tg string) bool {
+		for _, p := range prefixes {
+			if p != "" && strings.HasPrefix(name, p) && strings.HasPrefix(tg, p) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
@@ -426,7 +427,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 		if err != nil {
 			return err
 		}
-		return t.replaceTag(ctx, is, l, t.cfg.ScopedPrefix)
+		return t.replaceTag(ctx, is, l, prefixDrop(l, t.cfg.ScopedPrefix))
 	case trackerkit.EffectLabelUnset:
 		is, err := t.issue(ctx, id)
 		if err != nil {
@@ -469,7 +470,10 @@ func (t *Tracker) stageSet(ctx context.Context, id, stage string) error {
 	if err != nil {
 		return err
 	}
-	if err := t.replaceTag(ctx, is, t.prefix+stage, []string{t.prefix}); err != nil {
+	if err := t.replaceTag(ctx, is, t.prefix+stage, func(tg string) bool {
+		_, ok := t.stages.Parse(t.prefix, tg)
+		return ok
+	}); err != nil {
 		return err
 	}
 	state := t.cfg.StateMirror[stage]

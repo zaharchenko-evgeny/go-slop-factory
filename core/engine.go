@@ -100,6 +100,7 @@ func (e *Engine) bindDefinition(cw *CompiledWorkflow, reg *Registry) error {
 		return nil
 	}
 	fc := cw.Definition.Factory
+	stages := slices.Sorted(maps.Keys(cw.Stages))
 	for name, tc := range fc.Trackers {
 		if _, provided := e.trackers[name]; provided {
 			continue
@@ -112,6 +113,11 @@ func (e *Engine) bindDefinition(cw *CompiledWorkflow, reg *Registry) error {
 			return fmt.Errorf("init tracker %q: %w", name, err)
 		}
 		e.trackers[name] = tr
+	}
+	for _, tr := range e.trackers {
+		if sa, ok := tr.(StageAwareTracker); ok {
+			sa.SetStages(stages)
+		}
 	}
 	for effName, ec := range fc.Effects {
 		adapter := ec.Adapter

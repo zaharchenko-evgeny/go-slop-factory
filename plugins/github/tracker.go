@@ -27,7 +27,11 @@ type Tracker struct {
 	prefix string
 	repo   string
 	c      *client
+	stages trackerkit.StageSet
 }
+
+// SetStages records the workflow's declared stage names so non-stage factory:* labels stay intact.
+func (t *Tracker) SetStages(stages []string) { t.stages.Set(stages) }
 
 // NewTracker builds a GitHub Issues tracker for cfg.Repo ("owner/name").
 func NewTracker(name string, cfg trackerkit.Config) (*Tracker, error) {
@@ -136,15 +140,7 @@ func (t *Tracker) fieldsFromLabels(labels []string) map[string]string {
 	return f
 }
 
-func (t *Tracker) stageOf(labels []string) string {
-	for _, l := range labels {
-		// The lesson label shares the factory: prefix but is metadata, not a stage.
-		if l != trackerkit.LessonLabel && strings.HasPrefix(l, t.prefix) {
-			return strings.TrimPrefix(l, t.prefix)
-		}
-	}
-	return ""
-}
+func (t *Tracker) stageOf(labels []string) string { return t.stages.Of(t.prefix, labels) }
 
 func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, error) {
 	is, err := t.issue(ctx, ref.ID)
@@ -350,7 +346,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 		for _, l := range is.labelNames() {
 			if l == want {
 				alreadySet = true
-			} else if strings.HasPrefix(l, t.prefix) {
+			} else if _, ok := t.stages.Parse(t.prefix, l); ok {
 				if err := t.deleteLabel(ctx, id, l); err != nil {
 					return err
 				}

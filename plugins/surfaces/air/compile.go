@@ -42,25 +42,31 @@ type triggerVcs struct {
 	ResultsBranchPrefix string `json:"resultsBranchPrefix,omitempty"`
 }
 
+type additionalRepo struct {
+	Repository repository `json:"repository"`
+	Branch     string     `json:"branch"`
+}
+
 type webhook struct {
 	URL string `json:"url"`
 }
 
 type automation struct {
-	ID                  *string        `json:"id"` // null creates; a real id writes a new snapshot
-	Name                string         `json:"name"`
-	ProjectID           string         `json:"projectId,omitempty"`
-	Prompt              string         `json:"prompt"`
-	Repository          repository     `json:"repository"`
-	Branch              string         `json:"branch"`
-	Executor            string         `json:"executor"`
-	AgentAndModel       *agentAndModel `json:"agentAndModel,omitempty"`
-	OutputDescription   string         `json:"outputDescription,omitempty"`
-	Triggers            []Trigger      `json:"triggers"`
-	TriggerVcs          []triggerVcs   `json:"triggerVcs"`
-	EnvironmentConfigID *string        `json:"environmentConfigId"`
-	MCPConnectors       []string       `json:"mcpConnectors"`
-	OutboundWebhooks    []webhook      `json:"outboundWebhooks"`
+	ID                     *string          `json:"id"` // null creates; a real id writes a new snapshot
+	Name                   string           `json:"name"`
+	ProjectID              string           `json:"projectId,omitempty"`
+	Prompt                 string           `json:"prompt"`
+	Repository             repository       `json:"repository"`
+	AdditionalRepositories []additionalRepo `json:"additionalRepositories,omitempty"`
+	Branch                 string           `json:"branch"`
+	Executor               string           `json:"executor"`
+	AgentAndModel          *agentAndModel   `json:"agentAndModel,omitempty"`
+	OutputDescription      string           `json:"outputDescription,omitempty"`
+	Triggers               []Trigger        `json:"triggers"`
+	TriggerVcs             []triggerVcs     `json:"triggerVcs"`
+	EnvironmentConfigID    *string          `json:"environmentConfigId"`
+	MCPConnectors          []string         `json:"mcpConnectors"`
+	OutboundWebhooks       []webhook        `json:"outboundWebhooks"`
 }
 
 // autoSpec is one desired automation before Air ids are known.
@@ -111,7 +117,7 @@ func toObject(v any) object {
 
 func dedupe(lists ...[]string) []string {
 	seen := map[string]bool{}
-	var out []string
+	out := []string{}
 	for _, l := range lists {
 		for _, s := range l {
 			if !seen[s] {
@@ -214,6 +220,11 @@ func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName string) (object, 
 	return toObject(body), nil
 }
 
+type envRepo struct {
+	primary repository
+	branch  string
+}
+
 // desired compiles the definition into the env-configs, automations and bots Air should hold.
 func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	def, fc := cw.Definition, cw.Definition.Factory
@@ -221,12 +232,9 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	prefix := fc.Name + "/"
 	d := desired{envs: map[string]object{}, autos: map[string]*autoSpec{}}
 	all := map[string]*autoSpec{}
-
-	repos := map[string]struct {
-		primary repository
-		branch  string
-	}{}
-	for _, envName := range slices.Sorted(maps.Keys(fc.Environments)) {
+	envs := slices.Sorted(maps.Keys(fc.Environments))
+	repos := map[string]envRepo{}
+	for _, envName := range envs {
 		body, err := s.envConfig(cw, envName)
 		if err != nil {
 			return d, err
@@ -236,14 +244,13 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		if err != nil {
 			return d, err
 		}
-		r := repos[envName]
-		if r.primary, err = parseRepo(primary.URL); err != nil {
+		p, err := parseRepo(primary.URL)
+		if err != nil {
 			return d, fmt.Errorf("environment %q: %w", envName, err)
 		}
-		r.branch = cmp.Or(primary.Branch, "main")
-		repos[envName] = r
+		repos[envName] = envRepo{primary: p, branch: cmp.Or(primary.Branch, "main")}
 	}
-
+	defRepo, hasDefRepo := definitionRepo(def, envs, repos)
 	hooks := outboundWebhooks(def, s.cfg.OutboundWebhooks)
 	for _, nodeName := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
 		node := def.Workflow.Nodes[nodeName]
@@ -257,11 +264,12 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 				continue
 			}
 			r := repos[envName]
+			extra, defDir := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName)),
-					Repository: r.primary, Branch: r.branch, Executor: na.executor,
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, s.name, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), defDir),
+					Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {
 				a.req.AgentAndModel = &agentAndModel{ID: rk.ResolveModel(na.spec.Model), Name: node.Agent,
@@ -278,17 +286,18 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		}
 	}
 
-	if envs := slices.Sorted(maps.Keys(fc.Environments)); len(envs) > 0 {
-		cron := cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *")
-		t, err := scheduled(cron, "UTC")
+	if len(envs) > 0 {
+		t, err := scheduled(cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *"), "UTC")
 		if err != nil {
 			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
 		}
-		r := repos[envs[0]]
-		all[prefix+"reconcile"] = &autoSpec{env: prefix + envs[0], triggers: []Trigger{t},
+		recEnv := s.reconcileEnv(def, envs, repos)
+		r := repos[recEnv]
+		extra, defDir := extraDefinitionCheckout(r.primary, defRepo, hasDefRepo)
+		all[prefix+"reconcile"] = &autoSpec{env: prefix + recEnv, triggers: []Trigger{t},
 			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
-			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name),
-				Repository: r.primary, Branch: r.branch, Executor: "AGENT",
+			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def, s.name, defDir),
+				Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
 				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
 	}
@@ -336,6 +345,19 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 	return d, nil
 }
 
+// reconcileEnv picks the environment for the generated reconcile automation: explicit
+// reconcile_env, else an environment whose primary repo matches the definition checkout directory
+// (preferring one with a tracker), else the first environment alphabetically.
+func (s *Surface) reconcileEnv(def core.Definition, envs []string, repos map[string]envRepo) string {
+	if s.cfg.ReconcileEnv != "" {
+		return s.cfg.ReconcileEnv
+	}
+	if envName, ok := defRepoEnv(def, envs, repos); ok {
+		return envName
+	}
+	return envs[0]
+}
+
 // mapEvent asks the mapper of the domain that owns kind (the tracker's and the VCS's adapter first)
 // to translate it into native triggers.
 func (s *Surface) mapEvent(cw *core.CompiledWorkflow, envName string, t core.CompiledTrigger, kind string) ([]Trigger, bool) {
@@ -346,7 +368,11 @@ func (s *Surface) mapEvent(cw *core.CompiledWorkflow, envName string, t core.Com
 	def := cw.Definition
 	env := def.Factory.Environments[envName]
 	tracker, _ := trackerkit.ParseConfig(def.Factory.Trackers[env.Tracker]) // zero when unset or invalid
-	trigs, ok := triggerkit.Map(s.reg, owner, triggerkit.Request{Event: kind, Filters: t.Filters, Tracker: tracker},
+	var stages, labels []string
+	if node, ok := def.Workflow.Nodes[t.Node]; ok {
+		stages, labels = whenStages(node.When), whenLabels(node.When)
+	}
+	trigs, ok := triggerkit.Map(s.reg, owner, triggerkit.Request{Event: kind, Filters: t.Filters, Stages: stages, Labels: labels, Scope: env.Scope, Tracker: tracker},
 		triggerkit.Bound{Via: triggerkit.ViaTracker, Adapter: tracker.Adapter},
 		triggerkit.Bound{Via: triggerkit.ViaVCS, Adapter: vcskit.Provider(def.Factory, env.VCS).Adapter})
 	if !ok {

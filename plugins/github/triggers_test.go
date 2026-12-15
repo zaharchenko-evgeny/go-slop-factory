@@ -44,21 +44,29 @@ func runTriggerCases(t *testing.T, fn triggerkit.Mapper, cases []triggerCase) {
 }
 
 func TestGitHubMapper(t *testing.T) {
-	filters := map[string]string{"is_pr_draft": "false", "reviewer": "bot", "unknown": "x"}
+	filters := map[string]string{"is_pr_draft": "false", "pr_author": "jetbrains-air[bot]", "reviewer": "bot", "unknown": "x"}
 	tracker := trackerkit.Config{LabelPrefix: "stage:"}
 	runTriggerCases(t, triggerMapper(t, "github"), []triggerCase{
 		{"pr.opened", triggerkit.Request{Event: vcs.EventPROpened, Filters: filters, Via: triggerkit.ViaVCS},
-			native("github", "pull_request.opened", map[string]string{"is_pr_draft": "false", "reviewer": "bot"})},
-		{"pr.pushed", triggerkit.Request{Event: vcs.EventPRPush, Via: triggerkit.ViaVCS}, native("github", "pull_request.synchronize", nil)},
-		{"pr.reviewed", triggerkit.Request{Event: vcs.EventPRReviewed, Filters: map[string]string{"review_state": "approved"}, Via: triggerkit.ViaVCS},
-			native("github", "pull_request_review.submitted", map[string]string{"review_state": "approved"})},
+			native("github", "pull_request.opened", map[string]string{"is_pr_draft": "false", "pr_author": "jetbrains-air[bot]"})},
+		{"pr.pushed", triggerkit.Request{Event: vcs.EventPRPush, Filters: map[string]string{"pr_author": "jetbrains-air[bot]", "sender_type": "User", "label": "ignored"}, Via: triggerkit.ViaVCS},
+			native("github", "pull_request.synchronize", map[string]string{"pr_author": "jetbrains-air[bot]", "sender_type": "User"})},
+		{"pr.reviewed", triggerkit.Request{Event: vcs.EventPRReviewed, Filters: map[string]string{"pr_author": "jetbrains-air[bot]", "review_state": "approved"}, Via: triggerkit.ViaVCS},
+			native("github", "pull_request_review.submitted", map[string]string{"pr_author": "jetbrains-air[bot]", "review_state": "approved"})},
 		{"pr.merged", triggerkit.Request{Event: vcs.EventPRMerged, Via: triggerkit.ViaVCS}, native("github", "pull_request.merged", nil)},
-		{"ci.updated", triggerkit.Request{Event: vcs.EventCIUpdated, Filters: map[string]string{"workflow_name": "CI"}, Via: triggerkit.ViaVCS},
+		{"ci.updated", triggerkit.Request{Event: vcs.EventCIUpdated, Filters: map[string]string{"workflow_name": "CI", "pr_author": "ignored"}, Via: triggerkit.ViaVCS},
 			native("github", "workflow_run.failed", map[string]string{"workflow_name": "CI"})},
 		{"label on a task", triggerkit.Request{Event: trackerkit.EventLabelAdded, Via: triggerkit.ViaTracker}, native("github", "issues.labeled", nil)},
+		{"label per when label", triggerkit.Request{Event: trackerkit.EventLabelAdded, Labels: []string{"ask-human"}, Via: triggerkit.ViaTracker},
+			native("github", "issues.labeled", map[string]string{"label": "ask-human"})},
 		{"label on a PR", triggerkit.Request{Event: trackerkit.EventLabelAdded, Via: triggerkit.ViaVCS}, native("github", "pull_request.labeled", nil)},
 		{"stage via tracker", triggerkit.Request{Event: core.EventStageChanged, Via: triggerkit.ViaTracker, Tracker: tracker},
 			native("github", "issues.labeled", map[string]string{"label": "stage:"})},
+		{"stage per when stage", triggerkit.Request{Event: core.EventStageChanged, Via: triggerkit.ViaTracker, Tracker: tracker, Stages: []string{"triage", "blocked"}},
+			[]triggerkit.Native{
+				{Source: "github", Type: "issues.labeled", Filters: map[string]string{"label": "stage:triage"}},
+				{Source: "github", Type: "issues.labeled", Filters: map[string]string{"label": "stage:blocked"}},
+			}},
 		{"stage label filter wins", triggerkit.Request{Event: core.EventStageChanged, Via: triggerkit.ViaTracker, Tracker: tracker, Filters: map[string]string{"label": "stage:todo"}},
 			native("github", "issues.labeled", map[string]string{"label": "stage:todo"})},
 		{"stage via vcs", triggerkit.Request{Event: core.EventStageChanged, Via: triggerkit.ViaVCS}, nil},

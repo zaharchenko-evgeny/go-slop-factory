@@ -17,6 +17,13 @@ type Tracker interface {
 	Poll(ctx context.Context, scope map[string]string, since time.Time) ([]Event, error)
 }
 
+// StageAwareTracker is an optional interface for trackers whose stages share a tag or label prefix
+// with non-stage labels (for example "factory:in-dev" beside "factory:implement-small"). NewEngine
+// passes the workflow's declared stage names so reads and stage.set only match declared stages.
+type StageAwareTracker interface {
+	SetStages(stages []string)
+}
+
 // NewTaskSpec describes a standalone root task to create in a tracker.
 type NewTaskSpec struct {
 	Title  string            `json:"title"`

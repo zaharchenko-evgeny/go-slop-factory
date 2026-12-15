@@ -758,3 +758,34 @@ func TestCreateChildrenIsIdempotentAndEscapesIDs(t *testing.T) {
 		t.Fatalf("duplicate child created on retry: issues=%d", len(f.issues))
 	}
 }
+
+func TestSetStagesPreservesNonStagePrefixedLabels(t *testing.T) {
+	f, tr := newFake(t)
+	tr.SetStages([]string{"in-dev", "in-review"})
+	f.add("Task", "body", "stage:implement-small", "stage:in-dev")
+
+	ctx := context.Background()
+	got, err := tr.ReadTask(ctx, core.TaskRef{Tracker: "gh", ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Stage != "in-dev" {
+		t.Fatalf("Stage = %q, want in-dev", got.Stage)
+	}
+	if err := tr.Apply(ctx, eff(core.EffectStageSet, 1, map[string]any{"value": "in-review"})); err != nil {
+		t.Fatal(err)
+	}
+	got, err = tr.ReadTask(ctx, core.TaskRef{Tracker: "gh", ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Stage != "in-review" {
+		t.Fatalf("Stage after stage.set = %q, want in-review", got.Stage)
+	}
+	if !trackerkit.HasLabel(got, "stage:implement-small") {
+		t.Fatalf("non-stage prefixed label was stripped by stage.set: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+	if trackerkit.HasLabel(got, "stage:in-dev") {
+		t.Fatalf("old stage label was not removed: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+}

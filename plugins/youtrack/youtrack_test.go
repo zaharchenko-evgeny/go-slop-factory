@@ -745,3 +745,26 @@ func TestYouTrackKittest(t *testing.T) {
 		}
 	})
 }
+
+func TestSetStagesPreservesNonStagePrefixedTags(t *testing.T) {
+	f, tr := newFake(t, nil)
+	tr.SetStages([]string{"in-dev", "in-review"})
+	i := f.add("Task", nil)
+	i.Tags = []string{f.tagID("stage:implement-small"), f.tagID("stage:in-dev")}
+
+	got := read(t, tr, i.ID)
+	if got.Stage != "in-dev" {
+		t.Fatalf("Stage = %q, want in-dev (non-stage tag must not shadow stage)", got.Stage)
+	}
+	apply(t, tr, eff(core.EffectStageSet, i.ID, map[string]any{"value": "in-review"}))
+	got = read(t, tr, i.ID)
+	if got.Stage != "in-review" {
+		t.Fatalf("Stage after stage.set = %q, want in-review", got.Stage)
+	}
+	if !trackerkit.HasLabel(got, "stage:implement-small") {
+		t.Fatalf("non-stage prefixed tag was stripped by stage.set: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+	if trackerkit.HasLabel(got, "stage:in-dev") {
+		t.Fatalf("old stage tag was not removed: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+}

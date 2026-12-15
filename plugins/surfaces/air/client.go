@@ -8,9 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
-	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,22 +31,7 @@ var (
 	svcGateway     = service{"air-automations-gateway", "/air-automations-gateway/api/v1", "AIR_GATEWAY_TOKEN", "gateway_token_env"}
 )
 
-const (
-	defaultBaseURL  = "https://api.jetbrains.cloud"
-	defaultTokenEnv = "AIR_API_TOKEN"
-	// defaultTokenCmd mints a short-lived OAuth token per backend audience. It runs only when
-	// neither the per-service nor the unified token variable is set.
-	defaultTokenCmd = "jcp-mcp-bridge token --env prod --audience {audience}"
-	defaultTokenTTL = 10 * time.Minute
-	// tokenCmdTimeout bounds the mint so a hung network refresh cannot stall a command.
-	tokenCmdTimeout = 30 * time.Second
-)
-
-// tokenEntry is a token the token command minted, with the end of its cache lifetime.
-type tokenEntry struct {
-	value   string
-	expires time.Time
-}
+const defaultBaseURL = "https://api.jetbrains.cloud"
 
 // client speaks the env-configs, automations-backend and automations-gateway REST contracts.
 // Remote objects stay as decoded JSON maps: the surface only reads a few fields and diffs the rest.
@@ -60,97 +46,16 @@ func (s *Surface) newClient() *client {
 	return &client{base: strings.TrimRight(base, "/"), hc: s.client, token: s.token}
 }
 
-// token resolves the per-service token (extra.<svc>_token_env or AIR_<SVC>_TOKEN), falls back to
-// the unified token (extra.token_env or AIR_API_TOKEN), and only then mints one with extra.token_cmd
-// (default jcp-mcp-bridge) for the service audience, caching it for extra.token_ttl.
-func (s *Surface) token(ctx context.Context, svc service) (string, error) {
-	own := cmp.Or(s.extra(svc.extraKey), svc.tokenEnv)
-	unified := cmp.Or(s.extra("token_env"), defaultTokenEnv)
-	if t := cmp.Or(s.getenv(own), s.getenv(unified)); t != "" {
-		return t, nil
-	}
-	noToken := fmt.Errorf("surface %q: no token for %s: set %s or %s", s.name, svc.label, own, unified)
-	if t, ok := s.cachedToken(svc.label); ok {
-		return t, nil
-	}
-	cmd := cmp.Or(s.extra("token_cmd"), defaultTokenCmd)
-	argv := strings.Fields(strings.ReplaceAll(cmd, "{audience}", svc.label))
-	if cmd == "none" || len(argv) == 0 {
-		return "", noToken
-	}
-	ctx, cancel := context.WithTimeout(ctx, tokenCmdTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
-	if err == nil {
-		if t := strings.TrimSpace(string(out)); t != "" {
-			s.storeToken(svc.label, t, s.tokenTTL)
-			return t, nil
-		}
-		err = errors.New("empty output")
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if hint := lastLine(exit.Stderr); hint != "" {
-			err = fmt.Errorf("%w: %s", err, hint)
-		}
-	}
-	return "", fmt.Errorf("%w (token command %q: %v)", noToken, argv[0], err)
-}
-
-// lastLine is the last non-empty line of a command's stderr, where the bridge prints its hint.
-func lastLine(b []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
-			return l
-		}
-	}
-	return ""
-}
-
-// cachedToken returns a token the token command minted inside extra.token_ttl.
-func (s *Surface) cachedToken(label string) (string, bool) {
-	s.tokenMu.Lock()
-	defer s.tokenMu.Unlock()
-	e, ok := s.tokens[label]
-	if !ok || !time.Now().Before(e.expires) {
-		return "", false
-	}
-	return e.value, true
-}
-
-func (s *Surface) storeToken(label, value string, ttl time.Duration) {
-	if ttl <= 0 {
-		return
-	}
-	s.tokenMu.Lock()
-	defer s.tokenMu.Unlock()
-	s.tokens[label] = tokenEntry{value: value, expires: time.Now().Add(ttl)}
-}
-
-// parseTokenTTL reads extra.token_ttl: a duration string such as "10m", or 0 to mint on every call.
-func parseTokenTTL(v any) (time.Duration, error) {
-	if v == nil {
-		return defaultTokenTTL, nil
-	}
-	if n, ok := v.(int); ok && n == 0 {
-		return 0, nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return 0, fmt.Errorf("want a duration string such as \"10m\" or 0 to mint on every call, got %T", v)
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, err
-	}
-	if d < 0 {
-		return 0, errors.New("must not be negative")
-	}
-	return d, nil
-}
-
 type object = map[string]any
+
+type httpError struct {
+	method, url, status, body string
+	code                      int
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("air %s %s: %s: %s", e.method, e.url, e.status, e.body)
+}
 
 func (c *client) do(ctx context.Context, svc service, method, path string, in, out any) error {
 	tok, err := c.token(ctx, svc)
@@ -182,7 +87,7 @@ func (c *client) do(ctx context.Context, svc service, method, path string, in, o
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("air %s %s: %s: %s", method, u, resp.Status, strings.TrimSpace(string(data)))
+		return &httpError{method: method, url: u, status: resp.Status, code: resp.StatusCode, body: strings.TrimSpace(string(data))}
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -254,13 +159,108 @@ func (c *client) listEnvConfigs(ctx context.Context, projectID string) ([]object
 	return c.list(ctx, svcEnvConfigs, p, "envConfigs", "items", "content")
 }
 
+func (c *client) getEnvConfig(ctx context.Context, id string) (object, error) {
+	var out object
+	return out, c.do(ctx, svcEnvConfigs, http.MethodGet, "/env-configs"+seg(id), nil, &out)
+}
+
+// hydrateEnvConfigs fetches each managed env-config when Air's list endpoint omits variables.
+func (c *client) hydrateEnvConfigs(ctx context.Context, envs map[string]object) error {
+	for name, it := range envs {
+		if _, hasVars := it["variables"]; hasVars {
+			continue
+		}
+		if id := str(it, "id"); id != "" {
+			full, err := c.getEnvConfig(ctx, id)
+			if err != nil {
+				return err
+			}
+			envs[name] = full
+		}
+	}
+	return nil
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// pauseCreated retries transient 403s Air can return right after POST /automations before project
+// membership propagates to PATCH /automations/{id}.
+func (s *Surface) pauseCreated(ctx context.Context, c *client, id string) error {
+	delay := 500 * time.Millisecond
+	var err error
+	for attempt := range 5 {
+		if err = c.setPaused(ctx, id, true); err == nil {
+			return nil
+		}
+		var he *httpError
+		if !errors.As(err, &he) || he.code != http.StatusForbidden || attempt == 4 {
+			return err
+		}
+		if s.sleep != nil {
+			if serr := s.sleep(ctx, delay); serr != nil {
+				return serr
+			}
+		}
+		delay *= 2
+	}
+	return err
+}
+
 func (c *client) createEnvConfig(ctx context.Context, body object) (object, error) {
 	var out object
 	return out, c.do(ctx, svcEnvConfigs, http.MethodPost, "/env-configs", body, &out)
 }
 
+// applyEnvConfigs converges Air env-configs, recreating one when repositoryUrl changes (create-only in Air).
+func (c *client) applyEnvConfigs(ctx context.Context, want, cur map[string]object) (map[string]string, error) {
+	envIDs := map[string]string{}
+	for _, n := range slices.Sorted(maps.Keys(want)) {
+		w := want[n]
+		if h, ok := cur[n]; ok {
+			id := str(h, "id")
+			if envSameRepo(w, h) {
+				envIDs[n] = id
+				if !subset(envComparable(w, h), h) {
+					if err := c.updateEnvConfig(ctx, id, w); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+			if err := c.deleteEnvConfig(ctx, id); err != nil {
+				return nil, err
+			}
+		}
+		out, err := c.createEnvConfig(ctx, w)
+		if err != nil {
+			return nil, err
+		}
+		if envIDs[n] = str(out, "id"); envIDs[n] == "" {
+			return nil, fmt.Errorf("air: env-config %q created without an id", n)
+		}
+	}
+	return envIDs, nil
+}
+
+// updateEnvConfig patches an env-config, dropping create-only fields Air rejects on PATCH.
 func (c *client) updateEnvConfig(ctx context.Context, id string, body object) error {
-	return c.do(ctx, svcEnvConfigs, http.MethodPatch, "/env-configs"+seg(id), body, nil)
+	patch := make(object, len(body))
+	for k, v := range body {
+		if k == "repositoryUrl" || k == "orgProjectId" {
+			continue
+		}
+		patch[k] = v
+	}
+	return c.do(ctx, svcEnvConfigs, http.MethodPatch, "/env-configs"+seg(id), patch, nil)
 }
 
 func (c *client) deleteEnvConfig(ctx context.Context, id string) error {

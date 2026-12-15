@@ -7,6 +7,7 @@ type Config struct {
 	core.SurfaceConfig `yaml:"-"`
 	ProjectID          string `yaml:"project_id,omitempty"`
 	ReconcileCron      string `yaml:"reconcile_cron,omitempty"`
+	ReconcileEnv       string `yaml:"reconcile_env,omitempty"`
 	// Heartbeat is a cron that starts every node listing schedule.tick in on: without a schedule: of
 	// its own: one Air session per node per tick. Without it such a node cannot deploy on Air.
 	Heartbeat        string                    `yaml:"heartbeat,omitempty"`

@@ -42,19 +42,21 @@ const (
 // fakeAirBlocks implements the env-configs, automations-backend and automations-gateway contracts
 // and rejects any request whose wire shape the real services would not accept.
 type fakeAirBlocks struct {
-	mu            sync.Mutex
-	tokens        map[string]string // base path -> bearer token
-	envs          map[string]obj    // id -> env-config
-	autos         map[string]obj    // automationId -> automation
-	bots          map[string]obj
-	notifications map[string]obj // snapshotId -> body
-	stopped       []string
-	runs          []obj
-	requests      []string // "METHOD path"
-	posts         map[string]int
-	next          int
-	pageSize      int    // caps a list page, mimicking Air's server-side page limit
-	failOn        string // "METHOD path" answered with 500
+	mu                sync.Mutex
+	tokens            map[string]string // base path -> bearer token
+	envs              map[string]obj    // id -> env-config
+	autos             map[string]obj    // automationId -> automation
+	bots              map[string]obj
+	notifications     map[string]obj // snapshotId -> body
+	stopped           []string
+	runs              []obj
+	requests          []string // "METHOD path"
+	posts             map[string]int
+	next              int
+	pageSize          int    // caps a list page, mimicking Air's server-side page limit
+	failOn            string // "METHOD path" answered with 500
+	realReadShape     bool   // mimic Air list omitting vars, GET splitting secrets, lowercased org, trimmed prompts
+	transientPause403 int    // number of initial PATCH /automations/{id} calls to answer with 403
 }
 
 func newFake() *fakeAirBlocks {
@@ -104,6 +106,11 @@ func checkAutomation(b obj) error {
 	for _, k := range []string{"id", "environmentConfigId"} {
 		if _, ok := b[k]; !ok {
 			return fmt.Errorf("%s must be present (null allowed)", k)
+		}
+	}
+	for _, k := range []string{"mcpConnectors", "outboundWebhooks"} {
+		if _, ok := b[k].([]any); !ok {
+			return fmt.Errorf("%s must be a JSON array, got %T", k, b[k])
 		}
 	}
 	if b["name"] == "" || b["prompt"] == "" || b["branch"] == "" {
@@ -211,24 +218,17 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	// ---- env-configs ----
-	case route == "GET "+envBase+" env-configs":
+	case route == "GET "+envBase+" env-configs" && len(parts) == 1:
 		if r.URL.Query().Get("orgProjectId") != "p1" {
 			bad(fmt.Errorf("orgProjectId=%q", r.URL.Query().Get("orgProjectId")))
 			return
 		}
 		out := []obj{}
 		for _, e := range f.envs {
-			masked := core.CloneMap(e)
-			if vars, ok := e["variables"].([]any); ok {
-				mv := []any{}
-				for _, v := range vars {
-					m := core.CloneMap(v.(obj))
-					if m["isSecret"] == true {
-						m["value"] = "********"
-					}
-					mv = append(mv, m)
-				}
-				masked["variables"] = mv
+			masked := f.maskEnv(e)
+			if f.realReadShape {
+				delete(masked, "variables")
+				delete(masked, "secrets")
 			}
 			out = append(out, masked)
 		}
@@ -239,6 +239,13 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(200, obj{"envConfigs": out[from:to], "nextCursor": next, "hasMore": more})
+	case route == "GET "+envBase+" env-configs" && len(parts) == 2:
+		e, ok := f.envs[parts[1]]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		reply(200, f.maskEnv(e))
 	case route == "POST "+envBase+" env-configs":
 		if err := checkKeys(body, envKeys); err != nil {
 			bad(err)
@@ -261,6 +268,10 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e, ok := f.envs[parts[1]]
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		if body["repositoryUrl"] != nil || body["orgProjectId"] != nil {
+			bad(fmt.Errorf("PATCH /env-configs/{id} rejects repositoryUrl and orgProjectId"))
 			return
 		}
 		if err := checkKeys(body, envKeys); err != nil {
@@ -313,6 +324,11 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		a := core.CloneMap(body)
 		delete(a, "id")
+		if f.realReadShape {
+			if p, ok := a["prompt"].(string); ok {
+				a["prompt"] = strings.TrimRight(p, "\n")
+			}
+		}
 		a["automationId"], a["paused"], a["automationSnapshotId"], a["orgId"] = id, paused, f.id("snap"), "org1"
 		for _, t := range a["triggers"].([]any) { // Air echoes triggers with ids of its own
 			t.(obj)["id"] = f.id("trig")
@@ -320,6 +336,11 @@ func (f *fakeAirBlocks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.autos[id] = a
 		reply(201, a)
 	case route == "PATCH "+autoBase+" automations" && len(parts) == 2:
+		if f.transientPause403 > 0 {
+			f.transientPause403--
+			http.Error(w, "You do not have access to this automation", http.StatusForbidden)
+			return
+		}
 		a, ok := f.autos[parts[1]]
 		if !ok {
 			http.NotFound(w, r)
@@ -1830,5 +1851,188 @@ func TestSurfaceProvidedEnvIsNotUploaded(t *testing.T) {
 	}
 	if got := vars["OVERRIDE_TOKEN"]; got != "explicit" {
 		t.Errorf("OVERRIDE_TOKEN = %q, want the explicit value to win", got)
+	}
+}
+
+func (f *fakeAirBlocks) maskEnv(e obj) obj {
+	masked := core.CloneMap(e)
+	if f.realReadShape {
+		if org, ok := masked["organization"].(string); ok {
+			masked["organization"] = strings.ToLower(org)
+		}
+	}
+	vars, ok := e["variables"].([]any)
+	if !ok {
+		return masked
+	}
+	mv, secrets := []any{}, []any{}
+	for _, v := range vars {
+		m := core.CloneMap(v.(obj))
+		if m["isSecret"] == true {
+			m["value"] = "***"
+			if f.realReadShape {
+				secrets = append(secrets, m)
+				continue
+			}
+		} else if f.realReadShape {
+			delete(m, "isSecret")
+		}
+		mv = append(mv, m)
+	}
+	masked["variables"] = mv
+	if f.realReadShape {
+		masked["secrets"] = secrets
+	}
+	return masked
+}
+
+func TestAirRealReadShapeAndTransientPause403(t *testing.T) {
+	e := newEnv(t)
+	e.fake.realReadShape = true
+	e.fake.transientPause403 = 1
+	t.Setenv("MY_SECRET", "s3cr3t")
+	envSpec := e.def.Factory.Environments["main"]
+	envSpec.Repos[0].URL = "https://github.com/AcmeOrg/app.git"
+	e.def.Factory.Environments["main"] = envSpec
+	rk := runtimekit.Config(e.def)
+	rk.Defaults.Env = map[string]runtimekit.EnvVarSpec{
+		"MY_SECRET": {Required: true, Secret: true, Description: "team secret"},
+	}
+	e.def.Factory = runtimekit.Set(e.def.Factory, rk)
+
+	e.apply()
+
+	// Re-planning against Air's real read shape (omitted list vars, split secrets, lowercased org,
+	// trimmed prompt) must report noop for every environment and automation.
+	plan, err := e.newSurface().Plan(context.Background(), e.def)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	for _, it := range plan.Items {
+		if (it.Kind == "environment" || it.Kind == "automation") && it.Action != "noop" {
+			t.Errorf("unexpected diff %s %s %s (%s)", it.Action, it.Kind, it.Name, it.Detail)
+		}
+	}
+
+	// Changing a real env field must PATCH without repositoryUrl or orgProjectId.
+	envSpec = e.def.Factory.Environments["main"]
+	envSpec.Network.Mode = "open"
+	e.def.Factory.Environments["main"] = envSpec
+	e.apply()
+}
+
+func TestDedupeTriggersAndReconcileEnv(t *testing.T) {
+	e := newEnv(t)
+	// Node listens on both stage.changed (filtered issues.labeled) and label.added (unfiltered
+	// issues.labeled); the unfiltered trigger subsumes the filtered one so Air does not double-fire.
+	dev := e.def.Workflow.Nodes["dev"]
+	dev.On = []string{core.EventStageChanged, trackerkit.EventLabelAdded}
+	dev.Config = map[string]any{"output": "read-only"}
+	e.def.Workflow.Nodes["dev"] = dev
+
+	// Add an earlier-alphabetical env so default envs[0] would be "aaa", while def.Dir matches "team".
+	e.def.Dir = filepath.Join(t.TempDir(), "team-def")
+	writeRoles(t, e.def.Dir)
+	e.def.Factory.Environments["aaa"] = core.EnvironmentSpec{
+		Tracker: "tasks",
+		Repos:   []core.RepoSpec{{Name: "other", URL: "https://github.com/acme/other.git", Write: true}},
+	}
+	e.def.Factory.Environments["team"] = core.EnvironmentSpec{
+		Tracker: "tasks",
+		Repos:   []core.RepoSpec{{Name: "team-def", URL: "https://github.com/acme/team-def.git", Write: true}},
+	}
+
+	e.apply()
+
+	// dev@team should have exactly 1 issues.labeled trigger (unfiltered), not 2.
+	trigs := e.fake.auto("fx/dev@team")["triggers"].([]any)
+	if len(trigs) != 1 {
+		t.Fatalf("dev@team triggers = %v, want 1 deduplicated trigger", trigs)
+	}
+	if _, hasFilters := trigs[0].(obj)["filters"]; hasFilters {
+		t.Errorf("want unfiltered trigger to subsume filtered one, got %v", trigs[0])
+	}
+
+	// Auto-picked reconcile env must match def.Dir ("team"), not alphabetical "aaa".
+	rec := e.fake.auto("fx/reconcile")
+	if got := rec["environmentConfigId"]; got != e.fake.env("fx/team")["id"] {
+		t.Errorf("auto reconcile env = %v, want fx/team (%v)", got, e.fake.env("fx/team")["id"])
+	}
+	// Project-repo automations automatically attach the definition repo and pass -C ../team-def.
+	devOther := e.fake.auto("fx/dev@aaa")
+	extra, _ := devOther["additionalRepositories"].([]any)
+	if len(extra) != 1 || extra[0].(obj)["repository"].(obj)["fullName"] != "acme/team-def" {
+		t.Errorf("dev@aaa additionalRepositories = %v, want [acme/team-def]", extra)
+	}
+	if p := devOther["prompt"].(string); !strings.Contains(p, "factory -C ../team-def begin") {
+		t.Errorf("dev@aaa prompt missing -C ../team-def:\n%s", p)
+	}
+	// Definition-repo automation does not duplicate itself and keeps plain cwd-relative commands.
+	devTeam := e.fake.auto("fx/dev@team")
+	if _, hasExtra := devTeam["additionalRepositories"]; hasExtra {
+		t.Errorf("dev@team should not duplicate definition repo in additionalRepositories: %v", devTeam["additionalRepositories"])
+	}
+	if p := devTeam["prompt"].(string); strings.Contains(p, "-C ") {
+		t.Errorf("dev@team prompt should stay cwd-relative:\n%s", p)
+	}
+
+	// Explicit reconcile_env overrides auto-pick.
+	e.def.Factory.Surfaces["air"].Config["reconcile_env"] = "main"
+	e.apply()
+	rec = e.fake.auto("fx/reconcile")
+	if got := rec["environmentConfigId"]; got != e.fake.env("fx/main")["id"] {
+		t.Errorf("explicit reconcile_env = %v, want fx/main (%v)", got, e.fake.env("fx/main")["id"])
+	}
+
+	// Unknown reconcile_env fails validation.
+	e.def.Factory.Surfaces["air"].Config["reconcile_env"] = "no-such-env"
+	cw, err := core.Compile(e.def, e.reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := core.ValidateAgainstRegistry(cw, e.reg, "air")
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "reconcile_env") {
+		t.Fatalf("expected reconcile_env validation error, got %v", errs)
+	}
+}
+
+func TestDefaultTokenCmdUsesPilotBridgeConfigWhenPresent(t *testing.T) {
+	e := newEnv(t)
+	home := t.TempDir()
+	pilotDir := filepath.Join(home, ".config", "jcp-mcp-bridge-pilot")
+	if err := os.MkdirAll(pilotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pilotDir, "tokens.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("JCP_MCP_CLIENT_ID", "")
+	t.Setenv("JCP_MCP_CONFIG_DIR", "")
+	t.Setenv("JCP_MCP_REDIRECT_PATH", "")
+	t.Setenv("AIR_API_TOKEN", "")
+	t.Setenv("AIR_BACKEND_TOKEN", "")
+	t.Setenv("AIR_AUTOMATIONS_TOKEN", "")
+	t.Setenv("AIR_GATEWAY_TOKEN", "")
+
+	binDir := t.TempDir()
+	marker := filepath.Join(binDir, "env.txt")
+	script := "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$JCP_MCP_CLIENT_ID\" \"$JCP_MCP_REDIRECT_PATH\" \"$JCP_MCP_CONFIG_DIR\" >> " + marker + "\nprintf 'tok\\n'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "jcp-mcp-bridge"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	s := surfaceWithExtra(t, e, map[string]any{})
+	if _, err := s.Status(context.Background(), e.def); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "pi-lot|/oauth2redirect|" + pilotDir
+	if !strings.Contains(string(got), want) {
+		t.Errorf("bridge env = %q, want line %q", string(got), want)
 	}
 }

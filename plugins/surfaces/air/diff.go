@@ -59,19 +59,87 @@ func comparable(want object) object {
 	return out
 }
 
-// envComparable drops repositoryUrl when Air's read fields already name the repo it holds: Air omits
-// repositoryUrl and returns serviceHost, organization and repositoryName instead.
-func envComparable(want, have object) object {
+// autoComparable drops prompt when it differs only by trailing newlines, which Air trims on save.
+func autoComparable(want, have object) object {
 	out := comparable(want)
-	if raw, _ := out["repositoryUrl"].(string); raw != "" {
-		if r, err := parseRepo(raw); err == nil {
-			org, name, _ := strings.Cut(r.FullName, "/")
-			if stringOf(have["serviceHost"]) == r.Host && stringOf(have["organization"]) == org && stringOf(have["repositoryName"]) == name {
-				delete(out, "repositoryUrl")
-			}
+	if wp, ok := out["prompt"].(string); ok {
+		if hp, ok := have["prompt"].(string); ok && strings.TrimRight(wp, "\n") == strings.TrimRight(hp, "\n") {
+			delete(out, "prompt")
 		}
 	}
 	return out
+}
+
+// envSameRepo reports whether have already points to want's repositoryUrl.
+func envSameRepo(want, have object) bool {
+	raw, _ := want["repositoryUrl"].(string)
+	if raw == "" {
+		return true
+	}
+	r, err := parseRepo(raw)
+	if err != nil {
+		return false
+	}
+	org, name, _ := strings.Cut(r.FullName, "/")
+	return strings.EqualFold(stringOf(have["serviceHost"]), r.Host) &&
+		strings.EqualFold(stringOf(have["organization"]), org) &&
+		strings.EqualFold(stringOf(have["repositoryName"]), name)
+}
+
+// envComparable normalizes Air's env-config read shape: repositoryUrl is split into lowercased
+// serviceHost/organization/repositoryName, and secrets move from variables into secrets.
+func envComparable(want, have object) object {
+	out := comparable(want)
+	if envSameRepo(out, have) {
+		delete(out, "repositoryUrl")
+	}
+	if wantVars, ok := out["variables"].([]any); ok && envVarsMatch(wantVars, have) {
+		delete(out, "variables")
+	}
+	return out
+}
+
+func envVarsMatch(wantVars []any, have object) bool {
+	type entry struct {
+		value, desc string
+		secret      bool
+	}
+	got := map[string]entry{}
+	add := func(raw any, forceSecret bool) {
+		list, _ := raw.([]any)
+		for _, item := range list {
+			m, _ := item.(map[string]any)
+			k := stringOf(m["key"])
+			if k == "" {
+				continue
+			}
+			got[k] = entry{
+				value:  stringOf(m["value"]),
+				desc:   stringOf(m["description"]),
+				secret: forceSecret || m["isSecret"] == true,
+			}
+		}
+	}
+	add(have["variables"], false)
+	add(have["secrets"], true)
+	for _, item := range wantVars {
+		w, _ := item.(map[string]any)
+		h, ok := got[stringOf(w["key"])]
+		if !ok {
+			return false
+		}
+		wSecret := w["isSecret"] == true
+		if wSecret != h.secret {
+			return false
+		}
+		if !wSecret && stringOf(w["value"]) != h.value {
+			return false
+		}
+		if wd := stringOf(w["description"]); wd != "" && wd != h.desc {
+			return false
+		}
+	}
+	return true
 }
 
 func changedKeys(want, have object) string {
@@ -86,8 +154,11 @@ func changedKeys(want, have object) string {
 
 func diffItems(kind string, want, have map[string]object) []core.PlanItem {
 	normalize := func(want, _ object) object { return comparable(want) }
-	if kind == "environment" {
+	switch kind {
+	case "environment":
 		normalize = envComparable
+	case "automation":
+		normalize = autoComparable
 	}
 	names := map[string]bool{}
 	for n := range want {

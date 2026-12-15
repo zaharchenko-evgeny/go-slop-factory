@@ -27,6 +27,12 @@ type Native struct {
 type Request struct {
 	Event   string            // workflow event: a core kind (pr.opened) or a native event name
 	Filters map[string]string // the node's filters
+	// Stages and Labels are positive task.stage / hasLabel / event.label values extracted from the
+	// node's `when` guard when a surface narrows stage.changed / label.added subscriptions.
+	Stages []string
+	Labels []string
+	// Scope narrows tracker subscriptions to the environment's scope fields (e.g. YouTrack Subsystem).
+	Scope map[string]string
 	// Via and Adapter say which binding of the environment (its tracker or its VCS, and the adapter
 	// name) led to the mapper; both are empty for a mapper registered for a whole domain.
 	Via     Binding

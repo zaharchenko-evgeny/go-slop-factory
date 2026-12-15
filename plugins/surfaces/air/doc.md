@@ -10,6 +10,7 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 | `type` | string | yes | | Must be `air`. |
 | `project_id` | string | no | | Air project for env-configs, automations and bots. Required when `bots` is set. |
 | `reconcile_cron` | string | no | `*/15 * * * *` | Schedule expression for the generated reconcile automation. |
+| `reconcile_env` | string | no | definition-repo env, else first env | Environment the generated reconcile automation runs on. |
 | `heartbeat` | string | no | | Cron for the nodes that list `schedule.tick` in `on:` without a `schedule:` of their own. Each tick starts one Air session per such node, which costs agent time even when no task qualifies. Without it those nodes fail validation on Air. |
 | `human_automations` | bool | no | false | When true, human nodes deploy as `HUMAN` Air automations. |
 | `outbound_webhooks` | list | no | | Outbound webhook URLs attached to generated automations. |

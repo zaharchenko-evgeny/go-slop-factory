@@ -66,6 +66,7 @@ type Surface struct {
 	reg    *core.Registry
 	client *http.Client
 	getenv func(string) string
+	sleep  func(context.Context, time.Duration) error
 
 	tokenMu  sync.Mutex
 	tokens   map[string]tokenEntry // per audience, filled by extra.token_cmd
@@ -92,7 +93,7 @@ func New(name string, cfg core.SurfaceConfig, reg *core.Registry) (*Surface, err
 	if err != nil {
 		return nil, fmt.Errorf("surface %q: extra.token_ttl: %w", name, err)
 	}
-	return &Surface{name: name, cfg: c, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv, tokens: map[string]tokenEntry{}, tokenTTL: ttl}, nil
+	return &Surface{name: name, cfg: c, reg: reg, client: &http.Client{Timeout: 30 * time.Second}, getenv: os.Getenv, sleep: sleepContext, tokens: map[string]tokenEntry{}, tokenTTL: ttl}, nil
 }
 
 func (s *Surface) Name() string { return s.name }
@@ -175,6 +176,9 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 	if err != nil {
 		return core.Plan{}, err
 	}
+	if err := c.hydrateEnvConfigs(ctx, cur.envs); err != nil {
+		return core.Plan{}, err
+	}
 	envIDs := ids(cur.envs, func(o object) string { return str(o, "id") })
 	autoIDs := ids(cur.autos, automationID)
 	for n := range want.autos {
@@ -216,26 +220,13 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 	if err != nil {
 		return err
 	}
+	if err := c.hydrateEnvConfigs(ctx, cur.envs); err != nil {
+		return err
+	}
 
-	envIDs := map[string]string{}
-	for _, n := range slices.Sorted(maps.Keys(want.envs)) {
-		w := want.envs[n]
-		if h, ok := cur.envs[n]; ok {
-			envIDs[n] = str(h, "id")
-			if !subset(envComparable(w, h), h) {
-				if err := c.updateEnvConfig(ctx, envIDs[n], w); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		out, err := c.createEnvConfig(ctx, w)
-		if err != nil {
-			return err
-		}
-		if envIDs[n] = str(out, "id"); envIDs[n] == "" {
-			return fmt.Errorf("air: env-config %q created without an id", n)
-		}
+	envIDs, err := c.applyEnvConfigs(ctx, want.envs, cur.envs)
+	if err != nil {
+		return err
 	}
 
 	autoIDs := ids(cur.autos, automationID)
@@ -248,7 +239,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 			if count == 0 {
 				continue
 			}
-			if h, ok := state[n]; ok && subset(comparable(body), h) {
+			if h, ok := state[n]; ok && subset(autoComparable(body, h), h) {
 				continue
 			}
 			out, err := c.saveAutomation(ctx, body)
@@ -260,7 +251,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, _ core.Plan) e
 				return fmt.Errorf("air: automation %q saved without an automationId", n)
 			}
 			if autoIDs[n] == "" && out["paused"] != true {
-				if err := c.setPaused(ctx, id, true); err != nil { // deploy never starts work: Start does
+				if err := s.pauseCreated(ctx, c, id); err != nil { // deploy never starts work: Start does
 					return err
 				}
 			}

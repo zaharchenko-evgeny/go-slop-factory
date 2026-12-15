@@ -14,6 +14,18 @@ func validateAir(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName stri
 	if cw == nil || !isAirSurface(cw, surfaceName) {
 		return errs
 	}
+	sname := surfaceName
+	if sname == "" {
+		sname = cw.Definition.Factory.Surface
+	}
+	if sc, ok := cw.Definition.Factory.Surfaces[sname]; ok {
+		var cfg Config
+		if err := sc.Decode(&cfg); err == nil && cfg.ReconcileEnv != "" {
+			if _, ok := cw.Definition.Factory.Environments[cfg.ReconcileEnv]; !ok {
+				errs = append(errs, fmt.Errorf("surfaces.%s.reconcile_env: unknown environment %q", sname, cfg.ReconcileEnv))
+			}
+		}
+	}
 	for _, envName := range slices.Sorted(maps.Keys(cw.Definition.Factory.Environments)) {
 		if n := len(cw.Definition.Factory.Environments[envName].Repos); n > 1 {
 			errs = append(errs, fmt.Errorf("environment %q: air surface clones only 1 repository (got %d): Air checks the primary repository out and runs no hook in any other", envName, n))
