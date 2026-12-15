@@ -24,8 +24,8 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName, defDir string) [
 			specs[k] = v
 		}
 	}
-	specs[runtimekit.EnvEnv] = runtimekit.EnvVarSpec{Value: envName}       // startup.sh and factory CLI read it
-	specs[runtimekit.EnvSurface] = runtimekit.EnvVarSpec{Value: s.name}    // binds factory commands to this surface
+	specs[runtimekit.EnvEnv] = runtimekit.EnvVarSpec{Value: envName}    // startup.sh and factory CLI read it
+	specs[runtimekit.EnvSurface] = runtimekit.EnvVarSpec{Value: s.name} // binds factory commands to this surface
 	if defDir != "" {
 		specs["FACTORY_DIR"] = runtimekit.EnvVarSpec{Value: defDir} // sibling definition checkout on project envs
 	}

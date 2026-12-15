@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -43,6 +44,8 @@ type Tracker struct {
 	simple   map[string]bool
 	inherit  []string
 	stages   trackerkit.StageSet
+	tagMu    sync.Mutex
+	tagIDs   map[string]string
 }
 
 // SetStages records the workflow's declared stage names so non-stage factory:* tags stay intact.
@@ -59,7 +62,7 @@ func New(name string, cfg trackerkit.Config) (*Tracker, error) {
 	if prefix == "" {
 		prefix = "stage:"
 	}
-	t := &Tracker{name: name, cfg: cfg, prefix: prefix, c: trackerkit.NewClient(cfg.URL, "", cfg.TokenEnv), simple: map[string]bool{}}
+	t := &Tracker{name: name, cfg: cfg, prefix: prefix, c: trackerkit.NewClient(cfg.URL, "", cfg.TokenEnv), simple: map[string]bool{}, tagIDs: map[string]string{}}
 	t.botLogin = trackerkit.Str(cfg.Extra["bot_login"])
 	for _, f := range trackerkit.StrList(cfg.Extra["simple_fields"]) {
 		t.simple[f] = true
@@ -268,39 +271,39 @@ func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]co
 	return out, nil
 }
 
-func (t *Tracker) allTags(ctx context.Context) ([]ytTag, error) {
-	var all []ytTag
-	for skip := 0; ; skip += pageSize {
-		var chunk []ytTag
-		if _, err := t.c.Do(ctx, http.MethodGet, fmt.Sprintf("/api/tags?fields=id,name&$top=%d&$skip=%d", pageSize, skip), nil, &chunk); err != nil {
-			return nil, err
-		}
-		all = append(all, chunk...)
-		if len(chunk) < pageSize {
-			return all, nil
-		}
-	}
-}
-
-// ensureTags returns tag ids by name, creating the missing ones.
+// ensureTags resolves tag ids by name using YouTrack's tag search (with an in-process cache)
+// instead of paging every tag on the server, creating any tag that does not exist yet.
 func (t *Tracker) ensureTags(ctx context.Context, names ...string) (map[string]string, error) {
-	tags, err := t.allTags(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ids := map[string]string{}
-	for _, tg := range tags {
-		ids[tg.Name] = tg.ID
-	}
+	ids := make(map[string]string, len(names))
 	for _, n := range names {
-		if _, ok := ids[n]; ok {
+		t.tagMu.Lock()
+		id := t.tagIDs[n]
+		t.tagMu.Unlock()
+		if id != "" {
+			ids[n] = id
 			continue
 		}
-		var created ytTag
-		if _, err := t.c.Do(ctx, http.MethodPost, "/api/tags?fields=id,name", map[string]string{"name": n}, &created); err != nil {
+		var found []ytTag
+		if _, err := t.c.Do(ctx, http.MethodGet, "/api/tags?fields=id,name&query="+url.QueryEscape(n)+fmt.Sprintf("&$top=%d", pageSize), nil, &found); err != nil {
 			return nil, err
 		}
-		ids[n] = created.ID
+		t.tagMu.Lock()
+		for _, tg := range found {
+			t.tagIDs[tg.Name] = tg.ID
+		}
+		id = t.tagIDs[n]
+		t.tagMu.Unlock()
+		if id == "" {
+			var created ytTag
+			if _, err := t.c.Do(ctx, http.MethodPost, "/api/tags?fields=id,name", map[string]string{"name": n}, &created); err != nil {
+				return nil, err
+			}
+			id = created.ID
+			t.tagMu.Lock()
+			t.tagIDs[n] = id
+			t.tagMu.Unlock()
+		}
+		ids[n] = id
 	}
 	return ids, nil
 }
