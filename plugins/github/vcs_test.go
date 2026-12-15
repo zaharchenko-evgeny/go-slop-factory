@@ -921,7 +921,7 @@ func TestCIStateDegradesHTTP403ToPending(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			v, err := NewVCS("gh", map[string]any{"url": srv.URL, "token_env": "TEST_GH_TOKEN"})
+			v, err := NewVCS("gh", vcs.Config{URL: srv.URL, TokenEnv: "TEST_GH_TOKEN"})
 			if err != nil {
 				t.Fatal(err)
 			}
