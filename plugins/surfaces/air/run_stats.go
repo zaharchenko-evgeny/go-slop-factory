@@ -22,7 +22,11 @@ func (s *Surface) OpenRunStats(ctx context.Context, cw *core.CompiledWorkflow, _
 	}
 	provider := s.cfg.RunStats
 	if provider == "" && s.cfg.ProjectID != "" && cw.NeedsRunStats() {
-		provider = Type
+		// Only auto-enable the Air REST run_stats provider when its token is present; Air
+		// automation containers do not carry AIR_API_TOKEN. Explicit run_stats: air still fails closed.
+		if s.getenv(cmp.Or(s.extra("token_env"), defaultTokenEnv)) != "" {
+			provider = Type
+		}
 	}
 	if provider == "" {
 		return nil, nil, nil

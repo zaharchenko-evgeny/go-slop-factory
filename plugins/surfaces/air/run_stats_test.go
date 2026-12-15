@@ -67,3 +67,26 @@ func TestAirRunStatsProviderQueriesRESTAPIAndFailsClosed(t *testing.T) {
 		t.Fatalf("want HTTP 502 error, got %v", err)
 	}
 }
+
+func TestOpenRunStatsSkipsAutoAirWithoutToken(t *testing.T) {
+	e := newEnv(t)
+	e.def.Workflow.Settings.Limits.FixRounds = 2
+	cw, err := core.Compile(e.def, e.reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIR_API_TOKEN", "")
+	stats, closer, err := e.newSurface().OpenRunStats(context.Background(), cw, nil)
+	if err != nil {
+		t.Fatalf("OpenRunStats without token: %v", err)
+	}
+	if stats != nil || closer != nil {
+		t.Fatalf("want nil stats without AIR_API_TOKEN, got %v", stats)
+	}
+
+	t.Setenv("AIR_API_TOKEN", "tok")
+	stats, _, err = e.newSurface().OpenRunStats(context.Background(), cw, nil)
+	if err != nil || stats == nil {
+		t.Fatalf("want air run_stats when AIR_API_TOKEN is set, got stats=%v err=%v", stats, err)
+	}
+}
