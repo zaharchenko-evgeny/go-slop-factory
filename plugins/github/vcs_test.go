@@ -890,3 +890,49 @@ func TestEventSourceSkipsReadOnlyContextRepos(t *testing.T) {
 		t.Fatalf("want only writable app target, got %+v", es.targets)
 	}
 }
+
+func TestCIStateDegradesHTTP403ToPending(t *testing.T) {
+	cases := []struct {
+		name          string
+		checkRunsCode int
+		checkRunsBody string
+		statusCode    int
+		statusBody    string
+		wantCI        string
+	}{
+		{"check-runs 403 empty status", 403, `{"message":"Resource not accessible by integration"}`, 200, `{"total_count":0,"state":"pending"}`, "pending"},
+		{"check-runs 403 red status", 403, `{"message":"forbidden"}`, 200, `{"total_count":1,"state":"failure"}`, "red"},
+		{"green check-runs status 403", 200, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`, 403, `{"message":"forbidden"}`, "pending"},
+		{"both 403", 403, `{"message":"forbidden"}`, 403, `{"message":"forbidden"}`, "pending"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/check-runs"):
+					w.WriteHeader(tc.checkRunsCode)
+					_, _ = w.Write([]byte(tc.checkRunsBody))
+				case strings.HasSuffix(r.URL.Path, "/status"):
+					w.WriteHeader(tc.statusCode)
+					_, _ = w.Write([]byte(tc.statusBody))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			v, err := NewVCS("gh", map[string]any{"url": srv.URL, "token_env": "TEST_GH_TOKEN"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_GH_TOKEN", "tok")
+			got, err := v.ciState(context.Background(), "o/r", "abc123")
+			if err != nil {
+				t.Fatalf("ciState returned error on 403: %v", err)
+			}
+			if got != tc.wantCI {
+				t.Fatalf("ciState = %q, want %q", got, tc.wantCI)
+			}
+		})
+	}
+}

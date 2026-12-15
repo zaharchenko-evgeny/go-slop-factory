@@ -155,57 +155,6 @@ func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]vcs.Review, er
 	return out, nil
 }
 
-// ciState folds check runs and commit statuses into green/red/pending/none.
-func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
-	var runs struct {
-		CheckRuns []struct {
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_runs"`
-	}
-	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
-		return "", err
-	}
-	var status struct {
-		TotalCount int    `json:"total_count"`
-		State      string `json:"state"`
-	}
-	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/status", repo, sha), nil, &status); err != nil {
-		return "", err
-	}
-	red, pending, seen := false, false, false
-	for _, r := range runs.CheckRuns {
-		seen = true
-		if r.Status != "completed" {
-			pending = true
-			continue
-		}
-		switch r.Conclusion {
-		case "success", "neutral", "skipped":
-		default:
-			red = true
-		}
-	}
-	if status.TotalCount > 0 {
-		seen = true
-		switch status.State {
-		case "failure", "error":
-			red = true
-		case "pending":
-			pending = true
-		}
-	}
-	switch {
-	case red:
-		return "red", nil
-	case pending:
-		return "pending", nil
-	case seen:
-		return "green", nil
-	}
-	return "none", nil
-}
-
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
 	run := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)

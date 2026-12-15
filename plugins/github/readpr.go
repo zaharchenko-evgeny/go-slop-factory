@@ -2,10 +2,13 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -64,4 +67,69 @@ func (v *VCS) readPR(ctx context.Context, r, branch string) (*vcs.PRFacts, error
 		}
 	}
 	return f, nil
+}
+
+func isForbidden(err error) bool {
+	var he *trackerkit.HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusForbidden
+}
+
+// ciState folds check runs and commit statuses into green/red/pending/none.
+// HTTP 403 (for example a GitHub App token without checks:read or statuses:read) degrades to
+// "pending" so a known failure still reports "red" and unreadable CI is never falsely "green".
+func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
+	var runs struct {
+		CheckRuns []struct {
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"check_runs"`
+	}
+	unreadable := false
+	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
+		if !isForbidden(err) {
+			return "", err
+		}
+		unreadable = true
+	}
+	var status struct {
+		TotalCount int    `json:"total_count"`
+		State      string `json:"state"`
+	}
+	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/status", repo, sha), nil, &status); err != nil {
+		if !isForbidden(err) {
+			return "", err
+		}
+		unreadable = true
+	}
+	red, pending, seen := false, false, false
+	for _, r := range runs.CheckRuns {
+		seen = true
+		if r.Status != "completed" {
+			pending = true
+			continue
+		}
+		switch r.Conclusion {
+		case "success", "neutral", "skipped":
+		default:
+			red = true
+		}
+	}
+	if status.TotalCount > 0 {
+		seen = true
+		switch status.State {
+		case "failure", "error":
+			red = true
+		case "pending":
+			pending = true
+		}
+	}
+	switch {
+	case red:
+		return "red", nil
+	case pending || unreadable:
+		return "pending", nil
+	case seen:
+		return "green", nil
+	}
+	return "none", nil
 }
