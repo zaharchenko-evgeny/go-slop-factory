@@ -230,7 +230,7 @@ func (c *client) applyEnvConfigs(ctx context.Context, want, cur map[string]objec
 			if envSameRepo(w, h) {
 				envIDs[n] = id
 				if !subset(envComparable(w, h), h) {
-					if err := c.updateEnvConfig(ctx, id, w); err != nil {
+					if err := c.updateEnvConfig(ctx, id, w, h); err != nil {
 						return nil, err
 					}
 				}
@@ -251,16 +251,47 @@ func (c *client) applyEnvConfigs(ctx context.Context, want, cur map[string]objec
 	return envIDs, nil
 }
 
-// updateEnvConfig patches an env-config, dropping create-only fields Air rejects on PATCH.
-func (c *client) updateEnvConfig(ctx context.Context, id string, body object) error {
+// updateEnvConfig patches an env-config, dropping create-only fields Air rejects on PATCH and
+// skipping placeholder ("unset") secrets that Air already holds so real secrets are never clobbered.
+func (c *client) updateEnvConfig(ctx context.Context, id string, body, have object) error {
+	existingSecrets := existingEnvKeys(have)
 	patch := make(object, len(body))
 	for k, v := range body {
 		if k == "repositoryUrl" || k == "orgProjectId" {
 			continue
 		}
+		if k == "variables" {
+			if vars, ok := v.([]any); ok {
+				filtered := make([]any, 0, len(vars))
+				for _, item := range vars {
+					m, _ := item.(map[string]any)
+					if m["isSecret"] == true && stringOf(m["value"]) == unsetPlaceholder && existingSecrets[stringOf(m["key"])] {
+						continue
+					}
+					filtered = append(filtered, item)
+				}
+				patch[k] = filtered
+				continue
+			}
+		}
 		patch[k] = v
 	}
 	return c.do(ctx, svcEnvConfigs, http.MethodPatch, "/env-configs"+seg(id), patch, nil)
+}
+
+func existingEnvKeys(have object) map[string]bool {
+	keys := map[string]bool{}
+	for _, field := range []string{"variables", "secrets"} {
+		list, _ := have[field].([]any)
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				if k := stringOf(m["key"]); k != "" {
+					keys[k] = true
+				}
+			}
+		}
+	}
+	return keys
 }
 
 func (c *client) deleteEnvConfig(ctx context.Context, id string) error {

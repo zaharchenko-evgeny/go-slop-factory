@@ -11,6 +11,8 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+const unsetPlaceholder = "unset"
+
 func (s *Surface) variables(cw *core.CompiledWorkflow, envName, defDir string) []object {
 	def := cw.Definition
 	rk := runtimekit.Config(def)
@@ -41,8 +43,8 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName, defDir string) [
 			continue // the surface injects its own value; never replace it with the deployer's
 		}
 		value := cmp.Or(spec.Value, s.getenv(k))
-		if value == "" && spec.Secret {
-			continue // never blank a secret Air already holds
+		if value == "" {
+			value = unsetPlaceholder // create missing vars/secrets as placeholders to fill in Air; PATCH preserves existing secrets
 		}
 		v := object{"key": k, "value": value, "isSecret": spec.Secret}
 		if spec.Description != "" {

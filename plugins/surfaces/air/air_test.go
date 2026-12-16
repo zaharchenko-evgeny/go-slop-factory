@@ -720,6 +720,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 			obj{"key": "FACTORY_SURFACE", "value": "air", "isSecret": false},
 			obj{"key": "GOFLAGS", "value": "-mod=mod", "isSecret": false},
 			obj{"key": "LOG_LEVEL", "value": "debug", "isSecret": false},
+			obj{"key": "UNSET_SECRET", "value": "unset", "isSecret": true},
 		},
 		"exposedPorts": []any{float64(8080)}, "agentImage": "img:1",
 	}
@@ -1918,11 +1919,19 @@ func TestAirRealReadShapeAndTransientPause403(t *testing.T) {
 		}
 	}
 
-	// Changing a real env field must PATCH without repositoryUrl or orgProjectId.
+	// Changing a real env field while MY_SECRET is now unset in deployer env must PATCH without
+	// repositoryUrl/orgProjectId AND must not overwrite the existing MY_SECRET in Air with "unset".
+	t.Setenv("MY_SECRET", "")
 	envSpec = e.def.Factory.Environments["main"]
 	envSpec.Network.Mode = "open"
 	e.def.Factory.Environments["main"] = envSpec
 	e.apply()
+	for _, raw := range e.fake.env("fx/main")["variables"].([]any) {
+		v := raw.(obj)
+		if v["key"] == "MY_SECRET" && v["value"] == "unset" {
+			t.Fatalf("PATCH overwrote existing secret MY_SECRET with placeholder: %v", v)
+		}
+	}
 }
 
 func TestDedupeTriggersAndReconcileEnv(t *testing.T) {

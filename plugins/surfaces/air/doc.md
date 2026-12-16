@@ -52,6 +52,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
 - Air uses its own GitHub authored git identity by default (`defaults.git` is not uploaded to Air env-configs, and host git config is never read). To override it on Air, declare `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, or `GIT_COMMITTER_EMAIL` explicitly under `defaults.env`, `environments.<env>.env`, or `agents.<name>.env`.
 - A `defaults.env`, `environments.<env>.env`, or `agents.<name>.env` variable with `provided_by: surface` is never uploaded to an env-config unless it also sets `value:`, so Air's own injected variables such as the `jetbrains-air[bot]` `GH_TOKEN` survive a deploy.
+- Any other declared variable or secret whose value is empty (no `value:` and unset in the deployer's shell) is created on Air with placeholder value `"unset"` (and its `description`) so operators see what to fill in. On later updates, a placeholder secret that already exists on Air is skipped so real values configured in Air are never overwritten.
 
 ## Caveats
 

@@ -67,10 +67,10 @@ type payload struct {
 
 func (c *channel) Send(ctx context.Context, msg notifications.Message) error {
 	targetURL := c.url
-	if targetURL == "" {
+	if targetURL == "" || targetURL == "unset" {
 		targetURL = os.Getenv("SLACK_WEBHOOK_URL")
 	}
-	if targetURL == "" {
+	if targetURL == "" || targetURL == "unset" {
 		return fmt.Errorf("slack channel %q: webhook_url or SLACK_WEBHOOK_URL is required", c.name)
 	}
 	body, err := json.Marshal(payload{
