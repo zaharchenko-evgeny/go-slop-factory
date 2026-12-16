@@ -936,3 +936,45 @@ func TestCIStateDegradesHTTP403ToPending(t *testing.T) {
 		})
 	}
 }
+
+func TestCIStateUsesCITokenEnvWhenSet(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ci-read-tok" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			_, _ = w.Write([]byte(`{"check_runs":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"total_count":1,"state":"success"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_MAIN_GH_TOKEN", "app-tok")
+	t.Setenv("TEST_GH_CI_TOKEN", "ci-read-tok")
+	v, err := NewVCS("gh", vcs.Config{URL: srv.URL, TokenEnv: "TEST_MAIN_GH_TOKEN", Extra: map[string]any{"ci_token_env": "TEST_GH_CI_TOKEN"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.ciState(context.Background(), "o/r", "abc123")
+	if err != nil || got != "green" {
+		t.Fatalf("ciState with ci_token_env = %q, %v; want green", got, err)
+	}
+
+	// "unset" placeholder is ignored and falls back to main token (403 -> pending).
+	t.Setenv("TEST_GH_CI_TOKEN", "unset")
+	v2, err := NewVCS("gh", vcs.Config{URL: srv.URL, TokenEnv: "TEST_MAIN_GH_TOKEN", Extra: map[string]any{"ci_token_env": "TEST_GH_CI_TOKEN"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = v2.ciState(context.Background(), "o/r", "abc123")
+	if err != nil || got != "pending" {
+		t.Fatalf("ciState with unset ci_token_env = %q, %v; want pending", got, err)
+	}
+}

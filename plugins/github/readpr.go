@@ -84,8 +84,12 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 			Conclusion string `json:"conclusion"`
 		} `json:"check_runs"`
 	}
+	c := v.c
+	if v.ciClient != nil {
+		c = v.ciClient
+	}
 	unreadable := false
-	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
+	if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
 		if !isForbidden(err) {
 			return "", err
 		}
@@ -95,7 +99,7 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 		TotalCount int    `json:"total_count"`
 		State      string `json:"state"`
 	}
-	if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/status", repo, sha), nil, &status); err != nil {
+	if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/status", repo, sha), nil, &status); err != nil {
 		if !isForbidden(err) {
 			return "", err
 		}

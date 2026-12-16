@@ -23,20 +23,30 @@ import (
 type VCS struct {
 	name        string
 	c           *client
+	ciClient    *client // optional read-only token (extra.ci_token_env) used only for check-runs/status reads
 	labelPrefix string
 }
 
-// NewVCS builds the adapter. cfg.Extra["label_prefix"] (default "stage:") is used by pr.mirror_stage.
+// NewVCS builds the adapter. cfg.Extra["label_prefix"] (default "stage:") is used by pr.mirror_stage,
+// and cfg.Extra["ci_token_env"] names an optional read-only token used for check-runs and commit status reads.
 func NewVCS(name string, cfg vcs.Config) (*VCS, error) {
 	c, err := newClient(cfg.URL, defaultURL, cfg.TokenEnv, cfg.Extra)
 	if err != nil {
 		return nil, fmt.Errorf("vcs %q: %w", name, err)
 	}
+	var ciClient *client
+	if ciEnv := trackerkit.Str(cfg.Extra["ci_token_env"]); ciEnv != "" {
+		if tok := strings.TrimSpace(os.Getenv(ciEnv)); tok != "" && tok != "unset" {
+			if ciClient, err = newClient(cfg.URL, defaultURL, ciEnv, cfg.Extra); err != nil {
+				return nil, fmt.Errorf("vcs %q ci_token_env: %w", name, err)
+			}
+		}
+	}
 	prefix := trackerkit.Str(cfg.Extra["label_prefix"])
 	if prefix == "" {
 		prefix = "stage:"
 	}
-	return &VCS{name: name, c: c, labelPrefix: prefix}, nil
+	return &VCS{name: name, c: c, ciClient: ciClient, labelPrefix: prefix}, nil
 }
 
 func (v *VCS) Name() string { return v.name }
