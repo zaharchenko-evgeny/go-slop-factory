@@ -789,7 +789,7 @@ func TestApplySendsRealWireShapes(t *testing.T) {
 	if got := strip(rec["triggers"], "id"); !reflect.DeepEqual(got, []any{obj{"triggerType": "SCHEDULED", "cronExpression": "*/5 * * * *", "timezone": "UTC"}}) {
 		t.Errorf("reconcile triggers = %v", got)
 	}
-	if rec["triggerVcs"].([]any)[0].(obj)["outputBehaviour"] != "read-only" || !strings.Contains(rec["prompt"].(string), "tick --all") {
+	if rec["triggerVcs"].([]any)[0].(obj)["outputBehaviour"] != "as-instructed" || !strings.Contains(rec["prompt"].(string), "tick --all") {
 		t.Errorf("reconcile = %v", rec)
 	}
 	for _, n := range wantAutomations {

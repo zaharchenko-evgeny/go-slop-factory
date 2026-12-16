@@ -117,7 +117,7 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 	}
 	unreadable := false
 	if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
-		if !isForbidden(err) {
+		if v.ciClient != nil || !isForbidden(err) {
 			return "", err
 		}
 		unreadable = true
@@ -127,7 +127,7 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 		State      string `json:"state"`
 	}
 	if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/status", repo, sha), nil, &status); err != nil {
-		if !isForbidden(err) {
+		if v.ciClient != nil || !isForbidden(err) {
 			return "", err
 		}
 		unreadable = true

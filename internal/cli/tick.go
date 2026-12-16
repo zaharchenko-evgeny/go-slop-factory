@@ -57,19 +57,20 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 		return a.previewTaskTick(ctx, eng, *envName, *eventKind, ref, jsonOut)
 	}
 	var probes [][]core.Event
+	var listErr error
 	if *all {
-		probes, err = reconcileProbes(ctx, eng, core.TriggerPlacements(cw, surf))
+		probes, listErr = reconcileProbes(ctx, eng, core.TriggerPlacements(cw, surf))
 	} else {
 		probes, err = nodeProbes(ctx, def, eng, *nodeName, *envName, *taskArg, *trackerName)
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 	results, tickErr := a.tickResults(ctx, def, eng, surf, probes, *dryRun)
 	if err := a.printTickResults(results, jsonOut); err != nil {
-		return errors.Join(err, tickErr)
+		return errors.Join(err, listErr, tickErr)
 	}
-	return tickErr
+	return errors.Join(listErr, tickErr)
 }
 
 // submitTaskTick sends one tick for a task to the surface and prints how the surface took it.
@@ -162,6 +163,7 @@ func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement)
 	envs := eng.Workflow().Definition.Factory.Environments
 	now := eng.Now()
 	var out [][]core.Event
+	var errs []error
 	for _, envName := range core.OrderedEnvironments(envs) {
 		tr, ok := eng.Tracker(envs[envName].Tracker)
 		if !ok {
@@ -169,7 +171,8 @@ func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement)
 		}
 		tasks, err := tr.ListActive(ctx, envs[envName].Scope)
 		if err != nil {
-			return nil, fmt.Errorf("list active tasks for env %q: %w", envName, err)
+			errs = append(errs, fmt.Errorf("list active tasks for env %q: %w", envName, err))
+			continue
 		}
 		for _, ref := range tasks {
 			tick := core.Event{
@@ -182,7 +185,7 @@ func reconcileProbes(ctx context.Context, eng *core.Engine, ps []core.Placement)
 			}
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // nodeProbes holds the probe events of one node's triggers for a task, or for every active task of

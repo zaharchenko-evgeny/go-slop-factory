@@ -282,7 +282,7 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		r := repos[recEnv]
 		extra, _ := extraCheckouts(r, defRepo, hasDefRepo)
 		all[prefix+"reconcile"] = &autoSpec{env: prefix + recEnv, triggers: []Trigger{t},
-			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputReadOnly)},
+			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputAsInstructed)},
 			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def),
 				Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: "AGENT",
 				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},

@@ -977,4 +977,14 @@ func TestCIStateUsesCITokenEnvWhenSet(t *testing.T) {
 	if err != nil || got != "pending" {
 		t.Fatalf("ciState with unset ci_token_env = %q, %v; want pending", got, err)
 	}
+
+	// A misconfigured explicit ci_token_env surfaces its 403 instead of hiding it as "pending".
+	t.Setenv("TEST_GH_CI_TOKEN", "bad-ci-tok")
+	v3, err := NewVCS("gh", vcs.Config{URL: srv.URL, TokenEnv: "TEST_MAIN_GH_TOKEN", Extra: map[string]any{"ci_token_env": "TEST_GH_CI_TOKEN"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3.ciState(context.Background(), "o/r", "abc123"); err == nil {
+		t.Fatal("ciState with forbidden explicit ci_token_env: want error, got nil")
+	}
 }
