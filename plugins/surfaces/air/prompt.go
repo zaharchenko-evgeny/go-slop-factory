@@ -68,7 +68,12 @@ func extraCheckouts(r envRepo, defRepo additionalRepo, hasDefRepo bool) ([]addit
 	return extra, defDir
 }
 
-func (r repository) repoBase() string { return path.Base(r.FullName) }
+func primaryCheckoutDir(primary repository, defDir string) string {
+	if defDir == "" {
+		return ""
+	}
+	return "/workspaces/" + path.Base(primary.FullName)
+}
 
 // nodePrompt is the prompt of a node automation. FACTORY_SURFACE, FACTORY_ENV, and (for project
 // repos) FACTORY_DIR are injected by the Air env-config, so commands only prefix per-node/per-task

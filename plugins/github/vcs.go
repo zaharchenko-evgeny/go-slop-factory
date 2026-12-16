@@ -34,13 +34,9 @@ func NewVCS(name string, cfg vcs.Config) (*VCS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vcs %q: %w", name, err)
 	}
-	var ciClient *client
-	if ciEnv := trackerkit.Str(cfg.Extra["ci_token_env"]); ciEnv != "" {
-		if tok := strings.TrimSpace(os.Getenv(ciEnv)); tok != "" && tok != "unset" {
-			if ciClient, err = newClient(cfg.URL, defaultURL, ciEnv, cfg.Extra); err != nil {
-				return nil, fmt.Errorf("vcs %q ci_token_env: %w", name, err)
-			}
-		}
+	ciClient, err := newCIClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("vcs %q ci_token_env: %w", name, err)
 	}
 	prefix := trackerkit.Str(cfg.Extra["label_prefix"])
 	if prefix == "" {
@@ -148,21 +144,6 @@ func (r ghReview) toCore() vcs.Review {
 		rv.Focus, rv.Head, rv.Verdict, rv.IsBot = m[1], m[2], m[3], true
 	}
 	return rv
-}
-
-func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]vcs.Review, error) {
-	rs, err := getAll[ghReview](ctx, v.c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n))
-	if err != nil {
-		return nil, err
-	}
-	out := make([]vcs.Review, 0, len(rs))
-	for _, r := range rs {
-		if r.State == "PENDING" || r.State == "DISMISSED" {
-			continue
-		}
-		out = append(out, r.toCore())
-	}
-	return out, nil
 }
 
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {

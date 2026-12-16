@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -67,6 +68,32 @@ func (v *VCS) readPR(ctx context.Context, r, branch string) (*vcs.PRFacts, error
 		}
 	}
 	return f, nil
+}
+
+func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]vcs.Review, error) {
+	rs, err := getAll[ghReview](ctx, v.c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vcs.Review, 0, len(rs))
+	for _, r := range rs {
+		if r.State == "PENDING" || r.State == "DISMISSED" {
+			continue
+		}
+		out = append(out, r.toCore())
+	}
+	return out, nil
+}
+
+func newCIClient(cfg vcs.Config) (*client, error) {
+	ciEnv := trackerkit.Str(cfg.Extra["ci_token_env"])
+	if ciEnv == "" {
+		return nil, nil
+	}
+	if tok := strings.TrimSpace(os.Getenv(ciEnv)); tok == "" || tok == "unset" {
+		return nil, nil
+	}
+	return newClient(cfg.URL, defaultURL, ciEnv, cfg.Extra)
 }
 
 func isForbidden(err error) bool {
