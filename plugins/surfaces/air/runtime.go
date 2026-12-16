@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
@@ -28,20 +27,6 @@ func (s *Surface) variables(cw *core.CompiledWorkflow, envName, defDir string) [
 	specs[runtimekit.EnvSurface] = runtimekit.EnvVarSpec{Value: s.name} // binds factory commands to this surface
 	if defDir != "" {
 		specs["FACTORY_DIR"] = runtimekit.EnvVarSpec{Value: defDir} // sibling definition checkout on project envs
-	}
-	if name := strings.TrimSpace(rk.Defaults.Git.Name); name != "" {
-		for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
-			if spec, ok := specs[k]; !ok || (!spec.Secret && spec.Value == "" && s.getenv(k) == "") {
-				specs[k] = runtimekit.EnvVarSpec{Value: name}
-			}
-		}
-	}
-	if email := strings.TrimSpace(rk.Defaults.Git.Email); email != "" {
-		for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
-			if spec, ok := specs[k]; !ok || (!spec.Secret && spec.Value == "" && s.getenv(k) == "") {
-				specs[k] = runtimekit.EnvVarSpec{Value: email}
-			}
-		}
 	}
 	secrets, _ := core.EnvironmentNeeds(cw, envName)
 	for _, k := range secrets {

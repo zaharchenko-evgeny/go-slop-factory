@@ -50,7 +50,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 - `AIR_SESSION=1` or a set `AIR_EVENT_KIND` marks an Air session. There `run.start` is only acknowledged, because the session is the agent run.
 - `AIR_EVENT_KIND` also limits the event probed in `run`.
 - `AIR_GATEWAY_INVOKE=1` has the same effect as `extra.gateway_invoke: true`.
-- When `defaults.git` (`name` / `email`) is set in `factory.yaml`, it is exported as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` Air environment variables (unless overridden by `defaults.env`, `environments.<env>.env`, or `agents.<name>.env`). Host git config is never read for Air.
+- Air uses its own GitHub authored git identity by default (`defaults.git` is not uploaded to Air env-configs, and host git config is never read). To override it on Air, declare `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, or `GIT_COMMITTER_EMAIL` explicitly under `defaults.env`, `environments.<env>.env`, or `agents.<name>.env`.
 - A `defaults.env`, `environments.<env>.env`, or `agents.<name>.env` variable with `provided_by: surface` is never uploaded to an env-config unless it also sets `value:`, so Air's own injected variables such as the `jetbrains-air[bot]` `GH_TOKEN` survive a deploy.
 
 ## Caveats
