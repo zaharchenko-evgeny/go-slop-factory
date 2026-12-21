@@ -768,3 +768,48 @@ func TestSetStagesPreservesNonStagePrefixedTags(t *testing.T) {
 		t.Fatalf("old stage tag was not removed: labels=%v", trackerkit.ReadTaskData(got).Labels)
 	}
 }
+
+func TestReadTaskStageHistoryAndAttempts(t *testing.T) {
+	t1 := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	t2 := t1.Add(30 * time.Minute)
+	t3 := t1.Add(90 * time.Minute)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/issues/LME-99":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"idReadable": "LME-99",
+				"summary":    "Stalled task",
+				"updated":    t3.UnixMilli(),
+				"tags":       []map[string]string{{"id": "1", "name": "factory:in-dev"}, {"id": "2", "name": "factory:implement-small"}},
+			})
+		case "/api/issues/LME-99/activities":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"timestamp": t1.UnixMilli(), "author": map[string]string{"login": "alice"}, "added": []map[string]string{{"name": "factory:triage"}}},
+				{"timestamp": t2.UnixMilli(), "author": map[string]string{"login": "alice"}, "added": []map[string]string{{"name": "factory:in-dev"}, {"name": "factory:implement-small"}}},
+				{"timestamp": t3.UnixMilli(), "author": map[string]string{"login": "bob"}, "added": []map[string]string{{"name": "factory:implement-small"}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tr, err := New("lme", trackerkit.Config{URL: srv.URL, Project: "LME", LabelPrefix: "factory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.SetStages([]string{"triage", "in-dev", "in-review"})
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{Tracker: "lme", ID: "LME-99"})
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	if !got.StageSince.Equal(t3) {
+		t.Fatalf("StageSince = %v, want %v", got.StageSince, t3)
+	}
+	if got.StageAttempts != 2 {
+		t.Fatalf("StageAttempts = %d, want 2", got.StageAttempts)
+	}
+	if hist := trackerkit.History(got); len(hist) != 2 || hist[0].Stage != "triage" || hist[1].Stage != "in-dev" {
+		t.Fatalf("History = %+v", hist)
+	}
+}

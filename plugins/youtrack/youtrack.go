@@ -211,17 +211,9 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
 	applyLinks(&info, is.Links)
+	t.loadStageHistory(ctx, is, &f, &info)
 	trackerkit.SetTaskData(&f, info)
 	return f, nil
-}
-
-func quote(v string) string {
-	if v != "" && strings.IndexFunc(v, func(r rune) bool {
-		return !(r == '-' || r == '_' || r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
-	}) < 0 {
-		return v
-	}
-	return "{" + v + "}"
 }
 
 func (t *Tracker) query(scope map[string]string, unresolved bool) string {
