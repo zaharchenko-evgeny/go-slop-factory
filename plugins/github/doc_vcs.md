@@ -12,7 +12,7 @@ Keys sit under `vcs.<name>`.
 | url | string | no | `https://api.github.com` | REST API base URL. Set it for GitHub Enterprise. |
 | token_env | string | no | | Name of the env var that holds the API token. |
 | extra.label_prefix | string | no | `stage:` | Prefix of the PR label set by `pr.mirror_stage`. |
-| extra.ci_token_env | string | no | | Optional env var holding a read-only token (Commit statuses + Checks read) used only for `check-runs` and `status` reads when the main token lacks those permissions. Ignored when empty or `"unset"`. |
+| extra.ci_token_env | string | no | | Optional env var holding a read-only CI token (fine-grained PAT with Actions + Commit statuses read, or Checks + Commit statuses read) used only for `check-runs`/`actions/runs` and `status` reads when the main token lacks those permissions. Ignored when empty or `"unset"`. |
 | extra.cache_dir | string | no | per-user state cache | Directory shared by processes for ETag validators and PR snapshots. `FACTORY_GITHUB_CACHE_DIR` overrides it. |
 | extra.cache_ttl | duration | no | `15s` | How long a PR snapshot is reused before it is read again. `0s` disables snapshots (ETag revalidation stays on). |
 | extra.cache_entries | int | no | `256` | Maximum cached URLs and PR snapshots. Oldest entries are evicted first. |

@@ -913,6 +913,9 @@ func TestCIStateDegradesHTTP403ToPending(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/check-runs"):
 					w.WriteHeader(tc.checkRunsCode)
 					_, _ = w.Write([]byte(tc.checkRunsBody))
+				case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
 				case strings.HasSuffix(r.URL.Path, "/status"):
 					w.WriteHeader(tc.statusCode)
 					_, _ = w.Write([]byte(tc.statusBody))
@@ -986,5 +989,62 @@ func TestCIStateUsesCITokenEnvWhenSet(t *testing.T) {
 	}
 	if _, err := v3.ciState(context.Background(), "o/r", "abc123"); err == nil {
 		t.Fatal("ciState with forbidden explicit ci_token_env: want error, got nil")
+	}
+}
+
+func TestCIStateFallsBackToActionsRunsForFineGrainedPAT(t *testing.T) {
+	cases := []struct {
+		name        string
+		actionsCode int
+		actionsBody string
+		statusBody  string
+		wantCI      string
+		wantErr     bool
+	}{
+		{"green workflow and status", 200, `{"workflow_runs":[{"status":"completed","conclusion":"success"}]}`, `{"total_count":1,"state":"success"}`, "green", false},
+		{"in_progress workflow", 200, `{"workflow_runs":[{"status":"in_progress","conclusion":""}]}`, `{"total_count":1,"state":"success"}`, "pending", false},
+		{"failed workflow", 200, `{"workflow_runs":[{"status":"completed","conclusion":"failure"}]}`, `{"total_count":1,"state":"success"}`, "red", false},
+		{"status only repo", 200, `{"workflow_runs":[]}`, `{"total_count":1,"state":"success"}`, "green", false},
+		{"missing actions permission", 403, `{"message":"Resource not accessible by personal access token"}`, `{"total_count":1,"state":"success"}`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/check-runs"):
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"message":"Resource not accessible by personal access token"}`))
+				case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+					if r.URL.Query().Get("head_sha") != "abc123" {
+						t.Errorf("actions/runs head_sha = %q, want abc123", r.URL.Query().Get("head_sha"))
+					}
+					w.WriteHeader(tc.actionsCode)
+					_, _ = w.Write([]byte(tc.actionsBody))
+				case strings.HasSuffix(r.URL.Path, "/status"):
+					_, _ = w.Write([]byte(tc.statusBody))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			t.Setenv("TEST_MAIN_GH_TOKEN", "app-tok")
+			t.Setenv("TEST_GH_CI_TOKEN", "github_pat_fake")
+			v, err := NewVCS("gh", vcs.Config{URL: srv.URL, TokenEnv: "TEST_MAIN_GH_TOKEN", Extra: map[string]any{"ci_token_env": "TEST_GH_CI_TOKEN"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := v.ciState(context.Background(), "o/r", "abc123")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want error, got nil")
+				}
+				return
+			}
+			if err != nil || got != tc.wantCI {
+				t.Fatalf("ciState = %q, %v; want %q", got, err, tc.wantCI)
+			}
+		})
 	}
 }

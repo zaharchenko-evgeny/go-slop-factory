@@ -101,26 +101,46 @@ func isForbidden(err error) bool {
 	return errors.As(err, &he) && he.Status == http.StatusForbidden
 }
 
-// ciState folds check runs and commit statuses into green/red/pending/none.
-// HTTP 403 (for example a GitHub App token without checks:read or statuses:read) degrades to
-// "pending" so a known failure still reports "red" and unreadable CI is never falsely "green".
-func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
+type ciRun struct {
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+// ciRuns reads check runs for sha, falling back to Actions workflow runs on HTTP 403 because
+// GitHub fine-grained PATs cannot call /check-runs and use Actions: Read-only instead.
+func (v *VCS) ciRuns(ctx context.Context, c *client, repo, sha string) ([]ciRun, bool, error) {
 	var runs struct {
-		CheckRuns []struct {
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_runs"`
+		CheckRuns []ciRun `json:"check_runs"`
 	}
+	_, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs)
+	if err == nil {
+		return runs.CheckRuns, false, nil
+	}
+	if !isForbidden(err) {
+		return nil, false, err
+	}
+	var wf struct {
+		WorkflowRuns []ciRun `json:"workflow_runs"`
+	}
+	if _, aerr := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&per_page=%d", repo, sha, perPage), nil, &wf); aerr == nil {
+		return wf.WorkflowRuns, false, nil
+	} else if v.ciClient != nil || !isForbidden(aerr) {
+		return nil, false, aerr
+	}
+	return nil, true, nil
+}
+
+// ciState folds check runs (or Actions workflow runs) and commit statuses into green/red/pending/none.
+// HTTP 403 on the default token degrades to "pending" so unreadable CI is never falsely "green";
+// an explicit ci_token_env surfaces its 403 so missing permissions are caught immediately.
+func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 	c := v.c
 	if v.ciClient != nil {
 		c = v.ciClient
 	}
-	unreadable := false
-	if _, err := c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=%d", repo, sha, perPage), nil, &runs); err != nil {
-		if v.ciClient != nil || !isForbidden(err) {
-			return "", err
-		}
-		unreadable = true
+	runs, unreadable, err := v.ciRuns(ctx, c, repo, sha)
+	if err != nil {
+		return "", err
 	}
 	var status struct {
 		TotalCount int    `json:"total_count"`
@@ -133,7 +153,7 @@ func (v *VCS) ciState(ctx context.Context, repo, sha string) (string, error) {
 		unreadable = true
 	}
 	red, pending, seen := false, false, false
-	for _, r := range runs.CheckRuns {
+	for _, r := range runs {
 		seen = true
 		if r.Status != "completed" {
 			pending = true
