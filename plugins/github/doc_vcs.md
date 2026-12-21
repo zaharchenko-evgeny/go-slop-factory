@@ -13,6 +13,7 @@ Keys sit under `vcs.<name>`.
 | token_env | string | no | | Name of the env var that holds the API token. |
 | extra.label_prefix | string | no | `stage:` | Prefix of the PR label set by `pr.mirror_stage`. |
 | extra.ci_token_env | string | no | | Optional env var holding a read-only CI token (fine-grained PAT with Actions + Commit statuses read, or Checks + Commit statuses read) used only for `check-runs`/`actions/runs` and `status` reads when the main token lacks those permissions. Ignored when empty or `"unset"`. |
+| extra.user_map | map | no | | Optional tracker-login to GitHub-login mapping applied by `pr.assign`. Logins not in the map are passed through unchanged. |
 | extra.cache_dir | string | no | per-user state cache | Directory shared by processes for ETag validators and PR snapshots. `FACTORY_GITHUB_CACHE_DIR` overrides it. |
 | extra.cache_ttl | duration | no | `15s` | How long a PR snapshot is reused before it is read again. `0s` disables snapshots (ETag revalidation stays on). |
 | extra.cache_entries | int | no | `256` | Maximum cached URLs and PR snapshots. Oldest entries are evicted first. |
@@ -23,7 +24,7 @@ Keys sit under `vcs.<name>`.
 
 ## Behavior
 
-- Supported effects: `pr.open`, `review.put`, `pr.request_reviewers`, `pr.mirror_stage`, `branch.update`, `merge`.
+- Supported effects: `pr.open`, `review.put`, `pr.request_reviewers`, `pr.assign`, `pr.mirror_stage`, `branch.update`, `merge`.
 - Reads take `owner/name` from `repos[].name`, or derive it from `repos[].url`.
 - Effects reject a target repo that is not `owner/name`. Set `repos[].name` to `owner/name`.
 - Push runs `git push origin <branch>` in the worktree with `GIT_TERMINAL_PROMPT=0`. Git credentials come from the worktree, not from `token_env`.

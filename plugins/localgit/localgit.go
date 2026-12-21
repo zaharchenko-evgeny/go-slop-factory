@@ -63,6 +63,7 @@ type prRecord struct {
 	Author     string      `json:"author,omitempty"`
 	State      string      `json:"state"` // "open" | "merged"
 	Reviewers  []string    `json:"reviewers,omitempty"`
+	Assignees  []string    `json:"assignees,omitempty"`
 	Stage      string      `json:"stage,omitempty"`
 	Reviews    []reviewRec `json:"reviews,omitempty"`
 	MergedHead string      `json:"merged_head,omitempty"`
@@ -319,6 +320,8 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 		changed, err = v.review(ctx, dir, pr, eff)
 	case vcs.EffectPRRequestReviewers:
 		changed = addReviewers(pr, eff)
+	case vcs.EffectPRAssign:
+		changed = addAssignees(pr, eff)
 	case vcs.EffectPRMirrorStage:
 		pr.Stage = argStr(eff.Args["value"])
 	case vcs.EffectBranchUpdate:
@@ -413,35 +416,6 @@ func (v *VCS) review(ctx context.Context, dir string, pr *prRecord, eff core.Eff
 		Head: head, Body: argStr(eff.Args["body"]), CreatedAt: v.Now(),
 	})
 	return true, nil
-}
-
-func addReviewers(pr *prRecord, eff core.Effect) bool {
-	var names []string
-	switch t := eff.Args["reviewers"].(type) {
-	case []string:
-		names = t
-	case []any:
-		for _, x := range t {
-			names = append(names, argStr(x))
-		}
-	}
-	if len(names) == 0 {
-		if s := argStr(eff.Args["value"]); s != "" {
-			names = []string{s}
-		}
-	}
-	changed := false
-	for _, n := range names {
-		dup := false
-		for _, e := range pr.Reviewers {
-			dup = dup || e == n
-		}
-		if n != "" && !dup {
-			pr.Reviewers = append(pr.Reviewers, n)
-			changed = true
-		}
-	}
-	return changed
 }
 
 func updateBranch(ctx context.Context, dir string, pr *prRecord, eff core.Effect) (bool, error) {

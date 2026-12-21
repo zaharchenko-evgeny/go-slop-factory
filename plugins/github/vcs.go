@@ -25,6 +25,7 @@ type VCS struct {
 	c           *client
 	ciClient    *client // optional read-only token (extra.ci_token_env) used only for check-runs/status reads
 	labelPrefix string
+	userMap     map[string]string // optional tracker-login -> GitHub-login mapping (extra.user_map)
 }
 
 // NewVCS builds the adapter. cfg.Extra["label_prefix"] (default "stage:") is used by pr.mirror_stage,
@@ -42,7 +43,7 @@ func NewVCS(name string, cfg vcs.Config) (*VCS, error) {
 	if prefix == "" {
 		prefix = "stage:"
 	}
-	return &VCS{name: name, c: c, ciClient: ciClient, labelPrefix: prefix}, nil
+	return &VCS{name: name, c: c, ciClient: ciClient, labelPrefix: prefix, userMap: parseUserMap(cfg.Extra["user_map"])}, nil
 }
 
 func (v *VCS) Name() string { return v.name }
@@ -70,6 +71,9 @@ type ghPR struct {
 	User           struct {
 		Login string `json:"login"`
 	} `json:"user"`
+	Assignees []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
 	Head struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
@@ -187,7 +191,7 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 		return v.open(ctx, repo, branch, eff)
 	}
 	switch eff.Kind {
-	case vcs.EffectReviewPut, vcs.EffectPRRequestReviewers, vcs.EffectPRResolveThreads, vcs.EffectPRMirrorStage, vcs.EffectBranchUpdate, vcs.EffectMerge:
+	case vcs.EffectReviewPut, vcs.EffectPRRequestReviewers, vcs.EffectPRAssign, vcs.EffectPRResolveThreads, vcs.EffectPRMirrorStage, vcs.EffectBranchUpdate, vcs.EffectMerge:
 	default:
 		return fmt.Errorf("vcs %s: unsupported effect %q", v.name, eff.Kind)
 	}
@@ -203,6 +207,8 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 		return v.review(ctx, repo, pr, eff)
 	case vcs.EffectPRRequestReviewers:
 		return v.requestReviewers(ctx, repo, pr, eff)
+	case vcs.EffectPRAssign:
+		return v.assign(ctx, repo, pr, eff)
 	case vcs.EffectPRResolveThreads:
 		return v.resolveThreads(ctx, eff)
 	case vcs.EffectPRMirrorStage:

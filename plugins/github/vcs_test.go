@@ -1048,3 +1048,70 @@ func TestCIStateFallsBackToActionsRunsForFineGrainedPAT(t *testing.T) {
 		})
 	}
 }
+
+func TestPRAssignAndAssigneesRead(t *testing.T) {
+	t.Setenv("FACTORY_GITHUB_CACHE_DIR", t.TempDir())
+	var assigned [][]string
+	assignees := []map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"number": 7, "state": "open", "html_url": "https://gh/7", "user": map[string]string{"login": "bot"}, "head": map[string]string{"sha": "abc"}, "base": map[string]string{"ref": "main"}, "assignees": assignees}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "html_url": "https://gh/7", "user": map[string]string{"login": "bot"}, "head": map[string]string{"sha": "abc"}, "base": map[string]string{"ref": "main"}, "assignees": assignees})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/reviews"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs"):
+			_, _ = w.Write([]byte(`{"check_runs":[]}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"total_count":0,"state":"pending"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/files"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/7/assignees":
+			var body struct {
+				Assignees []string `json:"assignees"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			assigned = append(assigned, body.Assignees)
+			for _, a := range body.Assignees {
+				assignees = append(assignees, map[string]string{"login": a})
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	v, err := NewVCS("gh", vcs.Config{
+		URL: srv.URL,
+		Extra: map[string]any{
+			"user_map": map[string]any{"evgenii.zakharchenko": "zaharchenko-evgeny"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := target("feat")
+	if err := v.Apply(context.Background(), core.Effect{Kind: vcs.EffectPRAssign, Target: target, Args: map[string]any{"value": "evgenii.zakharchenko"}}); err != nil {
+		t.Fatalf("pr.assign: %v", err)
+	}
+	if len(assigned) != 1 || len(assigned[0]) != 1 || assigned[0][0] != "zaharchenko-evgeny" {
+		t.Fatalf("assigned = %v, want [[zaharchenko-evgeny]]", assigned)
+	}
+	facts, err := v.ReadPR(context.Background(), core.RepoSpec{Name: "o/r"}, "feat")
+	if err != nil {
+		t.Fatalf("ReadPR: %v", err)
+	}
+	if len(facts.Assignees) != 1 || facts.Assignees[0] != "zaharchenko-evgeny" {
+		t.Fatalf("facts.Assignees = %v, want [zaharchenko-evgeny]", facts.Assignees)
+	}
+	// Idempotent: second assign for the same user skips the POST.
+	if err := v.Apply(context.Background(), core.Effect{Kind: vcs.EffectPRAssign, Target: target, Args: map[string]any{"value": "evgenii.zakharchenko"}}); err != nil {
+		t.Fatalf("pr.assign repeat: %v", err)
+	}
+	if len(assigned) != 1 {
+		t.Fatalf("expected idempotent repeat to skip POST, got %v", assigned)
+	}
+}

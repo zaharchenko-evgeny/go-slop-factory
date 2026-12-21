@@ -85,6 +85,7 @@ type PRFacts struct {
 	Head                        string   `json:"head"`
 	Base                        string   `json:"base"`
 	Author                      string   `json:"author"`
+	Assignees                   []string `json:"assignees,omitempty"`
 	CI                          string   `json:"ci"`                // "green", "red", "pending", "none"
 	CIMode                      string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
 	Reviews                     []Review `json:"reviews"`
@@ -118,6 +119,7 @@ func (p *PRFacts) ToFactMap() map[string]any {
 		"head":                            p.Head,
 		"base":                            p.Base,
 		"author":                          p.Author,
+		"assignees":                       nonNilStrings(p.Assignees),
 		"ci":                              p.CI,
 		"ci_mode":                         p.CIMode,
 		"approved_at_head":                p.ApprovedAtHead,
@@ -137,13 +139,6 @@ func (p *PRFacts) ToFactMap() map[string]any {
 		"external_review_wait_expired":    p.ExternalReviewWaitExpired,
 		"url":                             p.URL,
 	}
-}
-
-func nonNilStrings(in []string) []string {
-	if len(in) == 0 {
-		return []string{}
-	}
-	return in
 }
 
 // VCS reads pull request / branch state and applies git/PR mutations.

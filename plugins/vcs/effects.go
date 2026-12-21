@@ -7,6 +7,16 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
+// EffectPRAssign assigns users to a pull request.
+const EffectPRAssign = "pr.assign"
+
+func nonNilStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return in
+}
+
 func vcsNeeds(def core.Definition, envName string) []string {
 	env, ok := def.Factory.Environments[envName]
 	if !ok {
@@ -82,6 +92,14 @@ func prReviewEffectSpecs() []core.EffectSpec {
 		Description:   "request reviewers on the pull request",
 		Args: map[string]core.ArgSpec{
 			"reviewers": {Type: core.ArgStringList, Description: "comma-separated reviewer logins"},
+		},
+		NeedsFrom: vcsNeeds,
+	}, {
+		Kind:          EffectPRAssign,
+		DefaultTarget: "pr",
+		Description:   "assign users to the pull request",
+		Args: map[string]core.ArgSpec{
+			"assignees": {Type: core.ArgStringList, Description: "comma-separated assignee logins"},
 		},
 		NeedsFrom: vcsNeeds,
 	}, {
