@@ -96,6 +96,7 @@ type PRFacts struct {
 	HumanApprovedAtHead         bool     `json:"human_approved_at_head"`
 	HumanChangesRequestedAtHead bool     `json:"human_changes_requested_at_head"`
 	ReviewersAtHead             []string `json:"reviewers_at_head,omitempty"`
+	HumanReviewers              []string `json:"human_reviewers,omitempty"`
 	ApproversAtHead             []string `json:"approvers_at_head,omitempty"`
 	ChangesRequestedByAtHead    []string `json:"changes_requested_by_at_head,omitempty"`
 	UnresolvedThreads           int      `json:"unresolved_threads"`
@@ -129,6 +130,7 @@ func (p *PRFacts) ToFactMap() map[string]any {
 		"human_approved_at_head":          p.HumanApprovedAtHead,
 		"human_changes_requested_at_head": p.HumanChangesRequestedAtHead,
 		"reviewers_at_head":               nonNilStrings(p.ReviewersAtHead),
+		"human_reviewers":                 nonNilStrings(p.HumanReviewers),
 		"approvers_at_head":               nonNilStrings(p.ApproversAtHead),
 		"changes_requested_by_at_head":    nonNilStrings(p.ChangesRequestedByAtHead),
 		"unresolved_threads":              int64(p.UnresolvedThreads),

@@ -20,8 +20,12 @@ type threadReply struct {
 
 func summarizeReviews(f *vcs.PRFacts) {
 	seenReviewer := map[string]bool{}
+	seenHuman := map[string]bool{}
 	latestByAuthor := map[string]string{}
 	for _, rv := range f.Reviews {
+		if !rv.IsBot && rv.Author != "" && rv.Author != f.Author {
+			seenHuman[rv.Author] = true
+		}
 		if rv.Head != f.Head {
 			continue
 		}
@@ -55,6 +59,9 @@ func summarizeReviews(f *vcs.PRFacts) {
 	for author := range seenReviewer {
 		f.ReviewersAtHead = append(f.ReviewersAtHead, author)
 	}
+	for author := range seenHuman {
+		f.HumanReviewers = append(f.HumanReviewers, author)
+	}
 	for author, verdict := range latestByAuthor {
 		switch verdict {
 		case "approve":
@@ -64,6 +71,7 @@ func summarizeReviews(f *vcs.PRFacts) {
 		}
 	}
 	sort.Strings(f.ReviewersAtHead)
+	sort.Strings(f.HumanReviewers)
 	sort.Strings(f.ApproversAtHead)
 	sort.Strings(f.ChangesRequestedByAtHead)
 }

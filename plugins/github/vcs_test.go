@@ -1115,3 +1115,23 @@ func TestPRAssignAndAssigneesRead(t *testing.T) {
 		t.Fatalf("expected idempotent repeat to skip POST, got %v", assigned)
 	}
 }
+
+func TestSummarizeReviewsPopulatesHumanReviewersAcrossCommits(t *testing.T) {
+	f := &vcs.PRFacts{
+		Head:   "new-head",
+		Author: "jetbrains-air[bot]",
+		Reviews: []vcs.Review{
+			{Author: "jetbrains-air[bot]", IsBot: true, Head: "old-head", Verdict: "approve"},
+			{Author: "rimash-jb", IsBot: false, Head: "old-head", Verdict: "request_changes"},
+			{Author: "tgreenwood", IsBot: false, Head: "old-head", Verdict: "comment"},
+			{Author: "jetbrains-air[bot]", IsBot: true, Head: "new-head", Verdict: "approve"},
+		},
+	}
+	summarizeReviews(f)
+	if strings.Join(f.HumanReviewers, ",") != "rimash-jb,tgreenwood" {
+		t.Fatalf("HumanReviewers = %v, want [rimash-jb tgreenwood]", f.HumanReviewers)
+	}
+	if len(f.ReviewersAtHead) != 1 || f.ReviewersAtHead[0] != "jetbrains-air[bot]" {
+		t.Fatalf("ReviewersAtHead = %v", f.ReviewersAtHead)
+	}
+}
