@@ -22,8 +22,9 @@ type PodConfig struct {
 	Isolation       string `yaml:"isolation,omitempty"`
 	FactoryImage    string `yaml:"factory_image,omitempty"`
 	QueueTimeoutSec int    `yaml:"queue_timeout,omitempty"`
-	EvictAfterSec   int    `yaml:"evict_after,omitempty"`
-	NetworkEnforced bool   `yaml:"network_enforced,omitempty"`
+	EvictAfterSec   int                 `yaml:"evict_after,omitempty"`
+	NetworkEnforced bool                `yaml:"network_enforced,omitempty"`
+	Resources       *ContainerResources `yaml:"resources,omitempty"`
 }
 
 // NormalizeRegistry trims registry's trailing slash and refuses a registry deploy cannot push to.

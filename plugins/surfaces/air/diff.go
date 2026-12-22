@@ -108,7 +108,8 @@ func envSameRepo(want, have object) bool {
 }
 
 // envComparable normalizes Air's env-config read shape: repositoryUrl is split into lowercased
-// serviceHost/organization/repositoryName, and secrets move from variables into secrets.
+// serviceHost/organization/repositoryName, secrets move from variables into secrets, and dropping
+// instanceTypeKey from the definition detects drift against a non-empty remote instanceTypeKey.
 func envComparable(want, have object) object {
 	out := comparable(want)
 	if envSameRepo(out, have) {
@@ -116,6 +117,9 @@ func envComparable(want, have object) object {
 	}
 	if wantVars, ok := out["variables"].([]any); ok && envVarsMatch(wantVars, have) {
 		delete(out, "variables")
+	}
+	if _, ok := out["instanceTypeKey"]; !ok && str(have, "instanceTypeKey") != "" {
+		out["instanceTypeKey"] = ""
 	}
 	return out
 }

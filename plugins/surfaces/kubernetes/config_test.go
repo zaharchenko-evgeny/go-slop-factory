@@ -101,6 +101,7 @@ func TestDecodeConfigRejects(t *testing.T) {
 		"manifests up":    {ok(map[string]any{"manifests": []any{"../x"}}), "manifests"},
 		"bad host":        {ok(map[string]any{"webhooks": map[string]any{"ingress": map[string]any{"host": "a b"}}}), "host"},
 		"bad listen_addr": {ok(map[string]any{"webhooks": map[string]any{"service": true}, "extra": map[string]any{"listen_addr": "nope"}}), "listen_addr"},
+		"bad resources":   {ok(map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": "2"}, "limits": map[string]any{"cpu": "1"}}}), "exceeds limit"},
 		"bad poll":        {ok(map[string]any{"poll_interval": "0s"}), ""}, // validated by the runtime kit in New
 	}
 	for name, tc := range cases {

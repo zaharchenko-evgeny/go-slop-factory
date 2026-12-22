@@ -36,6 +36,7 @@ func (plugin) Name() string { return "executors" }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(common.Domain())
+	r.RegisterDomain(pod.Domain())
 	runtimekit.RegisterExecutor(r, worktree.Type, func(name string, cfg runtimekit.ExecutorConfig) (runtimekit.Executor, error) {
 		return worktree.New(name, cfg)
 	})

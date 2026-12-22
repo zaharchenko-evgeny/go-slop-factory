@@ -43,7 +43,13 @@ func validate(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string)
 		return []error{err}
 	}
 	d := Config(cw.Definition)
-	errs := checkEnvironments(cw.Definition.Factory.Environments, d)
+	var errs []error
+	if r := d.Defaults.Resources; r != "" {
+		if _, ok := d.Resources[r]; !ok {
+			errs = append(errs, fmt.Errorf("defaults: unknown resource profile %q", r))
+		}
+	}
+	errs = append(errs, checkEnvironments(cw.Definition.Factory.Environments, d)...)
 	errs = append(errs, checkEnvVars(cw.Definition.Factory.Environments, d)...)
 	errs = append(errs, checkRoles(d)...)
 	errs = append(errs, checkAgents(d)...)
@@ -69,6 +75,11 @@ func checkEnvironments(envs map[string]core.EnvironmentSpec, d Declared) []error
 			for _, m := range ec.MCPs {
 				if _, ok := d.MCPs[m]; !ok {
 					errs = append(errs, fmt.Errorf("environment %q: unknown mcp %q", envName, m))
+				}
+			}
+			if ec.Resources != "" {
+				if _, ok := d.Resources[ec.Resources]; !ok {
+					errs = append(errs, fmt.Errorf("environment %q: unknown resource profile %q", envName, ec.Resources))
 				}
 			}
 		}

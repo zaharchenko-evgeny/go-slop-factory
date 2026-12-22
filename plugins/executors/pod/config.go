@@ -56,6 +56,9 @@ func normalize(c *kubekit.PodConfig) error {
 	if c.EvictAfterSec == 0 {
 		c.EvictAfterSec = defaultEvictAfter
 	}
+	if err := c.Resources.Validate(); err != nil {
+		return fmt.Errorf("resources: %w", err)
+	}
 	return nil
 }
 

@@ -11,6 +11,9 @@ import (
 
 func validateAir(cw *core.CompiledWorkflow, reg *core.Registry, surfaceName string) []error {
 	errs := validateChannelBindings(cw, reg, surfaceName)
+	if cw != nil {
+		errs = append(errs, validateAirResources(cw.Definition)...)
+	}
 	if cw == nil || !isAirSurface(cw, surfaceName) {
 		return errs
 	}

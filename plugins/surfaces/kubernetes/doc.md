@@ -35,6 +35,7 @@ When the surface's `pod` executor sets `registry`, `deploy` publishes one image 
 | `namespace` | string | no | `default` | Namespace of the orchestrator and, by default, of the agent pods. |
 | `storage.size` | quantity | no | `1Gi` | Size of the state PVC (journal, run dirs, logs, a sqlite or markdown tracker). |
 | `storage.class` | string | no | cluster default | StorageClass of the PVC. |
+| `resources` | `{requests, limits}` | no | none | Kubernetes `resources` (`requests`/`limits` maps of quantities) for the orchestrator `factory` container. |
 | `grace_period` | duration | no | `10m` | `terminationGracePeriodSeconds`: how long the loop has to stop runs after SIGTERM. |
 | `env_from` | list of string | no | | Secrets injected with `envFrom`: tracker, VCS and model tokens. The daemon never depends on a laptop shell. |
 | `manifests` | list of string | no | | Kustomize directories in the definition directory, for shared services such as a model server. Applied with `kubectl kustomize`; `undeploy` deletes what carries the factory's labels, so keep them namespaced. |

@@ -48,9 +48,10 @@ type Resolved struct {
 	Role             string   `json:"role,omitempty"`
 	Model            string   `json:"model,omitempty"`
 	Harness          string   `json:"harness"`
-	Executor         string   `json:"executor,omitempty"`
-	Tools            []Tool   `json:"tools,omitempty"`
-	Skills           []string `json:"skills,omitempty"`
+	Executor         string           `json:"executor,omitempty"`
+	Resources        *ResourceProfile `json:"resources,omitempty"`
+	Tools            []Tool           `json:"tools,omitempty"`
+	Skills           []string         `json:"skills,omitempty"`
 }
 
 // Resolve resolves a run's repository, trusted revision, definition directory, environment,
@@ -58,26 +59,10 @@ type Resolved struct {
 // agent, role or harness, and on a definition with no trusted revision, so a run fails before an
 // executor prepares a workspace or a harness builds a command.
 func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in ResolveInput) (Resolved, error) {
-	defDir, err := filepath.Abs(def.Dir)
-	if err != nil || def.Dir == "" {
-		return Resolved{}, fmt.Errorf("resolve definition %q: no trusted revision", def.Dir)
-	}
-	if _, err := os.Stat(filepath.Join(defDir, "factory.yaml")); err != nil {
-		return Resolved{}, fmt.Errorf("resolve definition %q: no trusted revision: %w", def.Dir, err)
-	}
-	root, subdir := definitionRoot(defDir)
-	if err := refuseProjectCopy(root, in.ProjectRoot); err != nil {
+	defDir, root, subdir, contentHash, revision, err := resolveTrustedDefinition(ctx, def.Dir, in.ProjectRoot)
+	if err != nil {
 		return Resolved{}, err
 	}
-	contentHash, err := definitionContentHash(defDir)
-	if err != nil {
-		return Resolved{}, fmt.Errorf("hash definition %q: %w", def.Dir, err)
-	}
-	revision := gitOut(ctx, root, "rev-parse", "HEAD")
-	if revision == "" {
-		revision = contentHash
-	}
-
 	if err := Check(def); err != nil {
 		return Resolved{}, err
 	}
@@ -114,6 +99,10 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 	if !ok {
 		return Resolved{}, fmt.Errorf("agent %q: unknown harness %q", agentName, harnessName)
 	}
+	_, rp, hasRes, err := ResourceProfileOf(def, in.Environment)
+	if err != nil {
+		return Resolved{}, err
+	}
 	r := Resolved{
 		Repository:       gitOut(ctx, root, "remote", "get-url", "origin"),
 		Revision:         revision,
@@ -130,10 +119,36 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 		Tools:            ResolveTools(def, in.Environment, agentName, harness),
 		Skills:           dedupe(rk.Defaults.Skills, roleSpec.Skills),
 	}
+	if hasRes {
+		r.Resources = &rp
+	}
 	if r.Hash, err = resolveHash(def, r, contentHash, in.ProjectRoot, agentSpec, roleSpec); err != nil {
 		return Resolved{}, err
 	}
 	return r, nil
+}
+
+func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string) (defDir, root, subdir, contentHash, revision string, err error) {
+	defDir, err = filepath.Abs(dir)
+	if err != nil || dir == "" {
+		return "", "", "", "", "", fmt.Errorf("resolve definition %q: no trusted revision", dir)
+	}
+	if _, err := os.Stat(filepath.Join(defDir, "factory.yaml")); err != nil {
+		return "", "", "", "", "", fmt.Errorf("resolve definition %q: no trusted revision: %w", dir, err)
+	}
+	root, subdir = definitionRoot(defDir)
+	if err := refuseProjectCopy(root, projectRoot); err != nil {
+		return "", "", "", "", "", err
+	}
+	contentHash, err = definitionContentHash(defDir)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("hash definition %q: %w", dir, err)
+	}
+	revision = gitOut(ctx, root, "rev-parse", "HEAD")
+	if revision == "" {
+		revision = contentHash
+	}
+	return defDir, root, subdir, contentHash, revision, nil
 }
 
 // definitionRoot reports the team checkout root and the definition's subdirectory when the
@@ -217,7 +232,7 @@ func resolveHash(def core.Definition, r Resolved, contentHash, projectRoot strin
 		r.Repository, r.DefinitionDir, r.DefinitionSubdir, contentHash, projectRoot,
 		r.Environment, r.Node, r.Agent, r.Role, r.Model, r.Harness, r.Executor,
 		def.Workflow.Nodes[r.Node], agentSpec, roleSpec, rk.Defaults, rk.Executors[r.Executor],
-		NodeSettings(def, r.Environment, r.Node), r.Tools, r.Skills,
+		NodeSettings(def, r.Environment, r.Node), r.Tools, r.Skills, r.Resources,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode resolved run: %w", err)

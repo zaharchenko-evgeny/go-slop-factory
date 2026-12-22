@@ -28,7 +28,7 @@ Only Air resources named `<factory>/...` are managed. Air keeps the state.
 
 `executor`, `harness`, `max_parallel`, `poll_interval` and `worktree_root` are not read.
 
-`environments.<name>.vm` sets the instance type (`instanceTypeKey`) of the environment's env-config.
+`resources.<profile>.air` sets the Air predefined instance type (`instanceTypeKey`) of any environment using that profile (`environments.<name>.resources`, else `defaults.resources`). `environments.<name>.vm` remains accepted as a legacy alias (cannot be combined with `environments.<name>.resources`). `surfaces.<name>.environments.<env>.instanceTypeKey` overrides it for one Air surface.
 
 An MCP reaches Air automations through its `air` binding: `mcps.<name>.air.connector` is the slug of an Air connector. MCPs without it are not passed to Air. Automations take the harness from `agents.<name>.harness`, else `defaults.harness`.
 

@@ -276,6 +276,9 @@ func (c *client) updateEnvConfig(ctx context.Context, id string, body, have obje
 		}
 		patch[k] = v
 	}
+	if _, ok := body["instanceTypeKey"]; !ok && str(have, "instanceTypeKey") != "" {
+		patch["instanceTypeKey"] = nil
+	}
 	return c.do(ctx, svcEnvConfigs, http.MethodPatch, "/env-configs"+seg(id), patch, nil)
 }
 

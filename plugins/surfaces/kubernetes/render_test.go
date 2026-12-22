@@ -294,3 +294,23 @@ func TestRenderUIContainerIsReadOnly(t *testing.T) {
 		t.Errorf("ui mounts and env = %v", ui)
 	}
 }
+
+func TestRenderOrchestratorResources(t *testing.T) {
+	in := base()
+	in.Resources = &kubekit.ContainerResources{
+		Requests: map[string]string{"cpu": "250m", "memory": "256Mi"},
+		Limits:   map[string]string{"cpu": "1", "memory": "512Mi"},
+	}
+	objs, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := at(byKind(t, objs)["StatefulSet"], "spec", "template", "spec", "containers").([]any)[0].(obj)
+	res, ok := c["resources"].(obj)
+	if !ok {
+		t.Fatalf("resources missing on factory container: %+v", c)
+	}
+	if at(res, "requests", "cpu") != "250m" || at(res, "limits", "memory") != "512Mi" {
+		t.Fatalf("resources = %#v", res)
+	}
+}

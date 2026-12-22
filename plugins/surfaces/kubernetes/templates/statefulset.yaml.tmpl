@@ -43,6 +43,9 @@ spec:
 {{- if .Ports}}
           ports: {{json .Ports}}
 {{- end}}
+{{- if .Resources}}
+          resources: {{json .Resources}}
+{{- end}}
           livenessProbe:
             exec:
               command: {{json .LivenessCommand}}

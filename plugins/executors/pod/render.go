@@ -63,6 +63,8 @@ type PodInput struct {
 	// ToolImage replaces the agent image with one that carries the tools at common.ContainerToolsRoot,
 	// which then gets no emptyDir that would hide them.
 	ToolImage string
+	// Resources overlays requests/limits onto the agent container when non-empty.
+	Resources *kubekit.ContainerResources
 }
 
 func asObj(v any) obj {
@@ -222,6 +224,9 @@ func (t *Template) Render(in PodInput) ([]byte, error) {
 	delete(agent, "args")
 	if t.image != "" {
 		agent["image"] = t.image
+	}
+	if !in.Resources.IsEmpty() {
+		agent["resources"] = in.Resources.Overlay(asObj(agent["resources"]))
 	}
 	mounts := append(asList(agent["volumeMounts"]), obj{"name": workspaceVolume, "mountPath": common.ContainerWorkspaceRoot})
 	if in.ToolImage != "" {

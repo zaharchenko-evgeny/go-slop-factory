@@ -93,6 +93,9 @@ func (e *Executor) Prepare(_ context.Context, spec runtimekit.WorkspaceSpec) (ru
 	if _, err := e.templateFor(spec); err != nil {
 		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
 	}
+	if _, err := e.resourcesFor(spec); err != nil {
+		return runtimekit.Workspace{}, fmt.Errorf("executor %q: %w", e.name, err)
+	}
 	ws, err := common.ContainerWorkspace(spec)
 	if err != nil {
 		return ws, err
@@ -151,7 +154,11 @@ func (e *Executor) podManifest(name string, entry common.Entry, id core.RunID) (
 	if err != nil {
 		return nil, err
 	}
-	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann}
+	res, err := e.resourcesFor(entry.Spec)
+	if err != nil {
+		return nil, err
+	}
+	in := PodInput{Name: name, StateDir: entry.Spec.StateDir, Labels: labels, Annotations: ann, Resources: res}
 	if in.ToolImage, err = e.toolImage(entry.Spec); err != nil {
 		return nil, err
 	}

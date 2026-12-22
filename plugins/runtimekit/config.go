@@ -27,24 +27,25 @@ const (
 
 // SectionNames lists the factory.yaml keys this kit claims.
 func SectionNames() []string {
-	return []string{SectionModels, SectionDefaults, SectionSkills, SectionMCPs, SectionTools, SectionRoles, SectionAgents, SectionExecutors, SectionEngine}
+	return []string{SectionModels, SectionDefaults, SectionSkills, SectionMCPs, SectionTools, SectionRoles, SectionAgents, SectionExecutors, SectionEngine, SectionResources}
 }
 
 // HarnessHuman is the harness of agents that are people: their nodes never start automatically.
 const HarnessHuman = "human"
 
 // Declared is the agent runtime part of a factory.yaml: models, defaults, skills, MCP servers,
-// tools, roles, agents, executors and the pinned engine.
+// tools, roles, agents, executors, resource profiles and the pinned engine.
 type Declared struct {
-	Models    map[string]string         `yaml:"models,omitempty"`
-	Defaults  DefaultsConfig            `yaml:"defaults,omitempty"`
-	Skills    map[string]SkillSpec      `yaml:"skills,omitempty"`
-	MCPs      map[string]MCPSpec        `yaml:"mcps,omitempty"`
-	Tools     map[string]ToolSpec       `yaml:"tools,omitempty"`
-	Roles     map[string]RoleSpec       `yaml:"roles,omitempty"`
-	Agents    map[string]AgentSpec      `yaml:"agents,omitempty"`
-	Executors map[string]ExecutorConfig `yaml:"executors,omitempty"`
-	Engine    EngineSpec                `yaml:"engine,omitempty"`
+	Models    map[string]string          `yaml:"models,omitempty"`
+	Defaults  DefaultsConfig             `yaml:"defaults,omitempty"`
+	Skills    map[string]SkillSpec       `yaml:"skills,omitempty"`
+	MCPs      map[string]MCPSpec         `yaml:"mcps,omitempty"`
+	Tools     map[string]ToolSpec        `yaml:"tools,omitempty"`
+	Roles     map[string]RoleSpec        `yaml:"roles,omitempty"`
+	Agents    map[string]AgentSpec       `yaml:"agents,omitempty"`
+	Executors map[string]ExecutorConfig  `yaml:"executors,omitempty"`
+	Resources map[string]ResourceProfile `yaml:"resources,omitempty"`
+	Engine    EngineSpec                 `yaml:"engine,omitempty"`
 }
 
 // Config parses the agent runtime sections of def. It reads the definition on every call, so a
@@ -72,7 +73,7 @@ func parse(def core.Definition) (Declared, error) {
 	}{
 		{SectionModels, &d.Models}, {SectionDefaults, &d.Defaults}, {SectionSkills, &d.Skills}, {SectionMCPs, &d.MCPs},
 		{SectionTools, &d.Tools}, {SectionRoles, &d.Roles}, {SectionAgents, &d.Agents}, {SectionExecutors, &d.Executors},
-		{SectionEngine, &d.Engine},
+		{SectionResources, &d.Resources}, {SectionEngine, &d.Engine},
 	} {
 		if s.key == SectionRoles && len(movedRoleErrs) > 0 {
 			continue
@@ -175,14 +176,15 @@ type EnvVarSpec struct {
 
 // DefaultsConfig holds factory-wide defaults inherited down the config merge chain.
 type DefaultsConfig struct {
-	Model    string                `yaml:"model,omitempty" json:"model,omitempty"`
-	Harness  string                `yaml:"harness,omitempty" json:"harness,omitempty"`
-	Git      GitIdentity           `yaml:"git,omitempty" json:"git,omitempty"`
-	Env      map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
-	MCPs     []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Skills   []string              `yaml:"skills,omitempty" json:"skills,omitempty"`
-	Tools    []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Settings map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Model     string                `yaml:"model,omitempty" json:"model,omitempty"`
+	Harness   string                `yaml:"harness,omitempty" json:"harness,omitempty"`
+	Resources string                `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Git       GitIdentity           `yaml:"git,omitempty" json:"git,omitempty"`
+	Env       map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
+	MCPs      []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Skills    []string              `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Tools     []string              `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Settings  map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
 // SkillSpec declares a local or pinned external skill.
@@ -284,10 +286,11 @@ type AgentSpec struct {
 	Settings  map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
-// EnvRuntimeConfig holds the runtimekit-owned keys of an EnvironmentSpec (`mcps` and `env`).
+// EnvRuntimeConfig holds the runtimekit-owned keys of an EnvironmentSpec (`mcps`, `env`, `resources`).
 type EnvRuntimeConfig struct {
-	MCPs []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
-	Env  map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
+	MCPs      []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
+	Env       map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
+	Resources string                `yaml:"resources,omitempty" json:"resources,omitempty"`
 }
 
 // EnvironmentRuntime decodes the runtimekit keys (`mcps`, `env`) of an EnvironmentSpec.

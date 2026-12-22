@@ -53,6 +53,7 @@ type Input struct {
 	StorageClass string
 	Grace        int // terminationGracePeriodSeconds
 	EnvFrom      []string
+	Resources    *kubekit.ContainerResources
 
 	// Replicas is 0 or 1: the orchestrator is a single writer.
 	Replicas int
@@ -218,6 +219,9 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 		envFrom = append(envFrom, map[string]any{"secretRef": map[string]string{"name": s}})
 	}
 	view["EnvFrom"] = envFrom
+	if !in.Resources.IsEmpty() {
+		view["Resources"] = in.Resources.ToMap()
+	}
 	if in.WebhookService {
 		if in.WebhookPort < 1 || in.WebhookPort > 65535 {
 			return nil, fmt.Errorf("webhook port %d out of range", in.WebhookPort)

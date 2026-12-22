@@ -169,11 +169,11 @@ func primaryRepo(envName string, env core.EnvironmentSpec) (core.RepoSpec, error
 
 var networkAccess = map[string]string{"open": "UNRESTRICTED", "allowlist": "RESTRICTED", "none": "DISABLED"}
 
-// envPassthrough are the Air-only env-config fields accepted under targets.air.environments.<env>.
+// envPassthrough are the Air-only env-config fields accepted under surfaces.<air>.environments.<env>.
 var envPassthrough = map[string]bool{
-	"predefinedDomainLists": true, "exposedPorts": true, "agentImage": true, "airWorkspaceImageUrl": true,
-	"shallowClone": true, "teamcityBuildConfigurationId": true, "startupScriptTimeoutSeconds": true,
-	"externalSecrets": true,
+	"instanceTypeKey": true, "predefinedDomainLists": true, "exposedPorts": true, "agentImage": true,
+	"airWorkspaceImageUrl": true, "shallowClone": true, "teamcityBuildConfigurationId": true,
+	"startupScriptTimeoutSeconds": true, "externalSecrets": true,
 }
 
 func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName, defDir string) (object, error) {
@@ -187,14 +187,12 @@ func (s *Surface) envConfig(cw *core.CompiledWorkflow, envName, defDir string) (
 	if s.cfg.ProjectID != "" {
 		body["orgProjectId"] = s.cfg.ProjectID
 	}
-	var ext struct {
-		VM string `yaml:"vm"`
+	instanceType, err := resolveInstanceType(def, envName)
+	if err != nil {
+		return nil, err
 	}
-	if err := env.Decode(&ext); err != nil {
-		return nil, fmt.Errorf("environment %q: %w", envName, err)
-	}
-	if ext.VM != "" {
-		body["instanceTypeKey"] = ext.VM
+	if instanceType != "" {
+		body["instanceTypeKey"] = instanceType
 	}
 	if env.Network.Mode != "" {
 		na, ok := networkAccess[env.Network.Mode]

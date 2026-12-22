@@ -19,6 +19,7 @@ The orchestrator talks to the cluster through the `kubectl` CLI, so any kubeconf
 | `factory_image` | string | no | `$FACTORY_IMAGE` | Legacy fallback when the definition has no `setup.sh`: adds an init container from this image that copies `/usr/local/bin/factory` to `/opt/factory/bin`, put first on the agent's `PATH`. Omitted when `setup.sh` is staged in the definition. |
 | `queue_timeout` | int (seconds) | no | `3600` | How long `Start` waits for capacity: a create the namespace `ResourceQuota` rejects, or a pod that is Pending, Unschedulable, or held by a scheduling gate. |
 | `evict_after` | int (seconds) | no | `30` | After this long of waiting for capacity, the executor deletes idle reused task pods. |
+| `resources` | `{requests, limits}` | no | none | Default Kubernetes container `resources` (`requests`/`limits` maps of quantities such as `cpu`, `memory`, `ephemeral-storage`) overlaid onto the agent container when the environment's resource profile sets no `pod` binding. |
 | `checkout` | string | no | `container` | Only `container` is supported; `host` is refused. |
 | `reuse` | bool | no | `false` | One pod per task across runs, until `ReleaseTask`. |
 | `reuse_ttl` | duration | no | none | Requires `reuse: true`. Deletes reused pods idle longer than this. |
@@ -78,6 +79,29 @@ environments:
     pod:
       template: pods/heavy.yaml
 ```
+
+## Resources
+
+Declare named compute tiers under top-level `resources:` with a `pod:` binding (`requests` and/or `limits` maps of Kubernetes quantities), and assign them via `defaults.resources` or `environments.<name>.resources`:
+
+```yaml
+resources:
+  small:
+    pod:
+      requests: { cpu: "1", memory: "2Gi" }
+      limits:   { cpu: "2", memory: "4Gi" }
+  heavy:
+    pod:
+      requests: { cpu: "4", memory: "16Gi", ephemeral-storage: "40Gi" }
+      limits:   { cpu: "8", memory: "16Gi", ephemeral-storage: "60Gi" }
+defaults:
+  resources: small
+environments:
+  heavy:
+    resources: heavy
+```
+
+Resolution order for the agent container is `resources.<profile>.pod` → `executors.<name>.resources` → `pod_template` container `resources`. Configured keys overlay onto the agent container without disturbing other keys on a shared `pod_template` (such as extended GPU resources or sidecar limits).
 
 ## Network policy
 

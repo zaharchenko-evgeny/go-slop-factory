@@ -76,7 +76,7 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition, images map
 	in := Input{
 		Factory: def.Factory.Name, Surface: s.name, Namespace: s.cfg.Namespace, Image: img,
 		StorageSize: s.cfg.Storage.Size, StorageClass: s.cfg.Storage.Class, Grace: int(s.cfg.grace.Seconds()),
-		EnvFrom: s.cfg.EnvFrom, Replicas: cur.replicas, PollSeconds: int(s.pollInterval().Seconds()),
+		EnvFrom: s.cfg.EnvFrom, Resources: s.cfg.Resources, Replicas: cur.replicas, PollSeconds: int(s.pollInterval().Seconds()),
 		WebhookService: s.cfg.Webhooks.Service, IngressHost: s.cfg.Webhooks.Ingress.Host, Files: files, Images: images,
 	}
 	if in.WebhookService {
