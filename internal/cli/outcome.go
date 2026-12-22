@@ -52,13 +52,19 @@ func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw
 	}
 	run := runtimekit.ReadRunEnv(os.Getenv)
 	inRun := run.RunID != ""
-	if inRun && o.taskArg == "" {
-		// A taskless run has no task state to update; only validate when the node declares outcomes.
+	tasklessNode := cw != nil && rep.Node != "" && cw.NodeTaskless(rep.Node)
+	if (inRun || tasklessNode) && o.taskArg == "" {
+		// A taskless run (in-process or Air scheduled/webhook routine) has no task state to update;
+		// validate declared outcome inputs and report cleanly.
 		if cw != nil && rep.Node != "" && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) > 0 {
 			if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
 				return &ExitError{Code: 2, Err: err}
 			}
 		}
+		if jsonOut {
+			return json.NewEncoder(a.Stdout).Encode(map[string]any{"node": rep.Node, "outcome": rep.Outcome, "applied": 0})
+		}
+		fmt.Fprintf(a.Stdout, "node=%s outcome=%s (taskless)\n", rep.Node, rep.Outcome)
 		return nil
 	}
 	if cw != nil && rep.Node != "" {

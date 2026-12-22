@@ -1445,3 +1445,45 @@ nodes:
 		t.Fatalf("outcome did not move the task:\n%s", b)
 	}
 }
+
+func TestOutcomeAllowsTasklessScheduledNodeWithoutRunID(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"factory.yaml": `
+name: fx
+trackers:
+  t: { adapter: markdown, path: tasks }
+environments:
+  main: { tracker: t, repos: [{ name: r, url: /tmp/r, write: true }] }
+roles:
+  ops: { prompt: roles/ops.md }
+agents:
+  bot: { role: ops, harness: shell }
+`,
+		"roles/ops.md": "check\n",
+		"workflow.yaml": `
+stages:
+  final: [done]
+nodes:
+  retro:
+    agent: bot
+    schedule: "0 2 * * *"
+    when: 'task.id == ""'
+    outcomes:
+      proposed: {}
+      nothing: {}
+`,
+	})
+	t.Setenv("FACTORY_NODE", "retro")
+	t.Setenv("FACTORY_TASK", "")
+	t.Setenv("FACTORY_RUN_ID", "")
+	out, errOut, err := runCLI(t, "-C", dir, "outcome", "proposed")
+	if err != nil {
+		t.Fatalf("scheduled taskless outcome failed: %v (%s)", err, errOut)
+	}
+	if !strings.Contains(out, "outcome=proposed") {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	if _, _, err := runCLI(t, "-C", dir, "outcome", "bogus"); err == nil {
+		t.Fatal("expected unknown outcome on scheduled node to fail")
+	}
+}
