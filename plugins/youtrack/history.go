@@ -52,6 +52,7 @@ func (t *Tracker) loadStageHistory(ctx context.Context, is ytIssue, f *core.Task
 	sort.Slice(acts, func(a, b int) bool { return acts[a].Timestamp < acts[b].Timestamp })
 	var enteredCurrent, lastActivity time.Time
 	attempts := 0
+	inCurrent := false
 	for _, a := range acts {
 		if a.Timestamp <= 0 {
 			continue
@@ -61,17 +62,25 @@ func (t *Tracker) loadStageHistory(ctx context.Context, is ytIssue, f *core.Task
 			if st, ok := t.stages.Parse(t.prefix, tag.Name); ok {
 				info.History = append(info.History, trackerkit.StageTransition{Stage: st, At: at, By: a.Author.Login})
 				if st == f.Stage {
-					attempts++
+					if !inCurrent {
+						attempts = 1
+						inCurrent = true
+					} else {
+						attempts++
+					}
 					enteredCurrent = at
 					if at.After(lastActivity) {
 						lastActivity = at
 					}
+				} else {
+					inCurrent = false
+					attempts = 0
 				}
 				continue
 			}
 			// A dispatch tag re-added after entering the current stage (e.g. factory:implement-small)
-			// resets the stage timeout clock and counts as another attempt in this stage.
-			if !enteredCurrent.IsZero() && at.After(enteredCurrent) && strings.HasPrefix(tag.Name, t.prefix) && tag.Name != trackerkit.LessonLabel {
+			// resets the stage timeout clock and counts as another consecutive attempt in this stage.
+			if inCurrent && !enteredCurrent.IsZero() && at.After(enteredCurrent) && strings.HasPrefix(tag.Name, t.prefix) && tag.Name != trackerkit.LessonLabel {
 				attempts++
 				if at.After(lastActivity) {
 					lastActivity = at

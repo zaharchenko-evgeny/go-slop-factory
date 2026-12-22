@@ -813,3 +813,45 @@ func TestReadTaskStageHistoryAndAttempts(t *testing.T) {
 		t.Fatalf("History = %+v", hist)
 	}
 }
+
+func TestReadTaskStageAttemptsResetsAfterLeavingStage(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/issues/LME-100":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"idReadable": "LME-100",
+				"summary":    "Multi-round review",
+				"updated":    t0.Add(3 * time.Hour).UnixMilli(),
+				"tags":       []map[string]string{{"id": "1", "name": "factory:in-review"}},
+			})
+		case "/api/issues/LME-100/activities":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"timestamp": t0.UnixMilli(), "added": []map[string]string{{"name": "factory:in-review"}}},
+				{"timestamp": t0.Add(30 * time.Minute).UnixMilli(), "added": []map[string]string{{"name": "factory:changes-requested"}}},
+				{"timestamp": t0.Add(60 * time.Minute).UnixMilli(), "added": []map[string]string{{"name": "factory:in-review"}}},
+				{"timestamp": t0.Add(90 * time.Minute).UnixMilli(), "added": []map[string]string{{"name": "factory:bot-review"}}},
+				{"timestamp": t0.Add(120 * time.Minute).UnixMilli(), "added": []map[string]string{{"name": "factory:in-review"}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tr, err := New("lme", trackerkit.Config{URL: srv.URL, Project: "LME", LabelPrefix: "factory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.SetStages([]string{"in-review", "changes-requested", "bot-review"})
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{Tracker: "lme", ID: "LME-100"})
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	if got.StageAttempts != 1 {
+		t.Fatalf("StageAttempts = %d, want 1 (prior visits left stage)", got.StageAttempts)
+	}
+	if !got.StageSince.Equal(t0.Add(120 * time.Minute)) {
+		t.Fatalf("StageSince = %v, want %v", got.StageSince, t0.Add(120*time.Minute))
+	}
+}
