@@ -28,4 +28,5 @@ Inside a run, the `FACTORY_*` environment variables bind the task, node, environ
    - Flags come from the node's effects (`--<field>` for each `$run.<field>`); `@path` reads text or JSON from a file, JSON fields also accept `--<field>-file <path>`, and list fields take comma-separated values.
    - Pass any extra payload field with repeatable `--field key=value`.
 4. An undeclared outcome or a missing flag fails with exit 2 and leaves the task unchanged. Fix the outcome or flags and retry; never bypass the gate.
+   Commit before you report: the command pushes your commits first. If it says the push failed, nothing was applied; fix the cause and report the same outcome again.
 5. If you asked with `--wait` and it timed out (exit 124), report the fallback outcome the node instructions name.

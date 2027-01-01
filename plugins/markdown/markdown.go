@@ -70,6 +70,8 @@ func (s *store) Init(ctx context.Context) error {
 	return os.MkdirAll(s.dir, 0o755)
 }
 
+func (s *store) Lock(ctx context.Context) (func(), error) { return trackerkit.LockDir(ctx, s.dir) }
+
 func (s *store) path(id string) (string, error) {
 	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
 		return "", fmt.Errorf("invalid task id %q", id)

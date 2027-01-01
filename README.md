@@ -594,7 +594,7 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 
 All mutating CLI commands (`outcome` outside an agent run, `task handback --outcome`, `tick`, and local `trigger`)
 submit their event through `Surface.Submit` rather than building a separate engine. Inside an agent run,
-`outcome` applies its effects synchronously, because the driver holds the task lock while it waits for the run. On `local`, if another
+`outcome` first pushes the commits of a node that publishes and then applies its effects synchronously, because the driver holds the task lock while it waits for the run. On `local`, if another
 driver already holds the task lock, `Submit` stores the delivery as pending and returns
 `SubmitResult{Queued: true}` for the daemon to apply on its next pass.
 

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"sync"
@@ -159,5 +160,42 @@ func TestConcurrentNewOnSameDatabase(t *testing.T) {
 	must(t, s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode))
 	if mode != "wal" {
 		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+}
+
+// Agents apply outcomes in processes of their own, so two trackers over one store must not lose a label.
+func TestTwoTrackersDoNotLoseUpdates(t *testing.T) {
+	cfg := trackerkit.Config{Path: filepath.Join(t.TempDir(), "t.db")}
+	open := func() core.Tracker {
+		tr, err := New("t", cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := tr.(io.Closer); ok {
+			t.Cleanup(func() { c.Close() })
+		}
+		return tr
+	}
+	first := open()
+	ref, err := first.(core.TaskCreator).CreateTask(t.Context(), core.NewTaskSpec{Title: "T"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const writers, labels = 4, 15
+	var wg sync.WaitGroup
+	for w := range writers {
+		tr := open()
+		wg.Go(func() {
+			for i := range labels {
+				if err := tr.Apply(t.Context(), core.Effect{Kind: trackerkit.EffectLabelSet, Target: core.Ref{Kind: "task", ID: ref.ID}, Args: map[string]any{"value": fmt.Sprintf("l-%d-%d", w, i)}}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	task, err := first.ReadTask(t.Context(), ref)
+	if err != nil || len(trackerkit.Labels(task)) != writers*labels {
+		t.Fatalf("%d labels, %v, want %d", len(trackerkit.Labels(task)), err, writers*labels)
 	}
 }

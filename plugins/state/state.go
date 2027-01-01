@@ -1,10 +1,9 @@
-// Package state keeps the variables of a process in the tracker: the state.set effect writes one JSON
-// value into a factory comment on the task, and rules read it back as `state.<key>`.
+// Package state keeps the variables of a process in the tracker: the state.set effect writes one value
+// as a readable factory comment on the task, and rules read it back as `state.<key>`.
 package state
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -39,7 +38,7 @@ func (plugin) Register(r *core.Registry) error {
 		Effects: []core.EffectSpec{{
 			Kind:          EffectStateSet,
 			DefaultTarget: "task",
-			Description:   "store a JSON value on the task; rules read it as state.<key>",
+			Description:   "store a value on the task as a readable comment; rules read it as state.<key>",
 			Args: map[string]core.ArgSpec{
 				"key":   {Type: core.ArgString, Description: "variable name: letters, digits and _"},
 				"value": {Type: core.ArgJSON, Description: "any JSON value"},
@@ -99,37 +98,16 @@ func (handler) Apply(ctx context.Context, eff core.Effect) error {
 	})
 }
 
-func header(key string) string { return "**State** `" + key + "`\n\n```json\n" }
-
-const footer = "\n```"
-
-// format renders value as a readable comment. The JSON encoder escapes < and newlines, so a value can
-// neither close the code block nor carry a factory marker.
+// format renders value as a comment people can read and edit.
 func format(key string, value any) (string, error) {
-	raw, err := json.MarshalIndent(value, "", "  ")
+	body, err := trackerkit.FormatValue(key, value)
 	if err != nil {
 		return "", fmt.Errorf("state.set %s: %w", key, err)
 	}
-	if len(raw) > maxValue {
-		return "", fmt.Errorf("state.set %s: value is %d bytes, the limit is %d: store a link instead", key, len(raw), maxValue)
+	if len(body) > maxValue {
+		return "", fmt.Errorf("state.set %s: value is %d bytes, the limit is %d: store a link instead", key, len(body), maxValue)
 	}
-	return header(key) + string(raw) + footer, nil
-}
-
-// parse reads the value back. ok is false for a comment that is not a state comment for key.
-func parse(key, body string) (value any, ok bool, err error) {
-	rest, ok := strings.CutPrefix(strings.ReplaceAll(body, "\r\n", "\n"), header(key))
-	if !ok {
-		return nil, false, nil
-	}
-	raw, _, ok := strings.Cut(rest, footer)
-	if !ok {
-		return nil, false, nil
-	}
-	if err := json.Unmarshal([]byte(raw), &value); err != nil {
-		return nil, true, fmt.Errorf("state comment for %s does not hold valid JSON: %w", key, err)
-	}
-	return value, true, nil
+	return body, nil
 }
 
 // facts exposes the state comments of the task as the `state` map.
@@ -147,9 +125,9 @@ func (facts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ core.Ta
 		if !ok || !c.Trusted {
 			continue
 		}
-		value, ok, err := parse(key, c.Body)
+		value, ok, err := trackerkit.ParseValue(key, c.Body)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("the state comment of %s cannot be read: %w", key, err)
 		}
 		if ok {
 			out[key] = value

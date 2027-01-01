@@ -31,7 +31,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Placement.** The verdict of a surface for one trigger kind of one node or rule in one environment: `core.Placement` with `Verdict` `native` (the surface fires the trigger itself), `bridged` (the surface cannot fire it natively, but the reconcile pass finds it by probing fresh facts: `factory tick --all` sends `schedule.tick` and `core.BridgedProbes` for pollable workflow rules; on `air`, node starts are native-only and unmapped node trigger kinds are `unsupported`), or `unsupported`. A surface that implements `core.PlacementSurface` answers for triggers; effects are not placed, they run wherever the engine runs. `ValidateAgainstRegistry` turns every `unsupported` placement into an error, and `factory validate` prints the table.
 
-**Process state.** What a process knows between runs. It lives on the task: the stage, labels, fields, and `state.<key>` values that `state.set` writes as factory comments. An event without a task gets one from `task.create`.
+**Process state.** What a process knows between runs. It lives on the task: the stage, labels, fields, and `state.<key>` values that `state.set` writes as comments people can read and edit. An event without a task gets one from `task.create`.
 
 **Start event.** The webhook, schedule tick or plugin event that began a chain of runs without a task. It is their only input, so each run of the chain gets it in `FACTORY_EVENT` and in its prompt (`runtimekit.StartedBy`), and `run.finished` carries it as `started_by`.
 
@@ -75,7 +75,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Join.** A deterministic rule watching candidate completion labels (wait-for-all or wait-for-first) that moves the task to the next stage (for example a selector stage) once the join condition holds.
 
-**Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`.
+**Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface gives it three seconds to end by itself and then cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`.
 
 **Stage entry.** One durable `stage.set` of a task, counted by the journal: a task no journal recorded yet counts 1, every durable `stage.set` that moves the task records one more, and every tick reads the count. A tracker without history reports no attempt count, so the `run.start` key of its nodes appends this count (`TaskFacts.StageAttempts`) and a node the task re-enters starts again, while a replay of one delivery resumes its stored key. The count is not entries into one stage: on a tracker without history `task.stage_attempts` is the task's total, while a history tracker keeps its own count of entries into the current stage, so a guard such as `task.stage_attempts > 3` means different things per tracker. A stage move the engine did not apply, such as a human relabel or a `stage.set` applied by a synthetic tick, does not advance the count until the next durable move.
 

@@ -325,6 +325,10 @@ func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, 
 	if err != nil {
 		return err
 	}
+	// Whoever reacts to the effects must find the commits, so the branch goes first.
+	if err := pushRunBranch(ctx, f.Engine, cw.Definition, runtimekit.ReadRunEnv(os.Getenv)); err != nil {
+		return fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", rep.Outcome, err)
+	}
 	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
 	d.Run.ActiveRunID = runID
 	var opts core.ProcessOpts

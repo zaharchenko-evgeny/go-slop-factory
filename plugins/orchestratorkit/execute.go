@@ -176,15 +176,16 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, runtimekit.FinalMessage(out.Stdout))
+		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, &out)
 		return &out, publication, err
 	}
 	return &out, nil, nil
 }
 
 // runIdentityEnv exports the run binding `factory` commands and command-harness placeholders read inside the run.
-func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID, branch string) {
-	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(runID), Branch: branch}
+func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, ws runtimekit.Workspace, branch string) {
+	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(ws.RunID), Branch: branch,
+		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"]}
 	if ref.ID != "" {
 		run.Task, run.Tracker, run.Stage = ref.ID, ref.Tracker, stage
 	}
@@ -192,7 +193,7 @@ func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.
 }
 
 // runEnv is the declared environment of agent plus the run binding and, without a task, the start event.
-func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent, branch string) (map[string]string, error) {
+func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent string, ws runtimekit.Workspace, branch string) (map[string]string, error) {
 	env, err := agentEnv(ctx, d.def, meta.Environment, agent)
 	if err != nil {
 		return nil, err
@@ -201,7 +202,7 @@ func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent, bra
 	if err != nil {
 		return nil, err
 	}
-	d.runIdentityEnv(env, meta.Environment, meta.Task, meta.Stage, meta.Node, meta.RunID, branch)
+	d.runIdentityEnv(env, meta.Environment, meta.Task, meta.Stage, meta.Node, ws, branch)
 	runtimekit.RunEnv{Event: startEvent}.Apply(env)
 	return env, nil
 }
@@ -243,7 +244,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return out, err
 	}
-	env, err := d.runEnv(ctx, meta, resolved.Agent, branch)
+	env, err := d.runEnv(ctx, meta, resolved.Agent, ws, branch)
 	if err != nil {
 		return out, err
 	}
@@ -298,7 +299,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := d.refuseCancelledRun(ctx, runID); err != nil {
 		return out, err
 	}
-	preHead := d.preRunHead(ctx, ws)
+	out.preHead = d.preRunHead(ctx, ws)
 	handle, err := d.ex.Start(ctx, ws, cmd)
 	if err != nil {
 		return out, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
@@ -332,7 +333,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if parsed, ok := d.parseRunUsage(harness, runID, out.RunOutput); ok {
 		out.Usage = parsed
 	}
-	out.runVerdict, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
+	out.runVerdict, err = d.checkRunResult(ctx, meta, ws, out.preHead, &out.RunOutput)
 	return out, err
 }
 

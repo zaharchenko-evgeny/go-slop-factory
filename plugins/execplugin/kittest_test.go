@@ -84,6 +84,8 @@ func (s *memTaskStore) All(context.Context) ([]*trackerkit.Task, error) {
 	return out, nil
 }
 
+func (s *memTaskStore) Lock(context.Context) (func(), error) { return func() {}, nil }
+
 func (s *memTaskStore) URL(id string) string { return "mem://task/" + id }
 
 func TestExecPluginTrackerKittest(t *testing.T) {

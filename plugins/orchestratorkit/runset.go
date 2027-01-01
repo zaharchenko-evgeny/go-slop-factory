@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -11,6 +12,10 @@ import (
 // runFunc executes one agent run and must finish teardown before returning. A finished run
 // returns its accepted run.finished delivery.
 type runFunc func(ctx context.Context, id core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error)
+
+// supersedeGrace lets a superseded run end by itself: a parallel node whose outcome completed the
+// join may still be applying its last effects or exiting.
+const supersedeGrace = 3 * time.Second
 
 var errRunCancelled = errors.New("run cancelled by task driver")
 
@@ -39,6 +44,7 @@ type runSet struct {
 	run     runFunc
 	running map[string]*activeRun
 	doneCh  chan runCompletion
+	grace   time.Duration
 	// discard receives every dropped completion that carries a run.finished delivery: superseded
 	// is true when its stage was left, false when Close dropped it. May be nil.
 	discard func(done runCompletion, superseded bool)
@@ -52,6 +58,7 @@ func newRunSet(parent context.Context, run runFunc) *runSet {
 		run:     run,
 		running: map[string]*activeRun{},
 		doneCh:  make(chan runCompletion),
+		grace:   supersedeGrace,
 	}
 }
 
@@ -104,14 +111,16 @@ func (rs *runSet) drop(done runCompletion, superseded bool) {
 	}
 }
 
-// Supersede cancels and drains every active run launched in a stage other than newStage.
+// Supersede drains every active run launched in a stage other than newStage and cancels those still
+// running after the grace.
 // Any non-superseded completion that finishes while draining is returned instead of dropped.
 func (rs *runSet) Supersede(newStage string) []runCompletion {
 	var toWait int
 	for _, ar := range rs.running {
 		if ar.stage != newStage && !ar.superseded {
 			ar.superseded = true
-			ar.cancel(errRunCancelled)
+			timer := time.AfterFunc(rs.grace, func() { ar.cancel(errRunCancelled) })
+			defer timer.Stop()
 			toWait++
 		}
 	}

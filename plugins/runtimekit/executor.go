@@ -169,6 +169,8 @@ type ContainerExecutor interface {
 	ReusesTask() bool
 	HeadSHA(ctx context.Context, ws Workspace) (string, error)
 	HasUnpushedCommits(ctx context.Context, ws Workspace) (bool, error)
+	// AheadOfBase reports whether HEAD of repo has commits its base branch lacks, pushed or not.
+	AheadOfBase(ctx context.Context, ws Workspace, repo core.RepoSpec) (bool, error)
 	VerifyHygiene(ctx context.Context, ws Workspace) error
 	PushBranch(ctx context.Context, ws Workspace, branch string) (string, error)
 	StopTask(ctx context.Context, taskKey string) error

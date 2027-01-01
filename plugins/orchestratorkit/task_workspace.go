@@ -232,6 +232,7 @@ type runVerdict struct {
 type agentOutput struct {
 	runtimekit.RunOutput
 	runVerdict
+	preHead string // heads of the writable repos before the agent ran, see readPreWriteHead
 }
 
 // checkRunResult accepts a run that exited 0 when it is taskless, when its agent moved the task with

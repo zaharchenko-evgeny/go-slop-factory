@@ -59,8 +59,8 @@ func TestProcessKeepsItsStateInTheTracker(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := trackerkit.Comments(task)
-	if task.Stage != "done" || task.Title != "Invoice 7" || !strings.Contains(trackerkit.Body(task), `"id": "m-1"`) ||
-		len(cs) != 2 || cs[1].Slot != "state.paid" || !strings.Contains(cs[1].Body, "1500") {
+	if task.Stage != "done" || task.Title != "Invoice 7" || !strings.Contains(trackerkit.Body(task), "- **id:** m-1") ||
+		len(cs) != 2 || cs[1].Slot != "state.paid" || cs[1].Body != "**paid:** 1500" {
 		t.Fatalf("task = %+v, comments %+v", task, cs)
 	}
 }

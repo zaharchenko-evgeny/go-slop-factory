@@ -59,6 +59,8 @@ type Task struct {
 // Store persists tasks. Implementations need not be goroutine-safe: Base serializes access.
 type Store interface {
 	Init(ctx context.Context) error
+	// Lock keeps other processes from changing tasks until unlock: agents apply outcomes in their own process.
+	Lock(ctx context.Context) (unlock func(), err error)
 	Load(ctx context.Context, id string) (*Task, error) // ErrNotFound when missing
 	Save(ctx context.Context, t *Task) error
 	All(ctx context.Context) ([]*Task, error)
@@ -103,11 +105,11 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	if spec.Title == "" {
 		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", b.name)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := b.store.Init(ctx); err != nil {
+	unlock, err := b.lock(ctx)
+	if err != nil {
 		return core.TaskRef{}, err
 	}
+	defer unlock()
 	if spec.Key != "" {
 		all, err := b.store.All(ctx)
 		if err != nil {
@@ -264,8 +266,11 @@ func (b *Base) Poll(ctx context.Context, scope map[string]string, since time.Tim
 
 // Apply applies one tracker effect.
 func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	unlock, err := b.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, err := b.get(ctx, eff.Target.ID)
 	if err != nil {
 		return err

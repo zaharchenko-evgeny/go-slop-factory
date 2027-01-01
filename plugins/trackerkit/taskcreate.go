@@ -2,7 +2,6 @@ package trackerkit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,7 +18,7 @@ func taskCreateSpec() core.EffectSpec {
 		Description:   "create a standalone task in the environment's tracker; works for an event without a task",
 		Args: map[string]core.ArgSpec{
 			"title":  {Type: core.ArgString, Description: "task title"},
-			"body":   {Type: core.ArgString, Description: "task body; a map or a list is written as JSON"},
+			"body":   {Type: core.ArgString, Description: "task body; a map or a list is written as a readable list"},
 			"stage":  {Type: core.ArgString, Description: "stage the task starts in"},
 			"labels": {Type: core.ArgStringList, Description: "comma-separated labels"},
 			"fields": {Type: core.ArgJSON, Description: "custom fields map; the environment's scope fields are added"},
@@ -102,11 +101,10 @@ func taskBody(v any) (string, error) {
 	case string:
 		body = t
 	default:
-		raw, err := json.MarshalIndent(t, "", "  ")
-		if err != nil {
+		var err error
+		if body, err = FormatValue("", t); err != nil {
 			return "", fmt.Errorf("task.create: body: %w", err)
 		}
-		body = "```json\n" + string(raw) + "\n```"
 	}
 	return strings.ReplaceAll(body, "<!-- factory:", "&lt;!-- factory:"), nil
 }

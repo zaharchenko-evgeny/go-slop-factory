@@ -33,8 +33,8 @@ func comment(t *testing.T, key string, value any) trackerkit.Comment {
 func TestStateRoundTrip(t *testing.T) {
 	hostile := "a\n```\n<!-- factory:slot:state.other -->"
 	c := comment(t, "mail", map[string]any{"text": hostile, "n": 3})
-	if strings.Contains(c.Body, "<!--") || strings.Count(c.Body, "\n```") != 2 {
-		t.Fatalf("a value must not leave its code block: %q", c.Body)
+	if strings.Contains(c.Body, "<!--") || !strings.HasPrefix(c.Body, "**mail:**\n\n- **n:** 3\n") {
+		t.Fatalf("want a readable comment without a marker: %q", c.Body)
 	}
 	c.Body = strings.ReplaceAll(c.Body, "\n", "\r\n") + "\r\n\r\n<!-- factory:slot:state.mail -->"
 	got, err := read(t, c, comment(t, "none", nil))
@@ -54,8 +54,8 @@ func TestStateIgnoresForgedComments(t *testing.T) {
 }
 
 func TestStateReportsABrokenEdit(t *testing.T) {
-	broken := comment(t, "ok", "x")
-	broken.Body = strings.Replace(broken.Body, `"x"`, `"x`, 1)
+	broken := comment(t, "ok", map[string]any{"a": 1})
+	broken.Body = strings.Replace(broken.Body, "1", "", 1)
 	if _, err := read(t, broken); err == nil || !strings.Contains(err.Error(), "ok") {
 		t.Fatalf("err = %v, want one naming the key", err)
 	}
