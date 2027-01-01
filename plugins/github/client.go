@@ -37,6 +37,7 @@ type client struct {
 	repoMu        sync.Mutex
 	repoTokens    map[string]string
 	budget        *budget
+	access        access
 }
 
 // ghCLIToken reuses the operator's `gh` login when the configured token env var is empty, so a local

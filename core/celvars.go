@@ -120,7 +120,7 @@ func buildCELVars(wf *CompiledWorkflow, facts Facts, ev Event, now time.Time) ma
 		vars[ns] = toFactValue(facts.Namespaces[ns])
 	}
 	for _, fn := range wf.CELVarProviders {
-		maps.Copy(vars, fn(facts))
+		maps.Copy(vars, fn(wf, facts))
 	}
 	return vars
 }

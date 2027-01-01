@@ -19,18 +19,30 @@ type threadReply struct {
 	Body     string `json:"body"`
 }
 
+type threadAuthor struct {
+	Association string `json:"authorAssociation"`
+	Author      struct {
+		Login string `json:"login"`
+		Type  string `json:"__typename"`
+	} `json:"author"`
+}
+
+// summarizeReviews skips what outsiders say: on a public repository anyone can approve.
 func summarizeReviews(f *vcs.PRFacts) {
 	seenReviewer := map[string]bool{}
 	seenHuman := map[string]bool{}
 	latestByAuthor := map[string]string{}
 	for _, rv := range f.Reviews {
+		if rv.Outsider {
+			continue
+		}
 		if !rv.IsBot && rv.Author != "" && rv.Author != f.Author {
 			seenHuman[rv.Author] = true
 		}
 		if rv.Head != f.Head {
 			continue
 		}
-		isFactory := reviewRe.MatchString(rv.Body)
+		isFactory := rv.IsBot && reviewRe.MatchString(rv.Body)
 		if rv.Author != "" && !isFactory {
 			seenReviewer[rv.Author] = true
 			if rv.Verdict == "approve" || rv.Verdict == "request_changes" {
@@ -77,14 +89,15 @@ func summarizeReviews(f *vcs.PRFacts) {
 	sort.Strings(f.ChangesRequestedByAtHead)
 }
 
-// unresolvedThreadCount queries GitHub GraphQL for open, non-outdated review threads. A failed query is
-// an error: a merge must not take unread threads for none. Only a server without GraphQL has none.
+// unresolvedThreadCount queries GitHub GraphQL for the open, non-outdated review threads that someone with
+// access to the repository started. A failed query is an error: a merge must not take unread threads for
+// none. Only a server without GraphQL has none.
 func (v *VCS) unresolvedThreadCount(ctx context.Context, repo string, number int) (int, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return 0, fmt.Errorf("repository %q is not owner/name", repo)
 	}
-	const q = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved isOutdated} pageInfo{hasNextPage}}}}}`
+	const q = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{authorAssociation author{__typename login}}}} pageInfo{hasNextPage}}}}}`
 	var data struct {
 		Repository *struct {
 			PullRequest *struct {
@@ -92,6 +105,9 @@ func (v *VCS) unresolvedThreadCount(ctx context.Context, repo string, number int
 					Nodes []struct {
 						IsResolved bool `json:"isResolved"`
 						IsOutdated bool `json:"isOutdated"`
+						Comments   struct {
+							Nodes []threadAuthor `json:"nodes"`
+						} `json:"comments"`
 					} `json:"nodes"`
 					PageInfo struct {
 						HasNextPage bool `json:"hasNextPage"`
@@ -114,9 +130,20 @@ func (v *VCS) unresolvedThreadCount(ctx context.Context, repo string, number int
 	threads := data.Repository.PullRequest.ReviewThreads
 	n := 0
 	for _, node := range threads.Nodes {
-		if !node.IsResolved && !node.IsOutdated {
-			n++
+		if node.IsResolved || node.IsOutdated {
+			continue
 		}
+		if len(node.Comments.Nodes) > 0 {
+			by := node.Comments.Nodes[0]
+			outsider, err := v.c.outsider(ctx, repo, ghUser{Login: by.Author.Login, Type: by.Author.Type}, by.Association)
+			if err != nil {
+				return 0, err
+			}
+			if outsider {
+				continue
+			}
+		}
+		n++
 	}
 	if n == 0 && threads.PageInfo.HasNextPage {
 		return 1, nil // the threads past the first 100 are unread, so do not call them resolved

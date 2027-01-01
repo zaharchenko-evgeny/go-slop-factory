@@ -70,11 +70,12 @@ func prReviewEffectSpecs() []core.EffectSpec {
 			"focus":   {Type: core.ArgString, Description: "review focus label"},
 			"body":    {Type: core.ArgString, Description: "review summary text"},
 		},
-		NeedsFrom: vcsNeeds,
+		NeedsFrom:     vcsNeeds,
+		ResolveTarget: reviewingNode,
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
 			head := fmt.Sprintf("%v", eff.Expect["head"])
 			focus := fmt.Sprintf("%v", eff.Args["focus"])
-			return core.EffectKey(eff.Kind, TargetRepo(eff), TargetBranch(eff), head, focus)
+			return core.EffectKey(eff.Kind, TargetRepo(eff), TargetBranch(eff), head, focus, eff.Target.Attr(attrNode))
 		},
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
 			data := map[string]any{}

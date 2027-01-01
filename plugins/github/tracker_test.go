@@ -308,7 +308,7 @@ func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
 		if c.CreatedAt.Before(since) {
 			continue
 		}
-		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}, "author_association": map[bool]string{true: "COLLABORATOR", false: "NONE"}[c.User == "factory-bot"]})
+		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}, "author_association": map[bool]string{true: "NONE", false: "COLLABORATOR"}[strings.HasPrefix(c.User, "stranger")]})
 	}
 	writeJSON(w, 200, page(r, out))
 }

@@ -89,7 +89,11 @@ func (v *VCS) reviews(ctx context.Context, repo string, n int) ([]vcs.Review, er
 		if r.State == "PENDING" || r.State == "DISMISSED" {
 			continue
 		}
-		out = append(out, r.toCore())
+		rv, err := v.coreReview(ctx, repo, r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rv)
 	}
 	return out, nil
 }

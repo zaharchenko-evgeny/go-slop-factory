@@ -13,6 +13,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/execplugin"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/github"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/journals/none"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/localgit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/logs"
@@ -46,7 +47,7 @@ func All() []core.Plugin {
 	return []core.Plugin{
 		trackerkit.Plugin(), triggerkit.Plugin(), vcs.Plugin(), logs.Plugin(), evalkit.Plugin(), observerkit.Plugin(), runtimekit.Plugin(),
 		github.Plugin(), youtrack.Plugin(), markdown.Plugin(), sqlite.Plugin(), none.Plugin(), localgit.Plugin(),
-		agents.Plugin(), notifications.Plugin(), ask.Plugin(), state.Plugin(), processkit.Plugin(), bpmn.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
+		agents.Plugin(), notifications.Plugin(), ask.Plugin(), state.Plugin(), processkit.Plugin(), groupkit.Plugin(), bpmn.Plugin(), slack.Plugin(), webhook.Plugin(), execplugin.Plugin(), logjsonl.Plugin(), logair.Plugin(),
 		obsotel.Plugin(), obsjsonl.Plugin(), decisions.Plugin(), evalharbor.Plugin(),
 		triggercron.Plugin(), triggerwebhook.Plugin(),
 		executors.Plugin(), surfacelocal.Plugin(), surfaceair.Plugin(), surfacekubernetes.Plugin(),

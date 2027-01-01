@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"cel.dev/cel-go/cel"
 )
 
 // CoreTopic is one engine-level config guide shown by `factory plugins core <topic>`.
@@ -274,6 +276,11 @@ func workflowGuide(r *Registry) string {
 		}
 		for name := range full.Functions() {
 			if !base.HasFunction(name) {
+				funcs = append(funcs, name)
+			}
+		}
+		for _, m := range full.Macros() {
+			if name := m.Function(); !slices.Contains(funcs, name) && !slices.ContainsFunc(base.Macros(), func(b cel.Macro) bool { return b.Function() == name }) {
 				funcs = append(funcs, name)
 			}
 		}

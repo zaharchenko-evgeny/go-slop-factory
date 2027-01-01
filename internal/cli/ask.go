@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -279,7 +280,7 @@ func (a *App) awaitAsk(ctx context.Context, t askTarget, pol askkit.AskPolicy, s
 	if !ok {
 		return fmt.Errorf("tracker %q is not configured", t.ref.Tracker)
 	}
-	replies, answered, err := waitForHumanReply(ctx, tr, t.ref, sent.id, sent.askedAt, waitDur, pollInterval, a.Stderr)
+	replies, answered, err := waitForHumanReply(ctx, t.def, tr, t.ref, sent.id, sent.askedAt, waitDur, pollInterval, a.Stderr)
 	if err != nil {
 		return err
 	}
@@ -313,6 +314,7 @@ func askBase(status string, sent askSent) map[string]any {
 
 func waitForHumanReply(
 	ctx context.Context,
+	def core.Definition,
 	tr core.Tracker,
 	ref core.TaskRef,
 	questionID string,
@@ -325,7 +327,7 @@ func waitForHumanReply(
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			// Do one final check right at the deadline so an answer just before timeout is not missed.
-			if replies, ok, err := checkHumanReplies(ctx, tr, ref, questionID, askedAt); err == nil && ok {
+			if replies, ok, err := checkHumanReplies(ctx, def, tr, ref, questionID, askedAt); err == nil && ok {
 				return replies, true, nil
 			}
 			return nil, false, nil
@@ -341,7 +343,7 @@ func waitForHumanReply(
 			return nil, false, ctx.Err()
 		case <-timer.C:
 		}
-		replies, ok, err := checkHumanReplies(ctx, tr, ref, questionID, askedAt)
+		replies, ok, err := checkHumanReplies(ctx, def, tr, ref, questionID, askedAt)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
@@ -357,12 +359,12 @@ func waitForHumanReply(
 	}
 }
 
-func checkHumanReplies(ctx context.Context, tr core.Tracker, ref core.TaskRef, questionID string, askedAt time.Time) ([]trackerkit.Comment, bool, error) {
+func checkHumanReplies(ctx context.Context, def core.Definition, tr core.Tracker, ref core.TaskRef, questionID string, askedAt time.Time) ([]trackerkit.Comment, bool, error) {
 	tf, err := tr.ReadTask(ctx, ref)
 	if err != nil {
 		return nil, false, err
 	}
-	replies := askkit.HumanRepliesAfter(trackerkit.Comments(tf), questionID, askedAt)
+	replies := askkit.HumanRepliesAfter(groupkit.Heard(def, tf.Tracker, trackerkit.Comments(tf)), questionID, askedAt)
 	return replies, len(replies) > 0, nil
 }
 

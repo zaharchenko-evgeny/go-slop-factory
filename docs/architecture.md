@@ -61,9 +61,9 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 |---|---|---|
 | Effect kinds | `core.Domain.Effects []EffectSpec` (kind, default target, ordering, optional, derived events) + an `EffectHandler` (via `Domain.Extension` or `RegisterEffectHandler`) | vcs: `pr.open`, `review.put`, `merge` |
 | Event kinds | `Domain.Events` (`core.EventSpec`: `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`; `Domain.EventsFrom`), `EffectSpec.Derived`, `EventSource` in `event.source` (local) | trackerkit `label.added`; github VCS poller `pr.merged` |
-| Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()` |
+| Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()`; groupkit `approvedBy()` |
 | Node triggers | `Domain.NodeKeys` + `Domain.Node` hook → `NodePlan{Triggers, StartArgs, Manual}` (published to `CompiledWorkflow.Triggers`) | triggerkit `schedule:`/`webhook:`; vcs `output:`; runtimekit human harness |
-| Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:` |
+| Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:`, `groups:` |
 | Filters / preconditions | `Domain.Filter`, `Domain.PreconditionAliases` | vcs `review_state`, `expect: {head: ...}` |
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |

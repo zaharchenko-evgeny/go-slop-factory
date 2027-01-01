@@ -130,7 +130,14 @@ func (f *fakeGHVCS) route(w http.ResponseWriter, r *http.Request, body map[strin
 			out[k] = val
 		}
 		jw(w, 200, out)
+	case r.Method == "GET" && p == "/user":
+		jw(w, 200, map[string]string{"login": "factory", "type": "User"})
 	case r.Method == "GET" && strings.HasSuffix(p, "/reviews"):
+		for _, rv := range f.pr(p).Reviews {
+			if rv["author_association"] == nil {
+				rv["author_association"] = "MEMBER"
+			}
+		}
 		jw(w, 200, f.pr(p).Reviews)
 	case r.Method == "POST" && strings.HasSuffix(p, "/reviews"):
 		pr := f.pr(p)
@@ -236,8 +243,8 @@ func TestReadPRFactsFromReviewMarkersAndFiles(t *testing.T) {
 	p := f.add("feat", "h2")
 	f.runs = []map[string]string{{"status": "completed", "conclusion": "success"}}
 	p.Reviews = []map[string]any{
-		{"id": 1, "body": "ok\n" + marker("correctness", "h1", "approve"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
-		{"id": 2, "body": "ok\n" + marker("security", "h2", "approve"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
+		{"id": 1, "body": "ok\n" + marker("correctness", "h1", "approve", ""), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
+		{"id": 2, "body": "ok\n" + marker("security", "h2", "approve", ""), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}},
 		{"id": 3, "body": "", "state": "PENDING", "commit_id": "h2", "user": map[string]string{"login": "x", "type": "User"}},
 	}
 	pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
@@ -251,7 +258,7 @@ func TestReadPRFactsFromReviewMarkersAndFiles(t *testing.T) {
 	if f.auth != "Bearer tok" {
 		t.Fatalf("auth %q", f.auth)
 	}
-	p.Reviews = append(p.Reviews, map[string]any{"id": 4, "body": marker("perf", "h2", "request_changes"), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}})
+	p.Reviews = append(p.Reviews, map[string]any{"id": 4, "body": marker("perf", "h2", "request_changes", ""), "state": "COMMENTED", "commit_id": "h2", "user": map[string]string{"login": "factory", "type": "User"}})
 	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.ApprovedAtHead || !pr.ChangesRequestedAtHead {
 		t.Fatalf("facts %+v", pr)
 	}
@@ -548,7 +555,8 @@ func pollServer(t *testing.T, t0 time.Time) (*httptest.Server, *[]string) {
 		return m
 	}
 	review := func(id int, state, user, sha string, submitted time.Duration) map[string]any {
-		return map[string]any{"id": id, "state": state, "commit_id": sha, "user": map[string]string{"login": user}, "submitted_at": at(submitted)}
+		return map[string]any{"id": id, "state": state, "commit_id": sha, "user": map[string]string{"login": user}, "submitted_at": at(submitted),
+			"author_association": map[bool]string{true: "NONE", false: "MEMBER"}[user == "stranger"]}
 	}
 	mergedAt := time.Minute
 	pages := map[string]any{
@@ -561,6 +569,7 @@ func pollServer(t *testing.T, t0 time.Time) (*httptest.Server, *[]string) {
 		"/repos/o/r/pulls/1/reviews": []map[string]any{
 			review(11, "APPROVED", "alice", "sha1", 3*time.Minute),
 			review(12, "COMMENTED", "bob", "sha1", 4*time.Minute),
+			review(13, "APPROVED", "stranger", "sha1", 4*time.Minute),
 		},
 		"/repos/o/r/pulls/2/reviews": []map[string]any{
 			review(21, "CHANGES_REQUESTED", "carol", "sha2", time.Minute),
@@ -794,7 +803,7 @@ func TestBotHumanReviewsAndResolveThreads(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7/reviews":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"id": 1, "state": "COMMENTED", "commit_id": "abc", "body": "bot checked", "user": map[string]any{"login": "coderabbitai[bot]", "type": "Bot"}},
-				{"id": 2, "state": "APPROVED", "commit_id": "abc", "body": "lgtm", "user": map[string]any{"login": "alice", "type": "User"}},
+				{"id": 2, "state": "APPROVED", "commit_id": "abc", "body": "lgtm", "user": map[string]any{"login": "alice", "type": "User"}, "author_association": "MEMBER"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/abc/check-runs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{{"status": "completed", "conclusion": "success"}}})

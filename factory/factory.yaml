@@ -129,6 +129,12 @@ agents:
     model: opus
     reasoning: medium
 
+# Who answers for a step. The approver decides first; what it does not merge waits for a person.
+groups:
+  approvers:
+    agents: [approver]
+    people: { logins: [zaharchenko-evgeny] }
+
 environments:
   engine:
     tracker: issues

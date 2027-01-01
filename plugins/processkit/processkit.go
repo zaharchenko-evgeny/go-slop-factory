@@ -103,7 +103,7 @@ var celOptions = []cel.EnvOption{
 const varVisits = "stage_visits"
 
 // celVars leaves the visits empty while the tracker has not listed the last move yet.
-func celVars(facts core.Facts) map[string]any {
+func celVars(_ *core.CompiledWorkflow, facts core.Facts) map[string]any {
 	out := []map[string]any{}
 	history := trackerkit.History(facts.Task)
 	if n := len(history); n > 0 && history[n-1].Stage == facts.Task.Stage {

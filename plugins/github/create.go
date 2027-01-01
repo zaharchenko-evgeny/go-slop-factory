@@ -70,12 +70,3 @@ func (t *Tracker) findTask(ctx context.Context, marker string) (core.TaskRef, bo
 	}
 	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(first)}, first != 0, nil
 }
-
-// trusted reports whether c comes from an app or from someone with access to the repository.
-func (c ghComment) trusted() bool {
-	switch c.Association {
-	case "OWNER", "MEMBER", "COLLABORATOR":
-		return true
-	}
-	return c.User.Type == "Bot"
-}

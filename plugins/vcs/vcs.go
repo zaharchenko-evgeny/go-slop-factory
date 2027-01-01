@@ -11,7 +11,6 @@ import (
 	"maps"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -64,18 +63,6 @@ func ParseConfig(pc core.ProviderConfig) (Config, error) {
 	}
 	cfg.Adapter = pc.Adapter
 	return cfg, nil
-}
-
-// Review records a code review pinned to a commit head and focus.
-type Review struct {
-	ID        string    `json:"id"`
-	Author    string    `json:"author"`
-	IsBot     bool      `json:"is_bot"`
-	Verdict   string    `json:"verdict"` // "approve", "request_changes", "comment"
-	Focus     string    `json:"focus,omitempty"`
-	Head      string    `json:"head"`
-	Body      string    `json:"body,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // PRFacts holds fresh pull request state read from a VCS host.
@@ -445,6 +432,10 @@ func (rt *Runtime) Apply(ctx context.Context, eff core.Effect) error {
 	vcsName, v, ok := rt.Resolve(eff.Target.Env)
 	if !ok {
 		return fmt.Errorf("no vcs %q for effect %s", vcsName, eff.Kind)
+	}
+	if node := eff.Target.Attr(attrNode); node != "" && rt.cw != nil {
+		eff.Target.Attrs = maps.Clone(eff.Target.Attrs)
+		eff.Target.Attrs[attrAgent] = rt.cw.Definition.Workflow.Nodes[node].Agent
 	}
 	return v.Apply(ctx, eff)
 }

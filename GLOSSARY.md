@@ -63,6 +63,10 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Role.** A pure identity and guidance, `runtimekit.RoleSpec`. It names a `description`, a `prompt` file of plain Markdown (default `roles/<name>/role.md`, the same on every surface; `{{ include "path" }}` is the only directive), `skills`, and `settings`. Runtime access (`tools`, `mcps`, `env`) belongs on `agents`, `environments`, or `defaults`.
 
+**Group.** `groupkit.Group`, a named list of agents and people under `groups:` in `factory.yaml`: who answers for something, where a role says how an agent works. Conditions such as `approvedBy("owners")` name it. See docs/groups.md.
+
+**Outsider.** The author of a comment or a review who has no access to the repository, as its tracker or VCS reports (`Comment.Outsider`, `Review.Outsider`). Nothing happens because of an outsider unless a group takes them.
+
 **Skill.** A file package the agent can read, `runtimekit.SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 
 **MCP.** A Model Context Protocol server, `runtimekit.MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).

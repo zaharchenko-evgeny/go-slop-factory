@@ -83,21 +83,24 @@ type ghPR struct {
 }
 
 type ghReview struct {
-	ID     int64  `json:"id"`
-	Body   string `json:"body"`
-	State  string `json:"state"`
-	Commit string `json:"commit_id"`
-	User   struct {
-		Login string `json:"login"`
-		Type  string `json:"type"`
-	} `json:"user"`
+	ID          int64     `json:"id"`
+	Body        string    `json:"body"`
+	State       string    `json:"state"`
+	Commit      string    `json:"commit_id"`
+	User        ghUser    `json:"user"`
+	Association string    `json:"author_association"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
 
-var reviewRe = regexp.MustCompile(`<!-- factory:review focus=(\S*) head=(\S+) verdict=(\S+) -->`)
+var reviewRe = regexp.MustCompile(`<!-- factory:review focus=(\S*) head=(\S+) verdict=(\S+)(?: by=(\S+))? -->`)
 
-func marker(focus, head, verdict string) string {
-	return fmt.Sprintf("<!-- factory:review focus=%s head=%s verdict=%s -->", focus, head, verdict)
+// marker signs a review of the factory. agent is the agent whose verdict it is, if one is known.
+func marker(focus, head, verdict, agent string) string {
+	by := ""
+	if agent != "" {
+		by = " by=" + url.QueryEscape(agent)
+	}
+	return fmt.Sprintf("<!-- factory:review focus=%s head=%s verdict=%s%s -->", focus, head, verdict, by)
 }
 
 // findPR returns the open PR for branch, else the most recent one, else nil.
@@ -133,9 +136,14 @@ func (v *VCS) full(ctx context.Context, repo string, p *ghPR) (*ghPR, error) {
 	return &out, nil
 }
 
-func (r ghReview) toCore() vcs.Review {
+// coreReview reads a review. A marker counts only in what the factory itself wrote.
+func (v *VCS) coreReview(ctx context.Context, repo string, r ghReview) (vcs.Review, error) {
+	outsider, err := v.c.outsider(ctx, repo, r.User, r.Association)
+	if err != nil {
+		return vcs.Review{}, err
+	}
 	rv := vcs.Review{ID: fmt.Sprint(r.ID), Author: r.User.Login, Body: r.Body, Head: r.Commit, CreatedAt: r.SubmittedAt,
-		IsBot: r.User.Type == "Bot"}
+		IsBot: r.User.Type == "Bot", Outsider: outsider}
 	switch r.State {
 	case "APPROVED":
 		rv.Verdict = "approve"
@@ -144,10 +152,21 @@ func (r ghReview) toCore() vcs.Review {
 	default:
 		rv.Verdict = "comment"
 	}
-	if m := reviewRe.FindStringSubmatch(r.Body); m != nil {
-		rv.Focus, rv.Head, rv.Verdict, rv.IsBot = m[1], m[2], m[3], true
+	m := reviewRe.FindStringSubmatch(r.Body)
+	if m == nil || outsider {
+		return rv, nil
 	}
-	return rv
+	own, err := v.c.own(ctx, r.User)
+	if err != nil {
+		return vcs.Review{}, err
+	}
+	if own {
+		rv.Focus, rv.Head, rv.Verdict, rv.IsBot = m[1], m[2], m[3], true
+		if rv.Agent, err = url.QueryUnescape(m[4]); err != nil {
+			rv.Agent = ""
+		}
+	}
+	return rv, nil
 }
 
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
@@ -280,12 +299,14 @@ func (v *VCS) review(ctx context.Context, repo string, pr *ghPR, eff core.Effect
 	if err != nil {
 		return err
 	}
+	agent := vcs.ReviewAgent(eff)
 	for _, r := range rs {
-		if r.IsBot && r.Head == pr.Head.SHA && r.Focus == focus && reviewRe.MatchString(r.Body) {
+		m := reviewRe.FindStringSubmatch(r.Body)
+		if m != nil && !r.Outsider && m[1] == focus && m[2] == pr.Head.SHA && m[4] == url.QueryEscape(agent) {
 			return nil
 		}
 	}
-	body := strings.TrimSpace(str(eff.Args["body"]) + "\n\n" + marker(focus, pr.Head.SHA, verdict))
+	body := strings.TrimSpace(str(eff.Args["body"]) + "\n\n" + marker(focus, pr.Head.SHA, verdict, agent))
 	_, err = v.c.Do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, pr.Number),
 		map[string]string{"commit_id": pr.Head.SHA, "body": body, "event": "COMMENT"}, nil)
 	return err

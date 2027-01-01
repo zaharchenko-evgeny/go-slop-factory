@@ -195,7 +195,7 @@ func matchTagList(labels []string, csv, key string) bool {
 	return key != "tagsAny"
 }
 
-func labelsVar(facts core.Facts) map[string]any {
+func labelsVar(_ *core.CompiledWorkflow, facts core.Facts) map[string]any {
 	ls := Labels(facts.Task)
 	if ls == nil {
 		ls = []string{}

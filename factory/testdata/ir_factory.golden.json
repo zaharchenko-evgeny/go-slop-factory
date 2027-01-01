@@ -91,7 +91,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"needs-review\" \u0026\u0026 pr != null \u0026\u0026 !pr.merged \u0026\u0026 (pr.human_approved_at_head || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind",
+      "When": "task.stage == \"needs-review\" \u0026\u0026 pr != null \u0026\u0026 !pr.merged \u0026\u0026 (approvedByPerson(\"approvers\") || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\" \u0026\u0026 pr.unresolved_threads == 0 \u0026\u0026 !pr.conflicting \u0026\u0026 !pr.behind",
       "Do": [
         {
           "Kind": "label.unset",
@@ -1558,7 +1558,7 @@
       "Kind": "waiting",
       "OwnerNode": "",
       "Timeout": "0s",
-      "Wait": "pr != null \u0026\u0026 (pr.merged || pr.ci == \"red\" || pr.human_changes_requested_at_head || pr.unresolved_threads \u003e 0 || pr.conflicting || pr.behind || ((pr.human_approved_at_head || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\"))",
+      "Wait": "pr != null \u0026\u0026 (pr.merged || pr.ci == \"red\" || pr.human_changes_requested_at_head || pr.unresolved_threads \u003e 0 || pr.conflicting || pr.behind || ((approvedByPerson(\"approvers\") || hasLabel(\"factory:merge\")) \u0026\u0026 pr.ci == \"green\"))",
       "Evidence": "",
       "NextOnEvidence": ""
     },

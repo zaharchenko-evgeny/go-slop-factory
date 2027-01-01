@@ -145,7 +145,11 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 		info.Assignee = is.Assignee.Login
 	}
 	for _, c := range cs {
-		info.Comments = append(info.Comments, t.coreComment(c))
+		cc, err := t.coreComment(ctx, c)
+		if err != nil {
+			return core.TaskFacts{}, err
+		}
+		info.Comments = append(info.Comments, cc)
 	}
 	if err := t.loadStageHistory(ctx, &f, &info); err != nil {
 		return core.TaskFacts{}, err
@@ -259,11 +263,6 @@ func (t *Tracker) createLabel(ctx context.Context, name string) error {
 
 func (t *Tracker) patch(ctx context.Context, id string, body map[string]any) error {
 	_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/%s", url.PathEscape(id)), body, nil)
-	return err
-}
-
-func (t *Tracker) postComment(ctx context.Context, id, body string) error {
-	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/comments", url.PathEscape(id)), map[string]string{"body": body}, nil)
 	return err
 }
 
@@ -406,27 +405,6 @@ func (t *Tracker) replaceLabelPrefixed(ctx context.Context, id, label, extra str
 		return nil
 	}
 	return t.addLabel(ctx, id, label)
-}
-
-func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) error {
-	if slot == "" {
-		return errors.New("comment.upsert requires a slot")
-	}
-	full := body + "\n\n" + slotMarker(slot)
-	cs, err := t.comments(ctx, id)
-	if err != nil {
-		return err
-	}
-	for _, c := range cs {
-		if c.trusted() && strings.Contains(c.Body, slotMarker(slot)) {
-			if c.Body == full {
-				return nil
-			}
-			_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/comments/%d", c.ID), map[string]string{"body": full}, nil)
-			return err
-		}
-	}
-	return t.postComment(ctx, id, full)
 }
 
 func (t *Tracker) createIssue(ctx context.Context, title, body string, labels []string) (int, error) {

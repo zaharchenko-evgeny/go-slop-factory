@@ -179,7 +179,7 @@ type EffectSpec struct {
 type TargetResolver func(ref Ref, facts Facts, ev Event) Ref
 
 // CELVarProvider computes extra top-level CEL variables from Facts (e.g. trackerkit's "labels").
-type CELVarProvider func(facts Facts) map[string]any
+type CELVarProvider func(wf *CompiledWorkflow, facts Facts) map[string]any
 
 // ReconcileHook runs before stage-level reconcile in ReconcileDecide (e.g. tracker state_rules).
 // Returning handled=true short-circuits further reconcile for that task.

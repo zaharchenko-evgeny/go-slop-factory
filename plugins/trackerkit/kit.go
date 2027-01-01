@@ -162,11 +162,11 @@ func TaskKeyMarker(key string) string {
 }
 
 // LastHumanAfterBot reports whether the factory has already commented and a
-// human has commented since its last comment.
+// human with access to the project has commented since its last comment.
 func LastHumanAfterBot(comments []Comment) bool {
 	lastBot := -1
 	for i, c := range comments {
-		if c.IsBot {
+		if c.IsBot && !c.Outsider {
 			lastBot = i
 		}
 	}
@@ -174,7 +174,7 @@ func LastHumanAfterBot(comments []Comment) bool {
 		return false
 	}
 	for _, c := range comments[lastBot+1:] {
-		if !c.IsBot {
+		if !c.IsBot && !c.Outsider {
 			return true
 		}
 	}

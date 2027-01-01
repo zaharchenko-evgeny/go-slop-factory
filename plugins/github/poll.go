@@ -73,8 +73,14 @@ func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.
 			return nil, err
 		}
 		for _, c := range cs {
-			cc := t.coreComment(c)
-			if cc.IsBot || c.CreatedAt.Before(since) {
+			if c.CreatedAt.Before(since) {
+				continue
+			}
+			cc, err := t.coreComment(ctx, c)
+			if err != nil {
+				return nil, err
+			}
+			if cc.IsBot || cc.Outsider {
 				continue
 			}
 			out = append(out, core.Event{
@@ -202,6 +208,11 @@ func (v *VCS) pollPRs(ctx context.Context, r string, since time.Time, add addEve
 		}
 		for _, rv := range reviews {
 			if rv.State != "APPROVED" && rv.State != "CHANGES_REQUESTED" || rv.SubmittedAt.Before(since) {
+				continue
+			}
+			if outsider, err := v.c.outsider(ctx, r, rv.User, rv.Association); err != nil {
+				return err
+			} else if outsider {
 				continue
 			}
 			add(vcs.EventPRReviewed, rv.SubmittedAt, map[string]any{"pr_number": p.Number, "branch": p.Head.Ref, "head": rv.Commit,

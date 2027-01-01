@@ -246,11 +246,16 @@ func TestDecideNeedsReviewFlow(t *testing.T) {
 		t.Fatalf("needs-review: want desktop notify + factory:notified, got %+v", effs)
 	}
 
-	// Owner approval at head + green CI merges the PR.
-	approved := withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
-		Head: "abc", CI: "green", HumanApprovedAtHead: true,
-	})
-	effs = decide(t, vcs.EventPRReviewed, "engine", approved, nil)
+	// Owner approval at head + green CI merges the PR; the approval of anyone else does not.
+	approvedBy := func(login string) core.Facts {
+		return withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
+			Head: "abc", CI: "green", HumanApprovedAtHead: true, Reviews: []vcs.Review{{Author: login, Verdict: "approve", Head: "abc"}},
+		})
+	}
+	if effs = decide(t, vcs.EventPRReviewed, "engine", approvedBy("someone"), nil); kinds(effs)["stage.set=done"] {
+		t.Fatalf("approved outside the group: got %+v", effs)
+	}
+	effs = decide(t, vcs.EventPRReviewed, "engine", approvedBy("zaharchenko-evgeny"), nil)
 	var merged bool
 	for _, e := range effs {
 		if e.Kind == vcs.EffectMerge && e.Expect["head"] == "abc" {

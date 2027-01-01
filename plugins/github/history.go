@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -47,19 +46,6 @@ func (t *Tracker) loadStageHistory(ctx context.Context, f *core.TaskFacts, info 
 		f.StageSince = info.History[n-1].At
 	}
 	return nil
-}
-
-func (t *Tracker) comments(ctx context.Context, id string) ([]ghComment, error) {
-	return getAll[ghComment](ctx, t.c, t.path("/issues/%s/comments", url.PathEscape(id)))
-}
-
-func (t *Tracker) coreComment(c ghComment) trackerkit.Comment {
-	cc := trackerkit.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt,
-		IsBot: c.User.Type == "Bot" || isFactoryBody(c.Body), Trusted: c.trusted()}
-	if m := slotRe.FindStringSubmatch(c.Body); m != nil {
-		cc.Slot = m[1]
-	}
-	return cc
 }
 
 // fieldsFromLabels maps "k:v" labels (other than stage labels) to fields.

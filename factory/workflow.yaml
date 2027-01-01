@@ -15,7 +15,7 @@ stages:
     pr-checks:
       wait: 'pr != null && (pr.ci == "red" || pr.bot_changes_requested_at_head || pr.human_changes_requested_at_head || pr.unresolved_threads > 0 || pr.conflicting || pr.behind || pr.ci == "green")'
     needs-review:
-      wait: 'pr != null && (pr.merged || pr.ci == "red" || pr.human_changes_requested_at_head || pr.unresolved_threads > 0 || pr.conflicting || pr.behind || ((pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green"))'
+      wait: 'pr != null && (pr.merged || pr.ci == "red" || pr.human_changes_requested_at_head || pr.unresolved_threads > 0 || pr.conflicting || pr.behind || ((approvedByPerson("approvers") || hasLabel("factory:merge")) && pr.ci == "green"))'
   working:
     triage:
       node: intake
@@ -143,10 +143,10 @@ rules:
       - label.unset: "factory:notified"
       - stage.set: local-fix
 
-  # Owner approved the PR (or applied factory:merge) and checks are green -> merge directly.
+  # A person of the group approved the PR (or someone applied factory:merge) and checks are green -> merge directly.
   - id: merge-approved
     on: [ci.updated, pr.reviewed, pr.pushed, label.added, schedule.tick]
-    when: 'task.stage == "needs-review" && pr != null && !pr.merged && (pr.human_approved_at_head || hasLabel("factory:merge")) && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
+    when: 'task.stage == "needs-review" && pr != null && !pr.merged && (approvedByPerson("approvers") || hasLabel("factory:merge")) && pr.ci == "green" && pr.unresolved_threads == 0 && !pr.conflicting && !pr.behind'
     do:
       - label.unset: "factory:merge"
       - label.unset: "factory:notified"
