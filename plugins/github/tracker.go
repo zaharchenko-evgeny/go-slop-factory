@@ -73,10 +73,11 @@ type ghUser struct {
 }
 
 type ghComment struct {
-	ID        int64     `json:"id"`
-	Body      string    `json:"body"`
-	User      ghUser    `json:"user"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
+	Body        string    `json:"body"`
+	User        ghUser    `json:"user"`
+	Association string    `json:"author_association"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (i ghIssue) labelNames() []string {
@@ -119,7 +120,7 @@ func (t *Tracker) comments(ctx context.Context, id, since string) ([]ghComment, 
 
 func (t *Tracker) coreComment(c ghComment) trackerkit.Comment {
 	cc := trackerkit.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt,
-		IsBot: c.User.Type == "Bot" || isFactoryBody(c.Body)}
+		IsBot: c.User.Type == "Bot" || isFactoryBody(c.Body), Trusted: c.trusted()}
 	if m := slotRe.FindStringSubmatch(c.Body); m != nil {
 		cc.Slot = m[1]
 	}
@@ -477,7 +478,7 @@ func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) erro
 		return err
 	}
 	for _, c := range cs {
-		if strings.Contains(c.Body, slotMarker(slot)) {
+		if c.trusted() && strings.Contains(c.Body, slotMarker(slot)) {
 			if c.Body == full {
 				return nil
 			}
@@ -492,27 +493,6 @@ func (t *Tracker) createIssue(ctx context.Context, title, body string, labels []
 	var out ghIssue
 	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues"), map[string]any{"title": title, "body": body, "labels": labels}, &out)
 	return out.Number, err
-}
-
-// CreateTask opens a standalone issue; stage and fields become labels, as ReadTask reads them back.
-func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
-	if spec.Title == "" {
-		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
-	}
-	labels := append([]string(nil), spec.Labels...)
-	if spec.Stage != "" {
-		labels = append(labels, t.prefix+spec.Stage)
-	}
-	var fieldLabels []string
-	for k, v := range spec.Fields {
-		fieldLabels = append(fieldLabels, k+":"+v)
-	}
-	sort.Strings(fieldLabels)
-	n, err := t.createIssue(ctx, spec.Title, blockedByBody(spec.Body, spec.BlockedBy), append(labels, fieldLabels...))
-	if err != nil {
-		return core.TaskRef{}, err
-	}
-	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
 }
 
 func (t *Tracker) hasBlockerTitled(ctx context.Context, body, title string) bool {

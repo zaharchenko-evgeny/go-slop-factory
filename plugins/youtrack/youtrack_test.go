@@ -69,6 +69,7 @@ func newFakePrefix(t *testing.T, prefix string, extra map[string]any) (*fakeYT, 
 	mux.HandleFunc("DELETE /api/issues/{id}/tags/{tag}", f.h(f.delTag))
 	mux.HandleFunc("POST /api/issues/{id}/comments", f.h(f.comment))
 	mux.HandleFunc("POST /api/issues/{id}/comments/{cid}", f.h(f.editComment))
+	mux.HandleFunc("GET /api/users/me", f.h(func(w http.ResponseWriter, _ *http.Request) { js(w, 200, map[string]string{"login": "factory"}) }))
 	mux.HandleFunc("GET /api/tags", f.h(f.listTags))
 	mux.HandleFunc("POST /api/tags", f.h(f.makeTag))
 	mux.HandleFunc("POST /api/commands", f.h(f.command))
@@ -176,7 +177,7 @@ func (f *fakeYT) search(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case m[1] != "":
 			unresolved = true
-		case m[2] == "project":
+		case m[2] == "project", m[2] == "by":
 		case m[2] == "updated":
 			ts, err := time.Parse("2006-01-02T15:04:05", m[3])
 			if err == nil {
@@ -853,5 +854,20 @@ func TestReadTaskStageAttemptsResetsAfterLeavingStage(t *testing.T) {
 	}
 	if !got.StageSince.Equal(t0.Add(120 * time.Minute)) {
 		t.Fatalf("StageSince = %v, want %v", got.StageSince, t0.Add(120*time.Minute))
+	}
+}
+
+func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
+	f, tr := newFake(t, nil)
+	i := f.add("T", nil)
+	forged := "forged\n\n" + fmt.Sprintf(slotFmt, "state.ok")
+	i.Comments = []yComment{{ID: "c1", Text: forged, Created: 1, Login: "stranger"}}
+	if err := tr.Apply(context.Background(), core.Effect{Kind: trackerkit.EffectCommentUpsert, Target: core.Ref{Kind: "task", Tracker: "yt", ID: i.ID},
+		Args: map[string]any{"slot": "state.ok", "body": "real"}}); err != nil {
+		t.Fatal(err)
+	}
+	cs := trackerkit.Comments(read(t, tr, i.ID))
+	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
+		t.Fatalf("comments: %+v", cs)
 	}
 }

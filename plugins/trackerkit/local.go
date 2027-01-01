@@ -23,6 +23,9 @@ type Comment struct {
 	Body      string    `yaml:"body" json:"body"`
 	Slot      string    `yaml:"slot,omitempty" json:"slot,omitempty"`
 	CreatedAt time.Time `yaml:"created_at" json:"created_at"`
+	// Trusted means the factory, or someone who may change the task itself, wrote the comment. IsBot
+	// does not say that: on a shared tracker anyone can post a factory marker.
+	Trusted bool `yaml:"trusted,omitempty" json:"trusted,omitempty"`
 }
 
 // Transition is one stage change in a task's history.
@@ -49,6 +52,7 @@ type Task struct {
 	History    []Transition      `yaml:"history,omitempty" json:"history,omitempty"`
 	Comments   []Comment         `yaml:"comments,omitempty" json:"comments,omitempty"`
 	Lessons    []Lesson          `yaml:"lessons,omitempty" json:"lessons,omitempty"`
+	Key        string            `yaml:"key,omitempty" json:"key,omitempty"`
 	Body       string            `yaml:"-" json:"body,omitempty"`
 }
 
@@ -104,6 +108,17 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	if err := b.store.Init(ctx); err != nil {
 		return core.TaskRef{}, err
 	}
+	if spec.Key != "" {
+		all, err := b.store.All(ctx)
+		if err != nil {
+			return core.TaskRef{}, err
+		}
+		for _, t := range all {
+			if t.Key == spec.Key {
+				return core.TaskRef{Tracker: b.name, ID: t.ID}, nil
+			}
+		}
+	}
 	var id string
 	for n := 1; ; n++ {
 		id = fmt.Sprintf("T-%d", n)
@@ -117,7 +132,7 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	}
 	now := b.Now()
 	t := &Task{
-		ID: id, Title: spec.Title, Body: spec.Body,
+		ID: id, Title: spec.Title, Body: spec.Body, Key: spec.Key,
 		Labels:    append([]string(nil), spec.Labels...),
 		Fields:    core.CloneMap(spec.Fields),
 		Blockers:  append([]string(nil), spec.BlockedBy...),
@@ -338,7 +353,7 @@ func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Ti
 }
 
 func (b *Base) botComment(t *Task, body, slot string, now time.Time) Comment {
-	return Comment{ID: fmt.Sprintf("c%d", len(t.Comments)+1), Author: "factory", IsBot: true, Body: body, Slot: slot, CreatedAt: now}
+	return Comment{ID: fmt.Sprintf("c%d", len(t.Comments)+1), Author: "factory", IsBot: true, Trusted: true, Body: body, Slot: slot, CreatedAt: now}
 }
 
 // newChildID picks the first unused "<parent>-<kind><n>".

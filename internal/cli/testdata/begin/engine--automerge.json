@@ -104,6 +104,7 @@
     "branch_pattern": "ez/factory/{ticket}-{slug}",
     "commit_prefix": "#{ticket} "
   },
+  "state": null,
   "task": {
     "id": "42",
     "tracker": "issues",

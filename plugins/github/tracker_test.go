@@ -295,7 +295,7 @@ func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
 		if c.CreatedAt.Before(since) {
 			continue
 		}
-		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}})
+		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}, "author_association": map[bool]string{true: "COLLABORATOR", false: "NONE"}[c.User == "factory-bot"]})
 	}
 	writeJSON(w, 200, page(r, out))
 }
@@ -787,5 +787,22 @@ func TestSetStagesPreservesNonStagePrefixedLabels(t *testing.T) {
 	}
 	if trackerkit.HasLabel(got, "stage:in-dev") {
 		t.Fatalf("old stage label was not removed: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+}
+
+// Anyone can comment on a public repository, so a forged factory marker is neither trusted nor edited.
+func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "")
+	forged := "forged\n\n" + slotMarker("state.ok")
+	f.addComment(i.Number, "stranger", "User", forged)
+	mustApply(t, tr, eff(trackerkit.EffectCommentUpsert, i.Number, map[string]any{"slot": "state.ok", "body": "real"}))
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := trackerkit.Comments(got)
+	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
+		t.Fatalf("comments: %+v", cs)
 	}
 }

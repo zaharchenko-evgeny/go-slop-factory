@@ -3,6 +3,8 @@
 package trackerkit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -151,6 +153,12 @@ func ResolveField(args map[string]any) (FieldSet, error) {
 		}
 	}
 	return FieldSet{Name: name, Value: buckets[len(buckets)-1].name}, nil
+}
+
+// TaskKeyMarker is the hidden mark by which a remote tracker finds the task it made for key.
+func TaskKeyMarker(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "<!-- factory:task:" + hex.EncodeToString(sum[:16]) + " -->"
 }
 
 // LastHumanAfterBot reports whether the factory has already commented and a

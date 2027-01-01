@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	adapter  = "youtrack"
-	pageSize = 100
-	slotFmt  = "<!-- factory:slot:%s -->"
-	putMark  = "<!-- factory:put -->"
-	issueFld = "idReadable,summary,description,resolved,updated," +
+	factoryMark = "<!-- factory:"
+	adapter     = "youtrack"
+	pageSize    = 100
+	slotFmt     = "<!-- factory:slot:%s -->"
+	putMark     = "<!-- factory:put -->"
+	issueFld    = "idReadable,summary,description,resolved,updated," +
 		"customFields($type,name,value($type,name,login,text,presentation))," +
 		"tags(id,name),comments(id,text,created,author(login))," +
 		"links(direction,linkType(name),issues(idReadable,summary,resolved))"
@@ -36,16 +37,18 @@ var slotRe = regexp.MustCompile(`<!-- factory:slot:(\S+) -->`)
 
 // Tracker implements core.Tracker over YouTrack.
 type Tracker struct {
-	name     string
-	cfg      trackerkit.Config
-	prefix   string
-	c        *trackerkit.Client
-	botLogin string
-	simple   map[string]bool
-	inherit  []string
-	stages   trackerkit.StageSet
-	tagMu    sync.Mutex
-	tagIDs   map[string]string
+	name      string
+	cfg       trackerkit.Config
+	prefix    string
+	c         *trackerkit.Client
+	botLogin  string
+	selfMu    sync.Mutex
+	selfLogin string
+	simple    map[string]bool
+	inherit   []string
+	stages    trackerkit.StageSet
+	tagMu     sync.Mutex
+	tagIDs    map[string]string
 }
 
 // SetStages records the workflow's declared stage names so non-stage factory:* tags stay intact.
@@ -168,7 +171,7 @@ func ms(v int64) time.Time { return time.UnixMilli(v).UTC() }
 
 func (t *Tracker) coreComment(c ytComment) trackerkit.Comment {
 	cc := trackerkit.Comment{ID: c.ID, Author: c.Author.Login, Body: c.Text, CreatedAt: ms(c.Created),
-		IsBot: strings.Contains(c.Text, "<!-- factory:") || (t.botLogin != "" && c.Author.Login == t.botLogin)}
+		IsBot: strings.Contains(c.Text, factoryMark) || (t.botLogin != "" && c.Author.Login == t.botLogin)}
 	if m := slotRe.FindStringSubmatch(c.Text); m != nil {
 		cc.Slot = m[1]
 	}
@@ -208,6 +211,9 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	sort.Slice(is.Comments, func(a, b int) bool { return is.Comments[a].Created < is.Comments[b].Created })
 	for _, c := range is.Comments {
 		info.Comments = append(info.Comments, t.coreComment(c))
+	}
+	if err := t.markTrusted(ctx, info.Comments); err != nil {
+		return core.TaskFacts{}, err
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
 	applyLinks(&info, is.Links)
@@ -459,8 +465,12 @@ func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) erro
 	if err != nil {
 		return err
 	}
+	self, err := t.self(ctx)
+	if err != nil {
+		return err
+	}
 	for _, c := range is.Comments {
-		if strings.Contains(c.Text, marker) {
+		if c.Author.Login == self && strings.Contains(c.Text, marker) {
 			if c.Text == full {
 				return nil
 			}
@@ -494,42 +504,6 @@ func (t *Tracker) recordLesson(ctx context.Context, id string, eff core.Effect) 
 }
 
 // CreateTask creates a standalone issue; stage maps to a tag and mirrored State like stageSet.
-func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
-	if spec.Title == "" {
-		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
-	}
-	fields := core.CloneMap(spec.Fields)
-	if fields == nil {
-		fields = map[string]string{}
-	}
-	labels := append([]string(nil), spec.Labels...)
-	if spec.Stage != "" {
-		labels = append(labels, t.prefix+spec.Stage)
-		state := t.cfg.StateMirror[spec.Stage]
-		if state == "" && spec.Stage == "done" {
-			state = t.cfg.DoneState
-		}
-		if state != "" {
-			fields["State"] = state
-		}
-	}
-	id, err := t.createIssue(ctx, spec.Title, spec.Body, fields, labels)
-	if err != nil {
-		return core.TaskRef{}, err
-	}
-	for _, blocker := range spec.BlockedBy {
-		blocker = strings.TrimPrefix(strings.TrimSpace(blocker), "#")
-		if blocker == "" {
-			continue
-		}
-		// "is required for" on the blocker is the Depend INWARD link ReadTask counts as a blocker.
-		if err := t.command(ctx, blocker, "is required for "+id); err != nil {
-			return core.TaskRef{}, fmt.Errorf("tracker %s: link blocker %s: %w", t.name, blocker, err)
-		}
-	}
-	return core.TaskRef{Tracker: t.name, ID: id}, nil
-}
-
 // createIssue creates an issue with the given custom fields and returns its readable id.
 func (t *Tracker) createIssue(ctx context.Context, title, body string, fields map[string]string, tags []string) (string, error) {
 	var cfs []map[string]any

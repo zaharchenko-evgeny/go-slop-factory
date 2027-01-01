@@ -220,7 +220,7 @@ func RunWithOptions(t *testing.T, opts Options, newHarness func(t *testing.T) Ha
 		apply(t, h, eff(trackerkit.EffectCommentUpsert, opts.TaskID, map[string]any{"slot": "plan", "body": "v2"}))
 		f := read(t, h, opts.TaskID)
 		cs := trackerkit.Comments(f)
-		if len(cs) != 2 || !hasBody(cs[1].Body, "v2") || cs[1].Slot != "plan" || !cs[0].IsBot {
+		if len(cs) != 2 || !hasBody(cs[1].Body, "v2") || cs[1].Slot != "plan" || !cs[0].IsBot || !cs[1].Trusted {
 			t.Fatalf("comments: %+v", cs)
 		}
 		if ti(f).LastHumanCommentAfterBot {

@@ -142,6 +142,7 @@
     "commit_prefix": "#{ticket} ",
     "mode": "fix"
   },
+  "state": null,
   "task": {
     "id": "42",
     "tracker": "issues",

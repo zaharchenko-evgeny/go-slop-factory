@@ -7,15 +7,20 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// EnvTrackerAdapter returns the tracker adapter name used by envName.
-func EnvTrackerAdapter(def core.Definition, envName string) string {
+// EnvTracker returns the tracker name envName uses: its own, or the only one the factory has.
+func EnvTracker(def core.Definition, envName string) string {
 	name := def.Factory.Environments[envName].Tracker
 	if name == "" && len(def.Factory.Trackers) == 1 {
 		for k := range def.Factory.Trackers {
 			name = k
 		}
 	}
-	return def.Factory.Trackers[name].Adapter
+	return name
+}
+
+// EnvTrackerAdapter returns the tracker adapter name used by envName.
+func EnvTrackerAdapter(def core.Definition, envName string) string {
+	return def.Factory.Trackers[EnvTracker(def, envName)].Adapter
 }
 
 // CommentBody returns the comment text of a comment effect: a mapping entry fills body, a scalar
@@ -82,7 +87,7 @@ func trackerNeeds(def core.Definition, envName string) []string {
 }
 
 func effectSpecs() []core.EffectSpec {
-	return append(labelCommentEffectSpecs(), taskActionEffectSpecs()...)
+	return append(append(labelCommentEffectSpecs(), taskActionEffectSpecs()...), taskCreateSpec())
 }
 
 func labelCommentEffectSpecs() []core.EffectSpec {

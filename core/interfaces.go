@@ -33,6 +33,8 @@ type NewTaskSpec struct {
 	Fields map[string]string `json:"fields,omitempty"`
 	// BlockedBy lists refs on the same tracker that must close before this task proceeds.
 	BlockedBy []string `json:"blocked_by,omitempty"`
+	// Key makes the create idempotent: a tracker that already made a task with this key returns that task.
+	Key string `json:"key,omitempty"`
 }
 
 // TaskCreator is implemented by trackers that can create standalone root tasks.

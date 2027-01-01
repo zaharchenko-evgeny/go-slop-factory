@@ -274,6 +274,11 @@ Setup and observability:
 | `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
 | `replay` | Replay recorded decisions against the current workflow and show diffs. |
 
+## Keep process state in the tracker
+
+`task.create` opens a task for an event that has none, and `state.set` stores data on it that rules read as
+`state.<key>`. See [docs/process-state.md](docs/process-state.md).
+
 ## Extend behavior and add a plugin
 
 Pick the lightest mechanism that fits what you need:
