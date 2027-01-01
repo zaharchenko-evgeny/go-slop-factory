@@ -1,10 +1,12 @@
 package plugins_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/pod"
 )
@@ -130,5 +132,27 @@ func TestLoadDefinitionFindsANestedFactoryDirectory(t *testing.T) {
 	}
 	if want := filepath.Join(team, "factory"); def.Dir != want {
 		t.Fatalf("definition dir = %q, want %q", def.Dir, want)
+	}
+}
+
+func TestBPMNExampleIsValid(t *testing.T) {
+	t.Setenv("FACTORY_STATE", t.TempDir())
+	def, err := plugins.LoadDefinition("../docs/bpmn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := core.NewRegistry()
+	if err := plugins.RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	cw, err := core.Compile(def, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cw.Stages["approval"]; !ok || !cw.NodeTaskless("look-around") {
+		t.Errorf("stages %v, look-around taskless %v", cw.Stages, cw.NodeTaskless("look-around"))
 	}
 }

@@ -131,6 +131,13 @@ func TestResolveHashIgnoresTheProjectCopyOfTheDefinition(t *testing.T) {
 		t.Fatalf("project copy changed the run: %+v != %+v", after, started)
 	}
 
+	// A BPMN file is not one of the hashed files, but its process is part of the loaded workflow.
+	process := def
+	process.Workflow.Stages.Final = append(slices.Clone(def.Workflow.Stages.Final), "from-a-diagram")
+	if got, err := Resolve(t.Context(), process, reg, in); err != nil || got.Hash == started.Hash {
+		t.Fatalf("a changed process kept the resolved hash (err %v)", err)
+	}
+
 	// Editing the trusted definition does change the identity and, before a commit, the revision.
 	write(t, def.Dir, "workflow.yaml", "nodes:\n  dev:\n    agent: dev\n    when: \"true\"\n")
 	changed, err := Resolve(t.Context(), def, reg, in)

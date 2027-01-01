@@ -1,0 +1,39 @@
+# The diagrams decide the order of the steps. This file says how each step works, under its ID.
+nodes:
+  triage:
+    agent: analyst
+    output: read-only
+    outcomes:
+      done:
+        do:
+          - state.set: { key: estimate, value: $run.estimate }
+          - comment.put: $run.summary
+  implement: { agent: developer }
+  tests: { agent: script, output: read-only }
+  review-code: { agent: analyst, output: read-only }
+  review-security: { agent: analyst, output: read-only }
+  look-around:
+    agent: analyst
+    output: read-only
+    outcomes:
+      news: {}
+      nothing: {}
+
+stages:
+  waiting:
+    approval:
+      wait: hasLabel("approved") || hasLabel("rejected")
+
+rules:
+  - id: mail
+    do:
+      - task.create:
+          key: $event.payload.message_id
+          title: $event.payload.subject
+          body: $event.payload
+  - id: announce
+    do:
+      - notify: { title: $task.title, text: The request is ready. }
+  - id: tell-me
+    do:
+      - notify: { title: News, text: $run.summary }

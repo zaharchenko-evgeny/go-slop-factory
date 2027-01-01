@@ -279,6 +279,12 @@ Setup and observability:
 `task.create` opens a task for an event that has none, and `state.set` stores data on it that rules read as
 `state.<key>`. See [docs/process-state.md](docs/process-state.md).
 
+## Describe a process in BPMN
+
+`bpmn: [process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
+into stages, nodes and rules when the definition loads. Agents, outputs and effects stay in `workflow.yaml` under
+the IDs of the diagram. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
+
 ## Extend behavior and add a plugin
 
 Pick the lightest mechanism that fits what you need:

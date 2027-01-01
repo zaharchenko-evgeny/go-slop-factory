@@ -231,7 +231,7 @@ func resolveHash(def core.Definition, r Resolved, contentHash, projectRoot strin
 	data, err := json.Marshal([]any{
 		r.Repository, r.DefinitionDir, r.DefinitionSubdir, contentHash, projectRoot,
 		r.Environment, r.Node, r.Agent, r.Role, r.Model, r.Harness, r.Executor,
-		def.Workflow.Nodes[r.Node], agentSpec, roleSpec, rk.Defaults, rk.Executors[r.Executor],
+		def.Workflow, agentSpec, roleSpec, rk.Defaults, rk.Executors[r.Executor],
 		NodeSettings(def, r.Environment, r.Node), r.Tools, r.Skills, r.Resources,
 	})
 	if err != nil {

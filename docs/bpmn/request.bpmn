@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="request" isExecutable="true">
+    <bpmn:startEvent id="mail" name="Request by mail">
+      <bpmn:outgoing>f1</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="message_mail_def" messageRef="message_mail" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="triage" name="Estimate the request">
+      <bpmn:incoming>f1</bpmn:incoming>
+      <bpmn:outgoing>f2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="cost-check" name="Expensive?" default="cheap">
+      <bpmn:incoming>f2</bpmn:incoming>
+      <bpmn:outgoing>cheap</bpmn:outgoing>
+      <bpmn:outgoing>expensive</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="approval" name="Approve the budget">
+      <bpmn:incoming>expensive</bpmn:incoming>
+      <bpmn:outgoing>f3</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="no-answer" name="2 days" attachedToRef="approval">
+      <bpmn:outgoing>f4</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="no-answer_def">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P2D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="decision" name="Approved?" default="no">
+      <bpmn:incoming>f3</bpmn:incoming>
+      <bpmn:outgoing>yes</bpmn:outgoing>
+      <bpmn:outgoing>no</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="rejected" name="Rejected">
+      <bpmn:incoming>f4</bpmn:incoming>
+      <bpmn:incoming>no</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="implement" name="Implement">
+      <bpmn:incoming>cheap</bpmn:incoming>
+      <bpmn:incoming>yes</bpmn:incoming>
+      <bpmn:incoming>broken</bpmn:incoming>
+      <bpmn:outgoing>f5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:scriptTask id="tests" name="Run the tests" scriptFormat="shell">
+      <bpmn:incoming>f5</bpmn:incoming>
+      <bpmn:outgoing>f6</bpmn:outgoing>
+      <bpmn:script>go test ./...</bpmn:script>
+    </bpmn:scriptTask>
+    <bpmn:exclusiveGateway id="tests-result" name="Passed?" default="passed">
+      <bpmn:incoming>f6</bpmn:incoming>
+      <bpmn:outgoing>broken</bpmn:outgoing>
+      <bpmn:outgoing>passed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:parallelGateway id="reviews" name="">
+      <bpmn:incoming>passed</bpmn:incoming>
+      <bpmn:outgoing>f7</bpmn:outgoing>
+      <bpmn:outgoing>f8</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:serviceTask id="review-code" name="Review the code">
+      <bpmn:incoming>f7</bpmn:incoming>
+      <bpmn:outgoing>f9</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="review-security" name="Review security">
+      <bpmn:incoming>f8</bpmn:incoming>
+      <bpmn:outgoing>f10</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:parallelGateway id="reviews-done" name="">
+      <bpmn:incoming>f9</bpmn:incoming>
+      <bpmn:incoming>f10</bpmn:incoming>
+      <bpmn:outgoing>f11</bpmn:outgoing>
+    </bpmn:parallelGateway>
+    <bpmn:sendTask id="announce" name="Tell the chat">
+      <bpmn:incoming>f11</bpmn:incoming>
+      <bpmn:outgoing>f12</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="done" name="Done">
+      <bpmn:incoming>f12</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="mail" targetRef="triage" />
+    <bpmn:sequenceFlow id="f2" sourceRef="triage" targetRef="cost-check" />
+    <bpmn:sequenceFlow id="cheap" name="no" sourceRef="cost-check" targetRef="implement" />
+    <bpmn:sequenceFlow id="expensive" name="yes" sourceRef="cost-check" targetRef="approval">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">state.estimate.hours &gt; 8</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f3" sourceRef="approval" targetRef="decision" />
+    <bpmn:sequenceFlow id="f4" sourceRef="no-answer" targetRef="rejected" />
+    <bpmn:sequenceFlow id="yes" name="yes" sourceRef="decision" targetRef="implement">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">hasLabel("approved")</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="no" name="no" sourceRef="decision" targetRef="rejected" />
+    <bpmn:sequenceFlow id="f5" sourceRef="implement" targetRef="tests" />
+    <bpmn:sequenceFlow id="f6" sourceRef="tests" targetRef="tests-result" />
+    <bpmn:sequenceFlow id="broken" name="no" sourceRef="tests-result" targetRef="implement">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">outcome == "failed"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="passed" name="yes" sourceRef="tests-result" targetRef="reviews" />
+    <bpmn:sequenceFlow id="f7" sourceRef="reviews" targetRef="review-code" />
+    <bpmn:sequenceFlow id="f8" sourceRef="reviews" targetRef="review-security" />
+    <bpmn:sequenceFlow id="f9" sourceRef="review-code" targetRef="reviews-done" />
+    <bpmn:sequenceFlow id="f10" sourceRef="review-security" targetRef="reviews-done" />
+    <bpmn:sequenceFlow id="f11" sourceRef="reviews-done" targetRef="announce" />
+    <bpmn:sequenceFlow id="f12" sourceRef="announce" targetRef="done" />
+  </bpmn:process>
+  <bpmn:message id="message_mail" name="mail" />
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="request">
+      <bpmndi:BPMNShape id="mail_di" bpmnElement="mail">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="125" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="triage_di" bpmnElement="triage">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cost-check_di" bpmnElement="cost-check" isMarkerVisible="true">
+        <dc:Bounds x="385" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="365" y="153" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approval_di" bpmnElement="approval">
+        <dc:Bounds x="480" y="280" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="no-answer_di" bpmnElement="no-answer">
+        <dc:Bounds x="512" y="342" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="485" y="384" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decision_di" bpmnElement="decision" isMarkerVisible="true">
+        <dc:Bounds x="635" y="295" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="615" y="273" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="rejected_di" bpmnElement="rejected">
+        <dc:Bounds x="642" y="422" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="615" y="464" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="implement_di" bpmnElement="implement">
+        <dc:Bounds x="730" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="tests_di" bpmnElement="tests">
+        <dc:Bounds x="870" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="tests-result_di" bpmnElement="tests-result" isMarkerVisible="true">
+        <dc:Bounds x="1015" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="995" y="153" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviews_di" bpmnElement="reviews">
+        <dc:Bounds x="1105" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1085" y="231" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-code_di" bpmnElement="review-code">
+        <dc:Bounds x="1200" y="90" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review-security_di" bpmnElement="review-security">
+        <dc:Bounds x="1200" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviews-done_di" bpmnElement="reviews-done">
+        <dc:Bounds x="1345" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1325" y="231" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="announce_di" bpmnElement="announce">
+        <dc:Bounds x="1430" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="done_di" bpmnElement="done">
+        <dc:Bounds x="1582" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1555" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f1_di" bpmnElement="f1">
+        <di:waypoint x="188" y="200" />
+        <di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f2_di" bpmnElement="f2">
+        <di:waypoint x="340" y="200" />
+        <di:waypoint x="385" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="cheap_di" bpmnElement="cheap">
+        <di:waypoint x="435" y="200" />
+        <di:waypoint x="730" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="441" y="182" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="expensive_di" bpmnElement="expensive">
+        <di:waypoint x="410" y="225" />
+        <di:waypoint x="410" y="320" />
+        <di:waypoint x="480" y="320" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="416" y="233" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f3_di" bpmnElement="f3">
+        <di:waypoint x="580" y="320" />
+        <di:waypoint x="635" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f4_di" bpmnElement="f4">
+        <di:waypoint x="530" y="378" />
+        <di:waypoint x="530" y="440" />
+        <di:waypoint x="642" y="440" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="yes_di" bpmnElement="yes">
+        <di:waypoint x="685" y="320" />
+        <di:waypoint x="780" y="320" />
+        <di:waypoint x="780" y="240" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="691" y="302" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="no_di" bpmnElement="no">
+        <di:waypoint x="660" y="345" />
+        <di:waypoint x="660" y="422" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="666" y="353" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f5_di" bpmnElement="f5">
+        <di:waypoint x="830" y="200" />
+        <di:waypoint x="870" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f6_di" bpmnElement="f6">
+        <di:waypoint x="970" y="200" />
+        <di:waypoint x="1015" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="broken_di" bpmnElement="broken">
+        <di:waypoint x="1040" y="175" />
+        <di:waypoint x="1040" y="90" />
+        <di:waypoint x="780" y="90" />
+        <di:waypoint x="780" y="160" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1046" y="183" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="passed_di" bpmnElement="passed">
+        <di:waypoint x="1065" y="200" />
+        <di:waypoint x="1105" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1071" y="182" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f7_di" bpmnElement="f7">
+        <di:waypoint x="1130" y="175" />
+        <di:waypoint x="1130" y="130" />
+        <di:waypoint x="1200" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f8_di" bpmnElement="f8">
+        <di:waypoint x="1130" y="225" />
+        <di:waypoint x="1130" y="270" />
+        <di:waypoint x="1200" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f9_di" bpmnElement="f9">
+        <di:waypoint x="1300" y="130" />
+        <di:waypoint x="1370" y="130" />
+        <di:waypoint x="1370" y="175" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f10_di" bpmnElement="f10">
+        <di:waypoint x="1300" y="270" />
+        <di:waypoint x="1370" y="270" />
+        <di:waypoint x="1370" y="225" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f11_di" bpmnElement="f11">
+        <di:waypoint x="1395" y="200" />
+        <di:waypoint x="1430" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f12_di" bpmnElement="f12">
+        <di:waypoint x="1530" y="200" />
+        <di:waypoint x="1582" y="200" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
