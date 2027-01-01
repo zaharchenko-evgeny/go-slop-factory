@@ -128,8 +128,6 @@ func newExtension(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, 
 	return ext, nil
 }
 
-const maxDedupEntries = 4096
-
 // Handler applies EffectAsk by posting to the task's tracker and/or notification channels.
 // It is safe for concurrent use by several goroutines.
 type Handler struct {

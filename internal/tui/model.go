@@ -75,7 +75,6 @@ type Model struct {
 	rows          []taskRow
 	selectedIdx   int
 	selectedKey   string
-	taskScroll    int
 	detail        *ui.TaskDetail
 	detailKey     string
 	detailErr     string
