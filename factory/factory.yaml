@@ -79,6 +79,7 @@ skills:
   principle-test-behavior-not-implementation: { path: skills/principle-test-behavior-not-implementation, sha256: 51fef59c544f3ae961919dce0acc8790256e05fbf04fec8f4aa7a8e21d5fd81a }
   quality-gates: { path: skills/quality-gates, sha256: 2ac540a39aed6b85354acda7f8321a411a9638a227bda87611e3028e36a7761f }
   resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: c6fea67c7ecc469a16a840306115cfb77c4c81f72af34054c9d5807fd55c59b1 }
+  retro: { path: skills/retro, sha256: e84dcfb3d794b0b11e4d954ef95abec4c0b03a02c0d37ff19b500ea96bcb44cd }
   review-plan: { path: skills/review-plan, sha256: 2de68ccbeeff60bbba929095e27f17930e2e2c251c4e5ccc8f1b87ba285d7440 }
   simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
   to-tickets: { path: skills/to-tickets, sha256: ce67da52a92ab1b66089d8a944c2b53cf09b1d2754e8cf2b3965472ad586ef49 }
@@ -108,6 +109,10 @@ roles:
     description: Decides whether a reviewed PR with green checks merges automatically or asks the owner to review
     prompt: roles/approver/role.md
     skills: [merge-risk, walkthrough, review-plan]
+  retro:
+    description: Reads how finished runs came to what they delivered and proposes improvements of the factory
+    prompt: roles/retro/role.md
+    skills: [retro]
 
 agents:
   router:
@@ -126,6 +131,10 @@ agents:
     tools: [go-checks]
   approver:
     role: approver
+    model: opus
+    reasoning: medium
+  retro:
+    role: retro
     model: opus
     reasoning: medium
 
