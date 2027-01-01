@@ -97,7 +97,7 @@ func (e *Engine) runTick(ctx context.Context, ev Event, runFacts *RunFacts, opts
 		}
 	}
 	if !resumed {
-		e.decide(res)
+		e.decide(res, opts.LeaveFollowUps)
 		if opts.DryRun || len(res.Effects) == 0 {
 			return res, tickApplied{}, nil
 		}
@@ -126,7 +126,7 @@ func (e *Engine) redecide(ctx context.Context, res *TickResult, runFacts *RunFac
 	if res.Facts, err = e.tickFacts(ctx, res.Event.Environment, res.Event.Task, runFacts); err != nil {
 		return res, tickApplied{}, err
 	}
-	e.decide(res)
+	e.decide(res, opts.LeaveFollowUps)
 	if err := storeDecision(ctx, opts.Ledger, root, res); err != nil || len(res.Effects) == 0 {
 		return res, tickApplied{}, err
 	}
@@ -135,11 +135,14 @@ func (e *Engine) redecide(ctx context.Context, res *TickResult, runFacts *RunFac
 	return res, out, err
 }
 
-// decide sets the effects and traces of res from its event and facts.
-func (e *Engine) decide(res *TickResult) {
+// decide sets the effects and traces of res from its event and facts. followUps leaves the rules to the
+// surface that its next probe matches too.
+func (e *Engine) decide(res *TickResult, followUps bool) {
 	ev := res.Event
 	if ev.Kind == EventScheduleTick && ev.Task.ID != "" {
 		res.Effects, res.Traces = ReconcileDecide(e.workflow, res.Facts, ev.Environment, ev.At)
+	} else if followUps {
+		res.Effects, res.Traces = decideFollowUps(e.workflow, res.Facts, ev)
 	} else {
 		res.Effects, res.Traces = Decide(e.workflow, res.Facts, ev)
 	}

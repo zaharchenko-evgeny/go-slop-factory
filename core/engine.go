@@ -21,6 +21,10 @@ type RunControl interface {
 type ProcessOpts struct {
 	DryRun            bool
 	StopOnStageChange bool // drain pure follow-up rules, then stop before firing derived stage.changed
+	// LeaveFollowUps applies the effects of the event itself and leaves the rules that react to them to
+	// the surface, as far as its next probe of the task matches them too. A caller without a journal
+	// sets it: when it dies between two effects of such a rule, nobody could finish them.
+	LeaveFollowUps bool
 	// Runs applies run.start and run.cancel. Without it ProcessEvent only collects run.start into
 	// ProcessResult.Starts, and run.cancel fails.
 	Runs RunControl

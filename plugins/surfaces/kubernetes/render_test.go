@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -292,6 +293,10 @@ func TestRenderUIContainerIsReadOnly(t *testing.T) {
 	}
 	if len(ui["volumeMounts"].([]any)) != 2 || ui["envFrom"] == nil {
 		t.Errorf("ui mounts and env = %v", ui)
+	}
+	// The shell is process 1, and one that ignores TERM holds the pod for the whole grace period.
+	if cmd := fmt.Sprint(ui["command"], ui["args"]); !strings.Contains(cmd, "trap 'exit 0' TERM") {
+		t.Errorf("ui command = %s", cmd)
 	}
 }
 

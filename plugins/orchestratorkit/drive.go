@@ -219,11 +219,10 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 	defer rs.Close()
 
 	var (
-		pending       []runCompletion
-		failed        error
-		prevProbeSig  string
-		probeCount    int
-		noAgentProbes int
+		pending                   []runCompletion
+		failed                    error
+		prevProbeSig              string
+		probeCount, noAgentProbes int
 	)
 
 	handleProcess := func(pr *core.ProcessResult) ([]core.RunID, bool) {
@@ -289,6 +288,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			}
 			launched, startsLeft := handleProcess(pr)
 			wt.recordTick(ctx, done.fin.Event.Key, launched, startsLeft, nil)
+			handleProcess(d.followUps(ctx, envName, ref, done.fin.Event, rs, step))
 		}
 
 		// 2. If agents are running, wait for the next completion.

@@ -58,6 +58,27 @@ func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.Ta
 	return pr, ref, false, nil
 }
 
+// followUps decides what follows from the outcome that the agent of fin applied itself, while other
+// agents of the task still run: without them the drive probes the task anyway. An error only skips
+// the round, as in watchRuns.
+func (d *driver) followUps(ctx context.Context, envName string, ref core.TaskRef, fin core.Event, rs *runSet, step bool) *core.ProcessResult {
+	if applied, _ := fin.Data[core.DataApplied].(bool); !applied || step || rs.Active() == 0 || ref.ID == "" {
+		return nil
+	}
+	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
+	if err != nil {
+		d.s.logf("follow up %s: %v", ref, err)
+		return nil
+	}
+	// A schedule.tick would judge the stage by its timeout and evidence, which waits for the last agent.
+	kinds := slices.DeleteFunc(slices.Clone(d.cw.ProbeKinds), func(k string) bool { return k == core.EventScheduleTick })
+	pr, err := d.probeTask(ctx, envName, ref, facts.Task.Stage, 0, rs, kinds...)
+	if err != nil {
+		d.s.logf("follow up %s: %v", ref, err)
+	}
+	return pr
+}
+
 // runWatch wakes a drive that waits for its agents, when a rule listens to run.active; else it is nil.
 func (d *driver) runWatch() <-chan time.Time {
 	if !slices.ContainsFunc(d.cw.Rules, func(r core.CompiledRule) bool { return r.On[core.EventRunActive] }) {
@@ -170,13 +191,13 @@ func (d *driver) probeStageStart(ctx context.Context, envName string, ref core.T
 	return pr, nil
 }
 
-func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet) (*core.ProcessResult, error) {
+func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet, kinds ...string) (*core.ProcessResult, error) {
 	// Every probed kind decides on its own, so a rule that listens to one kind only still runs. The
 	// first kind is stage.changed, and for any task with a PR the mirror-stage rule already yields an
 	// effect there, so stopping at the first kind that produced something would leave every rule that
 	// listens to schedule.tick (or ci.updated, pr.pushed) unreachable from a reconcile pass.
-	events := core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount))
-	kinds := make([]string, 0, len(events))
+	events := core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount), kinds...)
+	kinds = make([]string, 0, len(events))
 	byKind := make(map[string]core.Event, len(events))
 	for _, ev := range events {
 		kinds = append(kinds, ev.Kind)

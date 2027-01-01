@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -103,5 +106,57 @@ func TestTaskOutcomeWithoutStageMoveStartsTheAfterNode(t *testing.T) {
 	}
 	if runs := f.runs(); len(runs) != 2 || succeeded(runs, "first", "T-1") != 1 || succeeded(runs, "second", "T-1") != 1 {
 		t.Fatalf("each node must run once: %+v", runs)
+	}
+}
+
+// The agent applies its own outcome only. What follows is the driver's, which can finish it after a
+// crash: the run keeps no journal, and a rule that it left half-applied would be lost.
+func TestRulesAfterAnOutcomeAreLeftToTheDriver(t *testing.T) {
+	f := newFixture(t, devScript)
+	seen := filepath.Join(t.TempDir(), "seen")
+	f.setAgent("first", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
+		"command": `factory outcome ok && cp "` + f.tasksDir + `/T-1.md" "` + seen + `"`}})
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Waiting: map[string]core.WaitingStageSpec{"answer": {Wait: `hasLabel("reply")`}},
+			Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "first", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+			Config: map[string]any{"output": "read-only"}, Outcomes: map[string]core.OutcomeSpec{"ok": {Do: effects{{"label.set": "reply"}, {"stage.set": "answer"}}}}}},
+		Rules: []core.RawRule{{ID: "catch", On: []string{core.EventStageChanged, trackerkit.EventLabelAdded},
+			When: `task.stage == "answer" && hasLabel("reply")`, Do: effects{{"label.unset": "reply"}, {"stage.set": "done"}}}},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(seen)
+	if err != nil || !strings.Contains(string(b), "stage: answer") || !strings.Contains(string(b), "reply") {
+		t.Fatalf("after the outcome the task was\n%s\n%v", b, err)
+	}
+	if task := f.task(); task.Stage != "done" || trackerkit.HasLabel(task, "reply") {
+		t.Fatalf("task = stage %q labels %v, runs %+v", task.Stage, trackerkit.Labels(task), f.runs())
+	}
+}
+
+// A rule that follows from one agent's outcome does not wait for the other agents of the task.
+func TestRulesAfterAnOutcomeDoNotWaitForOtherAgents(t *testing.T) {
+	f := newFixture(t, devScript)
+	on := []string{core.EventStageChanged, trackerkit.EventLabelAdded}
+	f.setAgent("quick", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{"command": `factory outcome ok`}})
+	f.setAgent("slow", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
+		"command": `for i in $(seq 200); do grep -q routed "` + f.tasksDir + `/T-1.md" && exec factory outcome ok; sleep 0.05; done; exit 1`}})
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "slow", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{
+			"quick": {Agent: "quick", On: on, When: `task.stage == "in-dev" && !hasLabel("checked")`,
+				Config: map[string]any{"output": "read-only"}, Outcomes: map[string]core.OutcomeSpec{"ok": {Do: effects{{"label.set": "checked"}}}}},
+			"slow": {Agent: "slow", On: on, When: `task.stage == "in-dev"`,
+				Config: map[string]any{"output": "read-only"}, Outcomes: map[string]core.OutcomeSpec{"ok": {Do: effects{{"stage.set": "done"}}}}},
+		},
+		Rules: []core.RawRule{{ID: "route", On: on, When: `hasLabel("checked") && !hasLabel("routed")`, Do: effects{{"label.set": "routed"}}}},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if task := f.task(); task.Stage != "done" {
+		t.Fatalf("task = stage %q labels %v, runs %+v", task.Stage, trackerkit.Labels(task), f.runs())
 	}
 }

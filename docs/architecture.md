@@ -152,6 +152,7 @@ flowchart LR
 | --- | --- | --- |
 | The factory dies after it accepted an event | The event is in the journal and is processed again | Nothing is queued. `factory outcome` applies at once, and reports an error the agent can retry |
 | The factory dies between two effects | Applied effects are in the ledger and are skipped. The one that was applied but not yet written down is repeated once, so a handler must tolerate that | A repeated `factory outcome` applies all effects again |
+| An agent dies while its outcome applies | The stage moves last, so the task is still in its stage and the node runs again. The rules that follow from the outcome are the factory's and not the agent's, so none of them stays half-applied. The exception is a rule that reads the data of its event, such as `event.label`: no probe can repeat it | The stage moves last, so a new session can repeat the node. A rule that follows from the outcome may stay half-applied |
 | An agent is lost | The run is marked lost, the agent is stopped, and the task's stage starts a new run | Nobody starts it again, unless the node lists `schedule.tick` and the surface has a `heartbeat` |
 | The tracker does not answer, or answers 429, 502, 503 or 504 | The event waits and uses no attempt | The command fails |
 | An event fails in another way five times | It is retired and logged. The task itself goes on, because each reconcile pass reads its stage again. An event without a task, such as a webhook, is lost | The command fails |
@@ -188,7 +189,7 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
-| `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the outcome synchronously through the engine; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
+| `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the effects of the outcome synchronously through the engine and leaves the rules that react to them to the surface; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
 | `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
 | per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, effects, commands) | built |
 

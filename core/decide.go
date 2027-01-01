@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,6 +21,36 @@ type RuleTrace struct {
 // A run.finished event marked DataApplied decides only run.start effects (and the limit effects that
 // replace a refused start): the run already applied the rest.
 func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace) {
+	return decideRules(wf, facts, ev, nil)
+}
+
+// decideFollowUps is Decide without the rules that a probe of the task matches too.
+func decideFollowUps(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace) {
+	if wf == nil || facts.Task.ID == "" || facts.Task.Closed || wf.IsFinalStage(facts.Task.Stage) {
+		return Decide(wf, facts, ev) // no probe looks at this task
+	}
+	return decideRules(wf, facts, ev, probeMatcher(wf, facts, ev))
+}
+
+// probeMatcher reports whether a probe with the facts of ev would match a rule without the data of ev.
+func probeMatcher(wf *CompiledWorkflow, facts Facts, ev Event) func(CompiledRule) bool {
+	// A schedule.tick does not count: a wait or a timeout of the stage may take it from the rules.
+	probes := slices.DeleteFunc(ProbeEvents(wf, ev.Environment, ev.Task, facts.Task.Stage, ""),
+		func(p Event) bool { return p.Kind == EventScheduleTick })
+	return func(rule CompiledRule) bool {
+		return slices.ContainsFunc(probes, func(p Event) bool {
+			p.At = ev.At
+			if len(rule.On) > 0 && !rule.On[p.Kind] || !MatchFilters(wf, rule.Filters, p, facts) {
+				return false
+			}
+			matched, _ := evalCELFailClosed(rule.WhenProg, buildCELVars(wf, facts, p, cmp.Or(p.At, time.Now())))
+			return matched
+		})
+	}
+}
+
+// decideRules decides ev and passes over the matched rules that leave reports.
+func decideRules(wf *CompiledWorkflow, facts Facts, ev Event, leave func(CompiledRule) bool) ([]Effect, []RuleTrace) {
 	if wf == nil {
 		return nil, nil
 	}
@@ -56,6 +87,9 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 			continue
 		}
 		matched, reason := evalCELFailClosed(rule.WhenProg, vars)
+		if matched && leave != nil && leave(rule) {
+			matched, reason = false, "left to the surface"
+		}
 		traces = append(traces, RuleTrace{RuleID: rule.ID, Matched: matched, Reason: reason})
 		if !matched {
 			continue

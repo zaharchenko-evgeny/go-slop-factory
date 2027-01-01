@@ -37,7 +37,9 @@ type eventChain struct {
 // not move the task's stage.
 func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
 	c := &eventChain{e: e, opts: opts, root: ev.Key, out: &ProcessResult{}, seenSig: map[string]bool{}}
-	res, first, err := e.tick(ctx, ev, runFacts, opts, c.root, true)
+	own := opts
+	own.LeaveFollowUps = false
+	res, first, err := e.tick(ctx, ev, runFacts, own, c.root, true)
 	c.merge(res)
 	if err != nil || opts.DryRun {
 		return c.out, err

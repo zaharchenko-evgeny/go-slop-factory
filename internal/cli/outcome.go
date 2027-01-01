@@ -331,7 +331,8 @@ func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, 
 	}
 	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
 	d.Run.ActiveRunID = runID
-	var opts core.ProcessOpts
+	// The run has no journal, so the driver, which has one, decides what follows from the outcome.
+	opts := core.ProcessOpts{LeaveFollowUps: true}
 	if tws, ok := f.Surface.(runtimekit.TaskWorkSurface); ok {
 		opts.Runs = cliRunControl{def: cw.Definition, surf: tws}
 	}

@@ -208,7 +208,8 @@ func viewOf(in Input, data, binary map[string]string, items []map[string]string)
 		},
 		"UIPort": UIPort,
 		// The UI is best effort: a failure restarts it in place and never takes the pod's readiness with it.
-		"UICommand": []string{"sh", "-c", fmt.Sprintf(`while :; do factory -C %s --surface %s ui --addr 0.0.0.0:%d; sleep 5; done`, kubekit.DefinitionDir, in.Surface, UIPort)},
+		// The shell is process 1, which ignores SIGTERM unless it traps it, and would hold the pod for its whole grace period.
+		"UICommand": []string{"sh", "-c", fmt.Sprintf(`trap 'exit 0' TERM; while :; do factory -C %s --surface %s ui --addr 0.0.0.0:%d & wait $!; sleep 5 & wait $!; done`, kubekit.DefinitionDir, in.Surface, UIPort)},
 		"LivenessCommand": []string{"sh", "-c", fmt.Sprintf(
 			`f=%s/%s; [ -f "$f" ] && [ $(( $(date +%%s) - $(stat -c %%Y "$f") )) -lt %d ]`, stateRoot, orchestratorkit.HeartbeatFile, maxAge)},
 		"WebhookPort": in.WebhookPort,
