@@ -81,7 +81,7 @@ func (e *Executor) Caps() runtimekit.Caps {
 	if iso == "" {
 		iso = "container"
 	}
-	return runtimekit.Caps{Isolation: iso, NetworkPolicy: e.cfg.NetworkEnforced, RestoreWorkspace: e.cfg.Reuse}
+	return runtimekit.Caps{Isolation: iso, NetworkPolicy: e.cfg.NetworkEnforced, RestoreWorkspace: e.cfg.Reuse, Relay: true}
 }
 
 // Prepare computes the in-pod workspace and refuses a network policy or pod template this

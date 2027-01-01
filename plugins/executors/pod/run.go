@@ -26,13 +26,14 @@ const (
 
 // runState is one started run. stopped is guarded by Executor.mu.
 type runState struct {
-	ctx     context.Context // cancelled by Stop and Teardown
-	cancel  context.CancelFunc
-	pod     string
-	ws      runtimekit.Workspace
-	cmd     runtimekit.AgentCmd
-	started time.Time
-	stopped bool
+	ctx       context.Context // cancelled by Stop and Teardown
+	cancel    context.CancelFunc
+	stopRelay context.CancelFunc
+	pod       string
+	ws        runtimekit.Workspace
+	cmd       runtimekit.AgentCmd
+	started   time.Time
+	stopped   bool
 }
 
 func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
@@ -104,13 +105,17 @@ func (e *Executor) start(ctx context.Context, entry common.Entry, ws runtimekit.
 	if err := e.applyPolicy(ctx, pod, entry, ws.RunID); err != nil {
 		return fail(err)
 	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	relayCtx, stopRelay := context.WithCancel(runCtx)
+	go e.relay(relayCtx, pod, ws, cmd)
 	if _, err := e.shell(ctx, pod, launchScript(ws)); err != nil {
+		stopRelay()
+		cancel()
 		return fail(fmt.Errorf("launch agent: %w", err))
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	now := e.now()
 	e.mu.Lock()
-	e.runs[ws.RunID] = &runState{ctx: runCtx, cancel: cancel, pod: pod, ws: ws, cmd: cmd, started: now}
+	e.runs[ws.RunID] = &runState{ctx: runCtx, cancel: cancel, stopRelay: stopRelay, pod: pod, ws: ws, cmd: cmd, started: now}
 	e.mu.Unlock()
 	return runtimekit.RunHandle{RunID: ws.RunID, ExternalID: pod, StartedAt: now}, nil
 }
@@ -220,6 +225,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 		out.State = core.RunStateLost
 		return out, nil
 	}
+	defer r.stopRelay()
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(r.ctx, cancel)()

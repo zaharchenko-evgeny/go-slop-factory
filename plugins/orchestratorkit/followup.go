@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -137,7 +138,7 @@ func scanSessionFromOutput(stdout string, parse func([]byte) string) string {
 	return ""
 }
 
-func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string) (runtimekit.AgentCmd, error) {
+func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunID, ag resolvedFollowupAgent, ws runtimekit.Workspace, prompt, resumeID string, runEnv map[string]string) (runtimekit.AgentCmd, error) {
 	rk := runtimekit.Config(tw.d.def)
 	mcps, err := runtimekit.ResolveLocalMCPs(tw.d.def, tw.envName, ag.resolved.Agent, os.Getenv)
 	if err != nil {
@@ -152,6 +153,7 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 		return runtimekit.AgentCmd{}, err
 	}
 	tw.d.runIdentityEnv(env, tw.envName, tw.ref, tw.facts.Task.Stage, ag.nodeName, ws, tw.branch)
+	maps.Copy(env, runEnv)
 	var nodeSettings map[string]any
 	if ag.nodeName != "" {
 		nodeSettings = tw.d.def.Workflow.Nodes[ag.nodeName].Settings
@@ -264,7 +266,13 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 	if _, err := d.j.ClaimRun(ctx, meta.Record()); err != nil {
 		return runtimekit.FollowupResult{}, fmt.Errorf("claim followup run: %w", err)
 	}
-	cmd, err := tw.buildFollowupCmd(ctx, runID, ag, ws, opts.Prompt, resumeID)
+	sockEnv := map[string]string{}
+	stopServing, err := d.serveRun(ctx, meta, ws, false, sockEnv)
+	var cmd runtimekit.AgentCmd
+	if err == nil {
+		defer stopServing()
+		cmd, err = tw.buildFollowupCmd(ctx, runID, ag, ws, opts.Prompt, resumeID, sockEnv)
+	}
 	if err != nil {
 		_ = d.j.FinishRun(context.WithoutCancel(ctx), runID, core.RunStateFailed, "failed", err.Error())
 		return runtimekit.FollowupResult{}, err

@@ -141,6 +141,10 @@ func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *r
 // launch_stage guard of its rules drops one the task already moved past. The driver owns the run's
 // observer session, so this path records none.
 func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string, o *reportOpts, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) (answer string, _ *core.TickResult, err error) {
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	if run.ReportSocket != "" {
+		return a.sendReport(ctx, cw, run, o, rep, jsonOut)
+	}
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
 		return "", nil, err
@@ -153,8 +157,8 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	// Whoever reacts to an outcome must find the commits, so the branch goes first. An action publishes
 	// nothing: the work it interrupts may be half done.
 	if o.what == reportOutcome {
-		if err := pushRunBranch(ctx, f.Engine, cw.Definition, runtimekit.ReadRunEnv(os.Getenv)); err != nil {
-			return "", nil, fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
+		if err := pushRunBranch(ctx, f.Engine, cw.Definition, run); err != nil {
+			return "", nil, notPushed(o, err)
 		}
 	}
 	d := o.delivery(envResolved, ref, rep)
@@ -168,15 +172,39 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	if err != nil {
 		return "", nil, fmt.Errorf("apply %s %s of %s: %w", o.what, o.name, rep.Node, err)
 	}
-	if jsonOut {
-		if err := writeJSON(a.Stdout, pr.Tick); err != nil {
-			return "", pr.Tick, err
+	return a.answerReport(cw, o, pr.Tick, jsonOut)
+}
+
+func notPushed(o *reportOpts, err error) error {
+	return fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
+}
+
+// sendReport is applyReportInRun where the agent reaches neither the tracker nor its token: the commits
+// go from here, where the checkout is, and the driver applies the rest.
+func (a *App) sendReport(ctx context.Context, cw *core.CompiledWorkflow, run runtimekit.RunEnv, o *reportOpts, rep core.OutcomeReport, jsonOut bool) (string, *core.TickResult, error) {
+	if o.what == reportOutcome {
+		if err := pushRunBranch(ctx, nil, cw.Definition, run); err != nil {
+			return "", nil, notPushed(o, err)
 		}
-	} else if pr.Tick != nil {
-		printTickResult(a.Stdout, pr.Tick)
 	}
-	answer, err = a.concludeReport(cw, o, pr.Tick, jsonOut)
-	return answer, pr.Tick, err
+	tick, err := runtimekit.SendReport(ctx, run.ReportSocket, runtimekit.RunReport{Kind: o.what, Name: o.name, Note: rep.Note, Data: rep.Data})
+	if err != nil {
+		return "", nil, fmt.Errorf("apply %s %s of %s: %w", o.what, o.name, rep.Node, err)
+	}
+	return a.answerReport(cw, o, tick, jsonOut)
+}
+
+// answerReport prints what the report applied and concludes it.
+func (a *App) answerReport(cw *core.CompiledWorkflow, o *reportOpts, tick *core.TickResult, jsonOut bool) (string, *core.TickResult, error) {
+	if jsonOut {
+		if err := writeJSON(a.Stdout, tick); err != nil {
+			return "", tick, err
+		}
+	} else if tick != nil {
+		printTickResult(a.Stdout, tick)
+	}
+	answer, err := a.concludeReport(cw, o, tick, jsonOut)
+	return answer, tick, err
 }
 
 // recordReport adds the report to the record of the run, which the driver keeps and `factory trace`

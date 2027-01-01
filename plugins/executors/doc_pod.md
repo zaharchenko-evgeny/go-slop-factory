@@ -159,6 +159,7 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 
 - The agent gets no variable except those from `env`, `secrets`, the template, and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
 - The run's config and skills dirs are copied into the pod at the same absolute paths as on the orchestrator. The executor mounts an `emptyDir` (volume `factory-state`) at the orchestrator's state directory in the agent container, so a non-root agent image can create them; the orchestrator's PVC and journal are never mounted in agent pods.
+- `factory outcome`, `factory do` and `factory ask` reach the orchestrator through a socket in the pod (`FACTORY_REPORT_SOCKET`, `FACTORY_ASK_SOCKET`) that one `kubectl exec` stream of `factory relay` carries. The orchestrator applies the effects, for the task and the node of the run only, so the agent needs neither the tracker nor its token, also with `network.mode: none`. When the stream drops, the command waits up to 30 seconds for the next one; a report that was on its way then fails, and the agent reports again.
 - The agent runs detached with its output in `<config>/agent.log` and its exit code in `<config>/exit`. A dropped `kubectl` stream does not stop it; the orchestrator reconnects from the last byte it read.
 
 ## Idle pods under pressure

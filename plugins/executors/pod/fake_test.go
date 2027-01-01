@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // fakeKube is an in-memory cluster behind the Runner interface. It understands the handful of
@@ -28,7 +29,9 @@ type fakeKube struct {
 	policies    map[string]map[string]any // applied NetworkPolicies by name
 	isLong      func(pod string) bool
 	listIDs     func() []string
-	failFollows int // next N follow calls send half their data, then fail
+	relaySock   string // where the socket of a run appears "in the pod"
+	failRelays  int    // next N relay streams fail at once
+	failFollows int    // next N follow calls send half their data, then fail
 	shellOut    func(pod, script string) (string, error)
 	quotaLeft   int          // next N creates are rejected for the namespace quota
 	statuses    []fakeStatus // served one per `get pod -o json`, the last one repeats
@@ -320,6 +323,15 @@ func (k *fakeKube) upload(p *fakePod, r io.Reader) error {
 
 func (k *fakeKube) script(ctx context.Context, name string, p *fakePod, script string, c kubekit.Call) (kubekit.Result, error) {
 	switch {
+	case strings.HasPrefix(script, "#op:relay"):
+		k.mu.Lock()
+		drop := k.failRelays > 0
+		k.failRelays--
+		k.mu.Unlock()
+		if drop {
+			return kubekit.Result{}, errors.New("error: unexpected EOF: stream closed")
+		}
+		return kubekit.Result{}, runtimekit.RunRelay(ctx, k.relaySock, c.Stdin, c.Stdout)
 	case strings.HasPrefix(script, "#op:launch"):
 		k.mu.Lock()
 		p.log = "hello from " + name + "\nsecond line\n"

@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 // Placement says where a command runs.
@@ -238,6 +241,13 @@ func agentCommands() map[string]command {
 		}),
 		"ask": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdAsk(ctx, c.dir, c.surface, c.args)
+		}),
+		// The pod executor runs it in the pod; people and agents do not.
+		"relay": agentCmd(func(a *App, ctx context.Context, c invocation) error {
+			if len(c.args) != 1 {
+				return &ExitError{Code: 2, Err: errors.New("usage: factory relay <socket>")}
+			}
+			return runtimekit.RunRelay(ctx, c.args[0], a.Stdin, a.Stdout)
 		}),
 		"mcp": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdMCP(ctx, c.dir, c.args)

@@ -3,21 +3,14 @@
 package askkit
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -365,118 +358,45 @@ func HumanRepliesAfter(comments []trackerkit.Comment, questionID string, askedAt
 	return out
 }
 
-// AskSocketRequest is posted from `factory ask` to a local driver's run-scoped Unix socket.
+// AskPath is where the socket of a run takes the questions of its agent.
+const AskPath = "/ask"
+
+// AskSocketRequest is posted from `factory ask` to the socket of its run.
 type AskSocketRequest struct {
 	Event core.Event `json:"event"`
 }
 
-// AskSocketResponse is returned by the local driver's run-scoped Unix socket.
+// AskSocketResponse is what the driver answers.
 type AskSocketResponse struct {
 	Applied int    `json:"applied,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
-// StartAskServer serves POST /ask over a run-scoped Unix domain socket so a running agent on
-// the local surface can apply `ask.requested` immediately through the lock-holding driver.
-func StartAskServer(ctx context.Context, outDir string, handle func(context.Context, core.Event) (int, error)) (string, func(), error) {
-	sockPath := filepath.Join(outDir, "ask.sock")
-	// Unix domain socket sun_path is capped at 104 bytes on macOS; fall back to TempDir when long.
-	if outDir == "" || len(sockPath) >= 95 {
-		var b [6]byte
-		_, _ = rand.Read(b[:])
-		sockPath = filepath.Join(os.TempDir(), "fask-"+hex.EncodeToString(b[:])+".sock")
-	}
-	_ = os.Remove(sockPath)
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("listen ask socket %s: %w", sockPath, err)
-	}
-	_ = os.Chmod(sockPath, 0o600)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ask", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
+// AskHandler takes the questions SendViaAskSocket posts, so the driver, which holds the lock of the
+// task, applies `ask.requested` at once.
+func AskHandler(handle func(context.Context, core.Event) (int, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req AskSocketRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(AskSocketResponse{Error: "decode request: " + err.Error()})
-			return
+		var out AskSocketResponse
+		err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if err == nil {
+			out.Applied, err = handle(r.Context(), req.Event)
 		}
-		applied, err := handle(r.Context(), req.Event)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(AskSocketResponse{Error: err.Error()})
-			return
+			out.Error = err.Error()
 		}
-		_ = json.NewEncoder(w).Encode(AskSocketResponse{Applied: applied})
+		_ = json.NewEncoder(w).Encode(out)
 	})
-
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	stopCh := make(chan struct{})
-	var stopOnce sync.Once
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_ = srv.Serve(ln)
-	}()
-	go func() {
-		defer wg.Done()
-		select {
-		case <-ctx.Done():
-			_ = srv.Close()
-		case <-stopCh:
-		}
-	}()
-
-	cleanup := func() {
-		stopOnce.Do(func() {
-			close(stopCh)
-			_ = srv.Close()
-			_ = ln.Close()
-		})
-		wg.Wait()
-		_ = os.Remove(sockPath)
-	}
-	return sockPath, cleanup, nil
 }
 
-// SendViaAskSocket posts ev to the local driver's run-scoped Unix socket.
+// SendViaAskSocket posts ev to the driver through the socket of the run.
 func SendViaAskSocket(ctx context.Context, sockPath string, ev core.Event) (int, error) {
-	body, err := json.Marshal(AskSocketRequest{Event: ev})
-	if err != nil {
-		return 0, err
-	}
-	tr := &http.Transport{
-		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(dialCtx, "unix", sockPath)
-		},
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/ask", bytes.NewReader(body))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("send via ask socket: %w", err)
-	}
-	defer resp.Body.Close()
 	var out AskSocketResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return 0, fmt.Errorf("decode ask socket response: %w", err)
+	if err := runtimekit.PostRun(ctx, sockPath, AskPath, AskSocketRequest{Event: ev}, &out); err != nil {
+		return 0, err
 	}
-	if resp.StatusCode != http.StatusOK || out.Error != "" {
-		msg := out.Error
-		if msg == "" {
-			msg = resp.Status
-		}
-		return 0, errors.New(msg)
+	if out.Error != "" {
+		return 0, errors.New(out.Error)
 	}
 	return out.Applied, nil
 }

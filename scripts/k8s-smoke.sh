@@ -172,6 +172,12 @@ agents:
       args:
         - -c
         - 'echo quick; factory outcome done --note scripted'
+  chatter:
+    role: worker
+    harness: command
+    settings:
+      binary: /bin/echo
+      args: [hi]
   asker:
     role: worker
     harness: command
@@ -345,7 +351,7 @@ jcheck "the reply is in the task comments" 'any("blue" in c.get("body", "") for 
 
 log "skill section 5: followup, exec, halt, resume, tick, run, logs"
 t4=$(submit "smoke parked" parked)
-jcheck "task followup --json runs an agent turn in a pod" 'd["state"] == "succeeded" and d["exit_code"] == 0' rj task followup "$t4" --prompt "say hi" --agent quick
+jcheck "task followup --json runs an agent turn in a pod" 'd["state"] == "succeeded" and d["exit_code"] == 0' rj task followup "$t4" --prompt "say hi" --agent chatter
 jcheck "task exec -- git status runs in the task's pod workspace" 'd["exit_code"] == 0 and "branch" in d["stdout"].lower()' rj task exec "$t4" -- git status
 wait_for 60 no_agent_pods && ok "followup and exec left no pod behind" || bad "a pod is left: $(agent_pods)"
 if rem task open "$t4" >"$work/open.out" 2>&1; then bad "task open must be refused on a surface with remote state"; else

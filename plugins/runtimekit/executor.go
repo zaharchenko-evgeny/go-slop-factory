@@ -35,6 +35,9 @@ type Caps struct {
 	NetworkPolicy    bool   `json:"network_policy"`
 	RestoreWorkspace bool   `json:"restore_workspace,omitempty"`
 	ReadOnlyMount    bool   `json:"read_only_mount"`
+	// Relay: the executor carries the socket of the run (ServeRun) into the target, where the agent
+	// reaches neither the state of the factory nor its tracker, so the driver applies its reports.
+	Relay bool `json:"relay,omitempty"`
 }
 
 // IsolationRank orders the isolation tiers host < container < microvm; empty is host. Any other
