@@ -12,6 +12,15 @@ nodes:
   tests: { agent: script, output: read-only }
   review-code: { agent: analyst, output: read-only }
   review-security: { agent: analyst, output: read-only }
+  plan-release:
+    agent: analyst
+    output: read-only
+    outcomes:
+      done:
+        do:
+          - state.set: { key: components, value: $run.components }
+  build: { agent: developer }
+  read-licenses: { agent: analyst, output: read-only }
   look-around:
     agent: analyst
     output: read-only
@@ -31,6 +40,17 @@ rules:
           key: $event.payload.message_id
           title: $event.payload.subject
           body: $event.payload
+  - id: release-asked
+    do:
+      - task.create: { key: $event.payload.version, title: $event.payload.title }
+  - id: build
+    do:
+      - subtask.start: { each: $state.components, title: Build $item }
+  - id: customer-answer
+    on: [webhook]
+    when: event.webhook == "customer" && event.payload.agreed
+    do:
+      - message.send: { name: agreed, key: $event.payload.version }
   - id: announce
     do:
       - notify: { title: $task.title, text: The request is ready. }

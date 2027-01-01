@@ -223,7 +223,7 @@ func (c runControl) CancelRun(ctx context.Context, eff core.Effect, facts core.F
 // stage-entry wiring: the engine reads the count for every tick from the journal it was built with.
 func (d *driver) processEvent(ctx context.Context, ev core.Event, opts core.ProcessOpts, rs *runSet) (*core.ProcessResult, error) {
 	opts.Runs = runControl{d: d, rs: rs}
-	return d.eng.ProcessEvent(ctx, ev, nil, opts)
+	return d.dl.ProcessProbe(ctx, d.eng, ev, opts)
 }
 
 // processDelivery drains a durable delivery through the delivery module.

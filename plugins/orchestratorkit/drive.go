@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -196,6 +197,10 @@ func (d *driver) launchStarts(rs *runSet, envName string, ref core.TaskRef, pr *
 	starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
 	var launched []core.RunID
 	for _, eff := range starts {
+		if d.doneBefore(rs.parent, ref, eff, pr.Tick) {
+			starts = slices.DeleteFunc(slices.Clone(starts), func(s core.Effect) bool { return s.Key == eff.Key })
+			continue
+		}
 		if id, ok := rs.launchRun(envName, ref, eff, pr.Tick.Facts); ok {
 			launched = append(launched, id)
 		}

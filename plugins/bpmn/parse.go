@@ -1,6 +1,7 @@
 package bpmn
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -16,12 +17,17 @@ const (
 	kindNode kind = iota // an agent or a script does the step
 	kindUser             // a person does it, or the process waits for a condition
 	kindStep             // effects only, applied with the move that passes the step
-	kindWait             // waits for a condition or a time
+	kindWait             // waits for an event
 	kindExclusive
 	kindParallel
+	kindInclusive
+	kindEventBased
 	kindStart
 	kindEnd
 	kindBoundary
+	kindSub      // a sub-process
+	kindEventSub // a sub-process that an event starts
+	kindCall     // runs another process as a subtask
 )
 
 // kinds maps the supported flow elements. An element that is not here fails the load.
@@ -29,9 +35,10 @@ var kinds = map[string]kind{
 	"task": kindNode, "serviceTask": kindNode, "scriptTask": kindNode, "businessRuleTask": kindNode,
 	"userTask": kindUser, "manualTask": kindUser,
 	"sendTask": kindStep, "intermediateThrowEvent": kindStep,
-	"intermediateCatchEvent": kindWait,
-	"exclusiveGateway":       kindExclusive, "parallelGateway": kindParallel,
+	"intermediateCatchEvent": kindWait, "receiveTask": kindWait,
+	"exclusiveGateway": kindExclusive, "parallelGateway": kindParallel, "inclusiveGateway": kindInclusive, "eventBasedGateway": kindEventBased,
 	"startEvent": kindStart, "endEvent": kindEnd, "boundaryEvent": kindBoundary,
+	"subProcess": kindSub, "adHocSubProcess": kindSub, "callActivity": kindCall,
 }
 
 // drawings carry no behavior: notes, pictures and data shown for the reader.
@@ -41,14 +48,29 @@ var drawings = []string{
 	"dataInputAssociation", "dataOutputAssociation", "inputSet", "outputSet",
 }
 
+const (
+	evTimer      = "timerEventDefinition"
+	evCondition  = "conditionalEventDefinition"
+	evMessage    = "messageEventDefinition"
+	evSignal     = "signalEventDefinition"
+	evError      = "errorEventDefinition"
+	evEscalation = "escalationEventDefinition"
+	evCompensate = "compensateEventDefinition"
+	evTerminate  = "terminateEventDefinition"
+	evLink       = "linkEventDefinition"
+)
+
 // eventDefs lists the event definitions each kind of event may have; "" is an event without one.
 var eventDefs = map[string][]string{
-	"startEvent":             {"", "messageEventDefinition", "timerEventDefinition"},
-	"endEvent":               {"", "messageEventDefinition", "terminateEventDefinition"},
-	"intermediateThrowEvent": {"", "messageEventDefinition"},
-	"intermediateCatchEvent": {"conditionalEventDefinition", "timerEventDefinition"},
-	"boundaryEvent":          {"timerEventDefinition", "errorEventDefinition"},
+	"startEvent":             {"", evMessage, evTimer, evSignal, evCondition, evError, evEscalation},
+	"endEvent":               {"", evMessage, evTerminate, evSignal, evError, evEscalation, evCompensate},
+	"intermediateThrowEvent": {"", evMessage, evSignal, evEscalation, evCompensate, evLink},
+	"intermediateCatchEvent": {evCondition, evTimer, evMessage, evSignal, evLink},
+	"boundaryEvent":          {evTimer, evError, evMessage, evSignal, evCondition, evEscalation, evCompensate},
 }
+
+// definitions are the elements next to the processes that events refer to, with the attribute that names them.
+var definitions = map[string]string{"message": "name", "signal": "name", "error": "errorCode", "escalation": "escalationCode"}
 
 // node is one XML element.
 type node struct {
@@ -86,34 +108,58 @@ func (n node) child(tag string) (node, bool) {
 // element is one flow element of a process.
 type element struct {
 	id, name, tag string
+	doc           string
 	kind          kind
+	home          *process
 	in, out       []*flow
 	defaultFlow   string
 	event         string // event definition, "" when there is none
 	timer         node   // timerEventDefinition
 	condition     string
-	message       string // name of the message a start event waits for
-	errorCode     string
+	ref           string // name of the message, signal or link, or code of the error or escalation
+	passing       bool   // a boundary event or an event sub-process that does not interrupt
 	script        string
 	attachedTo    string
 	boundary      []*element
 	lane          string
+	body          *process // of a sub-process
+	calls         string   // process that a call activity runs
+	repeat        *node    // loop marker
+	many          *many
+	adHoc         bool
+	forUndo       bool // a compensation handler
+	undoes        string
+	stage         string // when it is not the ID
+	label, clear  string // labels to set and to remove when the step is done
+	about         string // what the agent reads about an outcome that leads here
+}
+
+// many makes a subtask for each item.
+type many struct {
+	sequential bool
+	count      int
+	until      string
 }
 
 func (e *element) String() string { return fmt.Sprintf("%s %q", e.tag, e.id) }
 
+// stageID is the stage of a task that is in e.
+func (e *element) stageID() string { return cmp.Or(e.stage, e.id) }
+
+func (e *element) title() string { return cmp.Or(e.name, e.id) }
+
 type flow struct {
-	id, cond string
-	from, to *element
+	id, name, cond string
+	from, to       *element
 }
 
 type process struct {
+	id       string
+	owner    *element // the sub-process that p is the body of
 	elements map[string]*element
 	order    []*element
+	undo     map[string]string // compensation handlers by the boundary event that leads to them
 }
-
-// refs are the names that events refer to, by ID.
-type refs struct{ messages, errorCodes map[string]string }
 
 func parse(raw []byte) ([]*process, error) {
 	var root node
@@ -123,17 +169,10 @@ func parse(raw []byte) ([]*process, error) {
 	if root.tag() != "definitions" {
 		return nil, fmt.Errorf("not a BPMN 2.0 file: the root is <%s>", root.XMLName.Local)
 	}
-	rf := refs{messages: map[string]string{}, errorCodes: map[string]string{}}
+	refs := map[string]string{}
 	for _, c := range root.Children {
-		switch c.tag() {
-		case "message":
-			rf.messages[c.attr("id")] = c.attr("name")
-		case "error":
-			rf.errorCodes[c.attr("id")] = c.attr("errorCode")
-		case "collaboration":
-			if _, ok := c.child("messageFlow"); ok {
-				return nil, errors.New("message flows between pools are not supported: start the other process with task.create")
-			}
+		if attr, ok := definitions[c.tag()]; ok {
+			refs[c.attr("id")] = c.attr(attr)
 		}
 	}
 	var out []*process
@@ -141,8 +180,11 @@ func parse(raw []byte) ([]*process, error) {
 		if c.tag() != "process" {
 			continue
 		}
-		p, err := parseProcess(c, rf)
+		p, err := parseProcess(c, nil, refs)
 		if err != nil {
+			return nil, err
+		}
+		if err := p.simplify(); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -153,15 +195,18 @@ func parse(raw []byte) ([]*process, error) {
 	return out, nil
 }
 
-func parseProcess(n node, rf refs) (*process, error) {
-	p := &process{elements: map[string]*element{}}
+func parseProcess(n node, owner *element, refs map[string]string) (*process, error) {
+	p := &process{id: n.attr("id"), owner: owner, elements: map[string]*element{}, undo: map[string]string{}}
 	var errs []error
 	for _, c := range n.Children {
 		tag := c.tag()
-		if tag == "" || tag == "sequenceFlow" || tag == "laneSet" || slices.Contains(drawings, tag) {
+		if tag == "association" {
+			p.undo[c.attr("sourceRef")] = c.attr("targetRef")
+		}
+		if tag == "" || tag == "sequenceFlow" || tag == "laneSet" || slices.Contains(drawings, tag) || owner != nil && isMarker(tag) {
 			continue
 		}
-		e, err := parseElement(c, rf)
+		e, err := parseElement(c, refs)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -170,8 +215,7 @@ func parseProcess(n node, rf refs) (*process, error) {
 			errs = append(errs, fmt.Errorf("two elements have the id %q", e.id))
 			continue
 		}
-		p.elements[e.id] = e
-		p.order = append(p.order, e)
+		p.add(e)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -179,7 +223,7 @@ func parseProcess(n node, rf refs) (*process, error) {
 	for _, c := range n.Children {
 		switch c.tag() {
 		case "sequenceFlow":
-			errs = append(errs, p.connect(c))
+			errs = append(errs, p.connectNode(c))
 		case "laneSet":
 			p.lanes(c)
 		}
@@ -197,20 +241,35 @@ func parseProcess(n node, rf refs) (*process, error) {
 	return p, errors.Join(errs...)
 }
 
-func (p *process) connect(c node) error {
-	f := &flow{id: c.attr("id"), from: p.elements[c.attr("sourceRef")], to: p.elements[c.attr("targetRef")]}
-	if f.from == nil || f.to == nil {
-		return fmt.Errorf("sequence flow %q connects an unknown element", f.id)
+func (p *process) add(e *element) *element {
+	e.home = p
+	p.elements[e.id] = e
+	p.order = append(p.order, e)
+	return e
+}
+
+func (p *process) connectNode(c node) error {
+	from, to := p.elements[c.attr("sourceRef")], p.elements[c.attr("targetRef")]
+	if from == nil || to == nil {
+		return fmt.Errorf("sequence flow %q connects an unknown element", c.attr("id"))
 	}
-	if cond, ok := c.child("conditionExpression"); ok {
+	cond := ""
+	if text, ok := c.child("conditionExpression"); ok {
 		var err error
-		if f.cond, err = condition(cond.Text); err != nil {
-			return fmt.Errorf("sequence flow %q: %w", f.id, err)
+		if cond, err = condition(text.Text); err != nil {
+			return fmt.Errorf("sequence flow %q: %w", c.attr("id"), err)
 		}
 	}
-	f.from.out = append(f.from.out, f)
-	f.to.in = append(f.to.in, f)
+	f := connect(from, to, cond)
+	f.id, f.name = c.attr("id"), c.attr("name")
 	return nil
+}
+
+func connect(from, to *element, cond string) *flow {
+	f := &flow{from: from, to: to, cond: cond}
+	from.out = append(from.out, f)
+	to.in = append(to.in, f)
+	return f
 }
 
 // condition refuses the expression syntax of other engines, which CEL would report as a syntax error.
@@ -229,7 +288,7 @@ func (p *process) lanes(set node) {
 			switch c.tag() {
 			case "flowNodeRef":
 				if e := p.elements[strings.TrimSpace(c.Text)]; e != nil {
-					e.lane = lane.attr("name")
+					e.setLane(lane.attr("name"))
 				}
 			case "childLaneSet":
 				defer p.lanes(c)
@@ -238,27 +297,37 @@ func (p *process) lanes(set node) {
 	}
 }
 
-func parseElement(c node, rf refs) (*element, error) {
+// setLane names the lane of e and of the steps inside it.
+func (e *element) setLane(name string) {
+	e.lane = name
+	if e.body != nil {
+		for _, in := range e.body.order {
+			in.setLane(name)
+		}
+	}
+}
+
+func isMarker(tag string) bool {
+	return tag == "standardLoopCharacteristics" || tag == "multiInstanceLoopCharacteristics" || tag == "completionCondition"
+}
+
+func parseElement(c node, refs map[string]string) (*element, error) {
 	tag := c.tag()
 	k, ok := kinds[tag]
-	e := &element{id: c.attr("id"), name: c.attr("name"), tag: tag, kind: k, defaultFlow: c.attr("default"), attachedTo: c.attr("attachedToRef")}
+	e := &element{id: c.attr("id"), name: strings.Join(strings.Fields(c.attr("name")), " "), tag: tag, kind: k, defaultFlow: c.attr("default"), attachedTo: c.attr("attachedToRef"),
+		calls: c.attr("calledElement"), forUndo: c.attr("isForCompensation") == "true", adHoc: tag == "adHocSubProcess", passing: c.attr("cancelActivity") == "false" || c.attr("isInterrupting") == "false"}
 	if !ok {
 		return nil, fmt.Errorf("%s is not supported", e)
 	}
 	if e.id == "" {
 		return nil, fmt.Errorf("a %s has no id", tag)
 	}
+	if doc, ok := c.child("documentation"); ok {
+		e.doc = strings.TrimSpace(doc.Text)
+	}
 	for _, ch := range c.Children {
-		switch t := ch.tag(); {
-		case t == "" || slices.Contains(drawings, t):
-		case t == "script" && tag == "scriptTask":
-			e.script = strings.TrimSpace(ch.Text)
-		case strings.HasSuffix(t, "EventDefinition") && e.event == "":
-			if err := e.setEvent(ch, rf); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("%s: %s is not supported", e, t)
+		if err := e.parseChild(ch, refs); err != nil {
+			return nil, err
 		}
 	}
 	if allowed, isEvent := eventDefs[tag]; isEvent && !slices.Contains(allowed, e.event) {
@@ -267,29 +336,53 @@ func parseElement(c node, rf refs) (*element, error) {
 		}
 		return nil, fmt.Errorf("%s: %s is not supported", e, e.event)
 	}
-	if c.attr("isForCompensation") == "true" {
-		return nil, fmt.Errorf("%s: compensation is not supported", e)
+	if tag == "receiveTask" {
+		e.event, e.ref = evMessage, refs[c.attr("messageRef")]
 	}
-	if c.attr("cancelActivity") == "false" {
-		return nil, fmt.Errorf("%s: a non-interrupting boundary event is not supported", e)
+	if k != kindSub {
+		return e, nil
 	}
-	return e, nil
+	if c.attr("triggeredByEvent") == "true" {
+		e.kind = kindEventSub
+	}
+	var err error
+	e.body, err = parseProcess(c, e, refs)
+	return e, err
 }
 
-func (e *element) setEvent(d node, rf refs) (err error) {
+func (e *element) parseChild(ch node, refs map[string]string) error {
+	switch t := ch.tag(); {
+	case t == "completionCondition" && e.adHoc:
+		e.condition = strings.TrimSpace(ch.Text)
+	case isMarker(t) && e.repeat == nil:
+		e.repeat = &ch
+	case t == "" || slices.Contains(drawings, t) || e.kind == kindSub:
+	case t == "script" && e.tag == "scriptTask":
+		e.script = strings.TrimSpace(ch.Text)
+	case strings.HasSuffix(t, "EventDefinition") && e.event == "":
+		return e.setEvent(ch, refs)
+	default:
+		return fmt.Errorf("%s: %s is not supported", e, t)
+	}
+	return nil
+}
+
+func (e *element) setEvent(d node, refs map[string]string) (err error) {
 	e.event = d.tag()
 	switch e.event {
-	case "timerEventDefinition":
+	case evTimer:
 		e.timer = d
-	case "conditionalEventDefinition":
+	case evCondition:
 		c, _ := d.child("condition")
 		if e.condition, err = condition(c.Text); err == nil && e.condition == "" {
 			err = errors.New("the condition is empty")
 		}
-	case "messageEventDefinition":
-		e.message = rf.messages[d.attr("messageRef")]
-	case "errorEventDefinition":
-		e.errorCode = rf.errorCodes[d.attr("errorRef")]
+	case evLink:
+		e.ref = d.attr("name")
+	case evCompensate:
+		e.ref = d.attr("activityRef")
+	default:
+		e.ref = refs[d.attr(strings.TrimSuffix(e.event, "EventDefinition")+"Ref")]
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", e, err)

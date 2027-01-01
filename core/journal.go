@@ -55,6 +55,8 @@ type DeliveryJournal interface {
 	AcceptEvent(ctx context.Context, d Delivery) (fresh bool, err error)
 	// CompleteEvent marks the event done and deletes its stored decisions.
 	CompleteEvent(ctx context.Context, key string) error
+	// ForgetEvent deletes the event, its stored decisions and the record of its applied effects.
+	ForgetEvent(ctx context.Context, key string) error
 	// FailEvent records one failed attempt; the attempt that reaches maxAttempts retires the event
 	// and deletes its stored decisions.
 	FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error)

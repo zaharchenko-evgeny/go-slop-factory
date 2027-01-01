@@ -67,7 +67,7 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 | Filters / preconditions | `Domain.Filter`, `Domain.PreconditionAliases` | vcs `review_state`, `expect: {head: ...}` |
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |
-| Authoring formats | A translation into `WorkflowConfig` that `plugins.LoadDefinition` runs before `Compile` | bpmn `.bpmn` files |
+| Authoring formats | A translation into `WorkflowConfig` that `plugins.LoadDefinition` runs before `Compile` | bpmn `.bpmn` files, on the effects of `processkit` (subtasks, messages, signals, step log) |
 | Providers | `RegisterTracker`, `RegisterSurface`, `RegisterJournal`, `RegisterObserver`, `RegisterRunStats`, slots (`runtimekit.RegisterExecutor/Agent`, `triggerkit.Register` native mapper) | sqlite journal, docker executor, github native trigger |
 | Agent commands | command slot (**not built**) | `factory ask slack "..."` |
 

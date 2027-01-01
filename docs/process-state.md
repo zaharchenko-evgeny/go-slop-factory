@@ -9,6 +9,9 @@ journal keeps only what a tracker cannot: locks, running agents and delivery ret
 | Flag, join of parallel nodes | label | `label.set` | `hasLabel("done:a")` |
 | Short value people filter by | field | `field.set` | `task.fields.Area` |
 | Data for later steps | readable comment | `state.set` | `state.invoice.total` |
+| Work beside the task | subtasks | `subtask.start` | `subtasks.<step>.open` |
+| A message or a signal for the task | label `message:<name>`, `signal:<name>` | `message.send`, `signal.send` | `hasLabel("message:paid")` |
+| How each step ended | comment | `process.log` | |
 
 ## Start a process from an event: `task.create`
 
@@ -51,6 +54,21 @@ error that names the key.
 - Everyone who can read the task can read the state. Do not store a secret, and do not store private data in a shared tracker.
 - Only comments of the factory count, and on GitHub also those of people with access to the repository.
 - There is no lock: two runs that set the same key at once leave the value of one of them.
+
+## Subtasks, messages and the log
+
+A [BPMN diagram](bpmn.md) writes these effects by itself. In YAML they work too:
+
+| Effect | What it does |
+|--------|--------------|
+| `message.send` | Gives `name` to the task with the ID `task`, or with the `key` of its `task.create`. `payload` becomes `state.<name>`. |
+| `signal.send` | Gives `name` to every open task in one of `stages`. |
+| `process.log` | Writes `**<step>:** <result>` and `text` as a comment. |
+| `subtask.start` | Opens the subtasks of a step. The BPMN plugin fills in what it needs beside `title`, `each` and the other arguments of [its rule](bpmn.md#subtasks). |
+| `subtask.cancel` | Moves the open subtasks of `step`, or of all steps, to the stage `cancelled`. |
+
+Two CEL functions help with conditions. `holds(x)` is false where `x` fails, for example on a value nobody set.
+`minutesIn(["a", "b"])` is how long the task has been in these stages without leaving them.
 
 ## Keep the task readable
 

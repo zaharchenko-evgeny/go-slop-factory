@@ -34,6 +34,11 @@ func (Format) Suffix() string { return ".bpmn" }
 // Load adds the processes of files to def.Workflow.
 func (Format) Load(def *core.Definition, files []string) error {
 	tr := newTranslator(def)
+	type source struct {
+		file string
+		p    *process
+	}
+	var all []source
 	for _, file := range files {
 		raw, err := core.ReadDefinitionFile(*def, file)
 		if err != nil {
@@ -44,10 +49,19 @@ func (Format) Load(def *core.Definition, files []string) error {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 		for _, p := range procs {
-			if err := tr.add(p); err != nil {
-				return fmt.Errorf("%s: %w", file, err)
+			all = append(all, source{file, p})
+		}
+	}
+	// A process can call another and wake it with a signal, so all are known before one is translated.
+	for _, step := range []func(*process) error{tr.index, tr.translate} {
+		for _, s := range all {
+			if err := step(s.p); err != nil {
+				return fmt.Errorf("%s: %w", s.file, err)
 			}
 		}
+	}
+	if err := tr.finishSignals(); err != nil {
+		return err
 	}
 	def.Workflow = tr.workflow()
 	return nil

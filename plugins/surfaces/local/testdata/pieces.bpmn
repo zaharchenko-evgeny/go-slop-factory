@@ -1,0 +1,18 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="test">
+  <process id="pieces">
+    <startEvent id="s"/>
+    <callActivity id="all" name="Build all pieces" calledElement="piece"><multiInstanceLoopCharacteristics/></callActivity>
+    <boundaryEvent id="bad" name="A piece broke" attachedToRef="all"><errorEventDefinition errorRef="broken"/></boundaryEvent>
+    <endEvent id="fine"/><endEvent id="sorry"/>
+    <sequenceFlow id="f1" sourceRef="s" targetRef="all"/><sequenceFlow id="f2" sourceRef="all" targetRef="fine"/>
+    <sequenceFlow id="f3" sourceRef="bad" targetRef="sorry"/>
+  </process>
+  <process id="piece">
+    <startEvent id="ps"/><task id="make" name="Make a piece"/>
+    <boundaryEvent id="cannot" attachedToRef="make"><errorEventDefinition/></boundaryEvent>
+    <endEvent id="made"/><endEvent id="not-made"><errorEventDefinition errorRef="broken"/></endEvent>
+    <sequenceFlow id="p1" sourceRef="ps" targetRef="make"/><sequenceFlow id="p2" sourceRef="make" targetRef="made"/>
+    <sequenceFlow id="p3" sourceRef="cannot" targetRef="not-made"/>
+  </process>
+  <error id="broken" errorCode="broken"/>
+</definitions>

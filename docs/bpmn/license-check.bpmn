@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="license-check" isExecutable="true">
+    <bpmn:startEvent id="license-start" name="">
+      <bpmn:outgoing>l1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="read-licenses" name="Read the licenses">
+      <bpmn:incoming>l1</bpmn:incoming>
+      <bpmn:outgoing>l2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="licenses-result" name="Allowed?" default="allowed">
+      <bpmn:incoming>l2</bpmn:incoming>
+      <bpmn:outgoing>allowed</bpmn:outgoing>
+      <bpmn:outgoing>not-allowed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="licenses-fine" name="Fine">
+      <bpmn:incoming>allowed</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="license-forbidden" name="Forbidden">
+      <bpmn:incoming>not-allowed</bpmn:incoming>
+      <bpmn:errorEventDefinition id="license-forbidden_def" errorRef="error_license2" />
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="l1" sourceRef="license-start" targetRef="read-licenses" />
+    <bpmn:sequenceFlow id="l2" sourceRef="read-licenses" targetRef="licenses-result" />
+    <bpmn:sequenceFlow id="allowed" name="yes" sourceRef="licenses-result" targetRef="licenses-fine" />
+    <bpmn:sequenceFlow id="not-allowed" name="no" sourceRef="licenses-result" targetRef="license-forbidden">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">outcome == "forbidden"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmn:error id="error_license2" name="Forbidden license" errorCode="forbidden" />
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="license-check">
+      <bpmndi:BPMNShape id="license-start_di" bpmnElement="license-start">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="125" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read-licenses_di" bpmnElement="read-licenses">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="licenses-result_di" bpmnElement="licenses-result" isMarkerVisible="true">
+        <dc:Bounds x="385" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="365" y="153" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="licenses-fine_di" bpmnElement="licenses-fine">
+        <dc:Bounds x="502" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="475" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="license-forbidden_di" bpmnElement="license-forbidden">
+        <dc:Bounds x="502" y="302" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="475" y="344" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="l1_di" bpmnElement="l1">
+        <di:waypoint x="188" y="200" />
+        <di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="l2_di" bpmnElement="l2">
+        <di:waypoint x="340" y="200" />
+        <di:waypoint x="385" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="allowed_di" bpmnElement="allowed">
+        <di:waypoint x="435" y="200" />
+        <di:waypoint x="502" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="441" y="182" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="not-allowed_di" bpmnElement="not-allowed">
+        <di:waypoint x="410" y="225" />
+        <di:waypoint x="410" y="320" />
+        <di:waypoint x="502" y="320" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="416" y="233" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -814,6 +814,7 @@ func (m *memJournal) CountRuns(context.Context, core.TaskRef) (runtimekit.RunCou
 }
 func (m *memJournal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
 func (m *memJournal) CompleteEvent(context.Context, string) error              { return nil }
+func (m *memJournal) ForgetEvent(context.Context, string) error                { return nil }
 func (m *memJournal) FailEvent(context.Context, string, string, int) (bool, error) {
 	return false, nil
 }

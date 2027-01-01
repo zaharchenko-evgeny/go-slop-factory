@@ -146,6 +146,7 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
 | `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`). |
+| `plugins/processkit` | Subtasks, messages, signals and the step log: the effects of every way to describe a process. |
 | `plugins/orchestratorkit` | The orchestrator runtime a hosting surface embeds: driver, loop, deliveries, recovery, `Submit`, `RunTask`. |
 | `plugins/surfaces/local`, `plugins/surfaces/kubernetes`, `plugins/surfaces/air` | Surfaces `local` (hosts the orchestratorkit runtime as a daemon; one-shot runs), `kubernetes` (hosts the same runtime in a one-replica StatefulSet with its state on a PVC and agent runs as pods; image from the `Dockerfile`, smoke test `scripts/k8s-smoke.sh`) and `air` (JetBrains Air env-configs and automations). |
 | `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
@@ -283,7 +284,8 @@ Setup and observability:
 
 `workflow: [workflow.yaml, process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
 into stages, nodes and rules when the definition loads. Agents, outputs and effects stay in `workflow.yaml` under
-the IDs of the diagram. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
+the IDs of the diagram. Sub-processes, called processes, several instances, messages, signals, compensation and steps
+that an agent picks are supported. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
 
 ## Extend behavior and add a plugin
 
@@ -654,8 +656,8 @@ custom CI platform):
      `Process` → `Settle` (and `Recover` on startup). Open a journal that also implements
      `runtimekit.RunStore` and use
      `RunStore.ClaimRun` instead of tracking started runs in memory.
-   - Never pass a ledger (`ProcessOpts.Ledger`) for synthetic probes or reconcile ticks; their keys repeat
-     across passes.
+   - Process synthetic probes and reconcile ticks with `Deliveries.ProcessProbe`, never with a ledger
+     (`ProcessOpts.Ledger`) of your own; their keys repeat across passes.
 4. **Register the surface and its docs:**
 
 ```go

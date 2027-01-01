@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -181,4 +182,61 @@ func pendingKey(f *fixture, key string) bool {
 		}
 	}
 	return false
+}
+
+// The daemon died after the agent applied its outcome and before it recorded the end of the run. The
+// journal replays the start, and the label on the task says that the work is done.
+func TestReplayedStartIsSkippedWhenTheAgentWasDone(t *testing.T) {
+	for _, done := range []bool{true, false} {
+		f := newFixture(t, devScript)
+		f.writeTask("T-1", "Add main", "checks")
+		f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
+		f.def.Workflow = core.WorkflowConfig{
+			Stages: core.StagesConfig{Final: []string{"over"}, Working: map[string]core.WorkingStageSpec{"checks": {Node: "bot", Timeout: "1h"}}},
+			Nodes: map[string]core.NodeSpec{"bot": {Agent: "bot", On: []string{core.EventStageChanged}, When: `task.stage == "checks" && !hasLabel("done:bot")`,
+				Config: map[string]any{"output": "read-only"}, Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"label.set": "done:bot"}}}}}},
+		}
+		ctx := context.Background()
+		tr, err := f.reg.NewTracker("tasks", f.def.Factory.Trackers["tasks"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			if err := tr.Apply(ctx, core.Effect{Kind: trackerkit.EffectLabelSet, Target: core.Ref{Kind: "task", Tracker: "tasks", ID: "T-1"}, Args: map[string]any{"value": "done:bot"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		j := f.journal()
+		wake := core.Delivery{Event: core.Event{Key: "wake", Kind: core.EventStageChanged, Environment: "main", Task: f.ref(), Data: map[string]any{"stage": "checks"}}}
+		if _, err := j.AcceptEvent(ctx, wake); err != nil {
+			t.Fatal(err)
+		}
+		start := core.Effect{Key: "start-1", Kind: core.EffectRunStart, Args: map[string]any{"node": "bot"}, Expect: map[string]any{"stage": "checks"}}
+		if err := j.StoreDecision(ctx, "wake", "main|wake", []core.Effect{start}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := j.ClaimRun(ctx, runtimekit.RunRecord{RunID: "run-1", Factory: "testfactory", Environment: "main", Tracker: "tasks", TaskID: "T-1",
+			Stage: "checks", Node: "bot", StartKey: "start-1", State: core.RunStateRunning}); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		j.Close()
+		want := 2
+		if done {
+			want = 1
+		}
+		runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the replay did not end", func(runs []runtimekit.RunRecord) bool {
+			return len(runs) == want && !runs[0].Active() && !runs[want-1].Active() && !f.pending("wake")
+		})
+		if len(runs) != want {
+			t.Errorf("done = %v: runs %+v, want %d", done, runs, want)
+		}
+	}
+}
+
+func (f *fixture) pending(key string) bool {
+	sd, _ := statekit.NewStateDir(f.def.Factory.Name)
+	j := openSqlite(f.t, f.reg, sd.File(statekit.DefaultJournalFile))
+	defer j.Close()
+	all, err := j.PendingEvents(context.Background())
+	return err != nil || slices.ContainsFunc(all, func(d core.Delivery) bool { return d.Event.Key == key })
 }

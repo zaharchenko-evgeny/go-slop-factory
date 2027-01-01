@@ -25,8 +25,8 @@ type ProcessOpts struct {
 	// ProcessResult.Starts, and run.cancel fails.
 	Runs RunControl
 	// Ledger stores the decision of each tick and skips effects already applied for the root event
-	// key. Only durable deliveries set it: synthetic keys (probes, reconcile ticks) repeat across
-	// drives and would skip real work.
+	// key. Only Deliveries sets it, which also gives a probe a key of its own: the keys of probes
+	// repeat across drives and would skip real work.
 	Ledger EffectLedger
 }
 

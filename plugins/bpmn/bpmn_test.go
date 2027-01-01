@@ -12,7 +12,9 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/bpmn"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
@@ -43,7 +45,7 @@ func load(t *testing.T, workflow string, process ...string) (core.Definition, er
 	dir := t.TempDir()
 	for name, body := range map[string]string{"factory.yaml": factoryYAML, "workflow.yaml": workflow,
 		"p.bpmn": `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:other="http://example.com">
-<message id="m" name="mail"/><error id="err" errorCode="blocked"/><process id="p">` + strings.Join(process, "\n") + `</process></definitions>`} {
+<message id="m" name="mail"/><error id="err" errorCode="blocked"/><signal id="sig" name="stop"/><escalation id="esc" escalationCode="ask-boss"/><process id="p">` + strings.Join(process, "\n") + `</process></definitions>`} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -57,8 +59,13 @@ func compile(t *testing.T, workflow string, process ...string) *core.CompiledWor
 	if err != nil {
 		t.Fatal(err)
 	}
+	return compileDef(t, def)
+}
+
+func compileDef(t *testing.T, def core.Definition) *core.CompiledWorkflow {
+	t.Helper()
 	reg := core.NewRegistry()
-	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), runtimekit.Plugin(), bpmn.Plugin()} {
+	for _, p := range []core.Plugin{trackerkit.Plugin(), triggerkit.Plugin(), runtimekit.Plugin(), state.Plugin(), processkit.Plugin()} {
 		if err := reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -223,13 +230,13 @@ func TestUnsupportedDiagramsFail(t *testing.T) {
 		name, workflow, want string
 		process              []string
 	}{
-		{"element", wf, `subProcess "sub" is not supported`, with(`<task id="a"/><subProcess id="sub"/>`)},
-		{"gateway", wf, `inclusiveGateway "i" is not supported`, with(`<task id="a"/><inclusiveGateway id="i"/>`)},
-		{"loop marker", wf, `multiInstanceLoopCharacteristics is not supported`, with(`<task id="a"><multiInstanceLoopCharacteristics/></task>`)},
-		{"event kind", wf, `signalEventDefinition is not supported`, with(`<task id="a"/><intermediateThrowEvent id="t"><signalEventDefinition/></intermediateThrowEvent>`)},
+		{"element", wf, `transaction "sub" is not supported`, with(`<task id="a"/><transaction id="sub"/>`)},
+		{"gateway", wf, `complexGateway "i" is not supported`, with(`<task id="a"/><complexGateway id="i"/>`)},
+		{"many without a list", wf, `say for what`, with(`<task id="a"><multiInstanceLoopCharacteristics/></task>`)},
+		{"event kind", wf, `cancelEventDefinition is not supported`, with(`<task id="a"/><endEvent id="t"><cancelEventDefinition/></endEvent>`)},
 		{"catch without a condition", wf, `needs one of`, with(`<task id="a"/><intermediateCatchEvent id="t"/>`)},
-		{"non-interrupting", wf, `non-interrupting`, with(`<userTask id="a"/><boundaryEvent id="t" attachedToRef="a" cancelActivity="false"><timerEventDefinition/></boundaryEvent>`)},
-		{"compensation", wf, `compensation`, with(`<task id="a" isForCompensation="true"/>`)},
+		{"non-interrupting", wf, `open a task there with task.create`, with(`<task id="a"/><task id="b"/><boundaryEvent id="t" attachedToRef="a" cancelActivity="false"><timerEventDefinition><timeDuration>PT1H</timeDuration></timerEventDefinition></boundaryEvent>`, flow("3", "t", "b"), flow("4", "b", "done"))},
+		{"compensation in the flow", wf, `is for compensation`, with(`<task id="a" isForCompensation="true"/>`)},
 		{"no agent", ``, `has no agent`, with(`<task id="a"/>`)},
 		{"person without a way out", ``, `say how a person finishes it`, with(`<userTask id="a"/>`)},
 		{"generated id", ``, `readable id`, []string{`<startEvent id="s"/><task id="Activity_0x1y2z3"/><endEvent id="done"/>`, flow("1", "s", "Activity_0x1y2z3"), flow("2", "Activity_0x1y2z3", "done")}},
@@ -249,9 +256,14 @@ func TestUnsupportedDiagramsFail(t *testing.T) {
 		{"mixed conditions", wf, `does not test an outcome`, gate(`default="3"`, flow("3", "g", "done"), flow("4", "g", "no", `outcome == "x"`), flow("5", "g", "no", `hasLabel("y")`))},
 		{"outcome nobody takes", `nodes: { a: { agent: bot, outcomes: { odd: {} } } }`, `no flow takes the outcome "odd"`, gate("", flow("3", "g", "done", `outcome == "x"`), flow("4", "g", "no", `outcome == "y"`))},
 		{"loop without a stop", wf, `loop without a step that waits`, []string{`<startEvent id="s"/><exclusiveGateway id="x"/><exclusiveGateway id="y"/>`, flow("1", "s", "x"), flow("2", "x", "y"), flow("3", "y", "x")}},
-		{"branch without a join", wf, `one parallel gateway that only joins`, []string{`<startEvent id="s"/><parallelGateway id="f"/><task id="a"/><task id="b"/><parallelGateway id="j"/><parallelGateway id="k"/><endEvent id="done"/>`,
+		{"branch without a join", wf, `one gateway of the same kind that only joins`, []string{`<startEvent id="s"/><parallelGateway id="f"/><task id="a"/><task id="b"/><parallelGateway id="j"/><parallelGateway id="k"/><endEvent id="done"/>`,
 			flow("1", "s", "f"), flow("2", "f", "a"), flow("3", "f", "b"), flow("4", "a", "j"), flow("5", "b", "k"), flow("6", "j", "done"), flow("7", "k", "done")}},
-		{"timer on an agent", wf, `works on a user task`, with(`<task id="a"/><boundaryEvent id="t" attachedToRef="a"><timerEventDefinition><timeDuration>PT1H</timeDuration></timerEventDefinition></boundaryEvent>`, flow("3", "t", "done"))},
+		{"repeating timer", wf, `needs a duration`, with(`<task id="a"/><boundaryEvent id="t" attachedToRef="a"><timerEventDefinition><timeCycle>R3/PT1H</timeCycle></timerEventDefinition></boundaryEvent>`, flow("3", "t", "done"))},
+		{"error nobody catches", wf, `add a boundary error event`, with(`<callActivity id="a" calledElement="q"/></process><process id="q"><startEvent id="qs"/><task id="b"/><endEvent id="broken"><errorEventDefinition errorRef="err"/></endEvent>`, flow("3", "qs", "b"), flow("4", "b", "broken"))},
+		{"list with the name of its step", wf + "\nrules: [{ id: a, do: [{ subtask.start: { each: $state.a } }] }]", `keep the list under another name`, with(`<task id="a"><multiInstanceLoopCharacteristics/></task>`)},
+		{"unknown process", wf, `no file of the factory has a process with the id "ghost"`, with(`<callActivity id="a" calledElement="ghost"/>`)},
+		{"signal nobody waits for", wf, `nothing waits for the signal`, with(`<intermediateThrowEvent id="a"><signalEventDefinition signalRef="sig"/></intermediateThrowEvent>`)},
+		{"free choice without a limit", wf, `set settings.limits.agent_runs_per_ticket`, with(`<adHocSubProcess id="a"><task id="b"/></adHocSubProcess>`)},
 		{"bad duration", `stages: { waiting: { a: { wait: "true" } } }`, `not "1 hour"`, with(`<userTask id="a"/><boundaryEvent id="t" attachedToRef="a"><timerEventDefinition><timeDuration>1 hour</timeDuration></timerEventDefinition></boundaryEvent>`, flow("3", "t", "done"))},
 		{"timer start opens no task", wf, `need one task.create`, []string{`<startEvent id="s"><timerEventDefinition><timeCycle>0 * * * *</timeCycle></timerEventDefinition></startEvent><task id="a"/><task id="b"/><endEvent id="done"/>`,
 			flow("1", "s", "a"), flow("2", "a", "b"), flow("3", "b", "done")}},

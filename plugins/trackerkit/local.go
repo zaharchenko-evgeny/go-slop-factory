@@ -56,6 +56,15 @@ type Task struct {
 	Body       string            `yaml:"-" json:"body,omitempty"`
 }
 
+// entered returns when the task entered its stage, zero when a person wrote the stage into the task and
+// nothing has recorded that yet.
+func (t *Task) entered() time.Time {
+	if n := len(t.History); n > 0 && t.History[n-1].Stage != t.Stage {
+		return time.Time{}
+	}
+	return t.StageSince
+}
+
 // Store persists tasks. Implementations need not be goroutine-safe: Base serializes access.
 type Store interface {
 	Init(ctx context.Context) error
@@ -165,7 +174,7 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 	}
 	f := core.TaskFacts{
 		ID: t.ID, Tracker: b.name, Title: t.Title, Stage: t.Stage,
-		Fields: core.CloneMap(t.Fields), StageSince: t.StageSince, Closed: t.Closed, URL: b.store.URL(t.ID),
+		Fields: core.CloneMap(t.Fields), StageSince: t.entered(), Closed: t.Closed, URL: b.store.URL(t.ID),
 	}
 	if f.Fields == nil {
 		f.Fields = map[string]string{}
@@ -268,6 +277,10 @@ func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
 		return err
 	}
 	now := b.Now()
+	if leaves := eff.Kind == core.EffectStageSet && ArgValue(eff) != t.Stage; t.Stage != "" && t.entered().IsZero() && !leaves {
+		t.StageSince = now
+		t.History = append(t.History, Transition{Stage: t.Stage, At: now, By: "human"})
+	}
 	if err := b.mutate(ctx, t, eff, now); err != nil {
 		return err
 	}

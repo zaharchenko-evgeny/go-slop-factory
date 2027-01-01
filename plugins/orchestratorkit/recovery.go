@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,6 +129,25 @@ func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) error {
 	}
 	d.removeStaleWorkspace(bg, id)
 	return nil
+}
+
+// doneBefore reports whether the work of a replayed start is done: its run was lost with the daemon, and
+// the task no longer asks for the node. An agent applies its outcome before its run ends, so a crash in
+// between leaves a run that looks lost.
+func (d *driver) doneBefore(ctx context.Context, ref core.TaskRef, start core.Effect, tick *core.TickResult) bool {
+	if ref.ID == "" {
+		return false
+	}
+	runs, err := d.j.ListRuns(ctx, 0)
+	if err != nil || !slices.ContainsFunc(runs, func(r runtimekit.RunRecord) bool {
+		return r.StartKey == start.Key && r.State == core.RunStateLost
+	}) {
+		return false
+	}
+	due, _ := core.Decide(d.cw, tick.Facts, tick.Event)
+	return !slices.ContainsFunc(due, func(eff core.Effect) bool {
+		return eff.Kind == core.EffectRunStart && str(eff.Args["node"]) == str(start.Args["node"])
+	})
 }
 
 func (d *driver) pendingRunFinishes(ctx context.Context) (map[string]core.Delivery, error) {

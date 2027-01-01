@@ -4,12 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
 const (
@@ -21,28 +20,31 @@ const (
 	personTimeout = "8760h"
 )
 
-// generatedID matches the IDs that modelers make up, such as Activity_0x1y2z3.
-var generatedID = regexp.MustCompile(`_[01][0-9a-z]{6}$`)
-
 type effects = []map[string]any
 
 // translator adds processes to a workflow. Entries of workflow.yaml that carry the ID of an element
 // complete it; all others stay as they are.
 type translator struct {
-	def      *core.Definition
-	wf       core.WorkflowConfig
-	details  map[string]core.RawRule // the rules of workflow.yaml by ID
-	used     map[string]bool         // rule IDs that complete an element
-	taken    map[string]bool         // element IDs of the processes added so far
-	rules    []core.RawRule
-	branched map[string]bool // nodes inside a parallel block
-	timed    map[string]bool // nodes started by a timer
+	def     *core.Definition
+	wf      core.WorkflowConfig
+	given   map[string]core.WaitingStageSpec // the waiting stages of workflow.yaml
+	details map[string]core.RawRule          // the rules of workflow.yaml by ID
+	used    map[string]bool                  // rule IDs that complete an element
+	taken   map[string]bool                  // stages and names of the processes
+	rules   []core.RawRule
+	procs   map[string]*process
+	forks   map[*element]*fork
+	inside  map[*element]bool // part of the stage of a gateway
+	timed   map[*element]bool // started by a timer
+	signals map[string]*signal
+	opening map[string]bool // signals whose start events are being translated
 }
 
 func newTranslator(def *core.Definition) *translator {
 	wf := def.Workflow
-	t := &translator{def: def, wf: wf, details: map[string]core.RawRule{}, used: map[string]bool{}, taken: map[string]bool{},
-		branched: map[string]bool{}, timed: map[string]bool{}}
+	t := &translator{def: def, wf: wf, given: wf.Stages.Waiting, details: map[string]core.RawRule{}, used: map[string]bool{}, taken: map[string]bool{},
+		procs: map[string]*process{}, forks: map[*element]*fork{}, inside: map[*element]bool{}, timed: map[*element]bool{},
+		signals: map[string]*signal{}, opening: map[string]bool{}}
 	t.wf.Nodes = orEmpty(wf.Nodes)
 	t.wf.Stages = core.StagesConfig{Final: slices.Clone(wf.Stages.Final), Waiting: orEmpty(wf.Stages.Waiting), Working: orEmpty(wf.Stages.Working)}
 	for _, r := range wf.Rules {
@@ -73,88 +75,25 @@ func (t *translator) workflow() core.WorkflowConfig {
 	return out
 }
 
-// add translates one process. Stage and node names are element IDs, so they must be unique and readable.
-func (t *translator) add(p *process) error {
+// translate adds the rules of p. Every process must be indexed before.
+func (t *translator) translate(p *process) error {
 	var errs []error
 	for _, e := range p.order {
-		if t.taken[e.id] {
-			errs = append(errs, fmt.Errorf("%s: another process uses this id", e))
-		}
-		t.taken[e.id] = true
-		if generatedID.MatchString(e.id) && t.named(e) {
-			errs = append(errs, fmt.Errorf("%s: give it a readable id, people see it as the stage of the task", e))
-		}
-	}
-	errs = append(errs, checkReachable(p))
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	for _, e := range p.order {
-		switch {
-		case e.kind == kindStart && e.event == "timerEventDefinition":
+		if e.kind == kindStart && e.event == evTimer && p.owner == nil {
 			errs = append(errs, t.timerStart(e))
-		case e.kind == kindParallel && len(e.out) > 1:
-			errs = append(errs, t.parallel(e))
 		}
-	}
-	if err := errors.Join(errs...); err != nil {
-		return err
 	}
 	for _, e := range p.order {
 		errs = append(errs, t.element(e))
-	}
-	return errors.Join(errs...)
-}
-
-// named reports whether the ID of e reaches the tracker or workflow.yaml.
-func (t *translator) named(e *element) bool {
-	switch e.kind {
-	case kindNode, kindUser, kindWait, kindEnd:
-		return true
-	case kindExclusive:
-		return isSplit(e) && !isOutcomeGateway(e)
-	case kindParallel:
-		return len(e.out) > 1
-	case kindStart:
-		return e.event == "messageEventDefinition"
-	}
-	return false
-}
-
-func checkReachable(p *process) error {
-	seen := map[*element]bool{}
-	var visit func(e *element)
-	visit = func(e *element) {
-		if seen[e] {
-			return
-		}
-		seen[e] = true
-		for _, f := range e.out {
-			visit(f.to)
-		}
-		for _, b := range e.boundary {
-			visit(b)
-		}
-	}
-	for _, e := range p.order {
-		if e.kind == kindStart {
-			visit(e)
-		}
-	}
-	if len(seen) == 0 {
-		return errors.New("the process has no start event")
-	}
-	var errs []error
-	for _, e := range p.order {
-		if !seen[e] {
-			errs = append(errs, fmt.Errorf("%s cannot be reached from a start event", e))
+		if e.body != nil {
+			errs = append(errs, t.translate(e.body))
 		}
 	}
 	return errors.Join(errs...)
 }
 
 func (t *translator) element(e *element) error {
-	if t.branched[e.id] || t.timed[e.id] {
+	if t.inside[e] || t.timed[e] {
 		return nil
 	}
 	switch e.kind {
@@ -163,35 +102,60 @@ func (t *translator) element(e *element) error {
 	case kindUser:
 		return t.userStep(e)
 	case kindWait:
-		cond := e.condition
-		if e.event == "timerEventDefinition" {
-			minutes, err := duration(e)
-			if err != nil {
-				return err
-			}
-			cond = olderThan(minutes)
+		cond, clear, err := t.condition(e, e.stageID(), nil)
+		if err != nil {
+			return err
 		}
-		return t.wait(e, cond)
+		return t.wait(e, cond, clear)
+	case kindCall:
+		return t.subtaskStep(e)
+	case kindSub:
+		if t.subtask(e) {
+			return t.subtaskStep(e)
+		}
+	case kindEventBased:
+		return t.firstEvent(e)
+	case kindParallel, kindInclusive:
+		if isSplit(e) {
+			return t.fork(e)
+		}
 	case kindExclusive:
 		if isSplit(e) && !isOutcomeGateway(e) {
 			return t.choice(e)
 		}
 	case kindEnd:
-		if len(e.out) > 0 {
-			return fmt.Errorf("%s: nothing may follow an end event", e)
-		}
-		if _, clash := t.wf.Stages.Waiting[e.id]; clash {
-			return fmt.Errorf("%s: workflow.yaml declares this stage as waiting", e)
-		}
-		if !slices.Contains(t.wf.Stages.Final, e.id) {
-			t.wf.Stages.Final = append(t.wf.Stages.Final, e.id)
-		}
+		return t.end(e)
 	case kindStart:
-		if e.event == "messageEventDefinition" {
+		switch {
+		case e.home.owner != nil: // the sub-process or the event leads here
+			return nil
+		case e.event == evMessage:
 			return t.messageStart(e)
+		case e.event == evCondition, e.event == evError, e.event == evEscalation:
+			return fmt.Errorf("%s: only an event sub-process can start with this event", e)
 		}
 		_, err := t.routeAfter(e)
 		return err
+	}
+	return nil
+}
+
+func (t *translator) end(e *element) error {
+	if len(e.out) > 0 {
+		return fmt.Errorf("%s: nothing may follow an end event", e)
+	}
+	if next, err := t.after(e); err != nil || next != nil {
+		return err
+	}
+	return t.final(e, e.id)
+}
+
+func (t *translator) final(e *element, stage string) error {
+	if _, clash := t.wf.Stages.Waiting[stage]; clash {
+		return fmt.Errorf("%s: workflow.yaml declares this stage as waiting", e)
+	}
+	if !slices.Contains(t.wf.Stages.Final, stage) {
+		t.wf.Stages.Final = append(t.wf.Stages.Final, stage)
 	}
 	return nil
 }
@@ -211,9 +175,10 @@ func (e *element) next() (*element, error) {
 
 // route is the way to the next place a task stays in: the effects of the steps passed on the way and the stage.
 type route struct {
-	do    effects
-	stage string
-	end   bool // the stage is an end event
+	do     effects
+	stage  string
+	end    bool // the stage is an end event
+	failed bool // an error or an escalation leads here, so the step is not done
 }
 
 // move returns the effects that bring a task to r.
@@ -222,45 +187,94 @@ func (r route) move() effects { return slices.Concat(r.do, effects{{core.EffectS
 // route follows the flow from e, e included, to the first element a task stays in.
 func (t *translator) route(e *element) (route, error) {
 	var r route
-	for range len(t.taken) + 1 {
-		switch e.kind {
-		case kindStep, kindEnd:
-			do, err := t.stepEffects(e)
-			if err != nil {
-				return r, err
-			}
-			r.do = append(r.do, do...)
-			if e.kind == kindEnd {
-				r.stage, r.end = e.id, true
-				return r, nil
-			}
-		case kindNode, kindUser, kindWait:
-			r.stage = e.id
-			return r, nil
-		case kindExclusive:
-			if isOutcomeGateway(e) {
-				return r, fmt.Errorf("%s: conditions on `outcome` work only right after a step that reports one", e)
-			}
-			if isSplit(e) {
-				r.stage = e.id
-				return r, nil
-			}
-		case kindParallel:
-			if !isSplit(e) {
-				return r, fmt.Errorf("%s: a parallel gateway joins only the branches that one parallel gateway split", e)
-			}
-			r.stage = e.id
-			return r, nil
-		default:
-			return r, fmt.Errorf("a flow must not lead to %s", e)
-		}
-		next, err := e.next()
-		if err != nil {
+	for range 4*len(t.taken) + 4 {
+		next, err := t.pass(e, &r)
+		if err != nil || next == nil {
 			return r, err
 		}
 		e = next
 	}
 	return r, fmt.Errorf("%s: the flow is a loop without a step that waits", e)
+}
+
+// pass adds the effects of e to r and returns the element behind it, or nil when the task stays in e.
+func (t *translator) pass(e *element, r *route) (*element, error) {
+	switch e.kind {
+	case kindStep, kindEnd:
+		do, err := t.stepEffects(e)
+		if err != nil {
+			return nil, err
+		}
+		r.do = append(r.do, do...)
+		if e.kind == kindStep && e.event != evEscalation {
+			return e.next()
+		}
+		return t.leave(e, r)
+	case kindSub:
+		if t.subtask(e) {
+			break
+		}
+		return e.body.start().next()
+	case kindExclusive:
+		if isOutcomeGateway(e) {
+			return nil, fmt.Errorf("%s: conditions on `outcome` work only right after a step that reports one", e)
+		}
+		if !isSplit(e) {
+			return e.next()
+		}
+	case kindParallel, kindInclusive:
+		if !isSplit(e) {
+			return nil, fmt.Errorf("%s: this gateway joins only the branches that one gateway of its kind split", e)
+		}
+	case kindNode, kindUser, kindWait, kindCall, kindEventBased:
+	default:
+		return nil, fmt.Errorf("a flow must not lead to %s", e)
+	}
+	r.stage = e.stageID()
+	if e.kind == kindInclusive {
+		r.stage = choiceStage(e)
+	}
+	return nil, nil
+}
+
+// leave is pass for an end event and for an escalation, which a surrounding scope may catch.
+func (t *translator) leave(e *element, r *route) (*element, error) {
+	if h := t.catcher(e.home, e.event, e.ref); h != nil && h.passing {
+		do, err := t.sideEffects(h)
+		if err != nil {
+			return nil, err
+		}
+		r.do = append(r.do, do...)
+	}
+	if e.kind == kindStep {
+		if h := t.catcher(e.home, e.event, e.ref); h != nil && !h.passing {
+			return h.next()
+		}
+		return e.next()
+	}
+	next, err := t.after(e)
+	if err == nil && next == nil {
+		r.stage, r.end = e.id, true
+	}
+	return next, err
+}
+
+// after is where the process goes on behind the end event e: an element, or nil when the task ends.
+func (t *translator) after(e *element) (*element, error) {
+	if h := t.catcher(e.home, e.event, e.ref); h != nil && !h.passing {
+		return h.next()
+	}
+	if e.event == evError {
+		return nil, nil
+	}
+	for p := e.home; ; p = p.owner.home {
+		switch {
+		case p.owner == nil || t.subtask(p.owner):
+			return nil, nil
+		case p.owner.kind == kindSub:
+			return p.owner.next()
+		}
+	}
 }
 
 // routeAfter is the route behind the only flow that leaves e.
@@ -272,20 +286,36 @@ func (t *translator) routeAfter(e *element) (route, error) {
 	return t.route(next)
 }
 
-// stepEffects are the effects that workflow.yaml gives to a step without a run, under rules.<id>.
+// stepEffects are the effects that workflow.yaml gives to a step without a run, under rules.<id>, and
+// those of the signal it throws.
 func (t *translator) stepEffects(e *element) (effects, error) {
 	r, ok := t.details[e.id]
-	if !ok {
-		if e.event != "" && e.event != "terminateEventDefinition" || e.tag == "sendTask" {
-			return nil, fmt.Errorf("%s: say what it sends: add a rule with id %s and a `do` list to workflow.yaml", e, e.id)
-		}
-		return nil, nil
+	if !ok && (e.event == evMessage || e.tag == "sendTask") {
+		return nil, fmt.Errorf("%s: say what it sends: add a rule with id %s and a `do` list to workflow.yaml", e, e.id)
 	}
 	t.used[e.id] = true
 	if len(r.On) > 0 || r.When != "" || len(r.Environments) > 0 {
 		return nil, fmt.Errorf("%s: rule %q may have only `do`, the diagram decides when it applies", e, e.id)
 	}
-	return slices.Clone(r.Do), checkNoMove(e, r.Do)
+	do := slices.Clone(r.Do)
+	for i, eff := range do {
+		if args, ok := eff[processkit.EffectMessageSend].(map[string]any); ok && args["name"] == nil && e.ref != "" {
+			args = maps.Clone(args)
+			args["name"] = e.ref
+			do[i] = map[string]any{processkit.EffectMessageSend: args}
+		}
+	}
+	if e.event == evSignal {
+		signal, err := t.throw(e)
+		if err != nil {
+			return nil, err
+		}
+		do = append(do, signal...)
+	}
+	if e.clear != "" {
+		do = append(do, map[string]any{trackerkit.EffectLabelUnset: e.clear})
+	}
+	return do, checkNoMove(e, r.Do)
 }
 
 func checkNoMove(e *element, do effects) error {
@@ -307,12 +337,12 @@ func (t *translator) rule(id, when string, do effects, on ...string) {
 }
 
 // wait keeps the task in the stage of e until cond holds.
-func (t *translator) wait(e *element, cond string) error {
+func (t *translator) wait(e *element, cond string, clear effects) error {
 	r, err := t.routeAfter(e)
 	if err != nil {
 		return err
 	}
-	limit, err := t.deadline(e)
+	guard, err := t.watch(e, e.cleanup(), false)
 	if err != nil {
 		return err
 	}
@@ -321,103 +351,16 @@ func (t *translator) wait(e *element, cond string) error {
 			return err
 		}
 	}
-	t.wf.Stages.Waiting[e.id] = core.WaitingStageSpec{Wait: cond}
-	when := fmt.Sprintf("%s && (%s)", inStage(e.id), cond)
-	if limit != "" {
-		when = fmt.Sprintf("%s && !(%s) && (%s)", inStage(e.id), limit, cond)
-	}
-	t.rule(e.id, when, r.move(), waitKinds()...)
+	t.wf.Stages.Waiting[e.stageID()] = core.WaitingStageSpec{Wait: cond}
+	t.rule(e.id, fmt.Sprintf("%s%s && (%s)", inStage(e.stageID()), guard, cond),
+		slices.Concat(clear, e.cleanup(), e.done(), logStep(e, "done", ""), r.move()), waitKinds()...)
 	return nil
 }
 
 // newWaiting refuses a stage of workflow.yaml whose condition the diagram sets.
 func (t *translator) newWaiting(e *element) error {
-	if _, ok := t.wf.Stages.Waiting[e.id]; ok {
+	if _, ok := t.wf.Stages.Waiting[e.stageID()]; ok {
 		return fmt.Errorf("%s: remove stages.waiting.%s from workflow.yaml, the diagram has the condition", e, e.id)
 	}
 	return nil
-}
-
-// deadline adds the rule of the boundary timer of e and returns the condition under which it fires.
-func (t *translator) deadline(e *element) (string, error) {
-	var limit string
-	for _, b := range e.boundary {
-		if b.event != "timerEventDefinition" {
-			continue
-		}
-		if limit != "" {
-			return "", fmt.Errorf("%s has two boundary timers, one is supported", e)
-		}
-		minutes, err := duration(b)
-		if err != nil {
-			return "", err
-		}
-		r, err := t.routeAfter(b)
-		if err != nil {
-			return "", err
-		}
-		limit = olderThan(minutes)
-		t.rule(b.id, fmt.Sprintf("%s && %s", inStage(e.id), limit), r.move(), waitKinds()...)
-	}
-	return limit, nil
-}
-
-func (t *translator) messageStart(e *element) error {
-	next, err := t.routeAfter(e)
-	if err != nil {
-		return err
-	}
-	if e.message == "" {
-		return fmt.Errorf("%s needs a message: its name is a webhook of factory.yaml or an event kind", e)
-	}
-	r, ok := t.details[e.id]
-	if !ok {
-		return fmt.Errorf("%s: say which task it opens: add a rule with id %s and task.create to workflow.yaml", e, e.id)
-	}
-	if len(r.On) > 0 {
-		return fmt.Errorf("%s: remove `on` from rule %q, the message decides when it applies", e, e.id)
-	}
-	t.used[e.id] = true
-	hooks, err := triggerkit.Webhooks(*t.def)
-	if err != nil {
-		return err
-	}
-	r.On = []string{e.message}
-	if _, ok := hooks[e.message]; ok {
-		r.On = []string{triggerkit.EventWebhook}
-		when := fmt.Sprintf("event.webhook == %q", e.message)
-		if r.When != "" {
-			when += fmt.Sprintf(" && (%s)", r.When)
-		}
-		r.When = when
-	}
-	if r.Do, err = openTask(e, r.Do, next); err != nil {
-		return err
-	}
-	t.rules = append(t.rules, r)
-	return nil
-}
-
-// openTask completes do, the effects of a run or a rule without a task, with the route r: task.create
-// gets the stage. When the process ends there, nothing needs a task.
-func openTask(e *element, do effects, r route) (effects, error) {
-	out := append(slices.Clone(do), r.do...)
-	if r.end {
-		return out, nil
-	}
-	opened := 0
-	for i, eff := range out {
-		args, ok := eff[trackerkit.EffectTaskCreate].(map[string]any)
-		if !ok || args["stage"] != nil {
-			continue
-		}
-		args = maps.Clone(args)
-		args["stage"] = r.stage
-		out[i] = map[string]any{trackerkit.EffectTaskCreate: args}
-		opened++
-	}
-	if opened != 1 {
-		return nil, fmt.Errorf("%s: the process goes on with %q, so the effects need one task.create without a stage, they have %d", e, r.stage, opened)
-	}
-	return out, nil
 }

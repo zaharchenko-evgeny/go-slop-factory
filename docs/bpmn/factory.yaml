@@ -1,5 +1,5 @@
 name: bpmn-example
-workflow: [workflow.yaml, request.bpmn, watch.bpmn]
+workflow: [workflow.yaml, request.bpmn, watch.bpmn, release.bpmn, license-check.bpmn]
 
 trackers:
   tasks: { adapter: markdown, path: tasks }
@@ -7,6 +7,8 @@ environments:
   main: { tracker: tasks }
 webhooks:
   mail: { description: each new message of the mailbox }
+  release: { description: somebody asks for a release }
+  customer: { description: an answer of the customer about a release }
 notifications:
   default_channel: slack
   channels: { slack: {} }

@@ -35,6 +35,7 @@ var _ core.DeliveryJournal = journal{}
 
 func (journal) AcceptEvent(context.Context, core.Delivery) (bool, error) { return true, nil }
 func (journal) CompleteEvent(context.Context, string) error              { return nil }
+func (journal) ForgetEvent(context.Context, string) error                { return nil }
 func (journal) FailEvent(context.Context, string, string, int) (bool, error) {
 	return false, nil
 }

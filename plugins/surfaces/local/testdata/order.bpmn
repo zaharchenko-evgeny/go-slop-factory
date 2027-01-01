@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="test">
+  <message id="m-order" name="order"/>
+  <message id="m-reply" name="reply"/>
+  <signal id="sg" name="released"/>
+  <error id="err" errorCode="broken"/>
+  <process id="main">
+    <startEvent id="order"><messageEventDefinition messageRef="m-order"/></startEvent>
+    <sequenceFlow id="f1" sourceRef="order" targetRef="plan"/>
+    <serviceTask id="plan" name="Plan the work"/>
+    <sequenceFlow id="f2" sourceRef="plan" targetRef="parts"/>
+    <subProcess id="parts" name="Build the parts">
+      <multiInstanceLoopCharacteristics/>
+      <startEvent id="part-start"/>
+      <sequenceFlow id="p1" sourceRef="part-start" targetRef="code"/>
+      <serviceTask id="code" name="Write the code"/>
+      <sequenceFlow id="p2" sourceRef="code" targetRef="built"/>
+      <exclusiveGateway id="built" default="p3"/>
+      <sequenceFlow id="p3" sourceRef="built" targetRef="part-ready"/>
+      <sequenceFlow id="p4" sourceRef="built" targetRef="part-broken"><conditionExpression>outcome == "failed"</conditionExpression></sequenceFlow>
+      <endEvent id="part-ready"/>
+      <endEvent id="part-broken"><errorEventDefinition errorRef="err"/></endEvent>
+    </subProcess>
+    <boundaryEvent id="no-parts" attachedToRef="parts"><errorEventDefinition errorRef="err"/></boundaryEvent>
+    <sequenceFlow id="f3" sourceRef="no-parts" targetRef="failed"/>
+    <endEvent id="failed"/>
+    <sequenceFlow id="f4" sourceRef="parts" targetRef="release"/>
+    <parallelGateway id="release"/>
+    <sequenceFlow id="f5" sourceRef="release" targetRef="legal"/>
+    <sequenceFlow id="f6" sourceRef="release" targetRef="notes"/>
+    <callActivity id="legal" name="Legal check" calledElement="legal-check"/>
+    <serviceTask id="notes" name="Write the notes"/>
+    <sequenceFlow id="f7" sourceRef="legal" targetRef="released"/>
+    <sequenceFlow id="f8" sourceRef="notes" targetRef="released"/>
+    <parallelGateway id="released"/>
+    <sequenceFlow id="f9" sourceRef="released" targetRef="answer"/>
+    <eventBasedGateway id="answer"/>
+    <sequenceFlow id="f10" sourceRef="answer" targetRef="reply"/>
+    <sequenceFlow id="f11" sourceRef="answer" targetRef="silence"/>
+    <intermediateCatchEvent id="reply" name="The customer answered"><messageEventDefinition messageRef="m-reply"/></intermediateCatchEvent>
+    <intermediateCatchEvent id="silence"><timerEventDefinition><timeDuration>P2D</timeDuration></timerEventDefinition></intermediateCatchEvent>
+    <sequenceFlow id="f12" sourceRef="reply" targetRef="done"/>
+    <sequenceFlow id="f13" sourceRef="silence" targetRef="failed"/>
+    <endEvent id="done"><signalEventDefinition signalRef="sg"/></endEvent>
+  </process>
+  <process id="legal-check">
+    <startEvent id="legal-start"/>
+    <sequenceFlow id="l1" sourceRef="legal-start" targetRef="read"/>
+    <serviceTask id="read" name="Read the licenses"/>
+    <sequenceFlow id="l2" sourceRef="read" targetRef="legal-ready"/>
+    <endEvent id="legal-ready"/>
+  </process>
+  <process id="subscriber">
+    <startEvent id="sub-start"/>
+    <sequenceFlow id="s1" sourceRef="sub-start" targetRef="hold"/>
+    <intermediateCatchEvent id="hold"><signalEventDefinition signalRef="sg"/></intermediateCatchEvent>
+    <sequenceFlow id="s2" sourceRef="hold" targetRef="told"/>
+    <endEvent id="told"/>
+  </process>
+</definitions>

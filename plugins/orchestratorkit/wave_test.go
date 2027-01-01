@@ -36,6 +36,10 @@ func (j *pendingJournal) CompleteEvent(_ context.Context, key string) error {
 	return nil
 }
 
+func (j *pendingJournal) ForgetEvent(ctx context.Context, key string) error {
+	return j.CompleteEvent(ctx, key)
+}
+
 func (j *pendingJournal) PendingEvents(context.Context) ([]core.Delivery, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

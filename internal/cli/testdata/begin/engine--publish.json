@@ -101,6 +101,7 @@
     "mode": "publish"
   },
   "state": null,
+  "subtasks": null,
   "task": {
     "id": "42",
     "tracker": "issues",

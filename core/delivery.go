@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"syscall"
 )
@@ -191,7 +192,8 @@ func (q *Deliveries) Release(key string) {
 	q.mu.Unlock()
 }
 
-// Recover claims and returns the pending deliveries nobody in this process holds, oldest first.
+// Recover claims and returns the pending deliveries nobody in this process holds: interrupted probes,
+// then the others, oldest first.
 func (q *Deliveries) Recover(ctx context.Context) ([]Delivery, error) {
 	if q == nil || q.j == nil {
 		return nil, errors.New("deliveries journal is nil")
@@ -226,5 +228,6 @@ func (q *Deliveries) Recover(ctx context.Context) ([]Delivery, error) {
 		q.claimed[key] = true
 		out = append(out, d)
 	}
+	slices.SortStableFunc(out, resumesFirst)
 	return out, nil
 }
