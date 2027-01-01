@@ -123,3 +123,43 @@ func TestBPMNErrorOfOneSubtaskStopsTheOthers(t *testing.T) {
 		t.Errorf("runs %+v, want one for each piece", runs)
 	}
 }
+
+// A called process may run in another environment, where another agent sees other repositories.
+func TestBPMNCallActivityInAnotherEnvironment(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.writeTask("T-1", "New flag", "implement")
+	for _, agent := range []string{"coder", "writer"} {
+		f.setAgent(agent, runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
+			"command": `factory outcome done --summary "` + agent + ` in $(basename "$(git remote get-url origin)")"`}})
+	}
+	main := f.def.Factory.Environments["main"]
+	docs := main
+	main.Repos = main.Repos[:1]
+	docs.Repos, docs.Scope = docs.Repos[1:], map[string]string{"area": "docs"}
+	f.def.Factory.Environments = map[string]core.EnvironmentSpec{"main": main, "docs": docs}
+	f.def.Workflow = core.WorkflowConfig{
+		Nodes: map[string]core.NodeSpec{
+			"implement":  {Agent: "coder", Config: map[string]any{"output": "read-only"}},
+			"write-docs": {Agent: "writer", Config: map[string]any{"output": "read-only"}},
+		},
+		Rules: []core.RawRule{{ID: "update-docs", Do: effects{{"subtask.start": map[string]any{"environment": "docs"}}}}},
+	}
+	task := f.loadBPMN("docs.bpmn")
+	runs := runDaemon(t, f, &fakeSource{ran: make(chan struct{})}, "the process did not end", func(runs []runtimekit.RunRecord) bool {
+		return task("T-1").Stage == "shipped" && !slices.ContainsFunc(runs, runtimekit.RunRecord.Active)
+	})
+	var got []string
+	for _, r := range runs {
+		did := ""
+		for _, c := range trackerkit.Comments(task(r.TaskID)) {
+			if strings.Contains(c.Body, " in ") {
+				did = c.Body[strings.LastIndex(c.Body, "\n")+1:]
+			}
+		}
+		got = append(got, strings.Join([]string{r.TaskID, r.Environment, r.Node, did}, " "))
+	}
+	slices.Sort(got)
+	if want := []string{"T-1 main implement coder in app.git", "T-2 docs write-docs writer in ro-repo.git"}; !slices.Equal(got, want) {
+		t.Errorf("runs %q, want %q", got, want)
+	}
+}

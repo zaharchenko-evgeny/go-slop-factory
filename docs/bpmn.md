@@ -120,6 +120,17 @@ rules:
   one at a time.
 - A subtask gets a copy of the process values of its parent. `environment` opens it in another environment, with
   its own tracker, repositories and roles. `labels`, `fields` and `body` work as in `task.create`.
+- The call activity `update-docs` below runs the process it calls in the environment `docs`. The agent of its steps
+  works there, and the parent goes on when it is done:
+
+  ```yaml
+  rules:
+    - id: update-docs
+      do:
+        - subtask.start: { environment: docs }
+  ```
+
+  Environments that share a tracker need a `scope`, which tells whose task it is.
 - When all subtasks are done, `state.<id>` of the parent lists them: `task`, `end` (the final stage) and `result`,
   the value that the subtask kept with `state.set: { key: result, ... }`.
 - A subtask that ends with an error takes the boundary error event, which cancels the others.
@@ -178,6 +189,6 @@ Data that later steps need is a comment too, see [process state](process-state.m
 - On `air`, a node starts only on an event that Air can subscribe to. List it under the node, for example
   `on: [label.added]` with GitHub issues, where a stage is a label. A message start event needs `local` or `kubernetes`.
 - A parent notices a finished subtask, and a task a new message, on the next poll or reconcile pass
-  (`poll_interval`, `reconcile_interval`).
+  (`poll_interval`, `reconcile_interval`). With GitHub issues, a subtask that an agent finishes wakes its parent at once.
 - A change to the diagram applies to tasks already under way. A task whose stage is gone stays where it is:
   move it by hand.

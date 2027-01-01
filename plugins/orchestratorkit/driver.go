@@ -15,7 +15,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/workspacekit"
 )
 
@@ -57,6 +56,7 @@ type driver struct {
 	exName   string
 	wm       *workspacekit.Manager
 	embedded map[string][]byte
+	rests    rests
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
 	pollInterval time.Duration // how often a running task gets run.active
@@ -182,28 +182,6 @@ func runFinishedKey(id core.RunID) string { return core.EffectKey(core.EventRunF
 // envNames lists the factory's environments with scoped environments before unscoped catch-alls.
 func (d *driver) envNames() []string {
 	return core.OrderedEnvironments(d.def.Factory.Environments)
-}
-
-// taskForBranch finds the active task in envs whose PR branch is branch.
-func (d *driver) taskForBranch(ctx context.Context, envs []string, branch string) (string, core.TaskRef, bool) {
-	for _, envName := range envs {
-		env := d.def.Factory.Environments[envName]
-		tr, ok := d.eng.Tracker(env.Tracker)
-		if !ok {
-			continue
-		}
-		refs, err := tr.ListActive(ctx, env.Scope)
-		if err != nil {
-			d.s.logf("list active %s/%s: %v", envName, env.Tracker, err)
-			continue
-		}
-		for _, ref := range refs {
-			if tf, err := tr.ReadTask(ctx, ref); err == nil && vcs.CanonicalBranch(d.eng.Workflow().Definition, envName, tf) == branch {
-				return envName, ref, true
-			}
-		}
-	}
-	return "", core.TaskRef{}, false
 }
 
 // runControl applies run.start and run.cancel for one drive: starts are only collected into

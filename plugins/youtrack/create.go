@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -15,9 +16,9 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 	if spec.Title == "" {
 		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
 	}
-	body := spec.Body
+	body, marker := spec.Body, ""
 	if spec.Key != "" {
-		marker := trackerkit.TaskKeyMarker(spec.Key)
+		marker = trackerkit.TaskKeyMarker(spec.Key)
 		if ref, found, err := t.findTask(ctx, marker); err != nil || found {
 			return ref, err
 		}
@@ -52,7 +53,15 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 			return core.TaskRef{}, fmt.Errorf("tracker %s: link blocker %s: %w", t.name, blocker, err)
 		}
 	}
-	return core.TaskRef{Tracker: t.name, ID: id}, nil
+	ref := core.TaskRef{Tracker: t.name, ID: id}
+	if marker == "" {
+		return ref, nil
+	}
+	// A create that a crashed process sent may have arrived since the look above. The oldest issue wins.
+	if first, found, err := t.findTask(ctx, marker); err != nil || found {
+		return first, err
+	}
+	return ref, nil
 }
 
 // FindTask returns the task that CreateTask made with key, if it is among the newest.
@@ -60,14 +69,15 @@ func (t *Tracker) FindTask(ctx context.Context, key string) (core.TaskRef, bool,
 	return t.findTask(ctx, trackerkit.TaskKeyMarker(key))
 }
 
-// findTask looks for marker in the newest issues of the project.
+// findTask returns the oldest of the newest issues of the project that hold marker, so every caller gets the
+// same one when a crash made two.
 func (t *Tracker) findTask(ctx context.Context, marker string) (core.TaskRef, bool, error) {
 	var newest []ytIssue
 	p := fmt.Sprintf("/api/issues?query=%s&fields=%s&$top=100", url.QueryEscape(t.query(nil, false)+" sort by: created desc"), url.QueryEscape("idReadable,description"))
 	if _, err := t.c.Do(ctx, http.MethodGet, p, nil, &newest); err != nil {
 		return core.TaskRef{}, false, err
 	}
-	for _, is := range newest {
+	for _, is := range slices.Backward(newest) {
 		if strings.Contains(is.Description, marker) {
 			return core.TaskRef{Tracker: t.name, ID: is.ID}, true, nil
 		}

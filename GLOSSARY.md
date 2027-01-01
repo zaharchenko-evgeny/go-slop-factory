@@ -115,4 +115,6 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Evaluator.** An optional evaluation plugin, `evalkit.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
 
-**Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed.
+**Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed. The daemon's pass skips a task at rest.
+
+**Rest.** The state of a task that is not in a working stage and whose last drive left nothing to do, when everything its facts are read from reports its changes as events (`core.Watcher`). The daemon keeps the facts in memory and drives the task again when an event comes, a task it depends on changes, the rules decide something else because time has passed, or 10 minutes are over.

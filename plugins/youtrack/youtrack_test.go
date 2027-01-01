@@ -43,6 +43,7 @@ type yComment struct {
 }
 
 type fakeYT struct {
+	onCreate func() // runs before an issue is created
 	mu       sync.Mutex
 	issues   map[string]*yIssue
 	tags     map[string]string // id -> name
@@ -208,6 +209,9 @@ func (f *fakeYT) search(w http.ResponseWriter, r *http.Request) {
 			out = append(out, f.json(i))
 		}
 	}
+	if strings.HasSuffix(q, "sort by: created desc") {
+		slices.Reverse(out)
+	}
 	top, _ := strconv.Atoi(r.URL.Query().Get("$top"))
 	skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
 	if skip > len(out) {
@@ -275,6 +279,9 @@ func (f *fakeYT) create(w http.ResponseWriter, r *http.Request) {
 		CustomFields []map[string]any  `json:"customFields"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	i := f.add(b.Summary, nil)
 	i.Desc = b.Description
 	f.applyFields(i, b.CustomFields)
@@ -872,5 +879,19 @@ func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
 	cs := trackerkit.Comments(read(t, tr, i.ID))
 	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
 		t.Fatalf("comments: %+v", cs)
+	}
+}
+
+// A create that a killed process sent arrives after the next process looked for the task.
+func TestCreateTaskReturnsTheOldestOfTwo(t *testing.T) {
+	f, tr := newFake(t, nil)
+	var first string
+	f.onCreate = func() {
+		i := f.add("Order", nil)
+		i.Desc, first = trackerkit.TaskKeyMarker("order-1"), i.ID
+	}
+	ref, err := tr.CreateTask(t.Context(), core.NewTaskSpec{Title: "Order", Key: "order-1"})
+	if err != nil || ref.ID != first {
+		t.Fatalf("ref %v, error %v, want the issue %s that came first", ref, err, first)
 	}
 }

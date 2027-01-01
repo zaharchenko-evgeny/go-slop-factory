@@ -16,7 +16,7 @@ Keys sit under `vcs.<name>`.
 | extra.user_map | map | no | | Optional tracker-login to GitHub-login mapping applied by `pr.assign`. Logins not in the map are passed through unchanged. |
 | extra.cache_dir | string | no | per-user state cache | Directory shared by processes for ETag validators and PR snapshots. `FACTORY_GITHUB_CACHE_DIR` overrides it. |
 | extra.cache_ttl | duration | no | `15s` | How long a PR snapshot is reused before it is read again. `0s` disables snapshots (ETag revalidation stays on). |
-| extra.cache_entries | int | no | `256` | Maximum cached URLs and PR snapshots. Oldest entries are evicted first. |
+| extra.cache_entries | int | no | `2048` | Maximum cached URLs and PR snapshots. Oldest entries are evicted first. |
 
 ## Environment variables
 
@@ -31,7 +31,9 @@ Keys sit under `vcs.<name>`.
 - CI state combines check runs and the commit status.
 - GET responses are cached by URL with their `ETag` in a bounded, per-token cache on disk. Later reads send `If-None-Match`; a `304 Not Modified` costs no GitHub REST quota and is decoded from the cached body. The cache is shared by the daemon, the event source and a fresh `factory overview` process.
 - `ReadPR` also keeps a short-lived snapshot (`extra.cache_ttl`, default 15s), including a cached "no PR" result, so repeated overview and reconcile reads do not hit REST. Any write through this VCS (open, review, merge, branch update, stage mirror, push) drops the snapshots, and so does a poll that observes a change; the next read is fresh.
-- Bounded: each entry is at most 1 MiB and the cache keeps at most `extra.cache_entries` entries, evicting the oldest.
+- Bounded: each entry is at most 4 MiB and the cache keeps at most `extra.cache_entries` entries, evicting the oldest.
+- `pr.unresolved_threads` comes from GraphQL. When it cannot be read, reading the PR fails and nothing is decided, so a merge never mistakes unread threads for resolved ones. Only a server without a GraphQL endpoint counts as having none.
+- Once GitHub refuses requests because of a rate limit, no request of that kind goes out until the time GitHub names. Work that meets the limit stays pending and continues then. When less than 10% of the hourly REST limit is left, polling pauses first, so tasks under way can finish.
 - The `github-vcs` event source polls repos of environments that use this VCS.
 
 ## Example

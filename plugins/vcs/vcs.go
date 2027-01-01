@@ -31,6 +31,7 @@ const (
 	EventPRPush     = "pr.pushed"
 	EventPRReviewed = "pr.reviewed"
 	EventPRMerged   = "pr.merged"
+	EventPRUpdated  = "pr.updated"
 	EventCIUpdated  = "ci.updated"
 )
 
@@ -86,8 +87,9 @@ type PRFacts struct {
 	Base                        string   `json:"base"`
 	Author                      string   `json:"author"`
 	Assignees                   []string `json:"assignees,omitempty"`
-	CI                          string   `json:"ci"`                // "green", "red", "pending", "none"
-	CIMode                      string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
+	CI                          string   `json:"ci"`                 // "green", "red", "pending", "none"
+	Settling                    bool     `json:"settling,omitempty"` // the host still works out whether the PR can merge
+	CIMode                      string   `json:"ci_mode,omitempty"`  // the environment's CIMode; set by the kit, not the adapter
 	Reviews                     []Review `json:"reviews"`
 	ApprovedAtHead              bool     `json:"approved_at_head"`
 	ChangesRequestedAtHead      bool     `json:"changes_requested_at_head"`

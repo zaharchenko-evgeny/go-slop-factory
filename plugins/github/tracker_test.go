@@ -31,6 +31,7 @@ type fakeGH struct {
 	creates  int // label create calls
 	events   map[int][]ghIssueEvent
 	now      time.Time
+	onCreate func() // runs before an issue is created
 }
 
 type fIssue struct {
@@ -170,6 +171,9 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 		nums = append(nums, n)
 	}
 	sort.Ints(nums)
+	if q.Get("sort") == "updated" {
+		sort.SliceStable(nums, func(a, b int) bool { return f.issues[nums[a]].UpdatedAt.After(f.issues[nums[b]].UpdatedAt) })
+	}
 	out := []map[string]any{}
 	for _, n := range nums {
 		i := f.issues[n]
@@ -195,6 +199,9 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGH) createIssue(w http.ResponseWriter, r *http.Request) {
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	var b struct {
 		Title, Body string
 		Labels      []string
@@ -536,8 +543,8 @@ func TestFactoryPrefixIgnoresLessonLabel(t *testing.T) {
 func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 	f, tr := newFake(t)
 	old := f.add("old", "", "stage:todo")
-	since := f.now.Add(time.Minute)
-	f.now = f.now.Add(2 * time.Minute)
+	since := f.now.Add(2 * pollOverlap)
+	f.now = f.now.Add(3 * pollOverlap)
 	i := f.add("new", "", "stage:review")
 	f.addComment(i.Number, "bob", "User", "hello")
 	f.addComment(i.Number, "factory-bot", "User", "x\n<!-- factory:put -->")
@@ -810,5 +817,19 @@ func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
 	cs := trackerkit.Comments(got)
 	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
 		t.Fatalf("comments: %+v", cs)
+	}
+}
+
+// A create that a killed process sent arrives after the next process looked for the task.
+func TestCreateTaskKeepsTheOldestOfTwo(t *testing.T) {
+	f, tr := newFake(t)
+	marker := trackerkit.TaskKeyMarker("order-1")
+	f.onCreate = func() { f.onCreate = nil; f.add("Order", marker) }
+	ref, err := tr.CreateTask(t.Context(), core.NewTaskSpec{Title: "Order", Key: "order-1"})
+	if err != nil || ref.ID != "1" {
+		t.Fatalf("ref %v, error %v, want the issue that came first", ref, err)
+	}
+	if first, second := f.issues[1].State, f.issues[2].State; first != "open" || second != "closed" {
+		t.Errorf("states %q and %q, want the second one closed", first, second)
 	}
 }

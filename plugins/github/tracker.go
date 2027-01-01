@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,7 +131,7 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	if err != nil {
 		return core.TaskFacts{}, err
 	}
-	cs, err := t.comments(ctx, ref.ID, "")
+	cs, err := t.comments(ctx, ref.ID)
 	if err != nil {
 		return core.TaskFacts{}, err
 	}
@@ -194,29 +195,23 @@ func scopeLabels(scope map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-func (t *Tracker) listIssues(ctx context.Context, state string, scope map[string]string, since string) ([]ghIssue, error) {
-	q := url.Values{"state": {state}}
+func (t *Tracker) listIssues(ctx context.Context, scope map[string]string) ([]ghIssue, error) {
+	q := url.Values{"state": {"open"}}
 	if l := scopeLabels(scope); l != "" {
 		q.Set("labels", l)
-	}
-	if since != "" {
-		q.Set("since", since)
 	}
 	all, err := getAll[ghIssue](ctx, t.c, t.path("/issues?%s", q.Encode()))
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for _, i := range all {
-		if i.PullRequest == nil {
-			out = append(out, i)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(all, func(i ghIssue) bool { return i.PullRequest != nil }), nil
 }
 
 func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]core.TaskRef, error) {
-	issues, err := t.listIssues(ctx, "open", scope, "")
+	if err := t.c.spare(); err != nil {
+		return nil, err
+	}
+	issues, err := t.listIssues(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -260,46 +255,6 @@ func (t *Tracker) createLabel(ctx context.Context, name string) error {
 		return nil // already exists (created concurrently)
 	}
 	return err
-}
-
-func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.Time) ([]core.Event, error) {
-	sinceStr, state := "", "open"
-	if !since.IsZero() {
-		sinceStr, state = since.UTC().Format(time.RFC3339), "all"
-	}
-	issues, err := t.listIssues(ctx, state, scope, sinceStr)
-	if err != nil {
-		return nil, err
-	}
-	var out []core.Event
-	for _, i := range issues {
-		if !i.UpdatedAt.After(since) {
-			continue
-		}
-		id := strconv.Itoa(i.Number)
-		ref := core.TaskRef{Tracker: t.name, ID: id}
-		out = append(out, core.Event{
-			Key:  core.EffectKey(core.EventStageChanged, t.name, id, i.UpdatedAt.Format(time.RFC3339Nano)),
-			Kind: core.EventStageChanged, Task: ref, At: i.UpdatedAt,
-			Data: map[string]any{"stage": t.stageOf(i.labelNames())},
-		})
-		cs, err := t.comments(ctx, id, sinceStr)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range cs {
-			cc := t.coreComment(c)
-			if cc.IsBot || !c.CreatedAt.After(since) {
-				continue
-			}
-			out = append(out, core.Event{
-				Key:  core.EffectKey(trackerkit.EventHumanComment, t.name, id, cc.ID),
-				Kind: trackerkit.EventHumanComment, Task: ref, At: c.CreatedAt,
-				Data: map[string]any{"comment_id": cc.ID, "author": cc.Author},
-			})
-		}
-	}
-	return out, nil
 }
 
 func (t *Tracker) patch(ctx context.Context, id string, body map[string]any) error {
@@ -372,7 +327,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 			return err
 		}
 		body := trackerkit.FormatLesson(l) + "\n\n" + lessonMark
-		cs, err := t.comments(ctx, id, "")
+		cs, err := t.comments(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -458,7 +413,7 @@ func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) erro
 		return errors.New("comment.upsert requires a slot")
 	}
 	full := body + "\n\n" + slotMarker(slot)
-	cs, err := t.comments(ctx, id, "")
+	cs, err := t.comments(ctx, id)
 	if err != nil {
 		return err
 	}

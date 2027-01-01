@@ -68,6 +68,10 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 		since:             map[string]time.Time{},
 		lastReconcile:     map[string]time.Time{},
 		backoff:           map[string]taskBackoff{},
+		active:            map[string][]core.TaskRef{},
+		polled:            map[core.TaskRef]bool{},
+		changedAt:         map[core.TaskRef]time.Time{},
+		logged:            map[string]string{},
 		graphBusy:         map[string]bool{},
 	}
 	l.startSources(ctx)

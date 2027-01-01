@@ -326,6 +326,9 @@ func (factProvider) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ 
 	}, nil
 }
 
+// Watched implements core.Watcher: the facts come from the comments of the task alone.
+func (factProvider) Watched(string, core.Facts) ([]core.TaskRef, bool) { return nil, true }
+
 func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 	def := cw.Definition
 	var errs []error

@@ -252,6 +252,18 @@ func (s subtaskFacts) Read(ctx context.Context, _ string, _ core.EnvironmentSpec
 	return out, nil
 }
 
+// Watched implements core.Watcher: the facts change with the subtasks that are still open.
+func (subtaskFacts) Watched(_ string, facts core.Facts) (on []core.TaskRef, ok bool) {
+	steps, _ := facts.Namespaces[FactSubtasks].(map[string]any)
+	for _, step := range steps {
+		open, _ := step.(map[string]any)["open"].([]any)
+		for _, ref := range open {
+			on = append(on, trackerkit.ParseRef(fmt.Sprint(ref), facts.Task.Tracker))
+		}
+	}
+	return on, true
+}
+
 func (s subtaskFacts) subtasks(ctx context.Context, home string, refs []string) (map[string]any, error) {
 	items, results, open := []any{}, []any{}, []any{}
 	for _, text := range refs {

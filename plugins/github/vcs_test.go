@@ -619,11 +619,14 @@ func TestPollEventsEmitsPRReviewAndCIEvents(t *testing.T) {
 	}
 	want := []got{
 		{vcs.EventPROpened, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "is_pr_draft": false, "pr_author": "author", "labels": []string{"bug"}}},
+		{vcs.EventPRUpdated, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "is_pr_draft": false, "pr_author": "author", "labels": []string{"bug"}}},
 		{vcs.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 1, "branch": "feat-1", "head": "sha1", "review_state": "approved", "reviewer": "alice", "pr_author": "author", "is_pr_draft": false}},
+		{vcs.EventPRUpdated, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "is_pr_draft": true, "pr_author": "author", "labels": []string{}}},
 		{vcs.EventPRPush, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "is_pr_draft": true, "pr_author": "author", "labels": []string{}}},
 		{vcs.EventPRReviewed, map[string]any{"repo": "o/r", "pr_number": 2, "branch": "feat-2", "head": "sha2", "review_state": "changes_requested", "reviewer": "carol", "pr_author": "author", "is_pr_draft": true}},
 		{vcs.EventPRMerged, map[string]any{"repo": "o/r", "pr_number": 3, "branch": "feat-3", "head": "sha3", "is_pr_draft": false, "pr_author": "author", "labels": []string{}}},
 		{vcs.EventCIUpdated, map[string]any{"repo": "o/r", "conclusion": "failure", "workflow_name": "CI", "branch": "feat-2", "head": "sha2"}},
+		{vcs.EventPRUpdated, map[string]any{"repo": "o/r", "conclusion": "success", "workflow_name": "CI", "branch": "feat-1", "head": "sha1"}},
 	}
 	if !reflect.DeepEqual(gotEvents, want) {
 		t.Fatalf("events:\n got %+v\nwant %+v", gotEvents, want)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -76,42 +77,51 @@ func summarizeReviews(f *vcs.PRFacts) {
 	sort.Strings(f.ChangesRequestedByAtHead)
 }
 
-// unresolvedThreadCount queries GitHub GraphQL for open, non-outdated review threads.
-// If the endpoint does not serve /graphql (for example REST-only test mocks), it returns 0.
-func (v *VCS) unresolvedThreadCount(ctx context.Context, repo string, number int) int {
+// unresolvedThreadCount queries GitHub GraphQL for open, non-outdated review threads. A failed query is
+// an error: a merge must not take unread threads for none. Only a server without GraphQL has none.
+func (v *VCS) unresolvedThreadCount(ctx context.Context, repo string, number int) (int, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
-		return 0
+		return 0, fmt.Errorf("repository %q is not owner/name", repo)
 	}
-	const q = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved isOutdated}}}}}`
-	var resp struct {
-		Data struct {
-			Repository struct {
-				PullRequest struct {
-					ReviewThreads struct {
-						Nodes []struct {
-							IsResolved bool `json:"isResolved"`
-							IsOutdated bool `json:"isOutdated"`
-						} `json:"nodes"`
-					} `json:"reviewThreads"`
-				} `json:"pullRequest"`
-			} `json:"repository"`
-		} `json:"data"`
+	const q = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved isOutdated} pageInfo{hasNextPage}}}}}`
+	var data struct {
+		Repository *struct {
+			PullRequest *struct {
+				ReviewThreads struct {
+					Nodes []struct {
+						IsResolved bool `json:"isResolved"`
+						IsOutdated bool `json:"isOutdated"`
+					} `json:"nodes"`
+					PageInfo struct {
+						HasNextPage bool `json:"hasNextPage"`
+					} `json:"pageInfo"`
+				} `json:"reviewThreads"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
 	}
-	_, err := v.c.Do(ctx, http.MethodPost, "/graphql", map[string]any{
-		"query":     q,
-		"variables": map[string]any{"owner": owner, "name": name, "number": number},
-	}, &resp)
+	err := v.c.graphQL(ctx, q, map[string]any{"owner": owner, "name": name, "number": number}, &data)
+	var he *trackerkit.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("read the review threads of %s#%d: %w", repo, number, err)
 	}
+	if data.Repository == nil || data.Repository.PullRequest == nil {
+		return 0, fmt.Errorf("read the review threads of %s#%d: the answer has no pull request", repo, number)
+	}
+	threads := data.Repository.PullRequest.ReviewThreads
 	n := 0
-	for _, node := range resp.Data.Repository.PullRequest.ReviewThreads.Nodes {
+	for _, node := range threads.Nodes {
 		if !node.IsResolved && !node.IsOutdated {
 			n++
 		}
 	}
-	return n
+	if n == 0 && threads.PageInfo.HasNextPage {
+		return 1, nil // the threads past the first 100 are unread, so do not call them resolved
+	}
+	return n, nil
 }
 
 func parseThreadReplies(raw any) ([]threadReply, error) {
@@ -157,17 +167,11 @@ func (v *VCS) resolveThreads(ctx context.Context, eff core.Effect) error {
 			return errors.New("pr.resolve_threads: empty thread_id")
 		}
 		if body := strings.TrimSpace(r.Body); body != "" {
-			if _, err := v.c.Do(ctx, http.MethodPost, "/graphql", map[string]any{
-				"query":     replyMut,
-				"variables": map[string]any{"id": id, "body": body},
-			}, nil); err != nil {
+			if err := v.c.graphQL(ctx, replyMut, map[string]any{"id": id, "body": body}, nil); err != nil {
 				return fmt.Errorf("reply to review thread %s: %w", id, err)
 			}
 		}
-		if _, err := v.c.Do(ctx, http.MethodPost, "/graphql", map[string]any{
-			"query":     resolveMut,
-			"variables": map[string]any{"id": id},
-		}, nil); err != nil {
+		if err := v.c.graphQL(ctx, resolveMut, map[string]any{"id": id}, nil); err != nil {
 			return fmt.Errorf("resolve review thread %s: %w", id, err)
 		}
 	}

@@ -21,6 +21,7 @@ const (
 	eventSourceName     = "github-vcs"
 	defaultURL          = "https://api.github.com"
 	perPage             = 100
+	pollPage            = 30 // small, so that a page of long issues still fits the cache
 	defaultPollInterval = 30 * time.Second
 	pollOverlap         = time.Minute
 )
@@ -49,7 +50,7 @@ func (plugin) Register(r *core.Registry) error {
 	core.RegisterEventSource(r, eventSourceName, NewEventSource)
 	core.RegisterEventProducer(r, eventSourceName, func(def core.Definition, envName string, _ map[string]any) []string {
 		if vcs.Provider(def.Factory, def.Factory.Environments[envName].VCS).Adapter == vcsAdapter {
-			return []string{vcs.EventPROpened, vcs.EventPRPush, vcs.EventPRReviewed, vcs.EventPRMerged, vcs.EventCIUpdated}
+			return []string{vcs.EventPROpened, vcs.EventPRPush, vcs.EventPRReviewed, vcs.EventPRMerged, vcs.EventPRUpdated, vcs.EventCIUpdated}
 		}
 		return nil
 	})
@@ -177,6 +178,7 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event) error) erro
 	for i := range since {
 		since[i] = start
 	}
+	logged := make([]string, len(s.targets)) // per target: the last poll error, which is logged once
 	t := time.NewTicker(s.PollInterval)
 	defer t.Stop()
 	for {
@@ -192,10 +194,14 @@ func (s *EventSource) Run(ctx context.Context, emit func(core.Event) error) erro
 				if ctx.Err() != nil {
 					return nil
 				}
-				s.logf("%s: poll %s/%s: %v", eventSourceName, tg.env, tg.repo.Name, err)
-				continue
+				if text := err.Error(); text != logged[i] {
+					s.logf("%s: poll %s/%s: %s", eventSourceName, tg.env, tg.repo.Name, text)
+					logged[i] = text
+				}
+			} else {
+				logged[i] = ""
 			}
-			stored := true
+			stored := err == nil
 			for _, ev := range events {
 				ev.Environment = tg.env
 				if err := emit(ev); err != nil {

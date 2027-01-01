@@ -49,12 +49,8 @@ func (t *Tracker) loadStageHistory(ctx context.Context, f *core.TaskFacts, info 
 	return nil
 }
 
-func (t *Tracker) comments(ctx context.Context, id, since string) ([]ghComment, error) {
-	p := t.path("/issues/%s/comments", url.PathEscape(id))
-	if since != "" {
-		p += "?since=" + url.QueryEscape(since)
-	}
-	return getAll[ghComment](ctx, t.c, p)
+func (t *Tracker) comments(ctx context.Context, id string) ([]ghComment, error) {
+	return getAll[ghComment](ctx, t.c, t.path("/issues/%s/comments", url.PathEscape(id)))
 }
 
 func (t *Tracker) coreComment(c ghComment) trackerkit.Comment {

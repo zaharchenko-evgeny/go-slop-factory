@@ -119,3 +119,6 @@ func (facts) Namespace() string { return domain }
 func (facts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ core.TaskRef, current core.Facts) (any, error) {
 	return trackerkit.StateValues(current.Task)
 }
+
+// Watched implements core.Watcher: the facts come from the comments of the task alone.
+func (facts) Watched(string, core.Facts) ([]core.TaskRef, bool) { return nil, true }

@@ -36,6 +36,7 @@ type client struct {
 	workspaceRoot string
 	repoMu        sync.Mutex
 	repoTokens    map[string]string
+	budget        *budget
 }
 
 // ghCLIToken reuses the operator's `gh` login when the configured token env var is empty, so a local
@@ -78,6 +79,7 @@ func newClient(baseURL, defaultURL, tokenEnv string, extra map[string]any) (*cli
 		useGHCLI:      useGHCLI,
 		workspaceRoot: "/workspaces",
 		repoTokens:    map[string]string{},
+		budget:        newBudget(),
 	}, nil
 }
 
@@ -184,6 +186,16 @@ func (c *client) Do(ctx context.Context, method, path string, body, out any) (*h
 		rd = bytes.NewReader(b)
 	}
 	url := c.BaseURL + path
+	if path == graphQLPath { // Enterprise Server serves REST under /api/v3 and GraphQL beside it
+		url = strings.TrimSuffix(c.BaseURL, "/v3") + path
+	}
+	if c.budget != nil {
+		end, err := c.budget.begin(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		defer end()
+	}
 	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return nil, err
@@ -211,6 +223,11 @@ func (c *client) Do(ctx context.Context, method, path string, body, out any) (*h
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return resp, err
+	}
+	if c.budget != nil {
+		if err := c.budget.record(path, resp, data); err != nil {
+			return resp, err
+		}
 	}
 	if resp.StatusCode == http.StatusNotModified && cached != nil {
 		return cachedResponse(resp, cached, out, method, url)
@@ -244,6 +261,9 @@ func cachedResponse(resp *http.Response, cached *etagEntry, out any, method, url
 	resp.Body = io.NopCloser(bytes.NewReader(cached.Body))
 	return resp, nil
 }
+
+// spare returns an error when polling should leave the rest of the limit to work under way.
+func (c *client) spare() error { return c.budget.spare() }
 
 // getAll pages through a list endpoint, decoding each page into []T.
 func getAll[T any](ctx context.Context, c doer, path string) ([]T, error) {

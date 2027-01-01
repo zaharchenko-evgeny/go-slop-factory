@@ -14,10 +14,17 @@ import (
 // probe's result; terminal reports a closed or final task, which has nothing left to probe. The first delivery replays even on a terminal task: it resumes a decision the
 // journal already stored, so a tail effect that failed is retried, while no probe or node starts.
 func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery, probeCount int, rs *runSet) (pr *core.ProcessResult, taskRef core.TaskRef, terminal bool, err error) {
+	began := time.Now()
 	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
 		return nil, ref, false, err
 	}
+	found := d.restOf(envName, ref, facts, began)
+	defer func() {
+		// A start may wait for a free slot, so a task that is owed one does not rest.
+		found.watched = found.watched && err == nil && (pr == nil || len(pr.Starts) == 0)
+		d.rests.set(found)
+	}()
 	terminal = facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	if first != nil && probeCount == 0 {

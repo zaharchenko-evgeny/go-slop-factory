@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="change" isExecutable="true">
+    <bpmn:startEvent id="asked" />
+    <bpmn:sequenceFlow id="c1" sourceRef="asked" targetRef="implement" />
+    <bpmn:serviceTask id="implement" name="Implement" />
+    <bpmn:sequenceFlow id="c2" sourceRef="implement" targetRef="update-docs" />
+    <bpmn:callActivity id="update-docs" name="Update the docs" calledElement="docs" />
+    <bpmn:sequenceFlow id="c3" sourceRef="update-docs" targetRef="shipped" />
+    <bpmn:endEvent id="shipped" />
+  </bpmn:process>
+  <bpmn:process id="docs" isExecutable="true">
+    <bpmn:startEvent id="docs-asked" />
+    <bpmn:sequenceFlow id="d1" sourceRef="docs-asked" targetRef="write-docs" />
+    <bpmn:serviceTask id="write-docs" name="Write the docs" />
+    <bpmn:sequenceFlow id="d2" sourceRef="write-docs" targetRef="docs-written" />
+    <bpmn:endEvent id="docs-written" />
+  </bpmn:process>
+</bpmn:definitions>

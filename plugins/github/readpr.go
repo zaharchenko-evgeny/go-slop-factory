@@ -52,12 +52,15 @@ func (v *VCS) readPR(ctx context.Context, r, branch string) (*vcs.PRFacts, error
 		Author: pr.User.Login, Assignees: assignees, URL: pr.HTMLURL, Merged: pr.MergedAt != nil, CI: "none",
 		Conflicting: (pr.Mergeable != nil && !*pr.Mergeable) || pr.MergeableState == "dirty",
 		Behind:      pr.MergeableState == "behind",
+		Settling:    pr.Mergeable == nil && pr.MergedAt == nil && pr.State == "open",
 	}
 	if f.Reviews, err = v.reviews(ctx, r, pr.Number); err != nil {
 		return nil, err
 	}
 	summarizeReviews(f)
-	f.UnresolvedThreads = v.unresolvedThreadCount(ctx, r, pr.Number)
+	if f.UnresolvedThreads, err = v.unresolvedThreadCount(ctx, r, pr.Number); err != nil {
+		return nil, err
+	}
 	if f.CI, err = v.ciState(ctx, r, f.Head); err != nil {
 		return nil, err
 	}
