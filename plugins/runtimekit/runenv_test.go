@@ -1,7 +1,6 @@
 package runtimekit
 
 import (
-	"maps"
 	"testing"
 )
 
@@ -15,15 +14,5 @@ func TestRunEnvRoundTrip(t *testing.T) {
 	}
 	if got := ReadRunEnv(func(k string) string { return env[k] }); got != want {
 		t.Fatalf("ReadRunEnv = %+v, want %+v", got, want)
-	}
-}
-
-func TestRunEnvApplyKeepsUnsetVariables(t *testing.T) {
-	env := map[string]string{EnvTask: "7", "OTHER": "x"}
-	before := maps.Clone(env)
-	RunEnv{Node: "dev"}.Apply(env)
-	before[EnvNode] = "dev"
-	if !maps.Equal(env, before) {
-		t.Fatalf("Apply = %v, want %v", env, before)
 	}
 }

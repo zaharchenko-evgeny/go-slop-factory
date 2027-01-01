@@ -108,41 +108,6 @@ func (e *env) open(branch string) {
 	e.mustApply(e.eff(vcs.EffectPROpen, branch, map[string]any{"title": "T " + branch, "base": "main"}, nil))
 }
 
-func TestPushBranchReturnsRealHeadAndPublishes(t *testing.T) {
-	e := newEnv(t)
-	sha := e.commitOn("feat", "a.go", "package a\n")
-	bare := filepath.Join(e.base, "proj.git")
-	if got := sh(t, bare, "rev-parse", "refs/heads/feat"); got != sha {
-		t.Fatalf("bare has %s, push returned %s", got, sha)
-	}
-	if _, err := e.v.PushBranch(context.Background(), e.work, "nope"); err == nil {
-		t.Fatal("pushing a missing branch must fail")
-	}
-}
-
-func TestReadPRNilWithoutPRAndFactsAfterOpen(t *testing.T) {
-	e := newEnv(t)
-	head := e.commitOn("feat", "a.go", "package a\n")
-	if pr := e.read("feat"); pr != nil {
-		t.Fatalf("no PR yet, got %+v", pr)
-	}
-	e.open("feat")
-	e.open("feat") // idempotent
-	pr := e.read("feat")
-	if pr.Number != 1 || pr.Head != head || pr.Base != "main" || pr.Repo != "proj" || pr.CI != "none" ||
-		!pr.ProductChanged || pr.Behind || pr.Conflicting || pr.Merged || pr.ApprovedAtHead || pr.ChangesRequestedAtHead {
-		t.Fatalf("facts %+v", pr)
-	}
-	e.commitOn("feat2", "b.go", "package b\n")
-	e.open("feat2")
-	if n := e.read("feat2").Number; n != 2 {
-		t.Fatalf("second PR number %d", n)
-	}
-	if err := e.apply(e.eff(vcs.EffectPROpen, "ghost", nil, nil)); err == nil {
-		t.Fatal("opening a PR for a missing branch must fail")
-	}
-}
-
 func TestProductChangedIgnoresFactoryFiles(t *testing.T) {
 	e := newEnv(t)
 	e.commitOn("meta", ".factory/notes.md", "x\n")

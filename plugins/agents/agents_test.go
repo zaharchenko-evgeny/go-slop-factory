@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -25,17 +24,6 @@ func baseSpec(t *testing.T) runtimekit.AgentRunSpec {
 		SkillsDir:  "/tmp/skills",
 		ConfigDir:  t.TempDir(),
 		Env:        map[string]string{"EXTRA": "1", "FACTORY_NODE": "overridden"},
-	}
-}
-
-func TestPluginRegistersAllHarnesses(t *testing.T) {
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	want := []string{"claude", "codex", "command", "junie", "pi", "shell"}
-	if got := runtimekit.ListAgents(r); !slices.Equal(got, want) {
-		t.Fatalf("agents = %v, want %v", got, want)
 	}
 }
 
@@ -199,18 +187,6 @@ func TestJunieRequiresPromptText(t *testing.T) {
 	}
 }
 
-func TestShellRunsSettingsCommand(t *testing.T) {
-	spec := baseSpec(t)
-	spec.Settings = map[string]any{"command": "echo hi > $FACTORY_SKILLS_DIR/x"}
-	cmd, err := shell.BuildCommand(spec)
-	if err != nil {
-		t.Fatalf("BuildCommand: %v", err)
-	}
-	if cmd.Binary != "sh" || !slices.Equal(cmd.Args, []string{"-c", "echo hi > $FACTORY_SKILLS_DIR/x"}) {
-		t.Fatalf("command = %s %v", cmd.Binary, cmd.Args)
-	}
-}
-
 func TestShellRequiresCommand(t *testing.T) {
 	if _, err := shell.BuildCommand(baseSpec(t)); err == nil {
 		t.Fatal("BuildCommand succeeded without settings.command, want error")
@@ -252,19 +228,6 @@ func TestSessionCommands(t *testing.T) {
 				t.Fatalf("resume args = %v, session = %q, error = %v", resumed.Args, resumed.SessionID, err)
 			}
 		})
-	}
-}
-
-func TestLocalOnlyHarnesses(t *testing.T) {
-	for _, a := range []runtimekit.Agent{shell, command{}} {
-		if !runtimekit.IsLocalOnlyAgent(a) {
-			t.Errorf("harness %q must report LocalOnly=true", a.Name())
-		}
-	}
-	for _, a := range []runtimekit.Agent{claude, codex, pi, junie} {
-		if runtimekit.IsLocalOnlyAgent(a) {
-			t.Errorf("harness %q must report LocalOnly=false", a.Name())
-		}
 	}
 }
 

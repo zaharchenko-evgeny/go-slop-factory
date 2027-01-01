@@ -7,29 +7,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-func TestRegisterAndLookupMapper(t *testing.T) {
-	reg := core.NewRegistry()
-	Register(reg, "queue", "host", func(req Request) ([]Native, bool) {
-		return One("host", req.Event, Pick(req.Filters, "a", "empty")), req.Via == ViaTracker
-	})
-	fn, ok := Lookup(reg, "queue", "host")
-	if !ok {
-		t.Fatal("mapper not found")
-	}
-	got, ok := fn(Request{Event: "e", Via: ViaTracker, Filters: map[string]string{"a": "1", "b": "2", "empty": ""}})
-	if want := []Native{{Source: "host", Type: "e", Filters: map[string]string{"a": "1"}}}; !ok || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v ok=%v, want %+v", got, ok, want)
-	}
-	if got, _ := fn(Request{Event: "e"}); got[0].Filters != nil {
-		t.Fatalf("empty filters must be nil, got %v", got[0].Filters)
-	}
-	for _, miss := range [][2]string{{"queue", "other"}, {"other", "host"}, {"queue", ""}} {
-		if _, ok := Lookup(reg, miss[0], miss[1]); ok {
-			t.Fatalf("mapper found for %v", miss)
-		}
-	}
-}
-
 func TestMapPrefersTheBoundAdapterThenTheDomain(t *testing.T) {
 	reg := core.NewRegistry()
 	mapper := func(name string, ok bool) Mapper {

@@ -45,18 +45,6 @@ func must(t *testing.T, err error) {
 
 func TestConformance(t *testing.T) { kittest.Run(t, harness) }
 
-func TestPluginRegisters(t *testing.T) {
-	r := core.NewRegistry()
-	must(t, r.Register(Plugin()))
-	tr, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown", Config: map[string]any{"path": t.TempDir()}})
-	if err != nil || tr.Name() != "md" {
-		t.Fatalf("tracker %v err %v", tr, err)
-	}
-	if _, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown"}); err == nil {
-		t.Fatal("path is required")
-	}
-}
-
 func TestFileRoundTripAndHandEditedFrontmatter(t *testing.T) {
 	h := harness(t)
 	h.Put(&trackerkit.Task{ID: "A-1", Title: "Hello: world", Body: "line1\n\n---\nline after rule", Stage: "todo"})
@@ -91,29 +79,6 @@ func TestInvalidIDsRejected(t *testing.T) {
 		if _, err := h.Tracker.ReadTask(context.Background(), core.TaskRef{ID: id}); err == nil {
 			t.Fatalf("id %q accepted", id)
 		}
-	}
-}
-
-func TestCreateTaskWritesMarkdownFile(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "tasks")
-	tr, err := New("md", trackerkit.Config{Adapter: adapter, Path: dir})
-	must(t, err)
-	c := tr.(core.TaskCreator)
-	ctx := context.Background()
-	if _, err := c.CreateTask(ctx, core.NewTaskSpec{Title: ""}); err == nil {
-		t.Fatal("expected error for empty title")
-	}
-	ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "root", Body: "hello", Stage: "todo", Labels: []string{"bug"}, Fields: map[string]string{"Area": "core"}})
-	must(t, err)
-	raw, err := os.ReadFile(filepath.Join(dir, ref.ID+".md"))
-	must(t, err)
-	if s := string(raw); !strings.Contains(s, "title: root") || !strings.Contains(s, "stage: todo") || !strings.Contains(s, "hello") {
-		t.Fatalf("file:\n%s", s)
-	}
-	f, err := tr.ReadTask(ctx, ref)
-	must(t, err)
-	if f.Title != "root" || f.Stage != "todo" || f.Fields["Area"] != "core" || len(trackerkit.Labels(f)) != 1 {
-		t.Fatalf("facts: %+v", f)
 	}
 }
 

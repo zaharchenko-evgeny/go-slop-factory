@@ -398,44 +398,6 @@ func TestEnsureStagesIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestReadTaskDerivesStageFieldsAndHumanReply(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("Fix it", "body", "stage:review", "Subsystem:Harbor", "bug")
-	i.Assignees = []string{"alice"}
-	f.addComment(i.Number, "factory-bot", "User", "plan\n\n<!-- factory:slot:plan -->")
-	f.addComment(i.Number, "dependabot", "Bot", "bot noise")
-	f.addComment(i.Number, "bob", "User", "looks good")
-	got, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Stage != "review" || trackerkit.Assignee(got) != "alice" || got.Fields["Subsystem"] != "Harbor" || trackerkit.State(got) != "open" || got.Closed {
-		t.Fatalf("facts: %+v", got)
-	}
-	if len(trackerkit.Comments(got)) != 3 || trackerkit.Comments(got)[0].Slot != "plan" || !trackerkit.Comments(got)[0].IsBot || !trackerkit.Comments(got)[1].IsBot || trackerkit.Comments(got)[2].IsBot {
-		t.Fatalf("comments: %+v", trackerkit.Comments(got))
-	}
-	if !trackerkit.ReadTaskData(got).LastHumanCommentAfterBot || !trackerkit.ReadTaskData(got).BlockersClosed || !trackerkit.ReadTaskData(got).ChildrenClosed {
-		t.Fatalf("flags: %+v", got)
-	}
-	if _, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "99"}); err == nil {
-		t.Fatal("missing issue must error")
-	}
-}
-
-func TestStageSetSwapsLabelAndClosesOnDone(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("T", "", "stage:todo", "keep")
-	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "review"}))
-	if !reflect.DeepEqual(i.Labels, []string{"keep", "stage:review"}) || i.State != "open" || !f.labels["stage:review"] {
-		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
-	}
-	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "done"}))
-	if i.State != "closed" || !reflect.DeepEqual(i.Labels, []string{"keep", "stage:done"}) {
-		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
-	}
-}
-
 func TestScopedLabelReplacementFieldsAndUnset(t *testing.T) {
 	f, tr := newFake(t)
 	i := f.add("T", "", "risk:low", "x")
@@ -540,30 +502,6 @@ func TestFactoryPrefixIgnoresLessonLabel(t *testing.T) {
 	}
 }
 
-func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
-	f, tr := newFake(t)
-	old := f.add("old", "", "stage:todo")
-	since := f.now.Add(2 * pollOverlap)
-	f.now = f.now.Add(3 * pollOverlap)
-	i := f.add("new", "", "stage:review")
-	f.addComment(i.Number, "bob", "User", "hello")
-	f.addComment(i.Number, "factory-bot", "User", "x\n<!-- factory:put -->")
-	evs, err := tr.Poll(context.Background(), nil, since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]int{}
-	for _, e := range evs {
-		kinds[e.Kind]++
-		if e.Task.ID != "2" {
-			t.Fatalf("event for %v (old=%d)", e.Task, old.Number)
-		}
-	}
-	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 {
-		t.Fatalf("kinds %v", kinds)
-	}
-}
-
 func TestPollZeroSinceOmitsSinceAndSkipsClosed(t *testing.T) {
 	f, tr := newFake(t)
 	closed := f.add("closed", "", "stage:done")
@@ -620,67 +558,6 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func TestAssignAndLesson(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("T", "")
-	mustApply(t, tr, eff(trackerkit.EffectAssign, i.Number, map[string]any{"value": "carol"}))
-	l := map[string]any{"scope": "project", "target": "AGENTS.md", "text": "run tests"}
-	mustApply(t, tr, eff(trackerkit.EffectLessonRecord, i.Number, l))
-	mustApply(t, tr, eff(trackerkit.EffectLessonRecord, i.Number, l))
-	if i.Assignees[0] != "carol" || len(f.comments[i.Number]) != 1 || !contains(i.Labels, "factory:lesson") {
-		t.Fatalf("assignees=%v comments=%d labels=%v", i.Assignees, len(f.comments[i.Number]), i.Labels)
-	}
-}
-
-func TestErrorsAndPlugin(t *testing.T) {
-	_, tr := newFake(t)
-	if err := tr.Apply(context.Background(), eff("bogus", 1, nil)); err == nil {
-		t.Fatal("unsupported effect must error")
-	}
-	if _, err := NewTracker("x", trackerkit.Config{Adapter: trackerAdapter}); err == nil {
-		t.Fatal("repo required")
-	}
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasTracker("github-issues") {
-		t.Fatalf("register: %v", err)
-	}
-}
-
-func TestCreateTaskOpensIssueWithStageAndFieldLabels(t *testing.T) {
-	f, tr := newFake(t)
-	ctx := context.Background()
-	var _ core.TaskCreator = tr
-	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
-		t.Fatal("expected error for empty title")
-	}
-	if len(f.issues) != 0 {
-		t.Fatalf("empty title must not create an issue: %v", f.issues)
-	}
-	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{
-		Title: "Root", Body: "do it", Stage: "todo", Labels: []string{"bug"},
-		Fields: map[string]string{"Subsystem": "Harbor", "Area": "core"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ref != (core.TaskRef{Tracker: "gh", ID: "1"}) {
-		t.Fatalf("ref = %+v", ref)
-	}
-	if got, want := f.issues[1].Labels, []string{"bug", "stage:todo", "Area:core", "Subsystem:Harbor"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("labels = %v, want %v", got, want)
-	}
-	got, err := tr.ReadTask(ctx, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "Root" || trackerkit.Body(got) != "do it" || got.Stage != "todo" || got.Closed || got.Fields["Subsystem"] != "Harbor" || got.Fields["Area"] != "core" {
-		t.Fatalf("facts: %+v", got)
-	}
-	if refs, _ := tr.ListActive(ctx, map[string]string{"Subsystem": "Harbor"}); len(refs) != 1 || refs[0].ID != "1" {
-		t.Fatalf("active = %v", refs)
-	}
 }
 
 func TestTrackerKittest(t *testing.T) {

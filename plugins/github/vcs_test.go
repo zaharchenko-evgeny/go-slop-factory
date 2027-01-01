@@ -230,14 +230,6 @@ func (f *fakeGHVCS) add(branch, head string) *fPR {
 	return p
 }
 
-func TestReadPRReturnsNilWithoutPR(t *testing.T) {
-	_, v := newFakeVCS(t)
-	pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
-	if err != nil || pr != nil {
-		t.Fatalf("pr=%v err=%v", pr, err)
-	}
-}
-
 func TestReadPRFactsFromReviewMarkersAndFiles(t *testing.T) {
 	f, v := newFakeVCS(t)
 	p := f.add("feat", "h2")

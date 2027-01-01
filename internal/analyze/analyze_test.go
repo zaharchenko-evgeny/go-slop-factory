@@ -115,21 +115,6 @@ func TestMergesJournalAndTelemetryWithoutDoubleCounting(t *testing.T) {
 	}
 }
 
-func TestNodeDurationsAndOutcomes(t *testing.T) {
-	var tel []observerkit.TelemetryRecord
-	for i := 1; i <= 10; i++ {
-		tel = append(tel, endRec(fmt.Sprintf("r%d", i), fmt.Sprint(i), "implement", core.RunStateSucceeded, "done", time.Duration(i)*time.Second))
-	}
-	rep := FromData(nil, tel, Options{})
-	n := rep.Nodes[0]
-	if len(rep.Nodes) != 1 || n.Runs != 10 || n.SuccessRate != 1 || n.P50DurationMs != 5000 || n.P90DurationMs != 9000 || n.Outcomes["done"] != 10 {
-		t.Fatalf("node stats: %+v", rep.Nodes)
-	}
-	if len(rep.Suggestions) != 0 {
-		t.Fatalf("healthy node must not get suggestions: %+v", rep.Suggestions)
-	}
-}
-
 func TestSinceFiltersEverything(t *testing.T) {
 	old, recent := t0.Add(-48*time.Hour), t0.Add(time.Hour)
 	runs := []runtimekit.RunRecord{

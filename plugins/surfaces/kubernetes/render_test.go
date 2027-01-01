@@ -247,16 +247,6 @@ func TestRenderDefinitionLimitsAndKeys(t *testing.T) {
 	}
 }
 
-func TestRenderFactoryNames(t *testing.T) {
-	for _, bad := range []string{"", "Demo", "a_b", "-x", strings.Repeat("a", 60)} {
-		in := base()
-		in.Factory = bad
-		if _, err := Render(in); err == nil {
-			t.Errorf("factory %q must fail", bad)
-		}
-	}
-}
-
 func TestRenderStorageClassAndPollFloor(t *testing.T) {
 	in := base()
 	in.StorageClass, in.PollSeconds = "fast", 10

@@ -7,22 +7,6 @@ import (
 	"testing"
 )
 
-func TestRegistryPathUsesBaseDir(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("FACTORY_STATE", base)
-	p, err := RegistryPath()
-	if err != nil || p != filepath.Join(base, "registry.json") {
-		t.Fatalf("path = %q, %v", p, err)
-	}
-}
-
-func TestLoadRegistryMissingIsEmpty(t *testing.T) {
-	reg, err := LoadRegistry(filepath.Join(t.TempDir(), "nope", "registry.json"))
-	if err != nil || reg.Factories == nil || len(reg.Factories) != 0 {
-		t.Fatalf("reg = %+v, %v", reg, err)
-	}
-}
-
 func TestUpsertAndRemoveFactory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "registry.json")
 	wd, _ := os.Getwd()

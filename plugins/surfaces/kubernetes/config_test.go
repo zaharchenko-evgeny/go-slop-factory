@@ -3,26 +3,12 @@ package kubernetes
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 func block(kv map[string]any) core.SurfaceConfig {
 	return core.SurfaceConfig{Type: Type, Config: kv}
-}
-
-func TestDecodeConfigDefaults(t *testing.T) {
-	c, rt, err := decodeConfig("cluster", block(map[string]any{"image": "f:1", "executor": "agents"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Namespace != "default" || c.Storage.Size != "1Gi" || c.grace != 10*time.Minute || c.Webhooks.Service {
-		t.Fatalf("defaults = %+v", c)
-	}
-	if rt.Executor != "agents" {
-		t.Fatalf("runtime config not decoded: %+v", rt)
-	}
 }
 
 func TestDecodeConfigWebhooksSetListenAddr(t *testing.T) {

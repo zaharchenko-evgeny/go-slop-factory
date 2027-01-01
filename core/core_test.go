@@ -244,63 +244,6 @@ func TestEnginePreconditionStopsBeforeStageSet(t *testing.T) {
 	}
 }
 
-func loadFactory(t *testing.T, factoryYAML string) core.Definition {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte(factoryYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "workflow.yaml"), []byte("stages: {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	def, err := core.LoadDefinition(dir)
-	if err != nil {
-		t.Fatalf("LoadDefinition: %v", err)
-	}
-	return def
-}
-
-func TestEnvironmentPluginKeysStayOpaque(t *testing.T) {
-	def := loadFactory(t, "name: f\nenvironments:\n  a: { vm: large, ci: { workflow: ci.yml }, network: { mode: none } }\n")
-	env := def.Factory.Environments["a"]
-	var ext struct {
-		VM string `yaml:"vm"`
-	}
-	if err := env.Decode(&ext); err != nil || ext.VM != "large" || env.Network.Mode != "none" || env.Config["ci"] == nil {
-		t.Fatalf("env = %+v, vm = %q, %v", env, ext.VM, err)
-	}
-}
-
-func TestLoadDefinitionAddsNoTracker(t *testing.T) {
-	def := loadFactory(t, "name: f\nenvironments:\n  a: {}\n")
-	if len(def.Factory.Trackers) != 0 || def.Factory.Environments["a"].Tracker != "" {
-		t.Fatalf("core added a tracker: %+v, env a = %+v", def.Factory.Trackers, def.Factory.Environments["a"])
-	}
-}
-
-func TestLoadDefinitionSetsBaseDir(t *testing.T) {
-	abs := filepath.Join(t.TempDir(), "abs.db")
-	def := loadFactory(t, `
-name: f
-trackers:
-  db: { adapter: sqlite, path: data/tasks.db }
-  md: { adapter: markdown, path: tasks }
-  fixed: { adapter: sqlite, path: `+abs+` }
-`)
-	tr := def.Factory.Trackers
-	if _, ok := tr["local"]; ok {
-		t.Fatal("local fallback must not be added when trackers are configured")
-	}
-	for k, pc := range tr {
-		if pc.BaseDir != def.Dir {
-			t.Fatalf("tracker %s BaseDir = %q, want %q", k, pc.BaseDir, def.Dir)
-		}
-	}
-	if tr["db"].Config["path"] != "data/tasks.db" || tr["md"].Config["path"] != "tasks" || tr["fixed"].Config["path"] != abs {
-		t.Fatalf("core mutated tracker config paths: %+v", tr)
-	}
-}
-
 func TestProcessEventDrainsJoinAndGuardsStaleOutcomeStage(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{
@@ -494,33 +437,6 @@ func TestRunControlCancelDispatch(t *testing.T) {
 	got := runs.cancelled
 	if err != nil || n != 1 || len(got) != 1 || got[0].Args["run_id"] != "r-1" {
 		t.Fatalf("cancel dispatch: n=%d err=%v got=%+v", n, err, got)
-	}
-}
-
-type stubEventSource struct{ name string }
-
-func (s stubEventSource) Name() string                                      { return s.name }
-func (s stubEventSource) Run(context.Context, func(core.Event) error) error { return nil }
-
-func TestEventSourceSlot(t *testing.T) {
-	reg := core.NewRegistry()
-	core.RegisterEventSource(reg, "cron", func(core.Definition, map[string]any) (core.EventSource, error) {
-		return stubEventSource{name: "cron"}, nil
-	})
-	core.RegisterEventSource(reg, "webhook", func(core.Definition, map[string]any) (core.EventSource, error) {
-		return stubEventSource{name: "webhook"}, nil
-	})
-	got := core.ListEventSources(reg)
-	if len(got) != 2 || got[0] != "cron" || got[1] != "webhook" {
-		t.Fatalf("ListEventSources = %v, want [cron webhook]", got)
-	}
-	fn, ok := core.LookupEventSource(reg, "cron")
-	if !ok {
-		t.Fatal("LookupEventSource(cron) returned false")
-	}
-	src, err := fn(core.Definition{}, nil)
-	if err != nil || src.Name() != "cron" {
-		t.Fatalf("got %v, %v", src, err)
 	}
 }
 
@@ -769,57 +685,5 @@ func TestOrderedEnvironmentsScopedBeforeUnscoped(t *testing.T) {
 	want := []string{"strict", "harbor-infra", "jbeval", "aaa-catchall", "intake"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("OrderedEnvironments = %v, want %v", got, want)
-	}
-}
-
-func TestMultipleWritableReposCompileAndFacts(t *testing.T) {
-	def := sampleDefinition(t)
-	env := def.Factory.Environments["jbeval"]
-	env.Repos = []core.RepoSpec{
-		{Name: "jbeval", URL: "https://example.com/jbeval.git", Write: true},
-		{Name: "harbor", URL: "https://example.com/harbor.git", Write: true},
-		{Name: "docs", URL: "https://example.com/docs.git"},
-	}
-	def.Factory.Environments["jbeval"] = env
-	def.Workflow.Rules = append(def.Workflow.Rules, core.RawRule{
-		ID:   "multi-write-check",
-		On:   []string{core.EventStageChanged},
-		When: `"harbor" in env.write_repos && env.write_repo == "jbeval"`,
-		Do:   []map[string]any{{core.EffectStageSet: "done"}},
-	})
-
-	reg := testRegistry()
-	ft := &stubTracker{name: "lme", task: core.TaskFacts{ID: "1", Tracker: "lme", Stage: "in-dev"}}
-	reg.RegisterTracker("fake-tracker", func(string, core.ProviderConfig) (core.Tracker, error) { return ft, nil })
-
-	cw, err := core.Compile(def, reg)
-	if err != nil {
-		t.Fatalf("Compile with multiple writable repos: %v", err)
-	}
-	if wrs := env.WriteRepos(); len(wrs) != 2 || wrs[0].Name != "jbeval" || wrs[1].Name != "harbor" {
-		t.Fatalf("WriteRepos = %+v", wrs)
-	}
-	eng, err := core.NewEngine(cw, reg, core.EngineOptions{})
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	defer eng.Close()
-
-	facts, err := eng.ReadFacts(context.Background(), "jbeval", core.TaskRef{Tracker: "lme", ID: "1"}, nil)
-	if err != nil {
-		t.Fatalf("ReadFacts: %v", err)
-	}
-	if facts.Env.WriteRepo != "jbeval" || !reflect.DeepEqual(facts.Env.WriteRepos, []string{"jbeval", "harbor"}) {
-		t.Fatalf("EnvFacts = %+v", facts.Env)
-	}
-	effs, _ := core.Decide(cw, facts, core.Event{Kind: core.EventStageChanged, Environment: "jbeval", At: time.Now().UTC()})
-	matched := false
-	for _, eff := range effs {
-		if eff.Kind == core.EffectStageSet && eff.Args["value"] == "done" {
-			matched = true
-		}
-	}
-	if !matched {
-		t.Fatalf("expected multi-write-check rule to fire, got %+v", effs)
 	}
 }

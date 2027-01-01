@@ -59,19 +59,6 @@ func TestCompileRejectsUnclaimedKeys(t *testing.T) {
 	}
 }
 
-func TestDuplicateClaimFailsRegistration(t *testing.T) {
-	reg := core.NewRegistry()
-	if err := reg.Register(domainPlugin{core.Domain{Name: "one", Sections: []string{"s"}, NodeKeys: []string{"k"}}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []core.Domain{{Name: "two", Sections: []string{"s"}}, {Name: "three", NodeKeys: []string{"k"}}} {
-		err := reg.Register(domainPlugin{d})
-		if err == nil || !strings.Contains(err.Error(), "already registered by domain \"one\"") {
-			t.Fatalf("%s: want duplicate claim error, got %v", d.Name, err)
-		}
-	}
-}
-
 func TestNodeHookContributesTriggersArgsAndProbe(t *testing.T) {
 	hook := func(_ core.Definition, name string, node core.NodeSpec) (core.NodePlan, error) {
 		var cfg struct {

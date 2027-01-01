@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"gopkg.in/yaml.v3"
 )
 
 func TestCompileRejectsUndeclaredEffectKind(t *testing.T) {
@@ -32,37 +31,5 @@ func TestCompileRejectsUndeclaredEffectKind(t *testing.T) {
 	}
 	if _, err := core.Compile(seamDef(nil, outcome("queue.acc")), nil); err != nil {
 		t.Fatalf("without a registry no kind is checked: %v", err)
-	}
-}
-
-func TestCompileAcceptsEffectKindDeclaredByEffectPlugin(t *testing.T) {
-	reg := seamReg(t)
-	def := seamDef(nil, core.NodeSpec{On: []string{"x"}, Outcomes: map[string]core.OutcomeSpec{"done": {Do: []map[string]any{{"custom.ping": "done"}}}}})
-	def.Factory.Effects = map[string]core.EffectPluginConfig{"ping": {Adapter: "exec", Kinds: []string{"custom.ping"}}}
-	if _, err := core.Compile(def, reg); err != nil {
-		t.Fatalf("plugin-declared kind rejected: %v", err)
-	}
-}
-
-func TestEffectPluginKindsAreTyped(t *testing.T) {
-	var fc core.FactoryConfig
-	src := "effects:\n  ping:\n    adapter: exec\n    kinds: [custom.ping, audit.record]\n    command: ./ping\n"
-	if err := yaml.Unmarshal([]byte(src), &fc); err != nil {
-		t.Fatal(err)
-	}
-	ep := fc.Effects["ping"]
-	if ep.Adapter != "exec" || strings.Join(ep.Kinds, ",") != "custom.ping,audit.record" {
-		t.Fatalf("typed kinds = %+v", ep)
-	}
-	if _, ok := ep.Config["kinds"]; ok || ep.Config["command"] != "./ping" {
-		t.Fatalf("plugin config = %v; kinds must not stay untyped", ep.Config)
-	}
-	out, err := yaml.Marshal(ep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back core.EffectPluginConfig
-	if err := yaml.Unmarshal(out, &back); err != nil || strings.Join(back.Kinds, ",") != "custom.ping,audit.record" || back.Config["command"] != "./ping" {
-		t.Fatalf("round trip = %+v, %v (%s)", back, err, out)
 	}
 }

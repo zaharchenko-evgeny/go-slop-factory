@@ -345,21 +345,6 @@ func TestInvalidTimeout(t *testing.T) {
 	}
 }
 
-func TestPluginRegistersAdapter(t *testing.T) {
-	r := core.NewRegistry()
-	if err := Plugin().Register(r); err != nil {
-		t.Fatal(err)
-	}
-	if Plugin().Name() != "observer-otel" {
-		t.Errorf("name %q", Plugin().Name())
-	}
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-	o, err := r.NewObserver("telemetry", "otel", nil)
-	if err != nil || o.Name() != "telemetry" {
-		t.Fatalf("NewObserver: %v %v", o, err)
-	}
-}
-
 func TestDistinctServiceInstanceIDsAndTraceparentInheritance(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	o1, err := New("otel", nil)

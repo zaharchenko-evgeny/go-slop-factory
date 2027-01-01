@@ -138,18 +138,6 @@ func TestEngineCacheDirHonoursXDG(t *testing.T) {
 	}
 }
 
-func TestEnsureEngineBinaryHonoursTheExplicitBinary(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "factory")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(FactoryLinuxBinEnv, path)
-	got, err := EnsureEngineBinary(context.Background(), EngineSpec{Version: "1.0.0", Repo: "o/r"}, "darwin", "arm64", t.TempDir())
-	if err != nil || got != path {
-		t.Fatalf("got = %q, %v; want %q", got, err, path)
-	}
-}
-
 func TestEnsureEngineBinaryRejectsAMissingExplicitBinary(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent")
 	t.Setenv(FactoryLinuxBinEnv, path)

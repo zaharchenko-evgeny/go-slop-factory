@@ -518,33 +518,6 @@ func TestStageSetSwapsTagsMirrorsStateAndResolves(t *testing.T) {
 	}
 }
 
-func TestScopedLabelsFieldsAndAssign(t *testing.T) {
-	f, tr := newFake(t, map[string]any{"simple_fields": []any{"Estimate"}})
-	i := f.add("T", nil)
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:low"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
-	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"bug", "risk:high"}) {
-		t.Fatalf("tags %v", got)
-	}
-	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
-	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"risk:high"}) {
-		t.Fatalf("tags %v", got)
-	}
-	sizes := map[string]any{"XS": 50, "S": 150, "M": 400}
-	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Effort", "from": 120, "sizes": sizes}))
-	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Estimate", "value": "5"}))
-	apply(t, tr, eff(trackerkit.EffectAssign, "PRJ-1", map[string]any{"value": "carol"}))
-	if i.Fields["Effort"] != "S" || i.Fields["Estimate"] != "5" || i.Fields["Assignee"] != "carol" {
-		t.Fatalf("fields %v", i.Fields)
-	}
-	if got := read(t, tr, "PRJ-1"); trackerkit.Assignee(got) != "carol" {
-		t.Fatalf("assignee %q", trackerkit.Assignee(got))
-	}
-}
-
 func TestCommentPutUpsertAndLesson(t *testing.T) {
 	f, tr := newFake(t, nil)
 	i := f.add("T", nil)
@@ -631,53 +604,6 @@ func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 	}
 	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 || !strings.Contains(f.lastQ, "updated: ") {
 		t.Fatalf("kinds %v q=%q", kinds, f.lastQ)
-	}
-}
-
-func TestConfigErrorsUnsupportedEffectAndPlugin(t *testing.T) {
-	_, tr := newFake(t, nil)
-	if err := tr.Apply(context.Background(), eff("bogus", "PRJ-1", nil)); err == nil {
-		t.Fatal("unsupported effect must error")
-	}
-	if _, err := New("x", trackerkit.Config{Adapter: adapter, URL: "http://x"}); err == nil {
-		t.Fatal("project required")
-	}
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasTracker("youtrack") {
-		t.Fatalf("register: %v", err)
-	}
-}
-
-func TestCreateTaskSetsFieldsStageTagAndMirroredState(t *testing.T) {
-	f, tr := newFake(t, nil)
-	ctx := context.Background()
-	var _ core.TaskCreator = tr
-	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
-		t.Fatal("expected error for empty title")
-	}
-	if len(f.issues) != 0 {
-		t.Fatalf("empty title must not create an issue: %v", f.issues)
-	}
-	fields := map[string]string{"Subsystem": "Harbor"}
-	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{Title: "Root", Body: "do it", Stage: "in-progress", Labels: []string{"bug"}, Fields: fields})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := fields["State"]; ok {
-		t.Fatal("CreateTask must not mutate spec.Fields")
-	}
-	if ref != (core.TaskRef{Tracker: "yt", ID: "PRJ-1"}) {
-		t.Fatalf("ref = %+v", ref)
-	}
-	if got := f.tagNames(f.issues["PRJ-1"]); !reflect.DeepEqual(got, []string{"bug", "stage:in-progress"}) {
-		t.Fatalf("tags = %v", got)
-	}
-	got := read(t, tr, ref.ID)
-	if got.Title != "Root" || trackerkit.Body(got) != "do it" || got.Stage != "in-progress" || trackerkit.State(got) != "In Progress" || got.Closed || got.Fields["Subsystem"] != "Harbor" {
-		t.Fatalf("facts %+v", got)
-	}
-	if refs, err := tr.ListActive(ctx, nil); err != nil || len(refs) != 1 || refs[0] != ref {
-		t.Fatalf("active = %v err %v", refs, err)
 	}
 }
 

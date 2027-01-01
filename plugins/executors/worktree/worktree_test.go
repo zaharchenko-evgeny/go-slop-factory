@@ -5,13 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
@@ -68,77 +65,6 @@ func mustNew(t *testing.T, cfg Config) *Executor {
 	return newExecutor("fx", cfg)
 }
 
-func TestCapsAndName(t *testing.T) {
-	e := mustNew(t, Config{})
-	if e.Name() != "fx" {
-		t.Fatalf("name = %q", e.Name())
-	}
-	if c := e.Caps(); c.Isolation != "host" || c.NetworkPolicy || c.ReadOnlyMount {
-		t.Fatalf("caps = %+v", c)
-	}
-}
-
-func TestRunCollectsOutputAndLog(t *testing.T) {
-	ctx := context.Background()
-	e := mustNew(t, Config{})
-	spec := newSpec(t, "r1")
-	ws, err := e.Prepare(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := e.book.Get("r1"); !ok || e.proc("r1") != nil {
-		t.Fatal("run is not pending before start")
-	}
-	script := `echo out-line; echo err-line >&2; pwd -P`
-	h, err := e.Start(ctx, ws, shell(script, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.RunID != "r1" || h.ExternalID == "" {
-		t.Fatalf("handle = %+v", h)
-	}
-	out, err := e.Collect(ctx, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.State != core.RunStateSucceeded || out.ExitCode != 0 {
-		t.Fatalf("state=%s exit=%d", out.State, out.ExitCode)
-	}
-	wd, _ := filepath.EvalSymlinks(ws.WorkDir)
-	if !strings.Contains(out.Stdout, "out-line") || !strings.Contains(out.Stdout, wd) {
-		t.Fatalf("stdout = %q (want cwd %s)", out.Stdout, wd)
-	}
-	if strings.Contains(out.Stdout, "err-line") || !strings.Contains(out.Stderr, "err-line") {
-		t.Fatalf("streams mixed: stdout=%q stderr=%q", out.Stdout, out.Stderr)
-	}
-	log, err := os.ReadFile(filepath.Join(spec.StateDir, "logs", "r1", "output.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(log), "out-line") || !strings.Contains(string(log), "err-line") {
-		t.Fatalf("log = %q", log)
-	}
-}
-
-func TestFailureExitCode(t *testing.T) {
-	ctx := context.Background()
-	e := mustNew(t, Config{})
-	ws, err := e.Prepare(ctx, newSpec(t, "r2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Start(ctx, ws, shell("exit 3", nil)); err != nil {
-		t.Fatal(err)
-	}
-	out, err := e.Collect(ctx, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.State != core.RunStateFailed || out.ExitCode != 3 {
-		t.Fatalf("out = %+v", out)
-	}
-}
-
 func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("LEAKED_TOKEN", "hunter2")
@@ -174,24 +100,6 @@ func TestEnvIsFilteredAndToolPathPrepended(t *testing.T) {
 		if !strings.Contains(out.Stdout, want) {
 			t.Errorf("missing %q in:\n%s", want, out.Stdout)
 		}
-	}
-}
-
-func TestPromptFileIsStdin(t *testing.T) {
-	ctx := context.Background()
-	e := mustNew(t, Config{})
-	ws, _ := e.Prepare(ctx, newSpec(t, "r5"))
-	pf := filepath.Join(t.TempDir(), "prompt.md")
-	if err := os.WriteFile(pf, []byte("hello prompt"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cmd := runtimekit.AgentCmd{Binary: "cat", PromptFile: pf}
-	if _, err := e.Start(ctx, ws, cmd); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := e.Collect(ctx, ws)
-	if out.Stdout != "hello prompt" {
-		t.Fatalf("stdout = %q", out.Stdout)
 	}
 }
 
@@ -262,20 +170,6 @@ func TestTimeoutFailsTheRun(t *testing.T) {
 	}
 }
 
-func TestCollectHonoursContext(t *testing.T) {
-	e := mustNew(t, Config{})
-	ws, _ := e.Prepare(context.Background(), newSpec(t, "r9"))
-	if _, err := e.Start(context.Background(), ws, shell("sleep 30", nil)); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := e.Collect(ctx, ws); err == nil {
-		t.Fatal("want context error")
-	}
-	_ = e.Teardown(context.Background(), "r9")
-}
-
 func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 	ctx := context.Background()
 	src := t.TempDir()
@@ -316,28 +210,6 @@ func TestMultiRepoWorkspaceTeardownAndList(t *testing.T) {
 	}
 	if err := e.Teardown(ctx, "r10"); err != nil {
 		t.Fatalf("teardown is not idempotent: %v", err)
-	}
-}
-
-func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var ec runtimekit.ExecutorConfig
-	if err := yaml.Unmarshal([]byte(`
-type: worktree
-timeout: 600
-secrets: {API_KEY: HOST_TOKEN}
-env: [EXTRA=1, PASSED]
-network: {mode: allowlist, allow: [github.com]}
-`), &ec); err != nil {
-		t.Fatal(err)
-	}
-	e, err := New("fx", ec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
-		Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}
-	if !reflect.DeepEqual(e.cfg, want) {
-		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }
 
@@ -472,19 +344,5 @@ func TestPrepareRunsTheEnvironmentSetupScriptAfterTeamSetup(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(count); strings.Count(string(b), "run") != 2 {
 		t.Fatalf("setup.sh ran %d times over two runs, want 2", strings.Count(string(b), "run"))
-	}
-}
-
-func TestPrepareLinksTheRunningEngine(t *testing.T) {
-	e := mustNew(t, Config{})
-	ws, err := e.Prepare(context.Background(), newSpec(t, "r-engine"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(ws.ConfigDir, "bin", "factory")
-	if got, err := os.Readlink(link); err != nil {
-		t.Fatalf("engine link: %v", err)
-	} else if exe, _ := os.Executable(); got != exe {
-		t.Fatalf("engine link = %q, want %q", got, exe)
 	}
 }

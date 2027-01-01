@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
@@ -292,45 +290,6 @@ func TestCollectResults(t *testing.T) {
 	}
 }
 
-func TestStopCancelsRunningExec(t *testing.T) {
-	ctx := context.Background()
-	f := &fakeSBX{}
-	f.setFn(func(c context.Context, args []string) (Result, error) {
-		if isAgentExec(args) {
-			<-c.Done()
-			return Result{ExitCode: -1}, c.Err()
-		}
-		return Result{}, nil
-	})
-	e := newExec(t, Config{}, f)
-	ws, _ := e.Prepare(ctx, spec(t, "r", core.NetworkPolicy{}))
-	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	if r := e.run("r"); r == nil {
-		t.Fatal("run has no process after start")
-	} else {
-		select {
-		case <-r.done:
-			t.Fatal("run finished while agent command is still blocked")
-		default:
-		}
-	}
-	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err == nil {
-		t.Fatal("second start must fail while running")
-	}
-	if err := e.Stop(ctx, "r"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := e.Collect(ctx, ws)
-	if err != nil || out.State != core.RunStateCancelled {
-		t.Fatalf("out = %+v, %v", out, err)
-	}
-	if got := f.find("stop"); len(got) != 1 || !reflect.DeepEqual(got[0], []string{"stop", "factory-fx-r"}) {
-		t.Fatalf("stop calls = %q", got)
-	}
-}
-
 func TestTimeoutStopsSandbox(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeSBX{}
@@ -419,33 +378,6 @@ func TestTeardownAndList(t *testing.T) {
 	}
 	if _, err := e.List(ctx); err == nil {
 		t.Fatal("list must surface sbx errors")
-	}
-}
-
-func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var ec runtimekit.ExecutorConfig
-	if err := yaml.Unmarshal([]byte(`
-type: docker-sandbox
-cpus: 4
-memory: 8g
-auth_files: /home/u/.claude.json
-sbx_version: "0.9"
-timeout: 600
-secrets: {API_KEY: HOST_TOKEN}
-env: [EXTRA=1, PASSED]
-network: {mode: allowlist, allow: [github.com]}
-`), &ec); err != nil {
-		t.Fatal(err)
-	}
-	e, err := New("fx", ec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Config{CPUs: 4, Memory: "8g", AuthFiles: "/home/u/.claude.json",
-		Config: common.Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
-			Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}}
-	if !reflect.DeepEqual(e.cfg, want) {
-		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }
 

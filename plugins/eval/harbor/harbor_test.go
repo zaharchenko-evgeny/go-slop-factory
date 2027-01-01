@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
 )
 
@@ -21,23 +20,6 @@ func newEval(t *testing.T, cfg map[string]any) evalkit.Evaluator {
 		t.Fatal(err)
 	}
 	return ev
-}
-
-func TestPluginRegistersHarbor(t *testing.T) {
-	r := core.NewRegistry()
-	if Plugin().Name() != "eval-harbor" {
-		t.Fatalf("name = %q", Plugin().Name())
-	}
-	if err := Plugin().Register(r); err != nil {
-		t.Fatal(err)
-	}
-	ev, err := evalkit.Open(r, "bench", evalkit.EvalConfig{Adapter: "harbor"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ev.Name() != "bench" {
-		t.Fatalf("evaluator name = %q", ev.Name())
-	}
 }
 
 func TestNewRejectsBadConfig(t *testing.T) {

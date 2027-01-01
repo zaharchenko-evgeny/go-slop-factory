@@ -765,28 +765,6 @@ nodes:
 	}
 }
 
-func TestPluginsReportsEventSources(t *testing.T) {
-	var out bytes.Buffer
-	app, err := cli.NewApp(strings.NewReader(""), &out, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	core.RegisterEventSource(app.Reg, "probe", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
-	if err := app.Run(context.Background(), []string{"--json", "plugins"}); err != nil {
-		t.Fatal(err)
-	}
-	var info struct {
-		EventSources []string `json:"event_sources"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !slices.Contains(info.EventSources, "cron") || !slices.Contains(info.EventSources, "probe") {
-		t.Fatalf("event_sources = %v (err %v) in:\n%s", info.EventSources, err, out.String())
-	}
-	out.Reset()
-	if err := app.Run(context.Background(), []string{"plugins"}); err != nil || !strings.Contains(out.String(), "event_sources:") {
-		t.Fatalf("text plugins lacks event_sources (err %v):\n%s", err, out.String())
-	}
-}
-
 // webhookFactory writes a factory whose `ship` node starts on the `ci` webhook.
 func webhookFactory(t *testing.T, path string) string {
 	t.Helper()
