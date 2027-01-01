@@ -120,7 +120,7 @@ func stampStageSince(t *testing.T, path string, at time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamped := strings.Replace(string(raw), "stage: in-dev\n", "stage: in-dev\nstage_since: "+at.UTC().Format(time.RFC3339)+"\n", 1)
+	stamped := strings.Replace(string(raw), "stage: in-dev\n", "stage: in-dev\nstage_since: "+at.UTC().Format(time.RFC3339Nano)+"\n", 1)
 	if stamped == string(raw) {
 		t.Fatal("task file has no stage line to stamp")
 	}

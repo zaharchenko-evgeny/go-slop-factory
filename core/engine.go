@@ -21,12 +21,16 @@ type RunControl interface {
 type ProcessOpts struct {
 	DryRun            bool
 	StopOnStageChange bool // drain pure follow-up rules, then stop before firing derived stage.changed
+	// LeaveFollowUps applies the effects of the event itself and leaves the rules that react to them to
+	// the surface, as far as its next probe of the task matches them too. A caller without a journal
+	// sets it: when it dies between two effects of such a rule, nobody could finish them.
+	LeaveFollowUps bool
 	// Runs applies run.start and run.cancel. Without it ProcessEvent only collects run.start into
 	// ProcessResult.Starts, and run.cancel fails.
 	Runs RunControl
 	// Ledger stores the decision of each tick and skips effects already applied for the root event
-	// key. Only durable deliveries set it: synthetic keys (probes, reconcile ticks) repeat across
-	// drives and would skip real work.
+	// key. Only Deliveries sets it, which also gives a probe a key of its own: the keys of probes
+	// repeat across drives and would skip real work.
 	Ledger EffectLedger
 }
 

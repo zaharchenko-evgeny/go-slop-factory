@@ -30,7 +30,10 @@ func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *
 	}
 	b.WriteString(" The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env` or `--tracker`.\n\n")
 	b.WriteString("- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n")
-	b.WriteString("- `factory outcome <name> [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged.\n")
+	b.WriteString("- `factory outcome <name> [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged. Exit 10 means that the task has left this stage: stop, nothing was applied.\n")
+	if len(desc.Actions) > 0 {
+		b.WriteString("- `factory do <name> [flags]` applies an action below at once, as often as you need, and you go on working. It neither ends the run nor pushes your commits: still report an outcome at the end.\n")
+	}
 	if ask != nil {
 		fmt.Fprintf(&b, "- `%s` asks a person (omit `--wait` to notify without waiting).", ask.Command)
 		if ask.FallbackOutcome != "" {
@@ -47,31 +50,52 @@ func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *
 		b.WriteString("\nThis node declares no outcomes.\n")
 	}
 	for _, o := range desc.Outcomes {
-		fmt.Fprintf(&b, "\n#### `%s`\n\n", o.Name)
-		fmt.Fprintf(&b, "- Command: `%s`\n", o.Command)
-		for _, in := range o.Inputs {
-			fmt.Fprintf(&b, "- Flag `%s` (%s)", in.Flag, in.Type)
-			if in.Description != "" {
-				fmt.Fprintf(&b, ": %s", in.Description)
-			}
-			b.WriteString("\n")
-		}
-		if o.If == "" {
-			fmt.Fprintf(&b, "- Result: %s\n", outcomeResult(o))
-			continue
-		}
-		fmt.Fprintf(&b, "- If `%s`: %s\n", o.If, outcomeResult(o))
-		if o.Else == "" {
-			b.WriteString("- Otherwise: nothing is applied.\n")
-		} else if fb, ok := findOutcome(desc, o.Else); ok {
-			fmt.Fprintf(&b, "- Otherwise (the effects of `%s`): %s\n", o.Else, outcomeResult(fb))
-		}
+		renderReport(&b, desc, o, outcomeResult)
+	}
+	if len(desc.Actions) > 0 {
+		b.WriteString("\n### Actions\n")
+	}
+	for _, a := range desc.Actions {
+		renderReport(&b, desc, a, func(a core.OutcomeDescription) string { return effectList(a) + "; you go on working." })
 	}
 	return b.String()
 }
 
+// renderReport writes the section of an outcome or an action; result says what its effects lead to.
+func renderReport(b *strings.Builder, desc core.NodeDescription, o core.OutcomeDescription, result func(core.OutcomeDescription) string) {
+	fmt.Fprintf(b, "\n#### `%s`\n\n", o.Name)
+	if o.Description != "" {
+		fmt.Fprintf(b, "- When: %s\n", o.Description)
+	}
+	fmt.Fprintf(b, "- Command: `%s`\n", o.Command)
+	for _, in := range o.Inputs {
+		fmt.Fprintf(b, "- Flag `%s` (%s)", in.Flag, in.Type)
+		if in.Description != "" {
+			fmt.Fprintf(b, ": %s", in.Description)
+		}
+		b.WriteString("\n")
+	}
+	if o.If == "" {
+		fmt.Fprintf(b, "- Result: %s\n", result(o))
+		return
+	}
+	fmt.Fprintf(b, "- If `%s`: %s\n", o.If, result(o))
+	if o.Else == "" {
+		b.WriteString("- Otherwise: nothing is applied.\n")
+	} else if fb, ok := findOutcome(desc, o.Else); ok {
+		fmt.Fprintf(b, "- Otherwise (the effects of `%s`): %s\n", o.Else, outcomeResult(fb))
+	}
+}
+
 // outcomeResult names the effects of o and the stage it moves the task to.
 func outcomeResult(o core.OutcomeDescription) string {
+	if o.Stage == "" {
+		return effectList(o) + "; no stage move is declared, so the task stays in its stage."
+	}
+	return fmt.Sprintf("%s; moves the task to stage `%s`.", effectList(o), o.Stage)
+}
+
+func effectList(o core.OutcomeDescription) string {
 	kinds := make([]string, 0, len(o.Effects))
 	for _, ef := range o.Effects {
 		if ef.Target != "" {
@@ -80,14 +104,10 @@ func outcomeResult(o core.OutcomeDescription) string {
 			kinds = append(kinds, fmt.Sprintf("`%s`", ef.Kind))
 		}
 	}
-	effects := "no effects"
-	if len(kinds) > 0 {
-		effects = "effects " + strings.Join(kinds, ", ")
+	if len(kinds) == 0 {
+		return "no effects"
 	}
-	if o.Stage == "" {
-		return effects + "; no stage move is declared, so the task stays in its stage."
-	}
-	return fmt.Sprintf("%s; moves the task to stage `%s`.", effects, o.Stage)
+	return "effects " + strings.Join(kinds, ", ")
 }
 
 func findOutcome(desc core.NodeDescription, name string) (core.OutcomeDescription, bool) {
@@ -101,7 +121,7 @@ func findOutcome(desc core.NodeDescription, name string) (core.OutcomeDescriptio
 
 // RenderNodeSkill renders the per-run factory-node SKILL.md: the node instructions under a skill header.
 func RenderNodeSkill(desc core.NodeDescription, launchStage string, ask *NodeAsk) string {
-	return fmt.Sprintf("---\nname: factory-node\ndescription: Valid outcomes, effects, and exact flags for node %s.\n---\n\n", desc.Node) +
+	return fmt.Sprintf("---\nname: factory-node\ndescription: Valid outcomes, actions, effects, and exact flags for node %s.\n---\n\n", desc.Node) +
 		RenderNodeInstructions(desc, launchStage, ask)
 }
 

@@ -1,8 +1,10 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -43,7 +45,10 @@ func (c *compiler) node(name string) error {
 	} else if err := c.startRules(n, triggers, plan.StartArgs); err != nil {
 		return err
 	}
-	return c.outcomes(n)
+	if err := c.outcomes(n); err != nil {
+		return err
+	}
+	return c.actions(n)
 }
 
 // checkNode validates the authored node fields that need no compilation.
@@ -156,15 +161,16 @@ func (c *compiler) outcomes(n nodeCtx) error {
 		if err := checkElseCycle(n.name, outcome, n.spec.Outcomes); err != nil {
 			return err
 		}
-		base := fmt.Sprintf(`event.node == %q && event.outcome == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, n.name, outcome)
+		base := reportCond(n.name, "outcome", outcome)
 		id := fmt.Sprintf("node:%s:outcome:%s", n.name, outcome)
+		what := fmt.Sprintf("outcome %q", outcome)
 		if spec.If == "" {
-			if err := c.outcomeRule(n, outcome, id, base, spec.Do, "", ""); err != nil {
+			if err := c.reportRule(n, EventRunFinished, what, id, base, spec.Do, "", ""); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := c.outcomeRule(n, outcome, id, and(base, spec.If), spec.Do, " if", ""); err != nil {
+		if err := c.reportRule(n, EventRunFinished, what, id, and(base, spec.If), spec.Do, " if", ""); err != nil {
 			return err
 		}
 		if spec.Else == "" {
@@ -172,27 +178,85 @@ func (c *compiler) outcomes(n nodeCtx) error {
 		}
 		elseDo := n.spec.Outcomes[spec.Else].Do // existence checked by checkElseCycle
 		elseCond := fmt.Sprintf("(%s) && !(%s)", base, spec.If)
-		if err := c.outcomeRule(n, outcome, id+":else:"+spec.Else, elseCond, elseDo, " else", " else effects"); err != nil {
+		if err := c.reportRule(n, EventRunFinished, what, id+":else:"+spec.Else, elseCond, elseDo, " else", " else effects"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// outcomeRule compiles one outcome rule; exprWhat and effWhat label the errors of the condition and the effects.
-func (c *compiler) outcomeRule(n nodeCtx, outcome, id, cond string, do []map[string]any, exprWhat, effWhat string) error {
+// reportCond matches what an agent of node reports under the event key field, unless the task left the
+// stage the run launched in.
+func reportCond(node, field, name string) string {
+	return fmt.Sprintf(`event.node == %q && event.%s == %q && (event.launch_stage == "" || task.stage == event.launch_stage)`, node, field, name)
+}
+
+var actionName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,50}$`)
+
+// actions adds one rule per declared action.
+func (c *compiler) actions(n nodeCtx) error {
+	for _, action := range slices.Sorted(maps.Keys(n.spec.Actions)) {
+		spec := n.spec.Actions[action]
+		if !actionName.MatchString(action) {
+			return fmt.Errorf("node %q: the action %q becomes a tool of the agent: use at most 50 letters, digits, - and _", n.name, action)
+		}
+		if _, dup := n.spec.Outcomes[action]; dup {
+			return fmt.Errorf("node %q: %q is both an outcome and an action", n.name, action)
+		}
+		if err := checkActionEffects(spec.Do); err != nil {
+			return fmt.Errorf("node %q action %q: %w", n.name, action, err)
+		}
+		cond := reportCond(n.name, "action", action)
+		if spec.If != "" {
+			cond = and(cond, spec.If)
+		}
+		id := fmt.Sprintf("node:%s:action:%s", n.name, action)
+		if err := c.reportRule(n, EventRunAction, fmt.Sprintf("action %q", action), id, cond, spec.Do, "", ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkActionEffects rejects the effects that would end the work of the agent that calls the action.
+func checkActionEffects(do []map[string]any) error {
+	effects, err := compileEffects(do)
+	if err != nil {
+		return err
+	}
+	if len(effects) == 0 {
+		return errors.New("declare its effects in do")
+	}
+	for _, ef := range effects {
+		switch {
+		case movesTask(ef):
+			return fmt.Errorf("%s ends the step: declare an outcome for it", ef.Kind)
+		case ef.Kind == EffectRunStart || ef.Kind == EffectRunCancel:
+			return fmt.Errorf("an action cannot use %s: the agent is still working", ef.Kind)
+		}
+	}
+	return nil
+}
+
+func movesTask(ef CompiledEffect) bool {
+	return ef.Kind == EffectStageSet && (ef.Target == "" || ef.Target == "task")
+}
+
+// reportRule compiles the rule of one outcome or action, which what names in errors; exprWhat and
+// effWhat label the errors of the condition and the effects.
+func (c *compiler) reportRule(n nodeCtx, event, what, id, cond string, do []map[string]any, exprWhat, effWhat string) error {
 	prg, err := c.expr(cond)
 	if err != nil {
-		return fmt.Errorf("node %q outcome %q%s: %w", n.name, outcome, exprWhat, err)
+		return fmt.Errorf("node %q %s%s: %w", n.name, what, exprWhat, err)
 	}
 	effects, err := compileEffects(do)
 	if err != nil {
-		return fmt.Errorf("node %q outcome %q%s: %w", n.name, outcome, effWhat, err)
+		return fmt.Errorf("node %q %s%s: %w", n.name, what, effWhat, err)
 	}
 	c.addRule(CompiledRule{
 		ID:           id,
 		Environments: n.envs,
-		On:           map[string]bool{EventRunFinished: true},
+		On:           map[string]bool{event: true},
 		WhenSource:   cond,
 		WhenProg:     prg,
 		Do:           effects,

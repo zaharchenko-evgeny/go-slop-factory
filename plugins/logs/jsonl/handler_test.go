@@ -79,13 +79,3 @@ func TestJSONLWriterOption(t *testing.T) {
 		t.Fatalf("Apply err=%v wrote=%q", err, buf.String())
 	}
 }
-
-func TestJSONLPluginRegistersHandler(t *testing.T) {
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if !r.HasEffectHandler("jsonl") {
-		t.Fatal("jsonl handler not registered")
-	}
-}

@@ -15,13 +15,17 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 **Stage.** The tracked state of one task, stored as a tracker label or field. `StagesConfig` puts each stage in one of three kinds:
 - **Final.** Terminal. No node runs and nothing moves the task out.
 - **Waiting.** Blocked until a `wait` CEL condition becomes true.
-- **Working.** Has a primary `node` for timeout recovery, a `timeout`, an optional `evidence` CEL that shows the work is done, and an optional `next_on_evidence` stage. Several parallel nodes may run concurrently in one working stage (fan-out).
+- **Working.** Has a primary `node` for timeout recovery, a `timeout`, an optional `evidence` CEL that shows the work is done, an optional `next_on_evidence` stage, and an optional `paused_when` CEL under which the timeout does not count. Several parallel nodes may run concurrently in one working stage (fan-out).
 
 **Rule.** A flat `when` + `do` entry in `workflow.yaml` `rules`. It fires on the listed `on` events and applies its effects, with no agent involved. `RawRule` is the authored form and `CompiledRule` the compiled one.
 
-**Node.** An agent step in `workflow.yaml` `nodes`. `NodeSpec` names an `agent`, its environments, its core triggers (`on`, `after`), `filters`, a `when` guard, and `outcomes`; plugin-claimed node keys (`schedule`/`timezone`/`webhook` from `plugins/triggerkit`, `output`/`results_branch_prefix` from `plugins/vcs`, `min_isolation` from `plugins/executors/common`) live in `NodeSpec.Config` and are decoded via `NodeSpec.Decode`. `Compile` turns each node into start rules (one per trigger, or none when `Manual`) and one rule per outcome.
+**Node.** An agent step in `workflow.yaml` `nodes`. `NodeSpec` names an `agent`, its environments, its core triggers (`on`, `after`), `filters`, a `when` guard, `outcomes` and `actions`; plugin-claimed node keys (`schedule`/`timezone`/`webhook` from `plugins/triggerkit`, `output`/`results_branch_prefix` from `plugins/vcs`, `min_isolation` from `plugins/executors/common`) live in `NodeSpec.Config` and are decoded via `NodeSpec.Decode`. `Compile` turns each node into start rules (one per trigger, or none when `Manual`) and one rule per outcome and per action.
 
 **Outcome.** A named result an agent reports for a run, such as `done` or `ask`. `OutcomeSpec` lists the effects for that name. An optional `if` / `else` pair picks between two effect lists.
+
+**Action.** A named, declared effect list of a node that its agent applies while it works with `factory do <name>` or the MCP tool `factory_do_<name>`, as often as it needs. An outcome ends the step; an action leaves it running, so `ActionSpec` may not set the stage of the task, start a run or cancel one. It compiles to one rule on `run.action` with the same launch-stage guard as an outcome.
+
+**Run record.** What a run leaves for people and for the processes that improve the factory: `prompt.md`, `output.log` and `reports.jsonl` (`runtimekit.RunReport`, one per `factory outcome` or `factory do`) in `<state>/<factory>/logs/<run-id>/`. `factory trace` joins it with the journal. No decision is made from it.
 
 **Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `Run`, `Env`, `Namespaces` (plugin-owned fact namespaces such as `pr` from `plugins/vcs`), and `Extras`. CEL sees core vars (`task`, `run`, `env`, `event`, `extras`, `stage_age_minutes`) plus plugin-registered namespaces and variables (such as `pr` and `labels`). Facts are always re-read, never taken from the event.
 
@@ -30,6 +34,18 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 **Event declaration.** A `core.EventSpec` (`Kind`, `Description`, `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`) that a domain lists in `Domain.Events` (or `Domain.EventsFrom` when only the definition knows the kinds, as for an exec event source). `Kind` may end in `.*` to declare a family. `Compile` rejects an `on:` kind (nodes and rules) that no domain declares, with the closest declared name, and a `filters:` key that no declared event lists. `Pollable` means the kind can be found by probing a task's fresh facts. `Probed` (every probe pass sends it) and `WakesWaiting` (a waiting stage whose wait condition holds is woken with it) imply `Pollable`; they fill `CompiledWorkflow.ProbeKinds` and `WaitWakeEvents`. `Taskless` means the event carries no task and creates new work (a webhook): it is never pollable, so a surface that cannot fire it natively cannot bridge it. `cw.EventOwner(kind)` names the declaring domain (`core.DomainCore` for the kernel's kinds).
 
 **Placement.** The verdict of a surface for one trigger kind of one node or rule in one environment: `core.Placement` with `Verdict` `native` (the surface fires the trigger itself), `bridged` (the surface cannot fire it natively, but the reconcile pass finds it by probing fresh facts: `factory tick --all` sends `schedule.tick` and `core.BridgedProbes` for pollable workflow rules; on `air`, node starts are native-only and unmapped node trigger kinds are `unsupported`), or `unsupported`. A surface that implements `core.PlacementSurface` answers for triggers; effects are not placed, they run wherever the engine runs. `ValidateAgainstRegistry` turns every `unsupported` placement into an error, and `factory validate` prints the table.
+
+**Process state.** What a process knows between runs. It lives on the task: the stage, labels, fields, and `state.<key>` values that `state.set` writes as comments people can read and edit. An event without a task gets one from `task.create`.
+
+**WorkflowFormat.** A way to describe a process, `core.WorkflowFormat`: a plugin that turns files listed under `workflow:` in `factory.yaml` into a `WorkflowConfig`, the only thing the kernel runs. YAML is built in, `bpmn` is a plugin.
+
+**BPMN process.** A `.bpmn` file listed under `workflow:`. The format translates it into stages, nodes and rules when the definition is loaded, so the kernel, the surfaces and the UI see an ordinary workflow. The position in the process is the stage of the task. An entry of `workflow.yaml` with the ID of an element says how that step works.
+
+**Subtask.** A task that `subtask.start` of `plugins/processkit` opens for work beside its parent: an instance of a step, a called process, a sub-process in a branch. One task is in one stage, so a second token is always a second task. The parent keeps the list as a `state` value and reads the subtasks as the fact `subtasks.<step>`. A subtask whose parent no longer waits for it ends in the stage `cancelled`.
+
+**Message and signal.** A message wakes one task and a signal every task that waits for it. Both are a label on the task (`message:<name>`, `signal:<name>`), so a message that comes early is kept and a person can send one by hand.
+
+**Start event.** The webhook, schedule tick or plugin event that began a chain of runs without a task. It is their only input, so each run of the chain gets it in `FACTORY_EVENT` and in its prompt (`runtimekit.StartedBy`), and `run.finished` carries it as `started_by`.
 
 **Trigger plan.** `CompiledWorkflow.Triggers`: one `core.CompiledTrigger` for every way a node starts (core's `on:` and `after:`, then each domain's `NodeTrigger`) and one for every authored workflow rule (`Node` is `rule:<id>`). It carries the node, suffix, kinds, owning domain (`""` for core), `Data` (the `NodeTrigger.Probe` data: the node's filters for `on:`, the schedule and timezone, the webhook name), the node's filters, the upstream nodes of an `after:`, `Taskless`, the environments and the start rule that carries it (`Manual` for a human node, which has no start rule). `TriggerSites`, `NodeProbeEvents`, `factory begin` and `factory tick` (`NodeTaskless`, `NodeProbeKinds`), the `cron` source and the Air deploy read this plan and never the raw `on`, `after`, `schedule` or `webhook` keys of a node, so every consumer sees the triggers a third-party domain adds. A trigger mapper (`triggerkit.Register`) is keyed by the domain that owns the event kind and optionally by a tracker or VCS adapter, so a plugin that declares a kind registers the mapper that lets a hosting surface subscribe to it.
 
@@ -51,6 +67,12 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Role.** A pure identity and guidance, `runtimekit.RoleSpec`. It names a `description`, a `prompt` file of plain Markdown (default `roles/<name>/role.md`, the same on every surface; `{{ include "path" }}` is the only directive), `skills`, and `settings`. Runtime access (`tools`, `mcps`, `env`) belongs on `agents`, `environments`, or `defaults`.
 
+**Group.** `groupkit.Group`, a named list of agents and people under `groups:` in `factory.yaml`: who answers for something, where a role says how an agent works. Conditions such as `approvedBy("owners")` name it, and a node or a BPMN lane may have it as its performer. See docs/groups.md.
+
+**Hand-over.** The outcome `hand-over` that `groupkit.Expand` adds to a node that a group with an agent and people performs. The agent reports it when it cannot decide, and the people of the group answer with a comment that names an outcome.
+
+**Outsider.** The author of a comment or a review who has no access to the repository, as its tracker or VCS reports (`Comment.Outsider`, `Review.Outsider`). Nothing happens because of an outsider unless a group takes them.
+
 **Skill.** A file package the agent can read, `runtimekit.SkillSpec`. It is either local (`path`) or from a `source`, with an optional `sha256` pin that is checked when the factory is set up.
 
 **MCP.** A Model Context Protocol server, `runtimekit.MCPSpec`. It has a `local` binding (`command` or `url`, with `${VAR}` expanded) that agent harnesses start, `read_only`, and one binding per surface type that the surface decodes, such as `air` (an Air Cloud `connector`).
@@ -71,7 +93,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Join.** A deterministic rule watching candidate completion labels (wait-for-all or wait-for-first) that moves the task to the next stage (for example a selector stage) once the join condition holds.
 
-**Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`.
+**Superseded run.** An in-flight candidate whose task moved to a different stage before it finished. The `local` surface gives it three seconds to end by itself and then cancels it, and compiled outcome rules ignore late `run.finished` events when `--launch-stage` (set automatically on `local` and returned by `factory begin` for Air/CLI) no longer matches `task.stage`. The agent that reports such an outcome, or calls an action, gets exit 10.
 
 **Stage entry.** One durable `stage.set` of a task, counted by the journal: a task no journal recorded yet counts 1, every durable `stage.set` that moves the task records one more, and every tick reads the count. A tracker without history reports no attempt count, so the `run.start` key of its nodes appends this count (`TaskFacts.StageAttempts`) and a node the task re-enters starts again, while a replay of one delivery resumes its stored key. The count is not entries into one stage: on a tracker without history `task.stage_attempts` is the task's total, while a history tracker keeps its own count of entries into the current stage, so a guard such as `task.stage_attempts > 3` means different things per tracker. A stage move the engine did not apply, such as a human relabel or a `stage.set` applied by a synthetic tick, does not advance the count until the next durable move.
 
@@ -103,4 +125,6 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Evaluator.** An optional evaluation plugin, `evalkit.Evaluator`, configured under `evaluators:` in `factory.yaml` (disabled by default via `enabled: false`). Evaluators export factory tickets as evaluation tasks, run suites, and compare baseline versus candidate reports. The built-in adapter is `harbor`.
 
-**Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed.
+**Reconcile.** A sweep that re-reads every active task in every environment and decides its effects again with `ReconcileDecide`. The daemon's pass and `factory tick --all` run it. It catches events that were missed. The daemon's pass skips a task at rest.
+
+**Rest.** The state of a task that is not in a working stage and whose last drive left nothing to do, when everything its facts are read from reports its changes as events (`core.Watcher`). The daemon keeps the facts in memory and drives the task again when an event comes, a task it depends on changes, the rules decide something else because time has passed, or 10 minutes are over.

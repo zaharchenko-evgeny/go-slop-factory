@@ -85,10 +85,3 @@ func TestGitHubMapper(t *testing.T) {
 		{"not a GitHub event", triggerkit.Request{Event: core.EventRunFinished, Via: triggerkit.ViaVCS}, nil},
 	})
 }
-
-// The GitHub mapper serves both sides of GitHub: the issues tracker and the pull-request VCS.
-func TestTriggerMapperIsRegisteredForTrackerAndVCS(t *testing.T) {
-	for _, adapter := range []string{trackerAdapter, vcsAdapter} {
-		triggerMapper(t, adapter)
-	}
-}

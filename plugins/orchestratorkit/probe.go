@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -13,10 +14,17 @@ import (
 // probe's result; terminal reports a closed or final task, which has nothing left to probe. The first delivery replays even on a terminal task: it resumes a decision the
 // journal already stored, so a tail effect that failed is retried, while no probe or node starts.
 func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery, probeCount int, rs *runSet) (pr *core.ProcessResult, taskRef core.TaskRef, terminal bool, err error) {
+	began := time.Now()
 	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
 	if err != nil {
 		return nil, ref, false, err
 	}
+	found := d.restOf(envName, ref, facts, began)
+	defer func() {
+		// A start may wait for a free slot, so a task that is owed one does not rest.
+		found.watched = found.watched && err == nil && (pr == nil || len(pr.Starts) == 0)
+		d.rests.set(found)
+	}()
 	terminal = facts.Task.Closed || d.cw.Stages[facts.Task.Stage].Kind == core.StageFinal
 	ref = core.TaskRef{Tracker: facts.Task.Tracker, ID: facts.Task.ID}
 	if first != nil && probeCount == 0 {
@@ -48,6 +56,59 @@ func (d *driver) probeQuiescent(ctx context.Context, envName string, ref core.Ta
 		}
 	}
 	return pr, ref, false, nil
+}
+
+// followUps decides what follows from the outcome that the agent of fin applied itself, while other
+// agents of the task still run: without them the drive probes the task anyway. An error only skips
+// the round, as in watchRuns.
+func (d *driver) followUps(ctx context.Context, envName string, ref core.TaskRef, fin core.Event, rs *runSet, step bool) *core.ProcessResult {
+	if applied, _ := fin.Data[core.DataApplied].(bool); !applied || step || rs.Active() == 0 || ref.ID == "" {
+		return nil
+	}
+	facts, err := d.eng.ReadFacts(ctx, envName, ref, nil)
+	if err != nil {
+		d.s.logf("follow up %s: %v", ref, err)
+		return nil
+	}
+	// A schedule.tick would judge the stage by its timeout and evidence, which waits for the last agent.
+	kinds := slices.DeleteFunc(slices.Clone(d.cw.ProbeKinds), func(k string) bool { return k == core.EventScheduleTick })
+	pr, err := d.probeTask(ctx, envName, ref, facts.Task.Stage, 0, rs, kinds...)
+	if err != nil {
+		d.s.logf("follow up %s: %v", ref, err)
+	}
+	return pr
+}
+
+// runWatch wakes a drive that waits for its agents, when a rule listens to run.active; else it is nil.
+func (d *driver) runWatch() <-chan time.Time {
+	if !slices.ContainsFunc(d.cw.Rules, func(r core.CompiledRule) bool { return r.On[core.EventRunActive] }) {
+		return nil
+	}
+	return time.After(d.pollInterval)
+}
+
+// awaitRun waits for the next run that ends. Until then it may return the result of a run.active.
+func (d *driver) awaitRun(ctx context.Context, envName string, ref core.TaskRef, rs *runSet) ([]runCompletion, *core.ProcessResult, error) {
+	done, ok := rs.NextOr(ctx, d.runWatch())
+	if ok {
+		return []runCompletion{done}, nil, nil
+	}
+	if err := ctx.Err(); err != nil || rs.Active() == 0 {
+		return nil, nil, err
+	}
+	return nil, d.watchRuns(ctx, envName, ref, rs), nil
+}
+
+// watchRuns sends run.active. An error only skips this round: it must not end the drive, which would
+// cancel the agents.
+func (d *driver) watchRuns(ctx context.Context, envName string, ref core.TaskRef, rs *runSet) *core.ProcessResult {
+	pr, err := d.processEvent(ctx, core.Event{
+		Key: core.EffectKey(core.EventRunActive, envName, ref.String(), fmt.Sprint(time.Now().UnixNano())), Kind: core.EventRunActive, Environment: envName, Task: ref,
+	}, core.ProcessOpts{}, rs)
+	if err != nil && ctx.Err() == nil {
+		d.s.logf("watch %s: %v", ref, err)
+	}
+	return pr
 }
 
 // nullResult reports whether pr decided nothing: no effects and no starts.
@@ -130,13 +191,13 @@ func (d *driver) probeStageStart(ctx context.Context, envName string, ref core.T
 	return pr, nil
 }
 
-func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet) (*core.ProcessResult, error) {
+func (d *driver) probeTask(ctx context.Context, envName string, ref core.TaskRef, stage string, probeCount int, rs *runSet, kinds ...string) (*core.ProcessResult, error) {
 	// Every probed kind decides on its own, so a rule that listens to one kind only still runs. The
 	// first kind is stage.changed, and for any task with a PR the mirror-stage rule already yields an
 	// effect there, so stopping at the first kind that produced something would leave every rule that
 	// listens to schedule.tick (or ci.updated, pr.pushed) unreachable from a reconcile pass.
-	events := core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount))
-	kinds := make([]string, 0, len(events))
+	events := core.ProbeEvents(d.cw, envName, ref, stage, fmt.Sprint(probeCount), kinds...)
+	kinds = make([]string, 0, len(events))
 	byKind := make(map[string]core.Event, len(events))
 	for _, ev := range events {
 		kinds = append(kinds, ev.Kind)

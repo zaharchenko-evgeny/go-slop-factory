@@ -28,6 +28,7 @@ Keys sit under `trackers.<name>`.
 ## Behavior
 
 - Queries are `project: <project>` plus one `<key>: <value>` term per `environments.<env>.scope` entry.
+- YouTrack has no create that refuses a repeat. When the factory is killed while it creates a subtask, the request may still arrive and make a second issue. The oldest issue with the task's marker is the task; the other one stays open without a stage, for a person to close.
 - Only unresolved issues carrying a tag that starts with `label_prefix` count as active tasks, so a shared project's other issues are not read or reconciled. Tags such as `factory:lesson` are never a stage.
 - `State` is written as a state field and `Assignee` as a user field.
 - Comments with a factory marker always count as bot comments.

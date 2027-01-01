@@ -35,7 +35,7 @@ func (a *App) cmdSetup(ctx context.Context, dir string, args []string, jsonOut b
 	if *envName == "" || *root == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory setup --env ENV --root DIR [--role R] [--agent A] [--skills-dir S] [--offline] [--json]")}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

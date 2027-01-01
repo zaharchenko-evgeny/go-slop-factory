@@ -13,8 +13,19 @@ const maxSubEffectDepth = 4
 type EffectDispatcher interface {
 	DispatchEffect(ctx context.Context, eff Effect) error
 	HasHandler(kind string) bool
+	Tracker(name string) (Tracker, bool)
 	FactoryOwner() string
 	Now() time.Time
+}
+
+type trackersContextKey struct{}
+
+// TrackerFrom returns a tracker of the engine that reads facts under ctx, so a FactProvider can read
+// another task.
+func TrackerFrom(ctx context.Context, name string) (Tracker, bool) {
+	trackers, _ := ctx.Value(trackersContextKey{}).(map[string]Tracker)
+	tr, ok := trackers[name]
+	return tr, ok
 }
 
 type dispatcherContextKey struct{}
@@ -65,6 +76,8 @@ func (d *engineDispatcher) DispatchEffect(ctx context.Context, eff Effect) error
 func (d *engineDispatcher) HasHandler(kind string) bool {
 	return len(d.eng.Handlers(kind)) > 0
 }
+
+func (d *engineDispatcher) Tracker(name string) (Tracker, bool) { return d.eng.Tracker(name) }
 
 func (d *engineDispatcher) FactoryOwner() string {
 	return d.eng.factoryOwner()

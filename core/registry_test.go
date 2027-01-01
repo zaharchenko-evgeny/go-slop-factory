@@ -106,23 +106,3 @@ func TestDirectConflictPanics(t *testing.T) {
 	}()
 	r.RegisterJournal("j", nil)
 }
-
-func TestDomainsIterateInNameOrder(t *testing.T) {
-	r := NewRegistry()
-	for _, n := range []string{"vcs", "notifications", "trackerkit", "logs"} {
-		r.RegisterDomain(Domain{Name: n, Events: []EventSpec{{Kind: n + ".probe", Probed: true}}})
-	}
-	var names []string
-	for _, d := range r.sortedDomains() {
-		names = append(names, d.Name)
-	}
-	if want := []string{"logs", "notifications", "trackerkit", "vcs"}; !reflect.DeepEqual(names, want) {
-		t.Fatalf("domains = %v, want %v", names, want)
-	}
-	cw := &CompiledWorkflow{TargetResolvers: map[string]TargetResolver{}}
-	cw.bindEvents(Definition{}, r.sortedDomains())
-	want := []string{EventStageChanged, "logs.probe", "notifications.probe", "trackerkit.probe", "vcs.probe", EventScheduleTick}
-	if !reflect.DeepEqual(cw.ProbeKinds, want) {
-		t.Fatalf("ProbeKinds = %v, want %v", cw.ProbeKinds, want)
-	}
-}

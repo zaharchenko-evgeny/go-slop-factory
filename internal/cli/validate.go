@@ -39,7 +39,7 @@ type ValidateReport struct {
 
 // checkDefinition loads and compiles the definition in dir. It reads no credentials and makes no network call.
 func (a *App) checkDefinition(dir string) (core.Definition, *core.CompiledWorkflow, []ValidateFinding) {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return def, nil, []ValidateFinding{{Check: "definition", Message: err.Error(), Fix: "fix syntax or required fields in factory.yaml / workflow.yaml"}}
 	}

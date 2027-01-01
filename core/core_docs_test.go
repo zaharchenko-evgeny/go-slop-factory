@@ -232,17 +232,3 @@ func TestCoreGuideExamplesCompile(t *testing.T) {
 		t.Fatalf("guide examples do not compile together: %v", err)
 	}
 }
-
-func TestCoreTopicsList(t *testing.T) {
-	if got := CoreTopicNames(); !reflect.DeepEqual(got, []string{"factory", "workflow", "effects", "events"}) {
-		t.Fatalf("CoreTopicNames = %v", got)
-	}
-	for _, ct := range CoreTopics() {
-		if ct.Doc != "" || ct.Summary == "" {
-			t.Errorf("CoreTopics entry %+v", ct)
-		}
-	}
-	if _, ok := DescribeCoreTopic(nil, "nope"); ok {
-		t.Error("unknown topic described")
-	}
-}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,10 +74,11 @@ type ghUser struct {
 }
 
 type ghComment struct {
-	ID        int64     `json:"id"`
-	Body      string    `json:"body"`
-	User      ghUser    `json:"user"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
+	Body        string    `json:"body"`
+	User        ghUser    `json:"user"`
+	Association string    `json:"author_association"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (i ghIssue) labelNames() []string {
@@ -109,24 +111,6 @@ func (t *Tracker) issue(ctx context.Context, id string) (ghIssue, error) {
 	return is, err
 }
 
-func (t *Tracker) comments(ctx context.Context, id, since string) ([]ghComment, error) {
-	p := t.path("/issues/%s/comments", url.PathEscape(id))
-	if since != "" {
-		p += "?since=" + url.QueryEscape(since)
-	}
-	return getAll[ghComment](ctx, t.c, p)
-}
-
-func (t *Tracker) coreComment(c ghComment) trackerkit.Comment {
-	cc := trackerkit.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt,
-		IsBot: c.User.Type == "Bot" || isFactoryBody(c.Body)}
-	if m := slotRe.FindStringSubmatch(c.Body); m != nil {
-		cc.Slot = m[1]
-	}
-	return cc
-}
-
-// fieldsFromLabels maps "k:v" labels (other than stage labels) to fields.
 func (t *Tracker) fieldsFromLabels(labels []string) map[string]string {
 	f := map[string]string{}
 	for _, l := range labels {
@@ -147,7 +131,7 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	if err != nil {
 		return core.TaskFacts{}, err
 	}
-	cs, err := t.comments(ctx, ref.ID, "")
+	cs, err := t.comments(ctx, ref.ID)
 	if err != nil {
 		return core.TaskFacts{}, err
 	}
@@ -161,7 +145,14 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 		info.Assignee = is.Assignee.Login
 	}
 	for _, c := range cs {
-		info.Comments = append(info.Comments, t.coreComment(c))
+		cc, err := t.coreComment(ctx, c)
+		if err != nil {
+			return core.TaskFacts{}, err
+		}
+		info.Comments = append(info.Comments, cc)
+	}
+	if err := t.loadStageHistory(ctx, &f, &info); err != nil {
+		return core.TaskFacts{}, err
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
 	info.Blockers = matchIDs(blockedByRe, is.Body, 1)
@@ -208,29 +199,23 @@ func scopeLabels(scope map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-func (t *Tracker) listIssues(ctx context.Context, state string, scope map[string]string, since string) ([]ghIssue, error) {
-	q := url.Values{"state": {state}}
+func (t *Tracker) listIssues(ctx context.Context, scope map[string]string) ([]ghIssue, error) {
+	q := url.Values{"state": {"open"}}
 	if l := scopeLabels(scope); l != "" {
 		q.Set("labels", l)
-	}
-	if since != "" {
-		q.Set("since", since)
 	}
 	all, err := getAll[ghIssue](ctx, t.c, t.path("/issues?%s", q.Encode()))
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for _, i := range all {
-		if i.PullRequest == nil {
-			out = append(out, i)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(all, func(i ghIssue) bool { return i.PullRequest != nil }), nil
 }
 
 func (t *Tracker) ListActive(ctx context.Context, scope map[string]string) ([]core.TaskRef, error) {
-	issues, err := t.listIssues(ctx, "open", scope, "")
+	if err := t.c.spare(); err != nil {
+		return nil, err
+	}
+	issues, err := t.listIssues(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -276,53 +261,8 @@ func (t *Tracker) createLabel(ctx context.Context, name string) error {
 	return err
 }
 
-func (t *Tracker) Poll(ctx context.Context, scope map[string]string, since time.Time) ([]core.Event, error) {
-	sinceStr, state := "", "open"
-	if !since.IsZero() {
-		sinceStr, state = since.UTC().Format(time.RFC3339), "all"
-	}
-	issues, err := t.listIssues(ctx, state, scope, sinceStr)
-	if err != nil {
-		return nil, err
-	}
-	var out []core.Event
-	for _, i := range issues {
-		if !i.UpdatedAt.After(since) {
-			continue
-		}
-		id := strconv.Itoa(i.Number)
-		ref := core.TaskRef{Tracker: t.name, ID: id}
-		out = append(out, core.Event{
-			Key:  core.EffectKey(core.EventStageChanged, t.name, id, i.UpdatedAt.Format(time.RFC3339Nano)),
-			Kind: core.EventStageChanged, Task: ref, At: i.UpdatedAt,
-			Data: map[string]any{"stage": t.stageOf(i.labelNames())},
-		})
-		cs, err := t.comments(ctx, id, sinceStr)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range cs {
-			cc := t.coreComment(c)
-			if cc.IsBot || !c.CreatedAt.After(since) {
-				continue
-			}
-			out = append(out, core.Event{
-				Key:  core.EffectKey(trackerkit.EventHumanComment, t.name, id, cc.ID),
-				Kind: trackerkit.EventHumanComment, Task: ref, At: c.CreatedAt,
-				Data: map[string]any{"comment_id": cc.ID, "author": cc.Author},
-			})
-		}
-	}
-	return out, nil
-}
-
 func (t *Tracker) patch(ctx context.Context, id string, body map[string]any) error {
 	_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/%s", url.PathEscape(id)), body, nil)
-	return err
-}
-
-func (t *Tracker) postComment(ctx context.Context, id, body string) error {
-	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues/%s/comments", url.PathEscape(id)), map[string]string{"body": body}, nil)
 	return err
 }
 
@@ -386,7 +326,7 @@ func (t *Tracker) Apply(ctx context.Context, eff core.Effect) error {
 			return err
 		}
 		body := trackerkit.FormatLesson(l) + "\n\n" + lessonMark
-		cs, err := t.comments(ctx, id, "")
+		cs, err := t.comments(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -467,52 +407,10 @@ func (t *Tracker) replaceLabelPrefixed(ctx context.Context, id, label, extra str
 	return t.addLabel(ctx, id, label)
 }
 
-func (t *Tracker) upsertComment(ctx context.Context, id, slot, body string) error {
-	if slot == "" {
-		return errors.New("comment.upsert requires a slot")
-	}
-	full := body + "\n\n" + slotMarker(slot)
-	cs, err := t.comments(ctx, id, "")
-	if err != nil {
-		return err
-	}
-	for _, c := range cs {
-		if strings.Contains(c.Body, slotMarker(slot)) {
-			if c.Body == full {
-				return nil
-			}
-			_, err := t.c.Do(ctx, http.MethodPatch, t.path("/issues/comments/%d", c.ID), map[string]string{"body": full}, nil)
-			return err
-		}
-	}
-	return t.postComment(ctx, id, full)
-}
-
 func (t *Tracker) createIssue(ctx context.Context, title, body string, labels []string) (int, error) {
 	var out ghIssue
 	_, err := t.c.Do(ctx, http.MethodPost, t.path("/issues"), map[string]any{"title": title, "body": body, "labels": labels}, &out)
 	return out.Number, err
-}
-
-// CreateTask opens a standalone issue; stage and fields become labels, as ReadTask reads them back.
-func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.TaskRef, error) {
-	if spec.Title == "" {
-		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", t.name)
-	}
-	labels := append([]string(nil), spec.Labels...)
-	if spec.Stage != "" {
-		labels = append(labels, t.prefix+spec.Stage)
-	}
-	var fieldLabels []string
-	for k, v := range spec.Fields {
-		fieldLabels = append(fieldLabels, k+":"+v)
-	}
-	sort.Strings(fieldLabels)
-	n, err := t.createIssue(ctx, spec.Title, blockedByBody(spec.Body, spec.BlockedBy), append(labels, fieldLabels...))
-	if err != nil {
-		return core.TaskRef{}, err
-	}
-	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
 }
 
 func (t *Tracker) hasBlockerTitled(ctx context.Context, body, title string) bool {

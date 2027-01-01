@@ -329,7 +329,7 @@ func ParseAskMarker(body string) (AskMarker, bool) {
 // LatestAskMarker returns the most recent AskMarker embedded in comments.
 func LatestAskMarker(comments []trackerkit.Comment) (AskMarker, bool) {
 	for i := len(comments) - 1; i >= 0; i-- {
-		if m, ok := ParseAskMarker(comments[i].Body); ok {
+		if m, ok := ParseAskMarker(comments[i].Body); ok && !comments[i].Outsider {
 			return m, true
 		}
 	}
@@ -342,7 +342,7 @@ func LatestAskMarker(comments []trackerkit.Comment) (AskMarker, bool) {
 func HumanRepliesAfter(comments []trackerkit.Comment, questionID string, askedAt time.Time) []trackerkit.Comment {
 	if questionID != "" {
 		for i := len(comments) - 1; i >= 0; i-- {
-			if m, ok := ParseAskMarker(comments[i].Body); ok && m.ID == questionID {
+			if m, ok := ParseAskMarker(comments[i].Body); ok && m.ID == questionID && !comments[i].Outsider {
 				var out []trackerkit.Comment
 				for _, c := range comments[i+1:] {
 					if !c.IsBot {

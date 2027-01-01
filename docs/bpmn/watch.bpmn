@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="watch" isExecutable="true">
+    <bpmn:startEvent id="every-hour" name="Every hour">
+      <bpmn:outgoing>g1</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="every-hour_def">
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">0 * * * *</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="look-around" name="Look for news">
+      <bpmn:incoming>g1</bpmn:incoming>
+      <bpmn:outgoing>g2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="news-check" name="Anything new?" default="nothing">
+      <bpmn:incoming>g2</bpmn:incoming>
+      <bpmn:outgoing>nothing</bpmn:outgoing>
+      <bpmn:outgoing>news</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="quiet" name="Nothing new">
+      <bpmn:incoming>nothing</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sendTask id="tell-me" name="Send it to me">
+      <bpmn:incoming>news</bpmn:incoming>
+      <bpmn:outgoing>g3</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="told" name="Told">
+      <bpmn:incoming>g3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="g1" sourceRef="every-hour" targetRef="look-around" />
+    <bpmn:sequenceFlow id="g2" sourceRef="look-around" targetRef="news-check" />
+    <bpmn:sequenceFlow id="nothing" name="no" sourceRef="news-check" targetRef="quiet" />
+    <bpmn:sequenceFlow id="news" name="yes" sourceRef="news-check" targetRef="tell-me">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">outcome == "news"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="g3" sourceRef="tell-me" targetRef="told" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="watch">
+      <bpmndi:BPMNShape id="every-hour_di" bpmnElement="every-hour">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="125" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="look-around_di" bpmnElement="look-around">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="news-check_di" bpmnElement="news-check" isMarkerVisible="true">
+        <dc:Bounds x="385" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="365" y="153" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="quiet_di" bpmnElement="quiet">
+        <dc:Bounds x="522" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="495" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="tell-me_di" bpmnElement="tell-me">
+        <dc:Bounds x="480" y="280" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="told_di" bpmnElement="told">
+        <dc:Bounds x="642" y="302" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="615" y="344" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="g1_di" bpmnElement="g1">
+        <di:waypoint x="188" y="200" />
+        <di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="g2_di" bpmnElement="g2">
+        <di:waypoint x="340" y="200" />
+        <di:waypoint x="385" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="nothing_di" bpmnElement="nothing">
+        <di:waypoint x="435" y="200" />
+        <di:waypoint x="522" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="441" y="182" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="news_di" bpmnElement="news">
+        <di:waypoint x="410" y="225" />
+        <di:waypoint x="410" y="320" />
+        <di:waypoint x="480" y="320" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="416" y="233" width="50" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="g3_di" bpmnElement="g3">
+        <di:waypoint x="580" y="320" />
+        <di:waypoint x="642" y="320" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

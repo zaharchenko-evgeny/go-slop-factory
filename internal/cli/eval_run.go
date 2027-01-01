@@ -138,7 +138,7 @@ func (a *App) cmdEvalRun(ctx context.Context, dir string, args []string, jsonOut
 		return &ExitError{Code: 2, Err: err}
 	}
 	jsonOut = jsonOut || *localJSON
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

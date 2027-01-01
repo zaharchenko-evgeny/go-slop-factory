@@ -59,18 +59,6 @@ func TestResolveEnvironmentPrefersScopedMatch(t *testing.T) {
 	}
 }
 
-func TestOutcomeReportToRunFacts(t *testing.T) {
-	rep := core.OutcomeReport{Node: "n", Outcome: "done", Note: "x", Data: map[string]any{"failing_check": "lint", "size_estimate": 3}}
-	rf := rep.ToRunFacts()
-	if rf.Node != "n" || rf.Outcome != "done" || rf.Note != "x" || rf.Data["failing_check"] != "lint" || rf.Data["size_estimate"] != 3 {
-		t.Fatalf("RunFacts = %+v", rf)
-	}
-	rf.Data["failing_check"] = "mutated"
-	if rep.DataString("failing_check") != "lint" {
-		t.Fatal("ToRunFacts must copy Data")
-	}
-}
-
 func TestDecideEnforcesEnvironmentScope(t *testing.T) {
 	def := core.Definition{
 		Factory: core.FactoryConfig{

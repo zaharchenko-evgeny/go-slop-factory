@@ -96,3 +96,22 @@ func TestValidateCheckoutReuseTTL(t *testing.T) {
 		}
 	}
 }
+
+// A long run must keep both ends of its output: the session id comes first and the result last.
+func TestLimitedBufferKeepsBothEnds(t *testing.T) {
+	b := &LimitedBuffer{Max: 20}
+	for _, s := range []string{"first line\n", strings.Repeat("x", 100), "\nlast line"} {
+		if n, err := b.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+	}
+	got := b.String()
+	if !strings.HasPrefix(got, "first line") || !strings.HasSuffix(got, "\nlast line") || len(got) > 60 {
+		t.Fatalf("captured %q", got)
+	}
+	whole := &LimitedBuffer{Max: 20}
+	fmt.Fprint(whole, "exactly 20 bytes ok!")
+	if whole.String() != "exactly 20 bytes ok!" {
+		t.Fatalf("captured %q", whole.String())
+	}
+}

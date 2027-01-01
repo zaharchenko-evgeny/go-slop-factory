@@ -34,7 +34,7 @@ func (a *App) cmdLogs(ctx context.Context, dir string, args []string) error {
 	if *runID != "" && (strings.ContainsAny(*runID, `/\`) || *runID == "." || *runID == "..") {
 		return &ExitError{Code: 2, Err: fmt.Errorf("invalid run id %q", *runID)}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

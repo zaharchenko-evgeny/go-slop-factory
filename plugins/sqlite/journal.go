@@ -318,6 +318,18 @@ func (j *Journal) CompleteEvent(ctx context.Context, key string) error {
 	})
 }
 
+// ForgetEvent deletes the event with its stored decisions and the record of its applied effects.
+func (j *Journal) ForgetEvent(ctx context.Context, key string) error {
+	return j.inTx(ctx, func(tx *sql.Tx) error {
+		for _, table := range []string{"events", "decisions", "applied_effects"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE event_key = ?`, key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // FailEvent counts a failed attempt of a pending event and retires it at maxAttempts, deleting
 // its stored decisions.
 func (j *Journal) FailEvent(ctx context.Context, key, reason string, maxAttempts int) (retired bool, err error) {

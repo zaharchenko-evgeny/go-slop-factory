@@ -1,0 +1,27 @@
+name: bpmn-example
+workflow: [workflow.yaml, request.bpmn, watch.bpmn, release.bpmn, license-check.bpmn, retro.bpmn]
+
+trackers:
+  tasks: { adapter: markdown, path: tasks }
+environments:
+  main: { tracker: tasks }
+webhooks:
+  mail: { description: each new message of the mailbox }
+  release: { description: somebody asks for a release }
+  customer: { description: an answer of the customer about a release }
+notifications:
+  default_channel: slack
+  channels: { slack: {} }
+
+surfaces:
+  local: { type: local, executor: host }
+executors:
+  host: { type: worktree }
+
+roles:
+  analyst: { prompt: roles/analyst.md }
+  developer: { prompt: roles/developer.md }
+agents:
+  analyst: { role: analyst, harness: claude }
+  developer: { role: developer, harness: claude }
+  script: { harness: shell }

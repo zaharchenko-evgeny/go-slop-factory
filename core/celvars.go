@@ -20,6 +20,14 @@ func toFactValue(v any) any {
 	return v
 }
 
+// StageSinceText is task.stage_since: when the task entered its stage, in RFC 3339, "" when unknown.
+func StageSinceText(t TaskFacts) string {
+	if t.StageSince.IsZero() {
+		return ""
+	}
+	return t.StageSince.UTC().Format(time.RFC3339Nano)
+}
+
 func taskToMap(t TaskFacts) map[string]any {
 	fields := t.Fields
 	if fields == nil {
@@ -33,6 +41,7 @@ func taskToMap(t TaskFacts) map[string]any {
 	m["stage"] = t.Stage
 	m["fields"] = fields
 	m["stage_attempts"] = int64(t.StageAttempts)
+	m["stage_since"] = StageSinceText(t)
 	m["closed"] = t.Closed
 	m["url"] = t.URL
 	return m
@@ -79,6 +88,7 @@ func eventToMap(ev Event) map[string]any {
 	m := map[string]any{
 		"node":         "",
 		"outcome":      "",
+		"action":       "",
 		"launch_stage": "",
 	}
 	maps.Copy(m, ev.Data)
@@ -111,7 +121,7 @@ func buildCELVars(wf *CompiledWorkflow, facts Facts, ev Event, now time.Time) ma
 		vars[ns] = toFactValue(facts.Namespaces[ns])
 	}
 	for _, fn := range wf.CELVarProviders {
-		maps.Copy(vars, fn(facts))
+		maps.Copy(vars, fn(wf, facts))
 	}
 	return vars
 }

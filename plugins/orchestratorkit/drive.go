@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -195,6 +197,10 @@ func (d *driver) launchStarts(rs *runSet, envName string, ref core.TaskRef, pr *
 	starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
 	var launched []core.RunID
 	for _, eff := range starts {
+		if d.doneBefore(rs.parent, ref, eff, pr.Tick) {
+			starts = slices.DeleteFunc(slices.Clone(starts), func(s core.Effect) bool { return s.Key == eff.Key })
+			continue
+		}
 		if id, ok := rs.launchRun(envName, ref, eff, pr.Tick.Facts); ok {
 			launched = append(launched, id)
 		}
@@ -213,11 +219,10 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 	defer rs.Close()
 
 	var (
-		pending       []runCompletion
-		failed        error
-		prevProbeSig  string
-		probeCount    int
-		noAgentProbes int
+		pending                   []runCompletion
+		failed                    error
+		prevProbeSig              string
+		probeCount, noAgentProbes int
 	)
 
 	handleProcess := func(pr *core.ProcessResult) ([]core.RunID, bool) {
@@ -283,18 +288,17 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			}
 			launched, startsLeft := handleProcess(pr)
 			wt.recordTick(ctx, done.fin.Event.Key, launched, startsLeft, nil)
+			handleProcess(d.followUps(ctx, envName, ref, done.fin.Event, rs, step))
 		}
 
 		// 2. If agents are running, wait for the next completion.
 		if rs.Active() > 0 {
-			done, ok := rs.Next(ctx)
-			if !ok {
-				if err := ctx.Err(); err != nil {
-					return last, err
-				}
-				continue
+			done, pr, err := d.awaitRun(ctx, envName, ref, rs)
+			if err != nil {
+				return last, err
 			}
-			pending = append(pending, done)
+			pending = append(pending, done...)
+			handleProcess(pr)
 			continue
 		}
 
@@ -360,12 +364,17 @@ func (d *driver) newRunSet(ctx context.Context, onDrop func(runCompletion)) *run
 // a claimed delivery the caller settles. Each run.finished is settled once its wave ends, and one
 // that fails to process does not stop the other runs, as in drive. deferred reports a due start
 // that could not launch: the caller must leave root pending. A root whose run a task lease
-// refuses stays pending and is retried on later passes, as in drive.
+// refuses stays pending and is retried on later passes, as in drive. Every run of the chain gets the
+// event that began it (runtimekit.StartedBy), also when root is a run.finished left by a restart.
 func (d *driver) driveTaskless(ctx context.Context, envName string, root core.Delivery) (deferred bool, err error) {
 	wt := newWaveTracker(d, nil)
 	rs := d.newRunSet(ctx, func(done runCompletion) {
 		wt.completeRun(ctx, done.runID, done.err)
 	})
+	startedBy := runtimekit.StartedBy(root.Event)
+	rs.run = func(ctx context.Context, id core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error) {
+		return d.startRun(ctx, id, envName, ref, eff, facts, startedBy)
+	}
 	defer wt.settleAll(ctx)
 	defer rs.Close()
 	root.Event.Environment = envName

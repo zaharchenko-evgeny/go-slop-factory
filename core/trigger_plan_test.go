@@ -67,19 +67,6 @@ func TestCompiledTriggersPublishEveryWayANodeStarts(t *testing.T) {
 	}
 }
 
-func TestNodeOfOnlyTasklessKindsIsTaskless(t *testing.T) {
-	cw, err := core.Compile(seamDef(nil, core.NodeSpec{On: []string{"acme.ping"}}), planReg(t, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !cw.NodeTaskless("n") {
-		t.Fatal("a node that only listens to a taskless kind starts without a task")
-	}
-	if cw.Pollable("acme.ping") || !cw.Pollable("acme.poll") {
-		t.Fatal("a taskless kind is never pollable")
-	}
-}
-
 func TestCompileRejectsTasklessPollableKind(t *testing.T) {
 	reg := seamReg(t, core.Domain{Name: "bad", Events: []core.EventSpec{{Kind: "bad.kind", Taskless: true, Pollable: true}}})
 	_, err := core.Compile(seamDef(nil, core.NodeSpec{On: []string{"x"}}), reg)

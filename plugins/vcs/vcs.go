@@ -11,7 +11,6 @@ import (
 	"maps"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -31,6 +30,7 @@ const (
 	EventPRPush     = "pr.pushed"
 	EventPRReviewed = "pr.reviewed"
 	EventPRMerged   = "pr.merged"
+	EventPRUpdated  = "pr.updated"
 	EventCIUpdated  = "ci.updated"
 )
 
@@ -65,18 +65,6 @@ func ParseConfig(pc core.ProviderConfig) (Config, error) {
 	return cfg, nil
 }
 
-// Review records a code review pinned to a commit head and focus.
-type Review struct {
-	ID        string    `json:"id"`
-	Author    string    `json:"author"`
-	IsBot     bool      `json:"is_bot"`
-	Verdict   string    `json:"verdict"` // "approve", "request_changes", "comment"
-	Focus     string    `json:"focus,omitempty"`
-	Head      string    `json:"head"`
-	Body      string    `json:"body,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
 // PRFacts holds fresh pull request state read from a VCS host.
 type PRFacts struct {
 	Number                      int      `json:"number"`
@@ -86,8 +74,9 @@ type PRFacts struct {
 	Base                        string   `json:"base"`
 	Author                      string   `json:"author"`
 	Assignees                   []string `json:"assignees,omitempty"`
-	CI                          string   `json:"ci"`                // "green", "red", "pending", "none"
-	CIMode                      string   `json:"ci_mode,omitempty"` // the environment's CIMode; set by the kit, not the adapter
+	CI                          string   `json:"ci"`                 // "green", "red", "pending", "none"
+	Settling                    bool     `json:"settling,omitempty"` // the host still works out whether the PR can merge
+	CIMode                      string   `json:"ci_mode,omitempty"`  // the environment's CIMode; set by the kit, not the adapter
 	Reviews                     []Review `json:"reviews"`
 	ApprovedAtHead              bool     `json:"approved_at_head"`
 	ChangesRequestedAtHead      bool     `json:"changes_requested_at_head"`
@@ -443,6 +432,10 @@ func (rt *Runtime) Apply(ctx context.Context, eff core.Effect) error {
 	vcsName, v, ok := rt.Resolve(eff.Target.Env)
 	if !ok {
 		return fmt.Errorf("no vcs %q for effect %s", vcsName, eff.Kind)
+	}
+	if node := eff.Target.Attr(attrNode); node != "" && rt.cw != nil {
+		eff.Target.Attrs = maps.Clone(eff.Target.Attrs)
+		eff.Target.Attrs[attrAgent] = rt.cw.Definition.Workflow.Nodes[node].Agent
 	}
 	return v.Apply(ctx, eff)
 }

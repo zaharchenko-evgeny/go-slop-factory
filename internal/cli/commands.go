@@ -186,18 +186,8 @@ func stateCommands() map[string]command {
 		"resume": stateCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdResume(ctx, c.dir, c.surface, c.json)
 		}),
-		"outcome": {
-			run: func(a *App, ctx context.Context, c invocation) error {
-				return a.cmdOutcome(ctx, c.dir, c.surface, c.args, c.json)
-			},
-			// Inside a run the agent applies its outcome itself; outside one the state host submits it.
-			place: func(_ *App, _ []string) Placement {
-				if os.Getenv("FACTORY_RUN_ID") != "" {
-					return PlaceAgent
-				}
-				return PlaceState
-			},
-		},
+		"outcome": reportCmd(reportOutcome),
+		"do":      reportCmd(reportAction),
 		"replay": stateCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdReplay(ctx, c.dir, c.args, c.json)
 		}),
@@ -206,6 +196,9 @@ func stateCommands() map[string]command {
 		}),
 		"logs": stateCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdLogs(ctx, c.dir, c.args)
+		}),
+		"trace": stateCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdTrace(ctx, c.dir, c.args, c.json)
 		}),
 		"tui": {
 			run: func(a *App, ctx context.Context, c invocation) error {
@@ -218,6 +211,22 @@ func stateCommands() map[string]command {
 				}
 				return PlaceLaptop
 			},
+		},
+	}
+}
+
+// reportCmd is `factory outcome` or `factory do`. Inside a run the agent applies what it reports itself;
+// outside one the state host submits it.
+func reportCmd(what string) command {
+	return command{
+		run: func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdReport(ctx, c.dir, c.surface, what, c.args, c.json)
+		},
+		place: func(_ *App, _ []string) Placement {
+			if os.Getenv("FACTORY_RUN_ID") != "" {
+				return PlaceAgent
+			}
+			return PlaceState
 		},
 	}
 }

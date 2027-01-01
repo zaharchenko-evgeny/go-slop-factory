@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -31,6 +32,7 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 		close(keepSent)
 		return &core.Delivery{Run: &core.RunFacts{Node: node, Outcome: "done"}}, nil
 	})
+	rs.grace = 0
 	defer rs.Close()
 
 	if !rs.Launch("main", core.TaskRef{ID: "T-1"}, startEff("old"), core.Facts{Task: core.TaskFacts{Stage: "in-dev"}}) {
@@ -64,6 +66,25 @@ func TestRunSetSupersedePreservesNonSupersededCompletion(t *testing.T) {
 	}
 	if rs.Active() != 0 {
 		t.Fatalf("active = %d, want 0", rs.Active())
+	}
+}
+
+func TestRunSetSupersedeLetsARunEndWithinTheGrace(t *testing.T) {
+	var cause atomic.Value
+	release := make(chan struct{})
+	rs := newRunSet(context.Background(), func(ctx context.Context, _ core.RunID, _ string, _ core.TaskRef, _ core.Effect, _ core.Facts) (*core.Delivery, error) {
+		<-release
+		if err := context.Cause(ctx); err != nil {
+			cause.Store(err)
+		}
+		return nil, nil
+	})
+	rs.grace = time.Hour
+	defer rs.Close()
+	rs.Launch("main", core.TaskRef{ID: "T-1"}, startEff("a"), core.Facts{Task: core.TaskFacts{Stage: "in-dev"}})
+	time.AfterFunc(20*time.Millisecond, func() { close(release) })
+	if kept := rs.Supersede("next"); len(kept) != 0 || rs.Active() != 0 || cause.Load() != nil {
+		t.Fatalf("kept %+v, active %d, cause %v: want the run drained without a cancel", kept, rs.Active(), cause.Load())
 	}
 }
 

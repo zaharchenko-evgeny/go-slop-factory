@@ -12,7 +12,9 @@ import (
 const (
 	EventStageChanged = "stage.changed"
 	EventRunFinished  = "run.finished"
+	EventRunAction    = "run.action"
 	EventRunLost      = "run.lost"
+	EventRunActive    = "run.active"
 	EventScheduleTick = "schedule.tick"
 	EventManual       = "manual"
 )
@@ -66,16 +68,19 @@ type Event struct {
 
 // TaskFacts holds core stage-machine state for a task plus tracker-specific facts in Data.
 type TaskFacts struct {
-	ID            string            `json:"id"`
-	Tracker       string            `json:"tracker"`
-	Title         string            `json:"title,omitempty"`
-	Stage         string            `json:"stage"`
-	StageSince    time.Time         `json:"stage_since,omitempty"`
-	StageAttempts int               `json:"stage_attempts,omitempty"`
-	Closed        bool              `json:"closed,omitempty"`
-	URL           string            `json:"url,omitempty"`
-	Fields        map[string]string `json:"fields,omitempty"`
-	Data          map[string]any    `json:"data,omitempty"`
+	ID            string    `json:"id"`
+	Tracker       string    `json:"tracker"`
+	Title         string    `json:"title,omitempty"`
+	Stage         string    `json:"stage"`
+	StageSince    time.Time `json:"stage_since,omitempty"`
+	StageAttempts int       `json:"stage_attempts,omitempty"`
+	// StageVisits counts how often the task entered the stage, for a tracker whose StageAttempts starts
+	// again at each visit: without it a node would not run on a second visit.
+	StageVisits int               `json:"stage_visits,omitempty"`
+	Closed      bool              `json:"closed,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Fields      map[string]string `json:"fields,omitempty"`
+	Data        map[string]any    `json:"data,omitempty"`
 }
 
 // OutcomeReport is submitted by an agent via `factory outcome` (or the local MCP tool).
@@ -283,12 +288,13 @@ type DerivedEventSpec struct {
 	Kind     string
 	DedupKey string // defaults to Kind when empty
 	Data     map[string]any
+	Run      *RunFacts // the run facts to decide the event with, for a run.finished
 }
 
 // DerivedEvents maps applied effects to follow-up domain events in order, using core rules for
 // stage.set and plugin-registered EffectSpecs for all domain effects.
-func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied []Effect, at time.Time) []Event {
-	var out []Event
+func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied []Effect, at time.Time) []Delivery {
+	var out []Delivery
 	seen := map[string]int{}
 	for _, eff := range applied {
 		var specs []DerivedEventSpec
@@ -313,18 +319,18 @@ func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied [
 			}
 			key := EffectKey("derived", ds.Kind, envName, task.Tracker, task.ID, eff.Key)
 			if idx, dup := seen[dedupKey]; dup {
-				out[idx].Key = key
+				out[idx].Event.Key = key
 				continue
 			}
 			seen[dedupKey] = len(out)
-			out = append(out, Event{
+			out = append(out, Delivery{Run: ds.Run, Event: Event{
 				Key:         key,
 				Kind:        ds.Kind,
 				Environment: envName,
 				Task:        task,
 				Data:        ds.Data,
 				At:          at,
-			})
+			}})
 		}
 	}
 	return out

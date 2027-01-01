@@ -125,6 +125,10 @@ func (s *store) Init(ctx context.Context) error {
 	return err
 }
 
+func (s *store) Lock(ctx context.Context) (func(), error) {
+	return trackerkit.LockDir(ctx, filepath.Dir(s.path))
+}
+
 func (s *store) URL(id string) string { return "sqlite:" + s.path + "#" + id }
 
 func (s *store) Load(ctx context.Context, id string) (*trackerkit.Task, error) {

@@ -49,11 +49,13 @@ func decodeValue(v, dst any) error {
 
 // FactoryConfig represents factory.yaml: providers, environments and surfaces. Every other top-level key belongs to a domain (see Section).
 type FactoryConfig struct {
-	Name        string                    `yaml:"name" json:"name"`
-	Description string                    `yaml:"description,omitempty" json:"description,omitempty"`
-	Owner       string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface     string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers    map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Owner       string `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface     string `yaml:"surface,omitempty" json:"surface,omitempty"`
+	// Workflow lists the files that describe the process, each in the format its name says.
+	Workflow []string                  `yaml:"workflow,omitempty" json:"workflow,omitempty"`
+	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
@@ -192,6 +194,8 @@ type WorkingStageSpec struct {
 	Timeout        string `yaml:"timeout" json:"timeout"`
 	Evidence       string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
 	NextOnEvidence string `yaml:"next_on_evidence,omitempty" json:"next_on_evidence,omitempty"`
+	// PausedWhen is a CEL condition under which the timeout does not count, for a step that waits for a person.
+	PausedWhen string `yaml:"paused_when,omitempty" json:"paused_when,omitempty"`
 }
 
 // ParsedTimeout parses the stage timeout duration.
@@ -252,6 +256,8 @@ type NodeSpec struct {
 	When         string                 `yaml:"when,omitempty" json:"when,omitempty"`
 	Settings     map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes     map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	// Actions are the effects the agent may apply while it works, by name. See ActionSpec.
+	Actions map[string]ActionSpec `yaml:"actions,omitempty" json:"actions,omitempty"`
 	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
@@ -261,9 +267,20 @@ func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {
-	If   string           `yaml:"if,omitempty" json:"if,omitempty"`
-	Else string           `yaml:"else,omitempty" json:"else,omitempty"`
-	Do   []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
+	// Description tells the agent when to report this outcome.
+	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
+	If          string           `yaml:"if,omitempty" json:"if,omitempty"`
+	Else        string           `yaml:"else,omitempty" json:"else,omitempty"`
+	Do          []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
+}
+
+// ActionSpec describes what effects apply each time a running agent calls a named action. Unlike an
+// outcome it leaves the agent working, so it may neither move the task nor start or cancel a run.
+type ActionSpec struct {
+	// Description tells the agent when to use the action.
+	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
+	If          string           `yaml:"if,omitempty" json:"if,omitempty"`
+	Do          []map[string]any `yaml:"do" json:"do"`
 }
 
 // EffectiveEnvironments resolves which environments a node applies to.

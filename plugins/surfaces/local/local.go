@@ -225,6 +225,7 @@ func (s *Surface) Remove(ctx context.Context, def core.Definition, purge bool) e
 				errs = append(errs, wm.Teardown(ctx, runtimekit.Workspace{RootDir: dir}))
 			}
 		}
+		_ = os.Remove(root) // fails when a workspace is left
 	}
 	if purge {
 		errs = append(errs, os.RemoveAll(sd.Root()))

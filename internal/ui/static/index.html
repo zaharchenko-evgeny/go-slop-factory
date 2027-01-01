@@ -145,7 +145,7 @@ function renderWorkflow(f) {
   const w = f.workflow, edge = n => w.edges.filter(e => e.from === n).map(e => `${e.kind === "owns" ? "→ runs" : "→ " + (e.label || "sets")} <b>${esc(e.to)}</b>`).join("; ");
   $("workflow").innerHTML = `<h2>Stages</h2>${table(["Stage", "Kind", "Owner", "Timeout", "Flow"],
       f.stages.map(s => [s.name, s.kind, s.owner || "", s.timeout_minutes ? mins(s.timeout_minutes) : "", ""]).map((r, i) => { r[4] = edge(f.stages[i].name); return r; }), true)}
-    <h2>Nodes</h2>${table(["Node", "Agent", "On", "Outcomes → stage"], w.nodes.map(n => [n.name, n.agent, n.on.join(", "), edge(n.name) || n.outcomes.join(", ")]), true)}
+    <h2>Nodes</h2>${table(["Node", "Agent", "On", "Outcomes → stage", "Actions"], w.nodes.map(n => [n.name, n.agent, n.on.join(", "), edge(n.name) || n.outcomes.join(", "), (n.actions || []).join(", ")]), true)}
     <h2>Rules</h2>${table(["Rule", "On", "When", "Sets stage"], w.rules.map(r => [r.id, r.on.join(", "), r.when || "", edge(r.id).replace(/<[^>]+>/g, "")]))}
     <h2>Environments</h2>${table(["Environment", "Tracker", "VCS", "Repos"], f.environments.map(e => [e.name, e.tracker, e.vcs || "", e.repos.join(", ")]))}`;
 }

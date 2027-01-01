@@ -26,11 +26,14 @@ Keys sit under `trackers.<name>`.
 
 - Stage `done` always closes the issue as completed.
 - `factory task submit --blocked-by N` appends a `Blocked by #N` line to the body; `ReadTask` reads those lines back as `blockers_closed`. The native issue-dependency and sub-issue APIs are not used, so those body lines are the whole edge.
+- GitHub has no create that refuses a repeat. When the factory is killed while it creates a subtask, the request may still arrive and make a second issue. The oldest issue with the task's marker is the task; the factory closes the second one as not planned if it sees it. One that arrives later stays open without a stage and no subtask step runs it.
 - `field.set` writes a `<field>:<value>` label and drops other labels with that prefix.
 - `environments.<env>.scope` filters issues by `<key>:<value>` labels.
 - Only open issues carrying a label that starts with `label_prefix` count as active tasks, so a shared repository's other issues are not read or reconciled. Labels such as `factory:lesson` are never a stage.
 - Comments from Bot users or with a factory marker count as bot comments.
+- Only comments of people with access to the repository wake a task and reach an agent: owners, members, collaborators, and whoever else has at least the triage role. Everyone else is an outsider, because on a public repository anyone can comment. A group can let them in, see [groups](../../docs/groups.md). Labels need the triage role on GitHub anyway. The title and the body of an issue reach the agent whoever wrote it, so start work on a label, not on a new issue.
 - Label changes use add and delete calls, never a full replace.
+- Polling always asks for the same page of recently changed issues, so it costs no quota while nothing changes. It pauses when less than 10% of the hourly limit is left, as `doc_vcs.md` describes.
 - GET reads share the bounded ETag cache described in `doc_vcs.md`; `extra.cache_dir`, `extra.cache_ttl` and `extra.cache_entries` configure it. The PR snapshot cache is not used by the tracker.
 
 ## Example

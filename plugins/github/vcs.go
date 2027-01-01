@@ -83,21 +83,24 @@ type ghPR struct {
 }
 
 type ghReview struct {
-	ID     int64  `json:"id"`
-	Body   string `json:"body"`
-	State  string `json:"state"`
-	Commit string `json:"commit_id"`
-	User   struct {
-		Login string `json:"login"`
-		Type  string `json:"type"`
-	} `json:"user"`
+	ID          int64     `json:"id"`
+	Body        string    `json:"body"`
+	State       string    `json:"state"`
+	Commit      string    `json:"commit_id"`
+	User        ghUser    `json:"user"`
+	Association string    `json:"author_association"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
 
-var reviewRe = regexp.MustCompile(`<!-- factory:review focus=(\S*) head=(\S+) verdict=(\S+) -->`)
+var reviewRe = regexp.MustCompile(`<!-- factory:review focus=(\S*) head=(\S+) verdict=(\S+)(?: by=(\S+))? -->`)
 
-func marker(focus, head, verdict string) string {
-	return fmt.Sprintf("<!-- factory:review focus=%s head=%s verdict=%s -->", focus, head, verdict)
+// marker signs a review of the factory. agent is the agent whose verdict it is, if one is known.
+func marker(focus, head, verdict, agent string) string {
+	by := ""
+	if agent != "" {
+		by = " by=" + url.QueryEscape(agent)
+	}
+	return fmt.Sprintf("<!-- factory:review focus=%s head=%s verdict=%s%s -->", focus, head, verdict, by)
 }
 
 // findPR returns the open PR for branch, else the most recent one, else nil.
@@ -133,9 +136,14 @@ func (v *VCS) full(ctx context.Context, repo string, p *ghPR) (*ghPR, error) {
 	return &out, nil
 }
 
-func (r ghReview) toCore() vcs.Review {
+// coreReview reads a review. A marker counts only in what the factory itself wrote.
+func (v *VCS) coreReview(ctx context.Context, repo string, r ghReview) (vcs.Review, error) {
+	outsider, err := v.c.outsider(ctx, repo, r.User, r.Association)
+	if err != nil {
+		return vcs.Review{}, err
+	}
 	rv := vcs.Review{ID: fmt.Sprint(r.ID), Author: r.User.Login, Body: r.Body, Head: r.Commit, CreatedAt: r.SubmittedAt,
-		IsBot: r.User.Type == "Bot"}
+		IsBot: r.User.Type == "Bot", Outsider: outsider}
 	switch r.State {
 	case "APPROVED":
 		rv.Verdict = "approve"
@@ -144,10 +152,21 @@ func (r ghReview) toCore() vcs.Review {
 	default:
 		rv.Verdict = "comment"
 	}
-	if m := reviewRe.FindStringSubmatch(r.Body); m != nil {
-		rv.Focus, rv.Head, rv.Verdict, rv.IsBot = m[1], m[2], m[3], true
+	m := reviewRe.FindStringSubmatch(r.Body)
+	if m == nil || outsider {
+		return rv, nil
 	}
-	return rv
+	own, err := v.c.own(ctx, r.User)
+	if err != nil {
+		return vcs.Review{}, err
+	}
+	if own {
+		rv.Focus, rv.Head, rv.Verdict, rv.IsBot = m[1], m[2], m[3], true
+		if rv.Agent, err = url.QueryUnescape(m[4]); err != nil {
+			rv.Agent = ""
+		}
+	}
+	return rv, nil
 }
 
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
@@ -280,12 +299,14 @@ func (v *VCS) review(ctx context.Context, repo string, pr *ghPR, eff core.Effect
 	if err != nil {
 		return err
 	}
+	agent := vcs.ReviewAgent(eff)
 	for _, r := range rs {
-		if r.IsBot && r.Head == pr.Head.SHA && r.Focus == focus && reviewRe.MatchString(r.Body) {
+		m := reviewRe.FindStringSubmatch(r.Body)
+		if m != nil && !r.Outsider && m[1] == focus && m[2] == pr.Head.SHA && m[4] == url.QueryEscape(agent) {
 			return nil
 		}
 	}
-	body := strings.TrimSpace(str(eff.Args["body"]) + "\n\n" + marker(focus, pr.Head.SHA, verdict))
+	body := strings.TrimSpace(str(eff.Args["body"]) + "\n\n" + marker(focus, pr.Head.SHA, verdict, agent))
 	_, err = v.c.Do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, pr.Number),
 		map[string]string{"commit_id": pr.Head.SHA, "body": body, "event": "COMMENT"}, nil)
 	return err
@@ -335,115 +356,4 @@ func (v *VCS) mirrorStage(ctx context.Context, repo string, pr *ghPR, stage stri
 	}
 	_, err := v.c.Do(ctx, http.MethodPost, path+"/labels", map[string]any{"labels": []string{want}}, nil)
 	return err
-}
-
-type ghPollPR struct {
-	Number    int        `json:"number"`
-	State     string     `json:"state"`
-	Draft     bool       `json:"draft"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	MergedAt  *time.Time `json:"merged_at"`
-	User      struct {
-		Login string `json:"login"`
-	} `json:"user"`
-	Head struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
-	} `json:"head"`
-	Labels []struct {
-		Name string `json:"name"`
-	} `json:"labels"`
-}
-
-type ghWorkflowRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	Conclusion string    `json:"conclusion"`
-	HeadBranch string    `json:"head_branch"`
-	HeadSHA    string    `json:"head_sha"`
-	UpdatedAt  time.Time `json:"updated_at"`
-}
-
-// PollEvents reads one page of recently updated pull requests, their reviews and the completed
-// workflow runs of repo, and turns what changed at or after since into wake events with
-// Air-compatible filter data. Comment-only reviews are dropped, as the Air Gateway does.
-// shortcut: one page (30 PRs, 20 runs) per poll; a burst above that between polls is missed.
-func (v *VCS) PollEvents(ctx context.Context, repo core.RepoSpec, since time.Time) ([]core.Event, error) {
-	r, err := slug(repo)
-	if err != nil {
-		return nil, err
-	}
-	var prs []ghPollPR
-	if _, err := v.c.Do(ctx, http.MethodGet, "/repos/"+r+"/pulls?state=all&sort=updated&direction=desc&per_page=30", nil, &prs); err != nil {
-		return nil, err
-	}
-	var out []core.Event
-	add := func(kind string, at time.Time, data map[string]any, key ...string) {
-		data["repo"] = r
-		out = append(out, core.Event{Key: core.EffectKey(append([]string{"github", kind, r}, key...)...), Kind: kind, Data: data, At: at})
-	}
-	for _, p := range prs {
-		if p.UpdatedAt.Before(since) {
-			break // sorted by update time, newest first
-		}
-		n := fmt.Sprint(p.Number)
-		labels := make([]string, 0, len(p.Labels))
-		for _, l := range p.Labels {
-			labels = append(labels, l.Name)
-		}
-		prData := func() map[string]any {
-			return map[string]any{"pr_number": p.Number, "branch": p.Head.Ref, "head": p.Head.SHA,
-				"is_pr_draft": p.Draft, "pr_author": p.User.Login, "labels": labels}
-		}
-		opened := !p.CreatedAt.Before(since)
-		if opened {
-			add(vcs.EventPROpened, p.CreatedAt, prData(), n)
-		}
-		if p.MergedAt != nil && !p.MergedAt.Before(since) {
-			add(vcs.EventPRMerged, *p.MergedAt, prData(), n)
-		}
-		if p.State != "open" {
-			continue
-		}
-		if !opened {
-			// shortcut: any update of an open PR counts as a push; the head in the key makes it one event per head.
-			add(vcs.EventPRPush, p.UpdatedAt, prData(), n, p.Head.SHA)
-		}
-		var reviews []ghReview
-		if _, err := v.c.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=%d", r, p.Number, perPage), nil, &reviews); err != nil {
-			return nil, err
-		}
-		for _, rv := range reviews {
-			if rv.State != "APPROVED" && rv.State != "CHANGES_REQUESTED" || rv.SubmittedAt.Before(since) {
-				continue
-			}
-			add(vcs.EventPRReviewed, rv.SubmittedAt, map[string]any{"pr_number": p.Number, "branch": p.Head.Ref, "head": rv.Commit,
-				"review_state": strings.ToLower(rv.State), "reviewer": rv.User.Login, "pr_author": p.User.Login, "is_pr_draft": p.Draft},
-				n, fmt.Sprint(rv.ID))
-		}
-	}
-	var runs struct {
-		WorkflowRuns []ghWorkflowRun `json:"workflow_runs"`
-	}
-	if _, err := v.c.Do(ctx, http.MethodGet, "/repos/"+r+"/actions/runs?status=completed&per_page=20", nil, &runs); err != nil {
-		return nil, err
-	}
-	for _, wr := range runs.WorkflowRuns {
-		switch wr.Conclusion {
-		case "failure", "timed_out", "startup_failure":
-		default:
-			continue
-		}
-		if wr.UpdatedAt.Before(since) {
-			continue
-		}
-		add(vcs.EventCIUpdated, wr.UpdatedAt, map[string]any{"conclusion": wr.Conclusion, "workflow_name": wr.Name,
-			"branch": wr.HeadBranch, "head": wr.HeadSHA}, fmt.Sprint(wr.ID), wr.Conclusion)
-	}
-	if len(out) > 0 {
-		// Whatever changed must be visible to the facts read that handles these events.
-		v.c.cache.invalidateSnapshots()
-	}
-	return out, nil
 }

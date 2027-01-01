@@ -191,6 +191,14 @@ func (c *Containers) HasUnpushedCommits(ctx context.Context, ws runtimekit.Works
 	return strings.TrimSpace(out) != "0", nil
 }
 
+func (c *Containers) AheadOfBase(ctx context.Context, ws runtimekit.Workspace, repo core.RepoSpec) (bool, error) {
+	out, err := c.Shell(ctx, ws, ContainerAheadOfBaseScript(ws, repo), false)
+	if err != nil {
+		return false, fmt.Errorf("compare %s with its base in %s: %w", repo.Name, c.Noun, err)
+	}
+	return strings.TrimSpace(out) != "0", nil
+}
+
 func (c *Containers) VerifyHygiene(ctx context.Context, ws runtimekit.Workspace) error {
 	detach := false
 	if entry, ok := c.Book.Get(ws.RunID); ok {

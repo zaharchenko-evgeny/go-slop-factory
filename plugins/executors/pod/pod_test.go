@@ -156,6 +156,33 @@ func TestCollectReconnectsAfterDroppedStream(t *testing.T) {
 	}
 }
 
+func TestCollectBringsTheReportsOfTheAgentHome(t *testing.T) {
+	ctx := context.Background()
+	k := newFakeKube(t)
+	const line = `{"kind":"outcome","name":"done"}` + "\n"
+	k.shellOut = func(_, script string) (string, error) {
+		if strings.HasPrefix(script, "#op:reports") {
+			return line, nil
+		}
+		return "", nil
+	}
+	e := newExec(t, kubekit.PodConfig{}, k)
+	spec := specFor(t, "r")
+	if err := os.MkdirAll(spec.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := e.Prepare(ctx, spec)
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(spec.ConfigDir, runtimekit.RunReportsFile)); err != nil || string(b) != line {
+		t.Fatalf("reports on the host = %q, %v", b, err)
+	}
+}
+
 func TestCollectGivesUpWhenStreamNeverRecovers(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)
@@ -562,5 +589,29 @@ func TestSetupScriptNeedsTheDefinitionNotTheEngineBinary(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "")
 	if c.DefinitionAvailable(spec) {
 		t.Error("a pod outside the orchestrator's namespace sees no definition, so the setup script cannot run")
+	}
+}
+
+// An orchestrator that crashed leaves its agent in the task's pod, and the next one does not know the run.
+func TestStopTaskEndsTheAgentOfACrashedOrchestrator(t *testing.T) {
+	ctx := context.Background()
+	k := newFakeKube(t)
+	k.isLong = func(string) bool { return true }
+	cfg := kubekit.PodConfig{Config: common.Config{Checkout: "container", Reuse: true}}
+	crashed := newExec(t, cfg, k)
+	ws, err := crashed.Prepare(ctx, specFor(t, "r1", core.RepoSpec{Name: "app", URL: "u", Write: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crashed.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	p := k.pod("factory-fx-task-env-t1")
+	next := newExec(t, cfg, k)
+	if err := next.Stop(ctx, "r1"); err != nil || p.finished {
+		t.Fatalf("Stop: %v, finished %v: a forgotten run has no pod", err, p.finished)
+	}
+	if err := next.StopTask(ctx, "env-t1"); err != nil || !p.finished {
+		t.Fatalf("StopTask: %v, finished %v, want the agent stopped", err, p.finished)
 	}
 }

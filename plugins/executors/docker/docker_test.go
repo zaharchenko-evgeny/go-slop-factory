@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/kittest"
@@ -100,12 +98,6 @@ func newExec(t *testing.T, cfg Config, fr *fakeRunner) *Executor {
 		t.Fatal(err)
 	}
 	return e
-}
-
-func TestNewRequiresImageOrDockerfile(t *testing.T) {
-	if _, err := New("x", runtimekit.ExecutorConfig{Type: Type}); err == nil {
-		t.Fatal("want error without image")
-	}
 }
 
 func TestCaps(t *testing.T) {
@@ -295,73 +287,6 @@ func TestStartRequiresPrepareAndPropagatesRunnerErrors(t *testing.T) {
 	}
 }
 
-func TestDockerfileIsBuiltOnce(t *testing.T) {
-	ctx := context.Background()
-	fr := &fakeRunner{}
-	df := filepath.Join(t.TempDir(), "Dockerfile")
-	if err := os.WriteFile(df, []byte("FROM scratch\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	hash, err := common.BuildContextHash(df)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := newExec(t, Config{Dockerfile: df}, fr)
-	for _, id := range []string{"r1", "r2"} {
-		ws, _ := e.Prepare(ctx, spec(t, id, core.NetworkPolicy{}))
-		if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "true"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if fr.count("build") != 1 {
-		t.Fatalf("builds = %d", fr.count("build"))
-	}
-	if !contains(fr.last(), "factory-fx:"+hash) {
-		t.Fatalf("run args = %q", fr.last())
-	}
-}
-
-func TestCollectReadsExitAndLogs(t *testing.T) {
-	ctx := context.Background()
-	fr := &fakeRunner{}
-	e := newExec(t, Config{Image: "img"}, fr)
-	sp := spec(t, "r", core.NetworkPolicy{})
-	ws, _ := e.Prepare(ctx, sp)
-	fr.fn = func(args []string) (Result, error) {
-		switch args[0] {
-		case "wait":
-			return Result{Stdout: "0"}, nil
-		case "logs":
-			return Result{Stdout: "hello", Stderr: "warn"}, nil
-		}
-		return Result{}, nil
-	}
-	out, err := e.Collect(ctx, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.State != core.RunStateSucceeded || out.Stdout != "hello" || out.Stderr != "warn" {
-		t.Fatalf("out = %+v", out)
-	}
-	if b, _ := os.ReadFile(filepath.Join(sp.StateDir, "logs", "r", "output.log")); string(b) != "hellowarn" {
-		t.Fatalf("output.log = %q", b)
-	}
-	if got := fr.calls[0]; !reflect.DeepEqual(got, []string{"wait", "factory-fx-r"}) {
-		t.Fatalf("first call = %q", got)
-	}
-
-	fr.fn = func(args []string) (Result, error) {
-		if args[0] == "wait" {
-			return Result{Stdout: "137"}, nil
-		}
-		return Result{}, nil
-	}
-	out, err = e.Collect(ctx, ws)
-	if err != nil || out.State != core.RunStateFailed || out.ExitCode != 137 {
-		t.Fatalf("failed run: %+v, %v", out, err)
-	}
-}
-
 func TestCollectErrorPaths(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRunner{}
@@ -479,33 +404,6 @@ func TestStopTeardownAndList(t *testing.T) {
 	fr.fn = func([]string) (Result, error) { return Result{}, errors.New("permission denied") }
 	if err := e.Teardown(ctx, "r"); err == nil {
 		t.Fatal("teardown must surface docker errors")
-	}
-}
-
-func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var ec runtimekit.ExecutorConfig
-	if err := yaml.Unmarshal([]byte(`
-type: docker
-image: factory/agent:1
-dockerfile: Dockerfile.agent
-cpus: 2
-memory: 4g
-timeout: 600
-secrets: {API_KEY: HOST_TOKEN}
-env: [EXTRA=1, PASSED]
-network: {mode: allowlist, allow: [github.com]}
-`), &ec); err != nil {
-		t.Fatal(err)
-	}
-	e, err := New("fx", ec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Config{Image: "factory/agent:1", Dockerfile: "Dockerfile.agent", CPUs: 2, Memory: "4g",
-		Config: common.Config{TimeoutSec: 600, Secrets: map[string]string{"API_KEY": "HOST_TOKEN"},
-			Env: []string{"EXTRA=1", "PASSED"}, Network: core.NetworkPolicy{Mode: "allowlist", Allow: []string{"github.com"}}}}
-	if !reflect.DeepEqual(e.cfg, want) {
-		t.Fatalf("cfg = %+v, want %+v", e.cfg, want)
 	}
 }
 

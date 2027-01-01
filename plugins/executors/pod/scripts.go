@@ -12,6 +12,9 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+// agentsDir holds one pid file per agent of the pod. It is on the workspace volume, which every pod has.
+const agentsDir = common.ContainerWorkspaceRoot + "/.factory-agents"
+
 func shJoin(argv []string) string {
 	q := make([]string, len(argv))
 	for i, a := range argv {
@@ -32,8 +35,13 @@ func envPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws),
 func setupPath(ws runtimekit.Workspace) string    { return path.Join(runDir(ws), "setup-dirs") }
 func launcherPath(ws runtimekit.Workspace) string { return path.Join(runDir(ws), "run.sh") }
 func pidPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.pid") }
-func logPath(ws runtimekit.Workspace) string      { return path.Join(runDir(ws), "agent.log") }
-func exitPath(ws runtimekit.Workspace) string     { return path.Join(runDir(ws), "exit") }
+
+// agentRecord names the pid file of a run where stopAgentsScript finds it without knowing the run.
+func agentRecord(ws runtimekit.Workspace) string {
+	return path.Join(agentsDir, kubekit.DNSName(string(ws.RunID)))
+}
+func logPath(ws runtimekit.Workspace) string  { return path.Join(runDir(ws), "agent.log") }
+func exitPath(ws runtimekit.Workspace) string { return path.Join(runDir(ws), "exit") }
 
 // envScript renders env as export lines. Values are single-quoted, so they may hold any byte
 // but NUL, and the file is the only place a secret is written: never a command line.
@@ -110,7 +118,8 @@ func launcher(ws runtimekit.Workspace, workDir string, argv []string, withFactor
 	}
 	b.WriteString(common.ExportPath + "\n")
 	fmt.Fprintf(&b, "( cd %s && exec %s ) > %s 2>&1 < /dev/null\n", common.ShQuote(workDir), shJoin(argv), common.ShQuote(logPath(ws)))
-	fmt.Fprintf(&b, "echo $? > %[1]s && mv %[1]s %[2]s\n", common.ShQuote(exitPath(ws)+".tmp"), common.ShQuote(exitPath(ws)))
+	fmt.Fprintf(&b, "code=$?; rm -f %s\n", common.ShQuote(agentRecord(ws)))
+	fmt.Fprintf(&b, "echo $code > %[1]s && mv %[1]s %[2]s\n", common.ShQuote(exitPath(ws)+".tmp"), common.ShQuote(exitPath(ws)))
 	return []byte(b.String())
 }
 
@@ -123,21 +132,40 @@ if command -v setsid >/dev/null 2>&1; then setsid sh %[2]s </dev/null >/dev/null
 else sh %[2]s </dev/null >/dev/null 2>&1 &
 fi
 echo $! > %[3]s
-`, common.ShQuote(exitPath(ws)), common.ShQuote(launcherPath(ws)), common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)+".tmp"))
+mkdir -p %[5]s && echo $! > %[6]s
+`, common.ShQuote(exitPath(ws)), common.ShQuote(launcherPath(ws)), common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)+".tmp"),
+		common.ShQuote(agentsDir), common.ShQuote(agentRecord(ws)))
+}
+
+// killAgent is the shell function that ends the process group of an agent.
+const killAgent = `kill_agent() {
+  kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null || true
+  i=0
+  while kill -0 -- "-$1" 2>/dev/null && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
+  kill -KILL -- "-$1" 2>/dev/null || true
+}
+`
+
+// stopAgentsScript ends every agent still running in the pod, such as one whose orchestrator crashed.
+func stopAgentsScript(dir string) string {
+	return fmt.Sprintf(`#op:stop-agents
+%[1]sfor f in %[2]s/*; do
+  [ -f "$f" ] || continue
+  pid=$(cat "$f")
+  if [ -n "$pid" ]; then kill_agent "$pid"; fi
+  rm -f "$f"
+done
+`, killAgent, common.ShQuote(dir))
 }
 
 // stopScript terminates the agent's process group and makes sure an exit file exists.
 func stopScript(ws runtimekit.Workspace) string {
 	return fmt.Sprintf(`#op:stop
-pid=$(cat %[1]s 2>/dev/null || true)
-if [ -n "$pid" ]; then
-  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-  i=0
-  while kill -0 -- "-$pid" 2>/dev/null && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
-  kill -KILL -- "-$pid" 2>/dev/null || true
-fi
+%[4]spid=$(cat %[1]s 2>/dev/null || true)
+if [ -n "$pid" ]; then kill_agent "$pid"; fi
+rm -f %[5]s
 if [ ! -f %[2]s ]; then echo 143 > %[3]s && mv %[3]s %[2]s; fi
-`, common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)), common.ShQuote(exitPath(ws)+".tmp"))
+`, common.ShQuote(pidPath(ws)), common.ShQuote(exitPath(ws)), common.ShQuote(exitPath(ws)+".tmp"), killAgent, common.ShQuote(agentRecord(ws)))
 }
 
 // followScript prints agent.log from byte offset off, then keeps printing what is appended until

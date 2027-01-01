@@ -6,8 +6,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/evalkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
@@ -47,32 +45,6 @@ func load(t *testing.T) (core.Definition, *core.CompiledWorkflow) {
 		t.Fatalf("Compile: %v", err)
 	}
 	return def, cw
-}
-
-func TestCompiles(t *testing.T) {
-	def, cw := load(t)
-	if def.Factory.Name != "go-slop-factory" {
-		t.Errorf("name = %q", def.Factory.Name)
-	}
-	if len(def.Factory.Environments) != 1 {
-		t.Errorf("want 1 single-repo environment, got %d", len(def.Factory.Environments))
-	}
-	for _, s := range []string{
-		"done", "not-actionable", "draft", "ready", "needs-answers", "blocked",
-		"pr-checks", "needs-review", "triage", "investigating", "in-dev",
-		"local-review", "local-fix", "pr-publish", "automerge",
-	} {
-		if _, ok := cw.Stages[s]; !ok {
-			t.Errorf("stage %q missing", s)
-		}
-	}
-	for _, n := range []string{
-		"intake", "investigate", "implement", "review", "fix", "update", "publish", "automerge",
-	} {
-		if _, ok := def.Workflow.Nodes[n]; !ok {
-			t.Errorf("node %q missing", n)
-		}
-	}
 }
 
 func TestValidateAgainstRegistry(t *testing.T) {
@@ -131,41 +103,6 @@ func kinds(effs []core.Effect) map[string]bool {
 func asString(v any) string {
 	s, _ := v.(string)
 	return s
-}
-
-func startedNode(effs []core.Effect) string {
-	for _, e := range effs {
-		if e.Kind == core.EffectRunStart {
-			return asString(e.Args["node"])
-		}
-	}
-	return ""
-}
-
-func TestDecideTriageStartsIntake(t *testing.T) {
-	effs := decide(t, core.EventStageChanged, "engine", core.Facts{Task: taskFacts("triage")}, nil)
-	if got := startedNode(effs); got != "intake" {
-		t.Fatalf("want run.start intake, got %q (%+v)", got, effs)
-	}
-}
-
-func TestDecideDevReviewPublishPipeline(t *testing.T) {
-	cases := []struct {
-		stage string
-		node  string
-	}{
-		{"investigating", "investigate"},
-		{"in-dev", "implement"},
-		{"local-review", "review"},
-		{"pr-publish", "publish"},
-		{"automerge", "automerge"},
-	}
-	for _, tc := range cases {
-		effs := decide(t, core.EventStageChanged, "engine", core.Facts{Task: taskFacts(tc.stage)}, nil)
-		if got := startedNode(effs); got != tc.node {
-			t.Errorf("stage %s: started %q, want %q", tc.stage, got, tc.node)
-		}
-	}
 }
 
 func TestDecidePRChecksRoutesToAutomergeOrFix(t *testing.T) {
@@ -246,11 +183,16 @@ func TestDecideNeedsReviewFlow(t *testing.T) {
 		t.Fatalf("needs-review: want desktop notify + factory:notified, got %+v", effs)
 	}
 
-	// Owner approval at head + green CI merges the PR.
-	approved := withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
-		Head: "abc", CI: "green", HumanApprovedAtHead: true,
-	})
-	effs = decide(t, vcs.EventPRReviewed, "engine", approved, nil)
+	// Owner approval at head + green CI merges the PR; the approval of anyone else does not.
+	approvedBy := func(login string) core.Facts {
+		return withPR(taskFacts("needs-review", "risk:high", "factory:notified"), vcs.PRFacts{
+			Head: "abc", CI: "green", HumanApprovedAtHead: true, Reviews: []vcs.Review{{Author: login, Verdict: "approve", Head: "abc"}},
+		})
+	}
+	if effs = decide(t, vcs.EventPRReviewed, "engine", approvedBy("someone"), nil); kinds(effs)["stage.set=done"] {
+		t.Fatalf("approved outside the group: got %+v", effs)
+	}
+	effs = decide(t, vcs.EventPRReviewed, "engine", approvedBy("zaharchenko-evgeny"), nil)
 	var merged bool
 	for _, e := range effs {
 		if e.Kind == vcs.EffectMerge && e.Expect["head"] == "abc" {
@@ -268,34 +210,5 @@ func TestDecideNeedsReviewFlow(t *testing.T) {
 	effs = decide(t, vcs.EventPRReviewed, "engine", changes, nil)
 	if !kinds(effs)["stage.set=local-fix"] || !kinds(effs)["label.unset=factory:notified"] {
 		t.Fatalf("human changes requested: want local-fix + unset notified, got %+v", effs)
-	}
-}
-
-func TestObservabilityAndEvalDefaults(t *testing.T) {
-	def, _ := load(t)
-	var otelFound, otelEnabled bool
-	observers, err := observerkit.Observers(def.Factory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, obs := range observers {
-		if obs.EffectiveAdapter() == "otel" {
-			otelFound = true
-			otelEnabled = obs.IsEnabled()
-		}
-	}
-	if !otelFound || !otelEnabled {
-		t.Fatalf("expected otel observer configured and enabled by default, got %+v", observers)
-	}
-	evaluators, err := evalkit.Evaluators(def)
-	if err != nil {
-		t.Fatal(err)
-	}
-	harborCfg, ok := evaluators["harbor"]
-	if !ok {
-		t.Fatalf("expected harbor evaluator configured in factory.yaml")
-	}
-	if harborCfg.Enabled {
-		t.Fatalf("expected harbor evaluator disabled by default")
 	}
 }

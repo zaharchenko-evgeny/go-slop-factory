@@ -27,7 +27,7 @@ type eventChain struct {
 	root    string
 	out     *ProcessResult
 	task    TaskRef
-	queue   []Event
+	queue   []Delivery
 	seenSig map[string]bool
 }
 
@@ -37,7 +37,9 @@ type eventChain struct {
 // not move the task's stage.
 func (e *Engine) ProcessEvent(ctx context.Context, ev Event, runFacts *RunFacts, opts ProcessOpts) (*ProcessResult, error) {
 	c := &eventChain{e: e, opts: opts, root: ev.Key, out: &ProcessResult{}, seenSig: map[string]bool{}}
-	res, first, err := e.tick(ctx, ev, runFacts, opts, c.root, true)
+	own := opts
+	own.LeaveFollowUps = false
+	res, first, err := e.tick(ctx, ev, runFacts, own, c.root, true)
 	c.merge(res)
 	if err != nil || opts.DryRun {
 		return c.out, err
@@ -82,7 +84,7 @@ func (c *eventChain) drain(ctx context.Context) error {
 		}
 		next := c.queue[0]
 		c.queue = c.queue[1:]
-		r, a, err := c.e.tick(ctx, next, nil, c.opts, c.root, true)
+		r, a, err := c.e.tick(ctx, next.Event, next.Run, c.opts, c.root, true)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			c.merge(r)
 		}
@@ -94,7 +96,7 @@ func (c *eventChain) drain(ctx context.Context) error {
 		}
 		steps++
 		c.task = taskRefOf(r.Facts, c.task)
-		c.enqueue(next.Environment, r, a)
+		c.enqueue(next.Event.Environment, r, a)
 	}
 	return nil
 }
@@ -118,7 +120,7 @@ func (c *eventChain) enqueue(envName string, r *TickResult, a tickApplied) {
 	}
 	c.seenSig[sig] = true
 	for _, dev := range DerivedEvents(c.e.workflow, envName, c.task, a.effects, c.e.Now()) {
-		if c.opts.StopOnStageChange && a.stageMoved && dev.Kind == EventStageChanged {
+		if c.opts.StopOnStageChange && a.stageMoved && dev.Event.Kind == EventStageChanged {
 			continue
 		}
 		c.queue = append(c.queue, dev)
@@ -137,14 +139,25 @@ func effectSignature(effs []Effect) string {
 // OutcomeDelivery is the run.finished delivery of an outcome reported for a node from outside a
 // run the surface launched. Each call has its own key, so two reports are two events.
 func OutcomeDelivery(envName string, ref TaskRef, rep OutcomeReport, at time.Time) Delivery {
-	data := map[string]any{"node": rep.Node, "outcome": rep.Outcome}
+	return reportDelivery(EventRunFinished, "outcome", rep.Outcome, envName, ref, rep, at)
+}
+
+// ActionDelivery is the run.action delivery of an action that the agent of rep.Node asked for; rep
+// carries its inputs. Each call has its own key, so an action applies every time it is called.
+func ActionDelivery(envName string, ref TaskRef, action string, rep OutcomeReport, at time.Time) Delivery {
+	rep.Outcome = ""
+	return reportDelivery(EventRunAction, "action", action, envName, ref, rep, at)
+}
+
+func reportDelivery(kind, field, name, envName string, ref TaskRef, rep OutcomeReport, at time.Time) Delivery {
+	data := map[string]any{"node": rep.Node, field: name}
 	if rep.LaunchStage != "" {
 		data["launch_stage"] = rep.LaunchStage
 	}
 	return Delivery{
 		Event: Event{
-			Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome, strconv.FormatInt(at.UnixNano(), 36)),
-			Kind:        EventRunFinished,
+			Key:         EffectKey(field, envName, ref.Tracker, ref.ID, rep.Node, name, strconv.FormatInt(at.UnixNano(), 36)),
+			Kind:        kind,
 			Environment: envName,
 			Task:        ref,
 			Data:        data,

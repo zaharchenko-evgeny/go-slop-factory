@@ -6,6 +6,7 @@
 package localgit
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -52,6 +53,7 @@ type reviewRec struct {
 	Head      string    `json:"head"`
 	Body      string    `json:"body,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	Agent     string    `json:"agent,omitempty"`
 }
 
 type prRecord struct {
@@ -207,7 +209,7 @@ func (v *VCS) ReadPR(ctx context.Context, repo core.RepoSpec, branch string) (*v
 		Merged: pr.State == "merged", URL: "file://" + v.prPath(repo.Name) + "#" + strconv.Itoa(pr.Number),
 	}
 	for _, r := range pr.Reviews {
-		facts.Reviews = append(facts.Reviews, vcs.Review{ID: r.ID, Author: r.Author, IsBot: r.IsBot, Verdict: r.Verdict, Focus: r.Focus, Head: r.Head, Body: r.Body, CreatedAt: r.CreatedAt})
+		facts.Reviews = append(facts.Reviews, vcs.Review{ID: r.ID, Author: r.Author, IsBot: r.IsBot, Verdict: r.Verdict, Focus: r.Focus, Head: r.Head, Body: r.Body, CreatedAt: r.CreatedAt, Agent: r.Agent})
 	}
 	if facts.Merged {
 		facts.Head = pr.MergedHead
@@ -362,10 +364,7 @@ func (v *VCS) open(ctx context.Context, f *prFile, dir string, eff core.Effect) 
 	if _, err := revParse(ctx, dir, base); err != nil {
 		return false, fmt.Errorf("cannot open PR: base branch %q not found in %s", base, dir)
 	}
-	author := argStr(eff.Args["author"])
-	if author == "" {
-		author = "factory"
-	}
+	author := cmp.Or(argStr(eff.Args["author"]), "factory")
 	f.PRs = append(f.PRs, &prRecord{
 		Number: f.Next, Branch: branch, Base: base, Title: argStr(eff.Args["title"]), Body: argStr(eff.Args["body"]),
 		Author: author, State: "open", CreatedAt: v.Now(),
@@ -394,8 +393,9 @@ func (v *VCS) review(ctx context.Context, dir string, pr *prRecord, eff core.Eff
 		return false, err
 	}
 	focus := argStr(eff.Args["focus"])
+	agent := vcs.ReviewAgent(eff)
 	for _, r := range pr.Reviews {
-		if r.Head == head && r.Focus == focus {
+		if r.Head == head && r.Focus == focus && r.Agent == agent {
 			return false, nil
 		}
 	}
@@ -407,13 +407,10 @@ func (v *VCS) review(ctx context.Context, dir string, pr *prRecord, eff core.Eff
 	default:
 		return false, fmt.Errorf("review.put: unknown verdict %q", verdict)
 	}
-	author := argStr(eff.Args["author"])
-	if author == "" {
-		author = "factory"
-	}
+	author := cmp.Or(argStr(eff.Args["author"]), "factory")
 	pr.Reviews = append(pr.Reviews, reviewRec{
 		ID: "r" + strconv.Itoa(len(pr.Reviews)+1), Author: author, IsBot: true, Verdict: verdict, Focus: focus,
-		Head: head, Body: argStr(eff.Args["body"]), CreatedAt: v.Now(),
+		Head: head, Body: argStr(eff.Args["body"]), CreatedAt: v.Now(), Agent: agent,
 	})
 	return true, nil
 }

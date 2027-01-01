@@ -23,6 +23,23 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.URL, e.Status, e.Body)
 }
 
+// Unwrap makes an answer that says the service is down count as a network failure, so the delivery stays
+// pending and uses no attempt. A 500 can be the service's answer to this one request, so it does count.
+func (e *HTTPError) Unwrap() error {
+	switch e.Status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return unavailable{}
+	}
+	return nil
+}
+
+// unavailable is a net.Error.
+type unavailable struct{}
+
+func (unavailable) Error() string   { return "the service is not available" }
+func (unavailable) Timeout() bool   { return false }
+func (unavailable) Temporary() bool { return true }
+
 // Client is a minimal JSON-over-HTTP client with bearer auth.
 type Client struct {
 	BaseURL string

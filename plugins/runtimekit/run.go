@@ -28,6 +28,7 @@ type RunMeta struct {
 	Executor    string
 	StartKey    string
 	StartedAt   time.Time
+	StartedBy   map[string]any // run without a task: kind, at and data of the event that started its chain
 }
 
 // RunResult captures the terminal state of a finished run.

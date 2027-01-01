@@ -128,8 +128,6 @@ func newExtension(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, 
 	return ext, nil
 }
 
-const maxDedupEntries = 4096
-
 // Handler applies EffectAsk by posting to the task's tracker and/or notification channels.
 // It is safe for concurrent use by several goroutines.
 type Handler struct {
@@ -325,6 +323,9 @@ func (factProvider) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ 
 		"node":        m.Node,
 	}, nil
 }
+
+// Watched implements core.Watcher: the facts come from the comments of the task alone.
+func (factProvider) Watched(string, core.Facts) ([]core.TaskRef, bool) { return nil, true }
 
 func validateAsk(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 	def := cw.Definition

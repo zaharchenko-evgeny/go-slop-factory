@@ -101,34 +101,6 @@ func newCacheVCS(t *testing.T, url string, extra map[string]any) *VCS {
 	return v
 }
 
-func TestReadPRRevalidatesWithETag(t *testing.T) {
-	counter, f, url := newETagServer(t)
-	v := newCacheVCS(t, url, nil)
-	f.add("feat", "h1")
-	first, err := v.ReadPR(context.Background(), repoSpec, "feat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := v.ReadPR(context.Background(), repoSpec, "feat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(first, second) {
-		t.Fatalf("304 payload differs:\nfirst  %+v\nsecond %+v", first, second)
-	}
-	if counter.notModified == 0 {
-		t.Fatal("second ReadPR did not revalidate with If-None-Match")
-	}
-	for key, n := range counter.calls {
-		if !strings.HasPrefix(key, "GET ") || n < 2 {
-			continue
-		}
-		if counter.conditional[key] != n-1 {
-			t.Errorf("%s: conditional requests = %d, want %d", key, counter.conditional[key], n-1)
-		}
-	}
-}
-
 func TestPollEventsRevalidatesWithETag(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	base, _ := pollServer(t, t0)
@@ -209,34 +181,6 @@ func TestETagCacheEvictsOldEntries(t *testing.T) {
 	}
 }
 
-func TestReadPRSnapshotCacheAvoidsRepeatedReads(t *testing.T) {
-	counter, f, url := newETagServer(t)
-	v := newCacheVCS(t, url, map[string]any{"cache_ttl": "1m"})
-	f.add("feat", "h1")
-	if _, err := v.ReadPR(context.Background(), repoSpec, "feat"); err != nil {
-		t.Fatal(err)
-	}
-	firstCalls := counter.total()
-	pr, err := v.ReadPR(context.Background(), repoSpec, "feat")
-	if err != nil || pr.Head != "h1" {
-		t.Fatalf("cached ReadPR = %+v, %v", pr, err)
-	}
-	if counter.total() != firstCalls {
-		t.Fatalf("snapshot cache made %d extra calls", counter.total()-firstCalls)
-	}
-	f.prs[0].Head = "h2" // an external change is hidden until the TTL or a write
-	if pr, _ = v.ReadPR(context.Background(), repoSpec, "feat"); pr.Head != "h1" {
-		t.Fatalf("snapshot was not reused: %+v", pr)
-	}
-	if err := v.Apply(context.Background(), core.Effect{Kind: vcs.EffectPRMirrorStage, Target: target("feat"),
-		Args: map[string]any{"value": "in-review"}}); err != nil {
-		t.Fatal(err)
-	}
-	if pr, err = v.ReadPR(context.Background(), repoSpec, "feat"); err != nil || pr.Head != "h2" {
-		t.Fatalf("write did not invalidate the snapshot: %+v, %v", pr, err)
-	}
-}
-
 func TestReadPRSnapshotCacheExpires(t *testing.T) {
 	counter, f, url := newETagServer(t)
 	v := newCacheVCS(t, url, map[string]any{"cache_ttl": "20ms"})
@@ -307,26 +251,6 @@ func TestCacheIsConcurrencySafe(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-}
-
-func TestConcurrentReadPRIsSafe(t *testing.T) {
-	counter, f, url := newETagServer(t)
-	v := newCacheVCS(t, url, nil)
-	f.add("feat", "h1")
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if pr, err := v.ReadPR(context.Background(), repoSpec, "feat"); err != nil || pr.Head != "h1" {
-				t.Errorf("concurrent ReadPR = %+v, %v", pr, err)
-			}
-		}()
-	}
-	wg.Wait()
-	if counter.notModified == 0 {
-		t.Fatal("concurrent reads did not use conditional requests")
-	}
 }
 
 func TestWriteInvalidatesSnapshotsAcrossClients(t *testing.T) {

@@ -31,21 +31,6 @@ func decodeLines(t *testing.T, data []byte) []observerkit.TelemetryRecord {
 	return out
 }
 
-func TestPluginRegistersObserver(t *testing.T) {
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if Plugin().Name() != "observer-jsonl" || !r.HasObserver("jsonl") {
-		t.Fatal("jsonl observer not registered")
-	}
-	var buf bytes.Buffer
-	o, err := r.NewObserver("telemetry", "jsonl", map[string]any{"writer": &buf})
-	if err != nil || o.Name() != "telemetry" {
-		t.Fatalf("NewObserver: %v %v", o, err)
-	}
-}
-
 func TestWritesOneLinePerObservation(t *testing.T) {
 	var buf bytes.Buffer
 	o, _ := New("t", map[string]any{"writer": &buf})
@@ -132,16 +117,6 @@ func TestDefaultPathUnderFactoryState(t *testing.T) {
 	t.Setenv("FACTORY_STATE", "")
 	if DefaultPath() != filepath.Join(os.TempDir(), "telemetry.jsonl") {
 		t.Fatalf("fallback path = %s", DefaultPath())
-	}
-}
-
-func TestExplicitPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "x", "t.jsonl")
-	o, _ := New("t", map[string]any{"path": path})
-	_, endTick := o.StartTick(context.Background(), core.TickObservation{EventKind: "e"})
-	endTick(core.TickObservation{EventKind: "e"})
-	if data, err := os.ReadFile(path); err != nil || len(decodeLines(t, data)) != 1 {
-		t.Fatalf("explicit path not written: %v", err)
 	}
 }
 

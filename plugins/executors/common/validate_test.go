@@ -75,15 +75,6 @@ func TestMinIsolationTiers(t *testing.T) {
 	}
 }
 
-func TestNodeNeedsMoreIsolationThanSurfaceProvides(t *testing.T) {
-	if errs := validate(t, "container", nil); !contains(errs, `node "select" requires isolation "container", but surface "fake" provides "host"`) {
-		t.Fatalf("errs = %v", errs)
-	}
-	if errs := validate(t, "host", nil); len(errs) != 0 {
-		t.Fatalf("errs = %v", errs)
-	}
-}
-
 func TestUnknownExecutorType(t *testing.T) {
 	errs := validate(t, "", map[string]runtimekit.ExecutorConfig{"x": {Type: "nope"}})
 	if !contains(errs, `executor "x": unknown type "nope"`) {

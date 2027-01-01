@@ -26,13 +26,18 @@ import (
 // The run.finished delivery is accepted before FinishRun, so a run that leaves the active state
 // always has its outcome durable; it is returned claimed.
 func (d *driver) execRun(runCtx context.Context, runID core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error) {
+	return d.startRun(runCtx, runID, envName, ref, eff, facts, nil)
+}
+
+// startRun is execRun for a run that startedBy describes, nil for a run of a task.
+func (d *driver) startRun(runCtx context.Context, runID core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts, startedBy map[string]any) (*core.Delivery, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	branchOverride := str(eff.Args["branch"])
 	id := d.identify(nodeName)
 	meta := runtimekit.RunMeta{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
-		Executor: d.exName, StartKey: eff.Key,
+		Executor: d.exName, StartKey: eff.Key, StartedBy: startedBy,
 	}
 	return d.runAgent(runCtx, meta, facts, branchOverride)
 }
@@ -171,19 +176,35 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 		return &out, nil, err
 	}
 	if publish {
-		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, runtimekit.FinalMessage(out.Stdout))
+		publication, err := d.runPublication(ctx, envName, writeRepos, ws, branch, vcs.NodeOutput(node) == vcs.OutputCreatePR, facts, &out)
 		return &out, publication, err
 	}
 	return &out, nil, nil
 }
 
 // runIdentityEnv exports the run binding `factory` commands and command-harness placeholders read inside the run.
-func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, runID core.RunID, branch string) {
-	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(runID), Branch: branch}
+func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, ws runtimekit.Workspace, branch string) {
+	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(ws.RunID), Branch: branch,
+		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"], Reports: filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)}
 	if ref.ID != "" {
 		run.Task, run.Tracker, run.Stage = ref.ID, ref.Tracker, stage
 	}
 	run.Apply(env)
+}
+
+// runEnv is the declared environment of agent plus the run binding and, without a task, the start event.
+func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent string, ws runtimekit.Workspace, branch string) (map[string]string, error) {
+	env, err := agentEnv(ctx, d.def, meta.Environment, agent)
+	if err != nil {
+		return nil, err
+	}
+	startEvent, err := runtimekit.RenderStartEvent(meta.StartedBy)
+	if err != nil {
+		return nil, err
+	}
+	d.runIdentityEnv(env, meta.Environment, meta.Task, meta.Stage, meta.Node, ws, branch)
+	runtimekit.RunEnv{Event: startEvent}.Apply(env)
+	return env, nil
 }
 
 // agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
@@ -219,15 +240,14 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if mcps, err = runtimekit.ResolveLocalMCPs(d.def, envName, resolved.Agent, os.Getenv); err != nil {
 		return out, fmt.Errorf("resolve mcps: %w", err)
 	}
-	promptFile := filepath.Join(configDir, "prompt.md")
-	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
-		return out, err
-	}
-	env, err := agentEnv(ctx, d.def, envName, resolved.Agent)
+	promptFile, err := d.writePrompt(ws, prompt)
 	if err != nil {
 		return out, err
 	}
-	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID, branch)
+	env, err := d.runEnv(ctx, meta, resolved.Agent, ws, branch)
+	if err != nil {
+		return out, err
+	}
 	if askPol.Enabled && meta.Task.ID != "" {
 		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
 			if ev.Environment == "" {
@@ -279,7 +299,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := d.refuseCancelledRun(ctx, runID); err != nil {
 		return out, err
 	}
-	preHead := d.preRunHead(ctx, ws)
+	out.preHead = d.preRunHead(ctx, ws)
 	handle, err := d.ex.Start(ctx, ws, cmd)
 	if err != nil {
 		return out, fmt.Errorf("%w: start agent: %w", errInfraLaunch, err)
@@ -302,7 +322,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	collectCtx, stopCollect := context.WithCancel(runCtx)
 	defer stopCollect()
 	go d.watchRunCancellation(collectCtx, runID, stopCollect)
-	out.RunOutput, err = d.ex.Collect(collectCtx, ws)
+	out.RunOutput, out.reported, err = d.collect(collectCtx, ws)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
@@ -313,8 +333,16 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if parsed, ok := d.parseRunUsage(harness, runID, out.RunOutput); ok {
 		out.Usage = parsed
 	}
-	out.evidenceStage, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
+	out.runVerdict, err = d.checkRunResult(ctx, meta, ws, out.preHead, &out.RunOutput)
 	return out, err
+}
+
+func head(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return strings.ToValidUTF8(s[:n], "") + "..."
+	}
+	return s
 }
 
 func tail(s string, n int) string {

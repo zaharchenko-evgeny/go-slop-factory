@@ -28,10 +28,19 @@ func beginFixtureFacts(env string) core.Facts {
 	return f
 }
 
+func testRegistry(t *testing.T) *core.Registry {
+	t.Helper()
+	reg := core.NewRegistry()
+	if err := plugins.RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
 // TestBeginReportGolden pins the `factory begin --json` report of every node in the repo factory.
 func TestBeginReportGolden(t *testing.T) {
 	dir := filepath.Join("..", "..", "factory")
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(testRegistry(t), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

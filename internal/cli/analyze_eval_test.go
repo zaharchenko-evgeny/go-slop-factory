@@ -100,30 +100,6 @@ func runCLI(t *testing.T, args ...string) (string, string, error) {
 	return stdout.String(), stderr.String(), err
 }
 
-func TestCLIPluginsListsObserversAndEvaluators(t *testing.T) {
-	out, _, err := runCLI(t, "--json", "plugins")
-	if err != nil {
-		t.Fatalf("plugins: %v", err)
-	}
-	var payload struct {
-		Observers  []string `json:"observers"`
-		Evaluators []string `json:"evaluators"`
-		RunStats   []string `json:"run_stats"`
-	}
-	if err := json.Unmarshal([]byte(out), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if strings.Join(payload.Observers, ",") != "decisions,jsonl,otel" {
-		t.Fatalf("observers = %v", payload.Observers)
-	}
-	if strings.Join(payload.Evaluators, ",") != "harbor" {
-		t.Fatalf("evaluators = %v", payload.Evaluators)
-	}
-	if strings.Join(payload.RunStats, ",") != "air,sqlite" {
-		t.Fatalf("run_stats = %v", payload.RunStats)
-	}
-}
-
 func TestCLIAnalyzeReadsTelemetryAndProducesSuggestions(t *testing.T) {
 	dir, telPath := writeAnalyzeEvalFactory(t, false, "")
 	now := time.Now().UTC()

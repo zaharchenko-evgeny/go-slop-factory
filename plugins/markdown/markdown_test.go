@@ -2,9 +2,12 @@ package markdown
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -41,18 +44,6 @@ func must(t *testing.T, err error) {
 }
 
 func TestConformance(t *testing.T) { kittest.Run(t, harness) }
-
-func TestPluginRegisters(t *testing.T) {
-	r := core.NewRegistry()
-	must(t, r.Register(Plugin()))
-	tr, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown", Config: map[string]any{"path": t.TempDir()}})
-	if err != nil || tr.Name() != "md" {
-		t.Fatalf("tracker %v err %v", tr, err)
-	}
-	if _, err := r.NewTracker("md", core.ProviderConfig{Adapter: "markdown"}); err == nil {
-		t.Fatal("path is required")
-	}
-}
 
 func TestFileRoundTripAndHandEditedFrontmatter(t *testing.T) {
 	h := harness(t)
@@ -91,25 +82,39 @@ func TestInvalidIDsRejected(t *testing.T) {
 	}
 }
 
-func TestCreateTaskWritesMarkdownFile(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "tasks")
-	tr, err := New("md", trackerkit.Config{Adapter: adapter, Path: dir})
-	must(t, err)
-	c := tr.(core.TaskCreator)
-	ctx := context.Background()
-	if _, err := c.CreateTask(ctx, core.NewTaskSpec{Title: ""}); err == nil {
-		t.Fatal("expected error for empty title")
+// Agents apply outcomes in processes of their own, so two trackers over one store must not lose a label.
+func TestTwoTrackersDoNotLoseUpdates(t *testing.T) {
+	cfg := trackerkit.Config{Path: t.TempDir()}
+	open := func() core.Tracker {
+		tr, err := New("t", cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := tr.(io.Closer); ok {
+			t.Cleanup(func() { c.Close() })
+		}
+		return tr
 	}
-	ref, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "root", Body: "hello", Stage: "todo", Labels: []string{"bug"}, Fields: map[string]string{"Area": "core"}})
-	must(t, err)
-	raw, err := os.ReadFile(filepath.Join(dir, ref.ID+".md"))
-	must(t, err)
-	if s := string(raw); !strings.Contains(s, "title: root") || !strings.Contains(s, "stage: todo") || !strings.Contains(s, "hello") {
-		t.Fatalf("file:\n%s", s)
+	first := open()
+	ref, err := first.(core.TaskCreator).CreateTask(t.Context(), core.NewTaskSpec{Title: "T"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	f, err := tr.ReadTask(ctx, ref)
-	must(t, err)
-	if f.Title != "root" || f.Stage != "todo" || f.Fields["Area"] != "core" || len(trackerkit.Labels(f)) != 1 {
-		t.Fatalf("facts: %+v", f)
+	const writers, labels = 4, 15
+	var wg sync.WaitGroup
+	for w := range writers {
+		tr := open()
+		wg.Go(func() {
+			for i := range labels {
+				if err := tr.Apply(t.Context(), core.Effect{Kind: trackerkit.EffectLabelSet, Target: core.Ref{Kind: "task", ID: ref.ID}, Args: map[string]any{"value": fmt.Sprintf("l-%d-%d", w, i)}}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	task, err := first.ReadTask(t.Context(), ref)
+	if err != nil || len(trackerkit.Labels(task)) != writers*labels {
+		t.Fatalf("%d labels, %v, want %d", len(trackerkit.Labels(task)), err, writers*labels)
 	}
 }

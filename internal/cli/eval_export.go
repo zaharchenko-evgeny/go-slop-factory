@@ -29,7 +29,7 @@ func (a *App) cmdEvalExport(ctx context.Context, dir string, args []string, json
 	if *outDir == "" {
 		return &ExitError{Code: 2, Err: errors.New("eval export requires --out DIR")}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

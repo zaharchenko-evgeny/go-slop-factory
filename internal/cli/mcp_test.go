@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +17,9 @@ import (
 
 func TestServeStdioMCP(t *testing.T) {
 	var applied []core.OutcomeReport
-	apply := func(_ context.Context, rep core.OutcomeReport) error {
+	report := func(_ context.Context, _, name string, rep core.OutcomeReport) (string, error) {
 		applied = append(applied, rep)
-		return nil
+		return name + " applied", nil
 	}
 	in := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
@@ -30,7 +32,7 @@ func TestServeStdioMCP(t *testing.T) {
 	}, "\n") + "\n"
 	var w bytes.Buffer
 	status := func() (any, error) { return map[string]any{"stage": "dev"}, nil }
-	if err := serveStdioMCP(context.Background(), strings.NewReader(in), &w, apply, nil, status); err != nil {
+	if err := serveStdioMCP(context.Background(), strings.NewReader(in), &w, buildMCPTools(nil, "", report, status)); err != nil {
 		t.Fatal(err)
 	}
 	var resps []map[string]any
@@ -69,7 +71,7 @@ func TestServeStdioMCPContextCancel(t *testing.T) {
 	defer pw.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err = serveStdioMCP(ctx, pr, &bytes.Buffer{}, nil, nil, nil)
+	err = serveStdioMCP(ctx, pr, &bytes.Buffer{}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)
 	}
@@ -107,6 +109,8 @@ func TestBuildMCPToolsFromDescribeNode(t *testing.T) {
 						}}},
 						"skip": {Do: []map[string]any{{core.EffectStageSet: "done"}}},
 					},
+					Actions: map[string]core.ActionSpec{"page-again": {Description: "Nobody answered.", Do: []map[string]any{{
+						"pagerduty.ack": map[string]any{"incident_id": "$run.incident_id", "retries": "$run.attempt"}}}}},
 				},
 			},
 		},
@@ -115,9 +119,12 @@ func TestBuildMCPToolsFromDescribeNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := buildMCPTools(cw, "oncall")
-	schema := tools[0]["inputSchema"].(map[string]any)
-	props := schema["properties"].(map[string]any)
+	var reported []string
+	tools := buildMCPTools(cw, "oncall", func(_ context.Context, what, name string, rep core.OutcomeReport) (string, error) {
+		reported = append(reported, fmt.Sprint(what, " ", name, " ", rep.Data["attempt"]))
+		return "", nil
+	}, nil)
+	props := tools[0].InputSchema["properties"].(map[string]any)
 	outcome := props["outcome"].(map[string]any)
 	enums := outcome["enum"].([]string)
 	if len(enums) != 2 || enums[0] != "acked" || enums[1] != "skip" {
@@ -134,5 +141,16 @@ func TestBuildMCPToolsFromDescribeNode(t *testing.T) {
 	}
 	if _, hasOld := props["verdict"]; hasOld {
 		t.Fatalf("unexpected hand-wired property verdict in %#v", props)
+	}
+	if _, leaked := props["attempt"]; leaked {
+		t.Fatalf("the outcome tool takes an input of an action: %#v", props)
+	}
+	page := tools[1]
+	if page.Name != "factory_do_page-again" || !strings.HasPrefix(page.Description, "Nobody answered.") ||
+		!slices.Equal(page.InputSchema["required"].([]string), []string{"attempt", "incident_id"}) {
+		t.Fatalf("action tool = %+v", page)
+	}
+	if _, err := page.call(context.Background(), json.RawMessage(`{"attempt":2,"incident_id":"i"}`)); err != nil || !slices.Equal(reported, []string{"action page-again 2"}) {
+		t.Fatalf("reported %q, %v", reported, err)
 	}
 }

@@ -47,7 +47,8 @@ Agent & automation commands:
   tick [--all | --env E --task ID | --env E --node N] [--dry-run]
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
-  mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_status)
+  do <action> [flags]             Apply an action of the node at once while its agent goes on working
+  mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_do_<action>, factory_status)
   setup --env E --root D [--role R] [--agent A] [--skills-dir S] [--offline] [--json]
                                   Install the environment's tools under D (or one agent's), and the skills
                                   with --skills-dir (every role of the environment when --role is omitted);
@@ -63,6 +64,9 @@ Setup & observability commands:
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies
   logs (--run <run_id> | --daemon) [--follow]
                                   Print one agent run's output.log or the daemon log from the state dir
+  trace [<task>] [--run R] [--since 7d] [--steps] [--out DIR]
+                                  Show how each step of a task came to what it handed in; --out writes
+                                  the whole trajectories in Harbor's format (ATIF)
   analyze [--window 7d] [--telemetry path] [--prometheus url]
                                   Aggregate run and telemetry stats and suggest improvements
   eval <export|run|compare> [args]

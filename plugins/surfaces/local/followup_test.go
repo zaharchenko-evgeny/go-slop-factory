@@ -276,6 +276,9 @@ func (f *fakeContainerExec) HeadSHA(context.Context, runtimekit.Workspace) (stri
 func (f *fakeContainerExec) HasUnpushedCommits(context.Context, runtimekit.Workspace) (bool, error) {
 	return true, nil
 }
+func (f *fakeContainerExec) AheadOfBase(context.Context, runtimekit.Workspace, core.RepoSpec) (bool, error) {
+	return true, nil
+}
 func (f *fakeContainerExec) VerifyHygiene(context.Context, runtimekit.Workspace) error { return nil }
 func (f *fakeContainerExec) PushBranch(_ context.Context, _ runtimekit.Workspace, branch string) (string, error) {
 	f.mu.Lock()

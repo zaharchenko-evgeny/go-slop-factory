@@ -68,6 +68,7 @@ func createCases(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
 		}
 	})
 
+	keyCase(t, newOne)
 	t.Run("create task with blocked_by keeps the edge open until the blocker closes", func(t *testing.T) {
 		h := newOne(t)
 		c, ok := h.Tracker.(core.TaskCreator)
@@ -87,6 +88,28 @@ func createCases(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
 		applyEffect(t, h, eff(core.EffectStageSet, opts.TaskID, map[string]any{"value": "done"}))
 		if !ti(readFacts(t, h, ref.ID)).BlockersClosed {
 			t.Fatal("blockers_closed must become true once the blocker closes")
+		}
+	})
+}
+
+func keyCase(t *testing.T, newOne func(*testing.T) Harness) {
+	ctx := context.Background()
+	t.Run("create task with a key twice returns the same task, even after it closed", func(t *testing.T) {
+		h := newOne(t)
+		c, ok := h.Tracker.(core.TaskCreator)
+		if !ok {
+			t.Fatal("tracker does not implement core.TaskCreator")
+		}
+		first, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "Mail", Stage: "in-progress", Key: "mail-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyEffect(t, h, core.Effect{Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", Tracker: first.Tracker, ID: first.ID}, Args: map[string]any{"value": "done"}})
+		if again, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "Mail", Stage: "in-progress", Key: "mail-1"}); err != nil || again != first {
+			t.Fatalf("same key: ref = %+v, %v, want %+v", again, err, first)
+		}
+		if other, err := c.CreateTask(ctx, core.NewTaskSpec{Title: "Mail", Stage: "in-progress", Key: "mail-2"}); err != nil || other == first {
+			t.Fatalf("another key: ref = %+v, %v", other, err)
 		}
 	})
 }

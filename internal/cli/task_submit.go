@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 func defaultEntryStage(wf core.WorkflowConfig) string {
@@ -342,18 +343,7 @@ func createTasks(ctx context.Context, tr core.Tracker, creator core.TaskCreator,
 			}
 			spec.BlockedBy = blockers
 		}
-		if len(envSpec.Scope) > 0 {
-			fields := core.CloneMap(spec.Fields)
-			if fields == nil {
-				fields = map[string]string{}
-			}
-			for k, v := range envSpec.Scope {
-				if _, exists := fields[k]; !exists {
-					fields[k] = v
-				}
-			}
-			spec.Fields = fields
-		}
+		spec.Fields = trackerkit.ScopedFields(spec.Fields, envSpec.Scope)
 		ref, err := creator.CreateTask(ctx, spec)
 		if err != nil {
 			return SubmitResult{}, err

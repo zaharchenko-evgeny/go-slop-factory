@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="test">
+  <message id="m1" name="mail" />
+  <process id="request">
+    <startEvent id="mail"><messageEventDefinition messageRef="m1" /></startEvent>
+    <serviceTask id="triage" />
+    <exclusiveGateway id="cost-check" default="cheap" />
+    <userTask id="approval" />
+    <serviceTask id="build" />
+    <scriptTask id="tests"><script>echo run >> "$FACTORY_TEST_LOG"
+test "$(wc -l &lt; "$FACTORY_TEST_LOG")" -ge 2</script></scriptTask>
+    <exclusiveGateway id="passed" default="ok" />
+    <parallelGateway id="reviews" />
+    <serviceTask id="lint" />
+    <serviceTask id="security" />
+    <serviceTask id="licenses" />
+    <parallelGateway id="reviewed" />
+    <sendTask id="announce" />
+    <endEvent id="done" />
+    <sequenceFlow id="f1" sourceRef="mail" targetRef="triage" />
+    <sequenceFlow id="f2" sourceRef="triage" targetRef="cost-check" />
+    <sequenceFlow id="cheap" sourceRef="cost-check" targetRef="done" />
+    <sequenceFlow id="big" sourceRef="cost-check" targetRef="approval">
+      <conditionExpression>state.estimate.hours > 8</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="f3" sourceRef="approval" targetRef="build" />
+    <sequenceFlow id="f4" sourceRef="build" targetRef="tests" />
+    <sequenceFlow id="f5" sourceRef="tests" targetRef="passed" />
+    <sequenceFlow id="broken" sourceRef="passed" targetRef="build">
+      <conditionExpression>outcome == "failed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="ok" sourceRef="passed" targetRef="reviews" />
+    <sequenceFlow id="f6" sourceRef="reviews" targetRef="lint" />
+    <sequenceFlow id="f7" sourceRef="reviews" targetRef="security" />
+    <sequenceFlow id="f8" sourceRef="security" targetRef="licenses" />
+    <sequenceFlow id="f9" sourceRef="lint" targetRef="reviewed" />
+    <sequenceFlow id="f10" sourceRef="licenses" targetRef="reviewed" />
+    <sequenceFlow id="f11" sourceRef="reviewed" targetRef="announce" />
+    <sequenceFlow id="f12" sourceRef="announce" targetRef="done" />
+  </process>
+</definitions>

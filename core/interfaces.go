@@ -33,11 +33,18 @@ type NewTaskSpec struct {
 	Fields map[string]string `json:"fields,omitempty"`
 	// BlockedBy lists refs on the same tracker that must close before this task proceeds.
 	BlockedBy []string `json:"blocked_by,omitempty"`
+	// Key makes the create idempotent: a tracker that already made a task with this key returns that task.
+	Key string `json:"key,omitempty"`
 }
 
 // TaskCreator is implemented by trackers that can create standalone root tasks.
 type TaskCreator interface {
 	CreateTask(ctx context.Context, spec NewTaskSpec) (TaskRef, error)
+}
+
+// TaskFinder is implemented by trackers that can find the task CreateTask made with a key.
+type TaskFinder interface {
+	FindTask(ctx context.Context, key string) (ref TaskRef, found bool, err error)
 }
 
 // PlanItem describes a single planned infrastructure or tracker change during deploy.
@@ -172,7 +179,7 @@ type EffectSpec struct {
 type TargetResolver func(ref Ref, facts Facts, ev Event) Ref
 
 // CELVarProvider computes extra top-level CEL variables from Facts (e.g. trackerkit's "labels").
-type CELVarProvider func(facts Facts) map[string]any
+type CELVarProvider func(wf *CompiledWorkflow, facts Facts) map[string]any
 
 // ReconcileHook runs before stage-level reconcile in ReconcileDecide (e.g. tracker state_rules).
 // Returning handled=true short-circuits further reconcile for that task.

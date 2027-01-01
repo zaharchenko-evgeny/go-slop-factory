@@ -61,12 +61,13 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 |---|---|---|
 | Effect kinds | `core.Domain.Effects []EffectSpec` (kind, default target, ordering, optional, derived events) + an `EffectHandler` (via `Domain.Extension` or `RegisterEffectHandler`) | vcs: `pr.open`, `review.put`, `merge` |
 | Event kinds | `Domain.Events` (`core.EventSpec`: `Data`, `Filters`, `Pollable`, `Probed`, `WakesWaiting`, `Taskless`; `Domain.EventsFrom`), `EffectSpec.Derived`, `EventSource` in `event.source` (local) | trackerkit `label.added`; github VCS poller `pr.merged` |
-| Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()` |
+| Facts for CEL | `Domain.FactNamespaces` + `FactProvider`, `CELVars`, `CELOptions` | vcs `pr.*`, trackerkit `labels`, `hasLabel()`; groupkit `approvedBy()` |
 | Node triggers | `Domain.NodeKeys` + `Domain.Node` hook → `NodePlan{Triggers, StartArgs, Manual}` (published to `CompiledWorkflow.Triggers`) | triggerkit `schedule:`/`webhook:`; vcs `output:`; runtimekit human harness |
-| Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:` |
+| Config sections | `Domain.Sections` + typed accessor | `notifications:`, `observers:`, `roles:`, `groups:` |
 | Filters / preconditions | `Domain.Filter`, `Domain.PreconditionAliases` | vcs `review_state`, `expect: {head: ...}` |
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |
+| Authoring formats | A translation into `WorkflowConfig` that `plugins.LoadDefinition` runs before `Compile` | bpmn `.bpmn` files, on the effects of `processkit` (subtasks, messages, signals, step log) |
 | Providers | `RegisterTracker`, `RegisterSurface`, `RegisterJournal`, `RegisterObserver`, `RegisterRunStats`, slots (`runtimekit.RegisterExecutor/Agent`, `triggerkit.Register` native mapper) | sqlite journal, docker executor, github native trigger |
 | Agent commands | command slot (**not built**) | `factory ask slack "..."` |
 
@@ -139,8 +140,27 @@ flowchart LR
 
 - Local: the plugin's `EventSource` emits events; `emit` returns an error so a webhook can answer 503
   and a poller keeps its cursor. Accepted events are durable deliveries, replayed after a crash.
+- The daemon polls one list for each tracker scope and repository, not each task. A waiting task rests without a
+  request until something it depends on changes, so the cost follows the changes, not the number of tasks. A
+  tracker or fact provider allows this by implementing `core.Watcher`; without it, each pass reads the task.
 - Air: Air runs the triggers itself. The surface asks `triggerkit` for the vendor's native mapper
   (github, youtrack, or a third-party plugin) and deploys Air triggers; it never names a vendor.
+
+### What each surface guarantees
+
+| If this happens | `local` and `kubernetes` with the `sqlite` journal | `air` |
+| --- | --- | --- |
+| The factory dies after it accepted an event | The event is in the journal and is processed again | Nothing is queued. `factory outcome` applies at once, and reports an error the agent can retry |
+| The factory dies between two effects | Applied effects are in the ledger and are skipped. The one that was applied but not yet written down is repeated once, so a handler must tolerate that | A repeated `factory outcome` applies all effects again |
+| An agent dies while its outcome applies | The stage moves last, so the task is still in its stage and the node runs again. The rules that follow from the outcome are the factory's and not the agent's, so none of them stays half-applied. The exception is a rule that reads the data of its event, such as `event.label`: no probe can repeat it | The stage moves last, so a new session can repeat the node. A rule that follows from the outcome may stay half-applied |
+| An agent is lost | The run is marked lost, the agent is stopped, and the task's stage starts a new run | Nobody starts it again, unless the node lists `schedule.tick` and the surface has a `heartbeat` |
+| The tracker does not answer, or answers 429, 502, 503 or 504 | The event waits and uses no attempt | The command fails |
+| An event fails in another way five times | It is retired and logged. The task itself goes on, because each reconcile pass reads its stage again. An event without a task, such as a webhook, is lost | The command fails |
+| The same event arrives twice | The second one is dropped by its key | `factory begin` refuses a task that left the stage, and a late `factory outcome` or `factory do` changes nothing and exits 10. Two sessions that begin at the same moment both work |
+| Two factories start for one state directory | The lock lets one run | There is no lock |
+
+An agent can therefore do the same work twice, but its outcome moves the task once. `journal: none` gives up the
+middle column. The `kubernetes` journal is on the volume claim, so it survives the pod, not the volume.
 
 ## 5. How effects are applied
 
@@ -169,9 +189,10 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
-| `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the outcome synchronously through the engine; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
+| `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the effects of the outcome synchronously through the engine and leaves the rules that react to them to the surface; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
+| `factory do <action> [--field value]` | applies an action of the node the same way while the agent works; nothing is pushed and the run goes on; one MCP tool `factory_do_<action>` for each action | built |
 | `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
-| per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, effects, commands) | built |
+| per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, actions, effects, commands) | built |
 
 ## 7. Surfaces and runtime requirements
 

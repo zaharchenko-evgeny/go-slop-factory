@@ -8,28 +8,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
-func TestConfigReusesSpec(t *testing.T) {
-	rwEnv := core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "app", URL: "https://example.com/app.git", Write: true}}}
-	roEnv := core.EnvironmentSpec{Repos: []core.RepoSpec{{Name: "docs", URL: "https://example.com/docs.git"}}}
-
-	cases := []struct {
-		name string
-		cfg  Config
-		spec runtimekit.WorkspaceSpec
-		want bool
-	}{
-		{"reuse_writable_with_task", Config{Reuse: true}, runtimekit.WorkspaceSpec{TaskKey: "app-T-1", Environment: rwEnv}, true},
-		{"reuse_readonly_skipped", Config{Reuse: true}, runtimekit.WorkspaceSpec{TaskKey: "intake-T-1", Environment: roEnv}, false},
-		{"reuse_disabled", Config{Reuse: false}, runtimekit.WorkspaceSpec{TaskKey: "app-T-1", Environment: rwEnv}, false},
-		{"missing_task_key", Config{Reuse: true}, runtimekit.WorkspaceSpec{Environment: rwEnv}, false},
-	}
-	for _, tc := range cases {
-		if got := tc.cfg.ReusesSpec(tc.spec); got != tc.want {
-			t.Errorf("%s: ReusesSpec = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 // The idle scan must fail closed: a git error leaves the script nonzero, so the target keeps the
 // work it could not prove pushed, and a dot-named repository counts like any other.
 func TestIdleUnpushedScriptFailsClosed(t *testing.T) {

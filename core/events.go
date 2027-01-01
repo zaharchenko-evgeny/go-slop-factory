@@ -28,6 +28,15 @@ type EventSpec struct {
 	Taskless bool
 }
 
+// DataApplied is the run.finished data key that marks a run whose `factory outcome` already applied
+// the outcome's effects. The reporter does not know which outcome that was.
+const DataApplied = "applied"
+
+func outcomeApplied(ev Event) bool {
+	applied, _ := ev.Data[DataApplied].(bool)
+	return applied && ev.Kind == EventRunFinished
+}
+
 // DomainCore owns the events the kernel emits or derives itself (EventOwner).
 const DomainCore = "core"
 
@@ -36,8 +45,13 @@ func coreEvents() []EventSpec {
 	return []EventSpec{
 		{Kind: EventStageChanged, Description: "a task moved to another stage", Probed: true, Data: map[string]string{"stage": "the new stage"}},
 		{Kind: EventRunFinished, Description: "an agent run finished", Data: map[string]string{
-			"node": "node of the run", "outcome": "reported outcome", "run_id": "run id", "launch_stage": "stage the run started in", "run_state": "final run state"}},
+			"node": "node of the run", "outcome": "reported outcome", "run_id": "run id", "launch_stage": "stage the run started in", "run_state": "final run state",
+			DataApplied:  "true when the run applied its outcome itself: outcome is empty and the event only starts nodes",
+			"started_by": "kind, at and data of the event that started the chain of a run without a task"}},
+		{Kind: EventRunAction, Description: "a running agent asked for an action of its node", Data: map[string]string{
+			"node": "node of the run", "action": "name of the action", "launch_stage": "stage the run started in"}},
 		{Kind: EventRunLost, Description: "an agent run vanished without an outcome", Data: map[string]string{"node": "node of the run", "run_id": "run id"}},
+		{Kind: EventRunActive, Description: "an agent of the task is still running: sent again and again, so that a rule can react before the run ends", Pollable: true, Data: map[string]string{"stage": "stage of the task"}},
 		{Kind: EventScheduleTick, Description: "a schedule fired or a reconcile pass looked at the task", Probed: true, Data: map[string]string{"node": "node whose schedule fired", "schedule": "the schedule expression"}},
 		{Kind: EventManual, Description: "a person started the node by hand"},
 	}

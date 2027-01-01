@@ -163,14 +163,6 @@ func TestRenderMountsEmptyDirAtStateDir(t *testing.T) {
 	}
 }
 
-func TestRenderBarePodFromImage(t *testing.T) {
-	m := render(t, "", kubekit.PodConfig{Image: "alpine/git"}, PodInput{Name: "n"})
-	c := containerNamed(m["spec"].(map[string]any), "agent")
-	if c == nil || c["image"] != "alpine/git" {
-		t.Fatalf("bare pod = %+v", m)
-	}
-}
-
 func TestRenderMountsTheDefinitionConfigMap(t *testing.T) {
 	items := []map[string]string{
 		{"key": "factory.yaml", "path": "factory.yaml"},

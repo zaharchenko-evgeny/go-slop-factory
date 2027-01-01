@@ -24,8 +24,21 @@ func (e *Executor) containerExec(ctx context.Context, ws runtimekit.Workspace, s
 	return res.Stdout, err
 }
 
-// markIdle stamps a reused pod so PruneIdle can age it out. A pod keeps no state a stop could
-// save, so StopTask only marks it; the pod keeps its checkout until ReleaseTask or PruneIdle.
+// stopTask leaves a task's pod with no agent running. The pod keeps its checkout until ReleaseTask or PruneIdle.
+func (e *Executor) stopTask(ctx context.Context, pod string) error {
+	if _, err := e.shell(ctx, pod, stopAgentsScript(agentsDir)); err != nil {
+		if kubekit.IsNotFound(err) {
+			return nil
+		}
+		// a pod that does not run has no agent, and refuses the exec
+		if st, serr := e.podStatus(ctx, pod); serr != nil || st.phase == "Running" {
+			return fmt.Errorf("stop agents in pod %s: %w", pod, err)
+		}
+	}
+	return e.markIdle(ctx, pod)
+}
+
+// markIdle stamps a reused pod so PruneIdle can age it out.
 func (e *Executor) markIdle(ctx context.Context, pod string) error {
 	_, err := e.kubectl(ctx, "annotate", "pod", pod, "--overwrite", annIdleSince+"="+e.now().UTC().Format(time.RFC3339))
 	if err != nil && !kubekit.IsNotFound(err) {
@@ -76,7 +89,7 @@ func (e *Executor) newContainers() *common.Containers {
 		Logf:                e.logf,
 		Now:                 func() time.Time { return e.now() },
 		OwnName:             func(id core.RunID) string { return podName(e.name, string(id)) }, TaskName: e.taskPod,
-		Shell: e.containerExec, StopTarget: e.markIdle, DeleteTarget: e.deletePod,
+		Shell: e.containerExec, StopTarget: e.stopTask, DeleteTarget: e.deletePod,
 		ListIdle: e.idlePods, DeleteIfIdle: e.deleteIdlePod, CleanIdle: e.idleClean,
 	}
 }

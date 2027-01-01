@@ -41,7 +41,7 @@ func (t *Tracker) loadStageHistory(ctx context.Context, is ytIssue, f *core.Task
 		return
 	}
 	var acts []ytActivity
-	p := "/api/issues/" + url.PathEscape(f.ID) + "/activities?categories=TagsCategory&fields=" + url.QueryEscape(activityFld) + "&$top=200"
+	p := "/api/issues/" + url.PathEscape(f.ID) + "/activities?categories=TagsCategory&fields=" + url.QueryEscape(activityFld) + "&$top=1000"
 	if _, err := t.c.Do(ctx, http.MethodGet, p, nil, &acts); err != nil {
 		if is.Updated > 0 {
 			f.StageSince = ms(is.Updated)
@@ -63,6 +63,7 @@ func (t *Tracker) loadStageHistory(ctx context.Context, is ytIssue, f *core.Task
 				info.History = append(info.History, trackerkit.StageTransition{Stage: st, At: at, By: a.Author.Login})
 				if st == f.Stage {
 					if !inCurrent {
+						f.StageVisits++
 						attempts = 1
 						inCurrent = true
 					} else {

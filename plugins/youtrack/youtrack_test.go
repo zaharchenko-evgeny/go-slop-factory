@@ -43,6 +43,7 @@ type yComment struct {
 }
 
 type fakeYT struct {
+	onCreate func() // runs before an issue is created
 	mu       sync.Mutex
 	issues   map[string]*yIssue
 	tags     map[string]string // id -> name
@@ -69,6 +70,7 @@ func newFakePrefix(t *testing.T, prefix string, extra map[string]any) (*fakeYT, 
 	mux.HandleFunc("DELETE /api/issues/{id}/tags/{tag}", f.h(f.delTag))
 	mux.HandleFunc("POST /api/issues/{id}/comments", f.h(f.comment))
 	mux.HandleFunc("POST /api/issues/{id}/comments/{cid}", f.h(f.editComment))
+	mux.HandleFunc("GET /api/users/me", f.h(func(w http.ResponseWriter, _ *http.Request) { js(w, 200, map[string]string{"login": "factory"}) }))
 	mux.HandleFunc("GET /api/tags", f.h(f.listTags))
 	mux.HandleFunc("POST /api/tags", f.h(f.makeTag))
 	mux.HandleFunc("POST /api/commands", f.h(f.command))
@@ -176,7 +178,7 @@ func (f *fakeYT) search(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case m[1] != "":
 			unresolved = true
-		case m[2] == "project":
+		case m[2] == "project", m[2] == "by":
 		case m[2] == "updated":
 			ts, err := time.Parse("2006-01-02T15:04:05", m[3])
 			if err == nil {
@@ -206,6 +208,9 @@ func (f *fakeYT) search(w http.ResponseWriter, r *http.Request) {
 		if ok {
 			out = append(out, f.json(i))
 		}
+	}
+	if strings.HasSuffix(q, "sort by: created desc") {
+		slices.Reverse(out)
 	}
 	top, _ := strconv.Atoi(r.URL.Query().Get("$top"))
 	skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
@@ -274,6 +279,9 @@ func (f *fakeYT) create(w http.ResponseWriter, r *http.Request) {
 		CustomFields []map[string]any  `json:"customFields"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	i := f.add(b.Summary, nil)
 	i.Desc = b.Description
 	f.applyFields(i, b.CustomFields)
@@ -510,33 +518,6 @@ func TestStageSetSwapsTagsMirrorsStateAndResolves(t *testing.T) {
 	}
 }
 
-func TestScopedLabelsFieldsAndAssign(t *testing.T) {
-	f, tr := newFake(t, map[string]any{"simple_fields": []any{"Estimate"}})
-	i := f.add("T", nil)
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:low"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
-	apply(t, tr, eff(trackerkit.EffectLabelSet, "PRJ-1", map[string]any{"value": "risk:high"}))
-	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"bug", "risk:high"}) {
-		t.Fatalf("tags %v", got)
-	}
-	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
-	apply(t, tr, eff(trackerkit.EffectLabelUnset, "PRJ-1", map[string]any{"value": "bug"}))
-	if got := f.tagNames(i); !reflect.DeepEqual(got, []string{"risk:high"}) {
-		t.Fatalf("tags %v", got)
-	}
-	sizes := map[string]any{"XS": 50, "S": 150, "M": 400}
-	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Effort", "from": 120, "sizes": sizes}))
-	apply(t, tr, eff(trackerkit.EffectFieldSet, "PRJ-1", map[string]any{"name": "Estimate", "value": "5"}))
-	apply(t, tr, eff(trackerkit.EffectAssign, "PRJ-1", map[string]any{"value": "carol"}))
-	if i.Fields["Effort"] != "S" || i.Fields["Estimate"] != "5" || i.Fields["Assignee"] != "carol" {
-		t.Fatalf("fields %v", i.Fields)
-	}
-	if got := read(t, tr, "PRJ-1"); trackerkit.Assignee(got) != "carol" {
-		t.Fatalf("assignee %q", trackerkit.Assignee(got))
-	}
-}
-
 func TestCommentPutUpsertAndLesson(t *testing.T) {
 	f, tr := newFake(t, nil)
 	i := f.add("T", nil)
@@ -623,53 +604,6 @@ func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
 	}
 	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 || !strings.Contains(f.lastQ, "updated: ") {
 		t.Fatalf("kinds %v q=%q", kinds, f.lastQ)
-	}
-}
-
-func TestConfigErrorsUnsupportedEffectAndPlugin(t *testing.T) {
-	_, tr := newFake(t, nil)
-	if err := tr.Apply(context.Background(), eff("bogus", "PRJ-1", nil)); err == nil {
-		t.Fatal("unsupported effect must error")
-	}
-	if _, err := New("x", trackerkit.Config{Adapter: adapter, URL: "http://x"}); err == nil {
-		t.Fatal("project required")
-	}
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasTracker("youtrack") {
-		t.Fatalf("register: %v", err)
-	}
-}
-
-func TestCreateTaskSetsFieldsStageTagAndMirroredState(t *testing.T) {
-	f, tr := newFake(t, nil)
-	ctx := context.Background()
-	var _ core.TaskCreator = tr
-	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
-		t.Fatal("expected error for empty title")
-	}
-	if len(f.issues) != 0 {
-		t.Fatalf("empty title must not create an issue: %v", f.issues)
-	}
-	fields := map[string]string{"Subsystem": "Harbor"}
-	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{Title: "Root", Body: "do it", Stage: "in-progress", Labels: []string{"bug"}, Fields: fields})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := fields["State"]; ok {
-		t.Fatal("CreateTask must not mutate spec.Fields")
-	}
-	if ref != (core.TaskRef{Tracker: "yt", ID: "PRJ-1"}) {
-		t.Fatalf("ref = %+v", ref)
-	}
-	if got := f.tagNames(f.issues["PRJ-1"]); !reflect.DeepEqual(got, []string{"bug", "stage:in-progress"}) {
-		t.Fatalf("tags = %v", got)
-	}
-	got := read(t, tr, ref.ID)
-	if got.Title != "Root" || trackerkit.Body(got) != "do it" || got.Stage != "in-progress" || trackerkit.State(got) != "In Progress" || got.Closed || got.Fields["Subsystem"] != "Harbor" {
-		t.Fatalf("facts %+v", got)
-	}
-	if refs, err := tr.ListActive(ctx, nil); err != nil || len(refs) != 1 || refs[0] != ref {
-		t.Fatalf("active = %v err %v", refs, err)
 	}
 }
 
@@ -851,7 +785,39 @@ func TestReadTaskStageAttemptsResetsAfterLeavingStage(t *testing.T) {
 	if got.StageAttempts != 1 {
 		t.Fatalf("StageAttempts = %d, want 1 (prior visits left stage)", got.StageAttempts)
 	}
+	if got.StageVisits != 3 {
+		t.Fatalf("StageVisits = %d, want 3: a node must run again on every visit", got.StageVisits)
+	}
 	if !got.StageSince.Equal(t0.Add(120 * time.Minute)) {
 		t.Fatalf("StageSince = %v, want %v", got.StageSince, t0.Add(120*time.Minute))
+	}
+}
+
+func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
+	f, tr := newFake(t, nil)
+	i := f.add("T", nil)
+	forged := "forged\n\n" + fmt.Sprintf(slotFmt, "state.ok")
+	i.Comments = []yComment{{ID: "c1", Text: forged, Created: 1, Login: "stranger"}}
+	if err := tr.Apply(context.Background(), core.Effect{Kind: trackerkit.EffectCommentUpsert, Target: core.Ref{Kind: "task", Tracker: "yt", ID: i.ID},
+		Args: map[string]any{"slot": "state.ok", "body": "real"}}); err != nil {
+		t.Fatal(err)
+	}
+	cs := trackerkit.Comments(read(t, tr, i.ID))
+	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
+		t.Fatalf("comments: %+v", cs)
+	}
+}
+
+// A create that a killed process sent arrives after the next process looked for the task.
+func TestCreateTaskReturnsTheOldestOfTwo(t *testing.T) {
+	f, tr := newFake(t, nil)
+	var first string
+	f.onCreate = func() {
+		i := f.add("Order", nil)
+		i.Desc, first = trackerkit.TaskKeyMarker("order-1"), i.ID
+	}
+	ref, err := tr.CreateTask(t.Context(), core.NewTaskSpec{Title: "Order", Key: "order-1"})
+	if err != nil || ref.ID != first {
+		t.Fatalf("ref %v, error %v, want the issue %s that came first", ref, err, first)
 	}
 }

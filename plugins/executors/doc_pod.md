@@ -175,7 +175,7 @@ In the orchestrator pod (`POD_NAMESPACE` set) the agent pod mounts the factory's
 
 - Pods are named `factory-<executor>-<run>` and labelled `factory.name` and `factory.run`; reused pods also carry `factory.task`. Names over 63 characters get a hash suffix. Two factories that share a namespace need different executor names.
 - `StopTask` only marks a reused pod idle. It keeps its checkout until `ReleaseTask`, `reuse_ttl`, or a capacity wait that evicts it.
-- An orchestrator restart does not reattach to a running agent; the run is lost and retried.
+- An orchestrator restart does not reattach to a running agent; the run is lost and retried. The old agent is stopped first, also in a pod that `reuse` keeps.
 
 ## Example
 

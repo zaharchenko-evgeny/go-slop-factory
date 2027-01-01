@@ -1,0 +1,43 @@
+settings:
+  environments: [app, definition]
+  limits: { agent_runs_per_ticket: 10, run_timeout_minutes: 30 }
+
+stages:
+  final: [done]
+  working:
+    build: { node: implement, timeout: 1h }
+    review: { node: review, timeout: 1h }
+
+nodes:
+  implement:
+    agent: developer
+    on: [stage.changed]
+    when: task.stage == "build"
+    environments: [app]
+    output: push-to-new-branch
+    actions: &lessons
+      lesson:
+        description: record a rule that this task taught you and a later agent needs
+        do:
+          - lesson.record: { text: $run.text, evidence: $run.evidence }
+    outcomes:
+      done:
+        do:
+          - comment.put: $run.summary
+          - stage.set: review
+  review:
+    agent: reviewer
+    on: [stage.changed]
+    when: task.stage == "review"
+    environments: [app]
+    output: read-only
+    actions: *lessons
+    outcomes:
+      approve:
+        do:
+          - comment.put: $run.summary
+          - stage.set: done
+      changes:
+        do:
+          - comment.put: $run.summary
+          - stage.set: build

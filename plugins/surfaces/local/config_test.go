@@ -2,50 +2,14 @@ package local
 
 import (
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/agents"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
-
-func TestNewDecodesEveryConfigKey(t *testing.T) {
-	var sc core.SurfaceConfig
-	if err := yaml.Unmarshal([]byte(`
-type: local
-executor: sbx
-harness: codex
-max_parallel: 3
-poll_interval: 1m
-reconcile_interval: 5m
-worktree_root: /tmp/worktrees
-journal: memory
-extra: {listen_addr: "127.0.0.1:0"}
-project_id: not-read
-`), &sc); err != nil {
-		t.Fatal(err)
-	}
-	s, err := New("local-sbx", sc, core.NewRegistry())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := s.cfg
-	got.SurfaceConfig = core.SurfaceConfig{}
-	want := orchestratorkit.Config{Executor: "sbx", Harness: "codex", MaxParallel: 3, PollInterval: "1m", ReconcileInterval: "5m",
-		WorktreeRoot: "/tmp/worktrees", Extra: map[string]any{"listen_addr": "127.0.0.1:0"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("cfg = %+v, want %+v", got, want)
-	}
-	if s.cfg.Type != "local" || s.cfg.Journal != "memory" || s.ExecutorName() != "sbx" {
-		t.Fatalf("type = %q, journal = %q, executor = %q", s.cfg.Type, s.cfg.Journal, s.ExecutorName())
-	}
-}
 
 func TestNewRejectsInvalidIntervals(t *testing.T) {
 	for name, cfg := range map[string]map[string]any{

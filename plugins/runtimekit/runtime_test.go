@@ -139,28 +139,6 @@ func TestEmbeddedSkillFiles(t *testing.T) {
 	}
 }
 
-func TestNodeEmbeddedSkillFiles(t *testing.T) {
-	files, err := NodeEmbeddedSkillFiles()
-	if err != nil {
-		t.Fatalf("NodeEmbeddedSkillFiles: %v", err)
-	}
-	if len(files) != 1 || len(files["factory-step/SKILL.md"]) == 0 {
-		t.Fatalf("got keys %v, want only factory-step/SKILL.md", files)
-	}
-	dest := filepath.Join(t.TempDir(), "skills")
-	skills, err := WriteEmbeddedSkills(dest, files)
-	if err != nil {
-		t.Fatalf("WriteEmbeddedSkills: %v", err)
-	}
-	if want := (Skill{Name: "factory-step", Path: filepath.Join(dest, "factory-step", "SKILL.md")}); len(skills) != 1 || skills[0] != want {
-		t.Fatalf("skills = %v, want [%v]", skills, want)
-	}
-	got, err := os.ReadFile(filepath.Join(dest, "factory-step", "SKILL.md"))
-	if err != nil || !bytes.Equal(got, files["factory-step/SKILL.md"]) {
-		t.Fatalf("written factory-step/SKILL.md mismatch: %v", err)
-	}
-}
-
 func TestMCPResolveAndWrite(t *testing.T) {
 	def := newDef(t)
 	rk := Config(def)

@@ -19,7 +19,7 @@ import (
 // when the command must run in this process: the surface is not remote, forwards nothing from here, or
 // the definition or surface cannot be resolved (the command then reports that error itself).
 func (a *App) forward(ctx context.Context, c invocation, name string) (exit int, forwarded bool, err error) {
-	def, err := plugins.LoadDefinition(c.dir)
+	def, err := plugins.LoadDefinition(a.Reg, c.dir)
 	if err != nil {
 		return 0, false, nil
 	}
@@ -127,7 +127,7 @@ func (a *App) expandFileArgs(dir, name string, args []string) ([]string, io.Read
 			kind, newName = kindText, flagName
 		}
 		if !eq {
-			// A known flag takes the next argument; an unknown outcome flag only when it is an @file.
+			// A known flag takes the next argument; an unknown payload flag only when it is an @file.
 			if i+1 >= len(args) || (!known && !strings.HasPrefix(args[i+1], "@")) {
 				out = append(out, arg)
 				continue
@@ -172,11 +172,8 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 	case kindJSONFile:
 		return readForwardJSON(flagName, val)
 	case kindJSON:
-		if path, ok := strings.CutPrefix(val, "@"); ok {
+		if path, ok := jsonFile(val); ok {
 			return readForwardJSON(flagName, path)
-		}
-		if t := strings.TrimSpace(val); t != "" && !strings.ContainsAny(t[:1], jsonLead) {
-			return readForwardJSON(flagName, val)
 		}
 		return val, nil
 	default:
@@ -186,9 +183,6 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 		return readForwardText(flagName, val)
 	}
 }
-
-// jsonLead holds the first characters the outcome parser accepts as inline JSON.
-const jsonLead = `{["-0123456789tfn`
 
 func readForwardText(flagName, val string) (string, error) {
 	b, err := os.ReadFile(strings.TrimPrefix(val, "@"))
@@ -214,15 +208,19 @@ func readForwardJSON(flagName, path string) (string, error) {
 	return buf.String(), nil
 }
 
-// outcomeJSONFlags names the JSON-typed payload flags of the node that `outcome` targets.
-func (a *App) outcomeJSONFlags(dir string, args []string) map[string]bool {
+// reportJSONFlags names the JSON-typed payload flags of the node that `outcome` or `do` targets.
+func (a *App) reportJSONFlags(dir, command string, args []string) map[string]bool {
 	hint := peekFlag(args, "node")
 	if hint == "" {
 		hint = os.Getenv("FACTORY_NODE")
 	}
 	cw, _ := a.tryCompileWorkflow(dir)
 	flags := map[string]bool{}
-	for _, in := range core.DescribeInputs(cw, hint) {
+	inputs := core.DescribeInputs(cw, hint)
+	if command == "do" {
+		inputs = core.DescribeActionInputs(cw, hint)
+	}
+	for _, in := range inputs {
 		if in.Type == core.ArgJSON {
 			flags[strings.ReplaceAll(in.Field, "_", "-")] = true
 		}
@@ -233,7 +231,7 @@ func (a *App) outcomeJSONFlags(dir string, args []string) map[string]bool {
 type flagLookup func(flag string) (kind flagKind, newName string, ok bool)
 
 // forwardFlagLookup says which flags of the command key carry laptop files. anyAt is set when an
-// unknown flag with an @file value must be expanded too (the outcome payload flags depend on the node).
+// unknown flag with an @file value must be expanded too (the payload flags of a report depend on the node).
 func (a *App) forwardFlagLookup(dir, key string, args []string) (lookup flagLookup, anyAt bool) {
 	switch key {
 	case "task submit":
@@ -248,8 +246,8 @@ func (a *App) forwardFlagLookup(dir, key string, args []string) (lookup flagLook
 		}, false
 	case "task followup":
 		return func(f string) (flagKind, string, bool) { return kindText, f, f == "prompt" }, false
-	case "outcome":
-		jsonFlags := a.outcomeJSONFlags(dir, args)
+	case "outcome", "do":
+		jsonFlags := a.reportJSONFlags(dir, key, args)
 		return func(f string) (flagKind, string, bool) {
 			switch {
 			case f == "note":

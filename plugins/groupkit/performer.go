@@ -1,0 +1,214 @@
+package groupkit
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
+)
+
+// OutcomeHandOver is the outcome that the agent of a group reports when people have to decide.
+const OutcomeHandOver = "hand-over"
+
+// HasPeople reports whether people of the named group may finish its steps, and agents whether an agent
+// of it starts them.
+func HasPeople(fc core.FactoryConfig, group string) (people, agents bool) {
+	groups, _ := Of(fc) // Expand reports the error
+	g := groups[group]
+	return g.People != nil, len(g.Agents) > 0
+}
+
+// Expand turns each node whose agent is a group into what the kernel runs: the node of the group's agent,
+// and rules that ask the people of the group and take their answer as the outcome of the node. Every way
+// to describe a process gets it, because it works on the stages, nodes and rules they all become.
+func Expand(def *core.Definition) error {
+	groups, err := Of(def.Factory)
+	if err != nil || len(groups) == 0 {
+		return err
+	}
+	rk := runtimekit.Config(*def)
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		if _, clash := rk.Agents[name]; clash {
+			errs = append(errs, fmt.Errorf("group %q: an agent has the same name", name))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	def.Workflow.Nodes = maps.Clone(def.Workflow.Nodes)
+	def.Workflow.Stages.Working = maps.Clone(def.Workflow.Stages.Working)
+	waits := map[string]int{} // stage -> steps in it that people may finish
+	for name, spec := range def.Workflow.Nodes {
+		if groups[spec.Agent].People != nil {
+			_, stages, _ := scopeOf(def.Workflow, name) // expandNode reports the error
+			for _, s := range stages {
+				waits[s]++
+			}
+		}
+	}
+	for _, node := range slices.Sorted(maps.Keys(def.Workflow.Nodes)) {
+		group := def.Workflow.Nodes[node].Agent
+		if g, ok := groups[group]; ok {
+			if err := expandNode(def, node, group, g, waits); err != nil {
+				errs = append(errs, fmt.Errorf("node %q of the group %q: %w", node, group, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func expandNode(def *core.Definition, name, group string, g Group, waits map[string]int) error {
+	spec := def.Workflow.Nodes[name]
+	if len(g.Agents) > 1 {
+		return errors.New("only one agent of a group can start a step: name the agent, or use a group with one")
+	}
+	if len(g.Agents) == 1 {
+		spec.Agent = g.Agents[0]
+	} else {
+		declarePerson(&def.Factory, group)
+	}
+	if g.People != nil {
+		if strings.Contains(name, ".") {
+			return errors.New("the name of a step that people answer must not contain a dot")
+		}
+		scope, stages, err := scopeOf(def.Workflow, name)
+		if err != nil {
+			return err
+		}
+		asked := fmt.Sprintf("holds(people[%q].asked)", name)
+		shared := slices.ContainsFunc(stages, func(s string) bool { return waits[s] > 1 })
+		for _, s := range stages {
+			w := def.Workflow.Stages.Working[s]
+			w.PausedWhen = orCond(w.PausedWhen, asked)
+			def.Workflow.Stages.Working[s] = w
+		}
+		if len(g.Agents) == 1 {
+			if err := addHandOver(&spec, name, group); err != nil {
+				return err
+			}
+			spec.When = scope + " && !" + asked
+		}
+		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, scope, asked, len(g.Agents) == 0, shared)...)
+	}
+	def.Workflow.Nodes[name] = spec
+	return nil
+}
+
+func orCond(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return fmt.Sprintf("(%s) || %s", a, b)
+}
+
+// declarePerson adds the group as an agent that is a person: its steps start no run.
+func declarePerson(fc *core.FactoryConfig, group string) {
+	agents := map[string]any{}
+	if old, ok := fc.Config[runtimekit.SectionAgents].(map[string]any); ok {
+		agents = maps.Clone(old)
+	}
+	agents[group] = map[string]any{"harness": runtimekit.HarnessHuman}
+	fc.Config = maps.Clone(fc.Config)
+	fc.Config[runtimekit.SectionAgents] = agents
+}
+
+var readsEvent = regexp.MustCompile(`\bevent\.`)
+
+// scopeOf returns when the step is under way, which is when an answer counts, and the stages it is in.
+func scopeOf(w core.WorkflowConfig, name string) (string, []string, error) {
+	when := strings.TrimSpace(w.Nodes[name].When)
+	if readsEvent.MatchString(when) {
+		return "", nil, errors.New("its `when` reads the event that starts it, so an answer that comes later cannot be told from an old one: test the task instead")
+	}
+	var owned, stages []string
+	for _, s := range slices.Sorted(maps.Keys(w.Stages.Working)) {
+		switch {
+		case w.Stages.Working[s].Node == name:
+			owned = append(owned, fmt.Sprintf("task.stage == %q", s))
+			stages = append(stages, s)
+		case strings.Contains(when, `"`+s+`"`) || strings.Contains(when, `'`+s+`'`):
+			stages = append(stages, s)
+		}
+	}
+	switch {
+	case when == "" && len(owned) == 0:
+		return "", nil, errors.New("say when it is under way: make it the node of a working stage, or test the task in its `when`")
+	case when == "":
+		return "(" + strings.Join(owned, " || ") + ")", stages, nil
+	case len(owned) == 0 || len(owned) == 1 && strings.Contains(when, owned[0]):
+		return "(" + when + ")", stages, nil
+	}
+	return fmt.Sprintf("(%s) && (%s)", strings.Join(owned, " || "), when), stages, nil
+}
+
+// addHandOver gives the agent the outcome that asks people. What workflow.yaml says under the same name,
+// such as a notification, goes first.
+func addHandOver(spec *core.NodeSpec, name, group string) error {
+	spec.Outcomes = maps.Clone(spec.Outcomes)
+	if len(spec.Outcomes) == 0 {
+		return errors.New("declare its outcomes: they are the answers people can give")
+	}
+	o := spec.Outcomes[OutcomeHandOver]
+	for _, eff := range o.Do {
+		if eff[core.EffectStageSet] != nil {
+			return fmt.Errorf("remove stage.set from the outcome %s: the step stays where it is until a person answers", OutcomeHandOver)
+		}
+	}
+	if o.Description == "" {
+		o.Description = fmt.Sprintf("You cannot decide this: a person of the group %s decides. Write in the summary what to decide and what you found.", group)
+	}
+	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary"}})
+	spec.Outcomes[OutcomeHandOver] = o
+	return nil
+}
+
+// stays reports whether the step is still under way after the effects: they set neither the stage nor a
+// label that the step tests. An answer that gives them is then marked as used.
+func stays(spec core.NodeSpec, do []map[string]any) bool {
+	return !slices.ContainsFunc(do, func(eff map[string]any) bool {
+		label := eff[trackerkit.EffectLabelSet]
+		if m, ok := label.(map[string]any); ok {
+			label = m["value"]
+		}
+		return eff[core.EffectStageSet] != nil || label != nil && strings.Contains(spec.When, fmt.Sprintf("%q", label))
+	})
+}
+
+// peopleRules take an answer, also while the agent works, and ask the people of a group without an agent
+// as soon as the step is under way. shared is for a stage with several such steps, where an answer names
+// its step.
+func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeople, shared bool) []core.RawRule {
+	envs := spec.Environments
+	if spec.Environment != "" {
+		envs = []string{spec.Environment}
+	}
+	on := []string{core.EventStageChanged, core.EventScheduleTick, trackerkit.EventLabelAdded, trackerkit.EventHumanComment}
+	fact := func(key string) string { return fmt.Sprintf("$people.%s.%s", name, key) }
+	answer := map[string]any{EffectAnswer: map[string]any{"node": name, "group": group, "outcome": fact("outcome"),
+		"by": fact("by"), "text": fact("text"), "comment": fact("comment"), "stage": "$task.stage", "shared": shared}}
+	answered := fmt.Sprintf("holds(people[%q].outcome != \"\")", name)
+	take := core.RawRule{ID: "people:" + name + ":answer", Environments: envs, On: on, When: scope + " && " + answered, Do: []map[string]any{answer}}
+	var rules []core.RawRule
+	for _, o := range slices.Sorted(maps.Keys(spec.Outcomes)) {
+		if out := spec.Outcomes[o]; o != OutcomeHandOver && (stays(spec, out.Do) || out.Else != "" && stays(spec, spec.Outcomes[out.Else].Do)) {
+			rules = append(rules, core.RawRule{ID: "people:" + name + ":used:" + o, Environments: envs, On: []string{core.EventRunFinished},
+				When: fmt.Sprintf("event.node == %q && event.outcome == %q && holds(event.comment != \"\")", name, o),
+				Do:   []map[string]any{{EffectUsed: map[string]any{"node": name, "outcome": o, "by": "$event.person", "comment": "$event.comment"}}}})
+		}
+	}
+	if onlyPeople {
+		ask := core.RawRule{ID: "people:" + name + ":ask", Environments: envs, On: on, When: fmt.Sprintf("%s && !%s && !%s", scope, asked, answered),
+			Do: []map[string]any{{EffectAsk: map[string]any{"node": name, "group": group}}}}
+		return append(rules, ask, take)
+	}
+	take.On = append(slices.Clone(on), core.EventRunActive)
+	take.Do = []map[string]any{{core.EffectRunCancel: map[string]any{"node": name}}, answer}
+	return append(rules, take)
+}

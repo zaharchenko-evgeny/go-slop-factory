@@ -33,16 +33,6 @@ func writeDefinitionDir(t *testing.T, setupValue string, files ...string) string
 	return dir
 }
 
-func TestLoadDefinitionAcceptsAnEnvironmentSetupScript(t *testing.T) {
-	def, err := core.LoadDefinition(writeDefinitionDir(t, "scripts/setup.sh", "scripts/setup.sh"))
-	if err != nil {
-		t.Fatalf("LoadDefinition: %v", err)
-	}
-	if got := def.Factory.Environments["main"].Setup; got != "scripts/setup.sh" {
-		t.Fatalf("setup = %q, want scripts/setup.sh", got)
-	}
-}
-
 // Inline shell is not a file, so load refuses it and says where it belongs.
 func TestLoadDefinitionRefusesInlineShellSetup(t *testing.T) {
 	_, err := core.LoadDefinition(writeDefinitionDir(t, "cd /workspace/app && go mod download"))

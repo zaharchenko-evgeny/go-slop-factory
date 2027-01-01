@@ -146,6 +146,8 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
 | `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`). |
+| `plugins/processkit` | Subtasks, messages, signals and the step log: the effects of every way to describe a process. |
+| `plugins/groupkit` | Groups of agents and people (`groups:`), the conditions about them, and steps that a group performs. |
 | `plugins/orchestratorkit` | The orchestrator runtime a hosting surface embeds: driver, loop, deliveries, recovery, `Submit`, `RunTask`. |
 | `plugins/surfaces/local`, `plugins/surfaces/kubernetes`, `plugins/surfaces/air` | Surfaces `local` (hosts the orchestratorkit runtime as a daemon; one-shot runs), `kubernetes` (hosts the same runtime in a one-replica StatefulSet with its state on a PVC and agent runs as pods; image from the `Dockerfile`, smoke test `scripts/k8s-smoke.sh`) and `air` (JetBrains Air env-configs and automations). |
 | `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
@@ -232,7 +234,7 @@ A factory runs in one of two modes. Both use the same compiled rules from `workf
    to a waiting or final stage.
 2. **Agent-driven CLI transitions.** An agent or operator works one node directly, for testing, recovery,
    or hosted sessions. `factory begin --node <N>` checks eligibility and opens a run record (exits `10`
-   when ineligible); `factory outcome <name>` applies the outcome's effects: synchronously inside an agent run, through the surface outside one.
+   when ineligible); `factory outcome <name>` applies the outcome's effects: synchronously inside an agent run, through the surface outside one. While it works, `factory do <action>` applies an effect the node declares under `actions`.
 
 ## Commands
 
@@ -257,8 +259,9 @@ Agent and automation:
 | `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
 | `describe [--node <N>]` | Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes, effects, guards, and CLI flags. |
 | `outcome <name>` | Validate inputs and apply the node outcome transition synchronously (or via `Surface.Submit` outside a run). |
+| `do <action>` | Apply an action of the node at once while its agent goes on working. |
 | `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
-| `mcp [--out <dir>]` | Serve stdio JSON-RPC MCP tools (`factory_outcome`, `factory_status`). |
+| `mcp [--node <N>]` | Serve stdio JSON-RPC MCP tools: `factory_outcome`, one `factory_do_<action>` for each action of the node, `factory_status`. |
 
 Setup and observability:
 
@@ -270,9 +273,29 @@ Setup and observability:
 | `skills install --agent <A>` | Install embedded engine skills (`claude`, `codex`, `pi`, `junie`). |
 | `plugins [<kind> [name] \| core [topic]]` | List registered plugins or show config guides. |
 | `ui` | Serve the read-only progress UI or export a static snapshot. |
+| `logs (--run <run_id> \| --daemon)` | Print the raw output of one agent run or the daemon log. |
+| `trace [<task>] [--steps] [--since 7d] [--out <dir>]` | Show how each step of a task came to what it handed in: prompt, tool calls, reported actions and outcome. See [docs/observability.md](docs/observability.md). |
 | `analyze` | Aggregate journal and telemetry data and print deterministic improvement suggestions. |
 | `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
 | `replay` | Replay recorded decisions against the current workflow and show diffs. |
+
+## Keep process state in the tracker
+
+`task.create` opens a task for an event that has none, and `state.set` stores data on it that rules read as
+`state.<key>`. See [docs/process-state.md](docs/process-state.md).
+
+## See how a step came to its result
+
+`factory trace <task>` shows every step of a task: what its agent did, and what it reported. `--out` exports the
+trajectories in Harbor's format (ATIF) for another process, such as an optional retro that proposes improvements of
+the factory. See [docs/observability.md](docs/observability.md).
+
+## Describe a process in BPMN
+
+`workflow: [workflow.yaml, process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
+into stages, nodes and rules when the definition loads. Agents, outputs and effects stay in `workflow.yaml` under
+the IDs of the diagram. Sub-processes, called processes, several instances, messages, signals, compensation and steps
+that an agent picks are supported. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
 
 ## Extend behavior and add a plugin
 
@@ -587,9 +610,9 @@ with `surface:` in `factory.yaml` or `--surface <name>` on the CLI.
 | Node heartbeats (`schedule.tick` in `on:` without `schedule:`) | Sent by the daemon pass | Only with `surfaces.<name>.heartbeat: "<cron>"` (one Air session per node per tick); otherwise `validate` fails |
 | Extra env config | Uses standard `repos`, `tools`, `network` | Decodes `environments.<name>.vm` (`instanceTypeKey`) |
 
-All mutating CLI commands (`outcome` outside an agent run, `task handback --outcome`, `tick`, and local `trigger`)
+All mutating CLI commands (`outcome` and `do` outside an agent run, `task handback --outcome`, `tick`, and local `trigger`)
 submit their event through `Surface.Submit` rather than building a separate engine. Inside an agent run,
-`outcome` applies its effects synchronously, because the driver holds the task lock while it waits for the run. On `local`, if another
+`outcome` first pushes the commits of a node that publishes and then applies its effects synchronously, because the driver holds the task lock while it waits for the run; `do` applies the same way and pushes nothing. On `local`, if another
 driver already holds the task lock, `Submit` stores the delivery as pending and returns
 `SubmitResult{Queued: true}` for the daemon to apply on its next pass.
 
@@ -643,8 +666,8 @@ custom CI platform):
      `Process` → `Settle` (and `Recover` on startup). Open a journal that also implements
      `runtimekit.RunStore` and use
      `RunStore.ClaimRun` instead of tracking started runs in memory.
-   - Never pass a ledger (`ProcessOpts.Ledger`) for synthetic probes or reconcile ticks; their keys repeat
-     across passes.
+   - Process synthetic probes and reconcile ticks with `Deliveries.ProcessProbe`, never with a ledger
+     (`ProcessOpts.Ledger`) of your own; their keys repeat across passes.
 4. **Register the surface and its docs:**
 
 ```go

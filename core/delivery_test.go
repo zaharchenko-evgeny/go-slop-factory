@@ -3,7 +3,9 @@ package core_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -49,6 +51,16 @@ func (m *memJournal) CompleteEvent(_ context.Context, key string) error {
 	defer m.mu.Unlock()
 	m.events[key].state = "done"
 	m.dropDecisions(key)
+	return nil
+}
+
+func (m *memJournal) ForgetEvent(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.events, key)
+	m.order = slices.DeleteFunc(m.order, func(k string) bool { return k == key })
+	m.dropDecisions(key)
+	maps.DeleteFunc(m.applied, func(k [2]string, _ bool) bool { return k[0] == key })
 	return nil
 }
 

@@ -230,6 +230,9 @@ func (e *Engine) applyOne(ctx context.Context, envName string, facts Facts, eff 
 	}
 	// Default task effects route to the task's Tracker.
 	if eff.Target.Kind == "" || eff.Target.Kind == "task" {
+		if eff.Target.ID == "" && facts.Task.ID == "" {
+			return fmt.Errorf("effect %s needs a task, and this event has none", eff.Kind)
+		}
 		tr, ok := e.trackers[eff.Target.Tracker]
 		if !ok {
 			return fmt.Errorf("no tracker %q for effect %s", eff.Target.Tracker, eff.Kind)

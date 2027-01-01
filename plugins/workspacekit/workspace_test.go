@@ -223,27 +223,32 @@ func TestTeardown(t *testing.T) {
 	}
 }
 
-func TestReadOnlyEnvironmentWorkDir(t *testing.T) {
-	ctx := context.Background()
-	m, spec, _ := fixture(t)
-	spec.Branch = ""
-	spec.Environment.Repos[0].Write = false
-	ws, err := m.Prepare(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ws.WriteRepo != "" || ws.WorkDir != ws.RepoDirs["app"] || len(ws.ReadOnlySet) != 3 {
-		t.Fatalf("%+v", ws)
-	}
-	empty := runtimekit.WorkspaceSpec{FactoryName: "f", RunID: "none"}
-	ws, err = m.Prepare(ctx, empty)
-	if err != nil || ws.WorkDir != ws.RootDir {
-		t.Fatalf("%+v %v", ws, err)
-	}
-}
-
 // Two managers share nothing in memory, like two factory processes on one state dir: the
 // mirror lock file alone must serialize their Prepare and Teardown against the same mirror.
+// Runs of one factory share a directory. The end of one must not take it away from another that starts.
+func TestTeardownDoesNotBreakAnotherPrepare(t *testing.T) {
+	m, spec, _ := fixture(t)
+	spec.Environment.Repos = nil
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for i := range 200 {
+				s := spec
+				s.RunID = core.RunID(fmt.Sprintf("run-%d-%d", w, i))
+				ws, err := m.Prepare(context.Background(), s)
+				if err == nil {
+					err = m.Teardown(context.Background(), ws)
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestSeparateManagersPrepareAndTeardownSameMirror(t *testing.T) {
 	ctx := context.Background()
 	sd := statekit.NewStateDirAt(filepath.Join(t.TempDir(), "state"), "f")

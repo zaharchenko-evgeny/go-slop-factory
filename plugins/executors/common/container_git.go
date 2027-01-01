@@ -353,6 +353,12 @@ func ContainerHasUnpushedScript(ws runtimekit.Workspace) string {
 	return b.String()
 }
 
+// ContainerAheadOfBaseScript prints the count of commits on HEAD of repo that its base branch lacks.
+func ContainerAheadOfBaseScript(ws runtimekit.Workspace, repo core.RepoSpec) string {
+	qdir := ShQuote(writableRepoDir(ws, repo.Name))
+	return fmt.Sprintf("set -eu\n_base=%s\ngit -C %s rev-list --count HEAD --not \"refs/remotes/origin/$_base\"\n", repoBaseExpr(repo, qdir), qdir)
+}
+
 // ContainerPushScript pushes HEAD of writable repos to origin/<branch> inside the container and
 // prints the pushed SHA. When multiple repos are writable, only repos with unpushed commits are pushed.
 func ContainerPushScript(ws runtimekit.Workspace, branch string) string {

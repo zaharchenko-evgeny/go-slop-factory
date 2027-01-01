@@ -244,8 +244,9 @@ func TestNodePromptOutcomeDropsAStaleLaunchStage(t *testing.T) {
 	}
 	// A person moves the task while the agent works.
 	f.writeTask("T-1", "in-review")
-	if err := f.outcome("T-1", stage, "done"); err != nil {
-		t.Fatalf("a stale outcome must be dropped cleanly, got %v", err)
+	var exit *cli.ExitError
+	if err := f.outcome("T-1", stage, "done"); !errors.As(err, &exit) || exit.Code != cli.ExitIneligible {
+		t.Fatalf("a stale outcome must tell the agent to stop with exit %d, got %v", cli.ExitIneligible, err)
 	}
 	if got := readFile(t, path); !strings.Contains(got, "stage: in-review") {
 		t.Fatalf("a stale outcome moved the task:\n%s", got)

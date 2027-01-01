@@ -101,7 +101,7 @@ func testRegistry() *core.Registry {
 						return types.String(strings.ToUpper(string(v.(types.String))))
 					}))),
 		},
-		CELVars: func(f core.Facts) map[string]any {
+		CELVars: func(_ *core.CompiledWorkflow, f core.Facts) map[string]any {
 			return map[string]any{"labels": taskLabels(f.Task)}
 		},
 		PreconditionAliases: map[string]string{"head": "pr.head"},

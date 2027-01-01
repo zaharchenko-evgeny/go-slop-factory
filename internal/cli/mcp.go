@@ -5,10 +5,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -23,16 +25,15 @@ func (a *App) cmdMCP(ctx context.Context, dir string, args []string) error {
 		return &ExitError{Code: 2, Err: err}
 	}
 	cw, _ := a.tryCompileWorkflow(dir)
-	tools := buildMCPTools(cw, *nodeName)
-	statusFn := func() (any, error) {
+	status := func() (any, error) {
 		return map[string]any{
 			"run_id": os.Getenv("FACTORY_RUN_ID"),
 			"node":   *nodeName,
 		}, nil
 	}
-	apply := func(ctx context.Context, rep core.OutcomeReport) error {
-		o := &outcomeOpts{
-			outcome: rep.Outcome, nodeName: cmp.Or(rep.Node, *nodeName), data: rep.Data,
+	report := func(ctx context.Context, what, name string, rep core.OutcomeReport) (string, error) {
+		o := &reportOpts{
+			what: what, name: name, nodeName: cmp.Or(rep.Node, *nodeName), data: rep.Data,
 			envName: os.Getenv("FACTORY_ENV"), taskArg: os.Getenv("FACTORY_TASK"),
 			trackerName: os.Getenv("FACTORY_TRACKER"), launchStage: os.Getenv("FACTORY_STAGE"),
 		}
@@ -41,13 +42,22 @@ func (a *App) cmdMCP(ctx context.Context, dir string, args []string) error {
 		}
 		quiet := *a // stdout carries the JSON-RPC stream
 		quiet.Stdout = io.Discard
-		return quiet.reportOutcome(ctx, dir, "", cw, o, rep.Note, false)
+		return quiet.report(ctx, dir, "", cw, o, rep.Note, false)
 	}
-	return serveStdioMCP(ctx, a.Stdin, a.Stdout, apply, tools, statusFn)
+	return serveStdioMCP(ctx, a.Stdin, a.Stdout, buildMCPTools(cw, *nodeName, report, status))
 }
 
-// mcpApplyOutcome applies an outcome reported through the factory_outcome tool.
-type mcpApplyOutcome func(context.Context, core.OutcomeReport) error
+// mcpReport applies an outcome or an action reported through a tool and says what came of it.
+type mcpReport func(ctx context.Context, what, name string, rep core.OutcomeReport) (string, error)
+
+// mcpTool is one tool of the server: what tools/list shows and the function that answers a call.
+type mcpTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+
+	call func(ctx context.Context, arguments json.RawMessage) (string, error)
+}
 
 type mcpRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -89,44 +99,110 @@ func argJSONSchema(in core.InputSpec) map[string]any {
 	return prop
 }
 
-func buildMCPTools(cw *core.CompiledWorkflow, nodeName string) []map[string]any {
-	outcomeProp := map[string]any{"type": "string", "description": "declared outcome name"}
+// buildMCPTools returns the tool that reports an outcome, one tool for each action of the node and the
+// status tool.
+func buildMCPTools(cw *core.CompiledWorkflow, nodeName string, report mcpReport, status func() (any, error)) []mcpTool {
+	var desc core.NodeDescription
 	if cw != nil && nodeName != "" {
-		if desc, err := core.DescribeNode(cw, nodeName); err == nil && len(desc.Outcomes) > 0 {
-			enums := make([]string, len(desc.Outcomes))
-			for i, o := range desc.Outcomes {
-				enums[i] = o.Name
+		desc, _ = core.DescribeNode(cw, nodeName) // without a node the tools take any outcome
+	}
+	tools := []mcpTool{outcomeTool(cw, nodeName, desc.Outcomes, report)}
+	for _, action := range desc.Actions {
+		tools = append(tools, actionTool(action, report))
+	}
+	return append(tools, mcpTool{
+		Name:        "factory_status",
+		Description: "Return the current factory status for this run.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		call: func(context.Context, json.RawMessage) (string, error) {
+			v, err := status()
+			if err != nil {
+				return "", err
 			}
-			outcomeProp["enum"] = enums
+			b, err := json.Marshal(v)
+			return string(b), err
+		},
+	})
+}
+
+func outcomeTool(cw *core.CompiledWorkflow, nodeName string, outcomes []core.OutcomeDescription, report mcpReport) mcpTool {
+	name := map[string]any{"type": "string", "description": "declared outcome name"}
+	if len(outcomes) > 0 {
+		enums := make([]string, len(outcomes))
+		for i, o := range outcomes {
+			enums[i] = o.Name
 		}
+		name["enum"] = enums
 	}
-	props := map[string]any{
+	props := inputProps(core.DescribeInputs(cw, nodeName), map[string]any{
 		"node":    map[string]any{"type": "string", "description": "workflow node name"},
-		"outcome": outcomeProp,
+		"outcome": name,
 		"note":    map[string]any{"type": "string", "description": "optional note"},
+	})
+	return mcpTool{
+		Name:        "factory_outcome",
+		Description: "Report the final outcome of this run. Applies it at once.",
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"properties":           props,
+			"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
+			"required":             []string{"outcome"},
+		},
+		call: func(ctx context.Context, arguments json.RawMessage) (string, error) {
+			rep, err := decodeReport(arguments)
+			if err != nil {
+				return "", err
+			}
+			if rep.Outcome == "" {
+				return "", errors.New("outcome is required")
+			}
+			return report(ctx, reportOutcome, rep.Outcome, rep)
+		},
 	}
-	for _, in := range core.DescribeInputs(cw, nodeName) {
+}
+
+func actionTool(action core.OutcomeDescription, report mcpReport) mcpTool {
+	required := make([]string, len(action.Inputs))
+	for i, in := range action.Inputs {
+		required[i] = in.Field
+	}
+	about := strings.TrimSpace(action.Description)
+	if about == "" {
+		about = fmt.Sprintf("Run the action %q of this node.", action.Name)
+	}
+	return mcpTool{
+		Name:        "factory_do_" + action.Name,
+		Description: about + " Applies at once, as often as you call it; the run goes on, so still report its outcome at the end.",
+		InputSchema: map[string]any{"type": "object", "properties": inputProps(action.Inputs, map[string]any{}), "required": required},
+		call: func(ctx context.Context, arguments json.RawMessage) (string, error) {
+			rep, err := decodeReport(arguments)
+			if err != nil {
+				return "", err
+			}
+			return report(ctx, reportAction, action.Name, rep)
+		},
+	}
+}
+
+// inputProps adds the schema of inputs to props, which wins.
+func inputProps(inputs []core.InputSpec, props map[string]any) map[string]any {
+	for _, in := range inputs {
 		if _, exists := props[in.Field]; !exists {
 			props[in.Field] = argJSONSchema(in)
 		}
 	}
-	return []map[string]any{
-		{
-			"name":        "factory_outcome",
-			"description": "Report the final outcome of this run. Applies it at once.",
-			"inputSchema": map[string]any{
-				"type":                 "object",
-				"properties":           props,
-				"additionalProperties": true, // domain payload fields land flat in OutcomeReport.Data
-				"required":             []string{"outcome"},
-			},
-		},
-		{
-			"name":        "factory_status",
-			"description": "Return the current factory status for this run.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-		},
+	return props
+}
+
+func decodeReport(arguments json.RawMessage) (core.OutcomeReport, error) {
+	var rep core.OutcomeReport
+	if len(arguments) == 0 {
+		return rep, nil
 	}
+	if err := json.Unmarshal(arguments, &rep); err != nil {
+		return rep, fmt.Errorf("invalid arguments: %w", err)
+	}
+	return rep, nil
 }
 
 func mcpToolText(text string, isErr bool) map[string]any {
@@ -136,7 +212,7 @@ func mcpToolText(text string, isErr bool) map[string]any {
 	}
 }
 
-func handleMCPToolCall(ctx context.Context, params json.RawMessage, apply mcpApplyOutcome, statusFn func() (any, error)) map[string]any {
+func handleMCPToolCall(ctx context.Context, params json.RawMessage, tools []mcpTool) map[string]any {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -144,42 +220,22 @@ func handleMCPToolCall(ctx context.Context, params json.RawMessage, apply mcpApp
 	if err := json.Unmarshal(params, &p); err != nil {
 		return mcpToolText("invalid params: "+err.Error(), true)
 	}
-	switch p.Name {
-	case "factory_outcome":
-		var rep core.OutcomeReport
-		if err := json.Unmarshal(p.Arguments, &rep); err != nil {
-			return mcpToolText("invalid arguments: "+err.Error(), true)
+	for _, t := range tools {
+		if t.Name != p.Name {
+			continue
 		}
-		if rep.Outcome == "" {
-			return mcpToolText("outcome is required", true)
-		}
-		if err := apply(ctx, rep); err != nil {
-			return mcpToolText(err.Error(), true)
-		}
-		return mcpToolText("outcome applied: "+rep.Outcome, false)
-	case "factory_status":
-		if statusFn == nil {
-			return mcpToolText("status unavailable", true)
-		}
-		v, err := statusFn()
+		text, err := t.call(ctx, p.Arguments)
 		if err != nil {
 			return mcpToolText(err.Error(), true)
 		}
-		b, err := json.Marshal(v)
-		if err != nil {
-			return mcpToolText(err.Error(), true)
-		}
-		return mcpToolText(string(b), false)
+		return mcpToolText(text, false)
 	}
 	return mcpToolText("unknown tool "+p.Name, true)
 }
 
 // serveStdioMCP serves a minimal MCP server over newline-delimited JSON-RPC 2.0
 // until r hits EOF or ctx is cancelled.
-func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, apply mcpApplyOutcome, tools []map[string]any, statusFn func() (any, error)) error {
-	if len(tools) == 0 {
-		tools = buildMCPTools(nil, "")
-	}
+func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, tools []mcpTool) error {
 	done := make(chan struct{})
 	defer close(done)
 	lines := readMCPLines(r, done)
@@ -210,10 +266,10 @@ func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, apply mcpApply
 		}
 		if len(req.ID) == 0 {
 			// A notification gets no reply, but its tool call still runs.
-			mcpReply(ctx, req, apply, tools, statusFn)
+			mcpReply(ctx, req, tools)
 			continue
 		}
-		if err := enc.Encode(mcpReply(ctx, req, apply, tools, statusFn)); err != nil {
+		if err := enc.Encode(mcpReply(ctx, req, tools)); err != nil {
 			return err
 		}
 	}
@@ -251,7 +307,7 @@ func readMCPLines(r io.Reader, done <-chan struct{}) <-chan mcpLine {
 }
 
 // mcpReply answers one request by method name.
-func mcpReply(ctx context.Context, req mcpRPCRequest, apply mcpApplyOutcome, tools []map[string]any, statusFn func() (any, error)) mcpRPCResponse {
+func mcpReply(ctx context.Context, req mcpRPCRequest, tools []mcpTool) mcpRPCResponse {
 	resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "initialize":
@@ -263,11 +319,10 @@ func mcpReply(ctx context.Context, req mcpRPCRequest, apply mcpApplyOutcome, too
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		sorted := append([]map[string]any(nil), tools...)
-		sort.Slice(sorted, func(i, j int) bool { return sorted[i]["name"].(string) < sorted[j]["name"].(string) })
+		sorted := slices.SortedFunc(slices.Values(tools), func(a, b mcpTool) int { return cmp.Compare(a.Name, b.Name) })
 		resp.Result = map[string]any{"tools": sorted}
 	case "tools/call":
-		resp.Result = handleMCPToolCall(ctx, req.Params, apply, statusFn)
+		resp.Result = handleMCPToolCall(ctx, req.Params, tools)
 	default:
 		resp.Error = &mcpRPCError{-32601, "method not found: " + req.Method}
 	}

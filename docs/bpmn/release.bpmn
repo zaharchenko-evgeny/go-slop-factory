@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="release" isExecutable="true">
+    <bpmn:startEvent id="release-asked" name="Release asked">
+      <bpmn:outgoing>r1</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="message_release_def" messageRef="message_release" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="plan-release" name="Plan the release">
+      <bpmn:incoming>r1</bpmn:incoming>
+      <bpmn:outgoing>r2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="build" name="Build a component">
+      <bpmn:incoming>r2</bpmn:incoming>
+      <bpmn:outgoing>r3</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics />
+    </bpmn:serviceTask>
+    <bpmn:callActivity id="legal" name="Check the licenses" calledElement="license-check">
+      <bpmn:incoming>r3</bpmn:incoming>
+      <bpmn:outgoing>r4</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:boundaryEvent id="forbidden" name="Forbidden license" attachedToRef="legal">
+      <bpmn:outgoing>r5</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="forbidden_def" errorRef="error_license" />
+    </bpmn:boundaryEvent>
+    <bpmn:eventBasedGateway id="answer" name="Wait for the customer">
+      <bpmn:incoming>r4</bpmn:incoming>
+      <bpmn:outgoing>r6</bpmn:outgoing>
+      <bpmn:outgoing>r7</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="customer-agreed" name="Customer agreed">
+      <bpmn:incoming>r6</bpmn:incoming>
+      <bpmn:outgoing>r8</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="message_agreed_def" messageRef="message_agreed" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="silence" name="5 days">
+      <bpmn:incoming>r7</bpmn:incoming>
+      <bpmn:outgoing>r9</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="silence_def">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P5D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="released" name="Released">
+      <bpmn:incoming>r8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="stopped" name="Stopped">
+      <bpmn:incoming>r5</bpmn:incoming>
+      <bpmn:incoming>r9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="r1" sourceRef="release-asked" targetRef="plan-release" />
+    <bpmn:sequenceFlow id="r2" sourceRef="plan-release" targetRef="build" />
+    <bpmn:sequenceFlow id="r3" sourceRef="build" targetRef="legal" />
+    <bpmn:sequenceFlow id="r4" sourceRef="legal" targetRef="answer" />
+    <bpmn:sequenceFlow id="r5" sourceRef="forbidden" targetRef="stopped" />
+    <bpmn:sequenceFlow id="r6" sourceRef="answer" targetRef="customer-agreed" />
+    <bpmn:sequenceFlow id="r7" sourceRef="answer" targetRef="silence" />
+    <bpmn:sequenceFlow id="r8" sourceRef="customer-agreed" targetRef="released" />
+    <bpmn:sequenceFlow id="r9" sourceRef="silence" targetRef="stopped" />
+  </bpmn:process>
+  <bpmn:message id="message_release" name="release" />
+  <bpmn:message id="message_agreed" name="agreed" />
+  <bpmn:error id="error_license" name="Forbidden license" errorCode="forbidden" />
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="release">
+      <bpmndi:BPMNShape id="release-asked_di" bpmnElement="release-asked">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="125" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="plan-release_di" bpmnElement="plan-release">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="build_di" bpmnElement="build">
+        <dc:Bounds x="380" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="legal_di" bpmnElement="legal">
+        <dc:Bounds x="520" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="forbidden_di" bpmnElement="forbidden">
+        <dc:Bounds x="552" y="222" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="525" y="264" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="answer_di" bpmnElement="answer">
+        <dc:Bounds x="675" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="655" y="231" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="customer-agreed_di" bpmnElement="customer-agreed">
+        <dc:Bounds x="782" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="755" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="silence_di" bpmnElement="silence">
+        <dc:Bounds x="782" y="312" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="755" y="354" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="released_di" bpmnElement="released">
+        <dc:Bounds x="902" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="875" y="224" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="stopped_di" bpmnElement="stopped">
+        <dc:Bounds x="902" y="312" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="875" y="354" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="r1_di" bpmnElement="r1">
+        <di:waypoint x="188" y="200" />
+        <di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r2_di" bpmnElement="r2">
+        <di:waypoint x="340" y="200" />
+        <di:waypoint x="380" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r3_di" bpmnElement="r3">
+        <di:waypoint x="480" y="200" />
+        <di:waypoint x="520" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r4_di" bpmnElement="r4">
+        <di:waypoint x="620" y="200" />
+        <di:waypoint x="675" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r5_di" bpmnElement="r5">
+        <di:waypoint x="570" y="258" />
+        <di:waypoint x="570" y="420" />
+        <di:waypoint x="920" y="420" />
+        <di:waypoint x="920" y="348" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r6_di" bpmnElement="r6">
+        <di:waypoint x="725" y="200" />
+        <di:waypoint x="782" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r7_di" bpmnElement="r7">
+        <di:waypoint x="700" y="225" />
+        <di:waypoint x="700" y="330" />
+        <di:waypoint x="782" y="330" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r8_di" bpmnElement="r8">
+        <di:waypoint x="818" y="200" />
+        <di:waypoint x="902" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="r9_di" bpmnElement="r9">
+        <di:waypoint x="818" y="330" />
+        <di:waypoint x="902" y="330" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

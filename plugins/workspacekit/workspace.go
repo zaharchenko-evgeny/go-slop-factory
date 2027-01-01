@@ -389,7 +389,6 @@ func (m *Manager) Teardown(ctx context.Context, ws runtimekit.Workspace) error {
 	if err := os.RemoveAll(ws.RootDir); err != nil {
 		return fmt.Errorf("remove workspace %s: %w", ws.RootDir, err)
 	}
-	// Drop the now-empty <factory> dir if nobody else uses it.
-	_ = os.Remove(filepath.Dir(ws.RootDir))
+	// The <factory> dir stays, even empty: another run may be creating its own dir in it.
 	return nil
 }

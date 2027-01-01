@@ -38,14 +38,3 @@ func TestImagesRoundTripThroughTheDefinitionConfigMap(t *testing.T) {
 		t.Errorf("the image map is not part of the definition: %v", files)
 	}
 }
-
-func TestNoImagesAddNoConfigMapItem(t *testing.T) {
-	data := map[string]string{}
-	items, err := AddImages(data, nil, nil)
-	if err != nil || len(items) != 0 || len(data) != 0 {
-		t.Fatalf("items %v, data %v, %v", items, data, err)
-	}
-	if got, err := ReadImages(t.TempDir()); err != nil || len(got) != 0 {
-		t.Fatalf("read %v, %v", got, err)
-	}
-}

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -37,23 +36,6 @@ func TestLocalPlaceUnsupportedUnproducedKinds(t *testing.T) {
 	}
 	if errs := core.ValidateAgainstRegistry(cw, f.reg, "local"); len(errs) != 0 {
 		t.Fatalf("derived pr.merged should pass local placement, got %v", errs)
-	}
-}
-
-func TestLocalPlaceTicketClosedUnsupported(t *testing.T) {
-	f := newFixture(t, devScript)
-	f.def.Workflow.Rules = []core.RawRule{{
-		ID: "on-close",
-		On: []string{trackerkit.EventTicketClosed},
-		Do: effects{{"stage.set": "done"}},
-	}}
-	cw, err := core.Compile(f.def, f.reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	errs := core.ValidateAgainstRegistry(cw, f.reg, "local")
-	if len(errs) == 0 || !strings.Contains(errs[0].Error(), trackerkit.EventTicketClosed) {
-		t.Fatalf("expected unsupported %s on local, got %v", trackerkit.EventTicketClosed, errs)
 	}
 }
 

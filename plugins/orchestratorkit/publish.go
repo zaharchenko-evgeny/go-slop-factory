@@ -3,6 +3,7 @@ package orchestratorkit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -25,7 +26,7 @@ type runPublication struct {
 	Body      string            `json:"body,omitempty"`
 }
 
-func (d *driver) runPublication(ctx context.Context, envName string, repos []core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, summary string) (*runPublication, error) {
+func (d *driver) runPublication(ctx context.Context, envName string, repos []core.RepoSpec, ws runtimekit.Workspace, branch string, openPR bool, facts core.Facts, out *agentOutput) (*runPublication, error) {
 	name, _, ok := vcs.Resolve(d.eng, envName)
 	if !ok {
 		return nil, fmt.Errorf("no vcs %q configured to push %s", name, branch)
@@ -38,12 +39,20 @@ func (d *driver) runPublication(ctx context.Context, envName string, repos []cor
 		}
 		targets = []repoPublication{{Repo: repos[0], WorkDir: dir}}
 	} else {
+		// The agent's own push leaves nothing unpushed, but a repo it changed still needs its PR.
+		pre, post := strings.Split(d.readPreWriteHead(ws, out.preHead), "\n"), strings.Split(d.workspaceHead(ctx, ws), "\n")
+		moved := func(name string) bool {
+			return slices.ContainsFunc(post, func(head string) bool { return strings.HasPrefix(head, name+"=") && !slices.Contains(pre, head) })
+		}
 		for _, r := range repos {
 			dir := ws.RepoDirs[r.Name]
 			if dir == "" {
 				continue
 			}
 			ahead, err := d.repoHasUnpushed(ctx, ws, r.Name, dir)
+			if err == nil && !ahead && openPR && moved(r.Name) {
+				ahead, err = d.repoAheadOfBase(ctx, ws, r, dir)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -55,7 +64,7 @@ func (d *driver) runPublication(ctx context.Context, envName string, repos []cor
 			return nil, nil
 		}
 	}
-	body := summary
+	body := runtimekit.FinalMessage(out.Stdout)
 	if strings.HasPrefix(facts.Task.URL, "http://") || strings.HasPrefix(facts.Task.URL, "https://") {
 		body += "\n\nTask: " + facts.Task.URL
 	}
@@ -83,6 +92,24 @@ func (d *driver) repoHasUnpushed(ctx context.Context, ws runtimekit.Workspace, r
 		return false, err
 	}
 	return ahead != "0", nil
+}
+
+func (d *driver) repoAheadOfBase(ctx context.Context, ws runtimekit.Workspace, repo core.RepoSpec, dir string) (bool, error) {
+	if cex, ok := d.containerExecutor(); ok {
+		return cex.AheadOfBase(ctx, ws, repo)
+	}
+	base := repo.Branch
+	if base == "" {
+		mirror, err := gitOut(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			return false, err
+		}
+		if base, err = gitOut(ctx, mirror, "symbolic-ref", "--short", "HEAD"); err != nil {
+			return false, err
+		}
+	}
+	ahead, err := gitOut(ctx, dir, "rev-list", "--count", "HEAD", "--not", "refs/remotes/origin/"+base)
+	return err == nil && ahead != "0", err
 }
 
 func (d *driver) publish(ctx context.Context, run runtimekit.RunRecord, p runPublication) error {

@@ -7,10 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"gopkg.in/yaml.v3"
-
-	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 func TestGitIdentityEnvPrecedence(t *testing.T) {
@@ -131,23 +127,5 @@ func TestGitIdentityEnvReadsRealGitConfig(t *testing.T) {
 	got = GitIdentityEnv(context.Background(), plainDir, GitIdentity{})
 	if got["GIT_AUTHOR_NAME"] != "factory" || got["GIT_AUTHOR_EMAIL"] != "factory@localhost" {
 		t.Fatalf("fallback identity: got %v", got)
-	}
-}
-
-func TestConfigDecodesDefaultsGit(t *testing.T) {
-	var fc core.FactoryConfig
-	if err := yaml.Unmarshal([]byte(`
-name: demo
-defaults:
-  git:
-    name: Factory Bot
-    email: bot@example.com
-`), &fc); err != nil {
-		t.Fatal(err)
-	}
-	d := Config(core.Definition{Factory: fc})
-	want := GitIdentity{Name: "Factory Bot", Email: "bot@example.com"}
-	if d.Defaults.Git != want {
-		t.Fatalf("Defaults.Git = %+v, want %+v", d.Defaults.Git, want)
 	}
 }

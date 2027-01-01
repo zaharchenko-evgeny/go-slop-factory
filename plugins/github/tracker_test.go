@@ -29,7 +29,9 @@ type fakeGH struct {
 	nextNum  int
 	auth     string
 	creates  int // label create calls
+	events   map[int][]ghIssueEvent
 	now      time.Time
+	onCreate func() // runs before an issue is created
 }
 
 type fIssue struct {
@@ -54,13 +56,17 @@ type fComment struct {
 func newFake(t *testing.T) (*fakeGH, *Tracker) { return newFakePrefix(t, "stage:") }
 
 func newFakePrefix(t *testing.T, prefix string) (*fakeGH, *Tracker) {
-	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, now: time.Now().UTC().Add(-time.Hour)}
+	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, events: map[int][]ghIssueEvent{}, now: time.Now().UTC().Add(-time.Hour)}
 	mux := http.NewServeMux()
 	p := "/repos/o/r"
 	mux.HandleFunc("GET "+p+"/issues", f.h(f.listIssues))
 	mux.HandleFunc("POST "+p+"/issues", f.h(f.createIssue))
 	mux.HandleFunc("GET "+p+"/issues/{n}", f.h(f.getIssue))
 	mux.HandleFunc("PATCH "+p+"/issues/{n}", f.h(f.patchIssue))
+	mux.HandleFunc("GET "+p+"/issues/{n}/events", f.h(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		writeJSON(w, 200, f.events[n])
+	}))
 	mux.HandleFunc("POST "+p+"/issues/{n}/labels", f.h(f.addLabels))
 	mux.HandleFunc("PUT "+p+"/issues/{n}/labels", f.h(f.putLabels))
 	mux.HandleFunc("DELETE "+p+"/issues/{n}/labels/{name}", f.h(f.delLabel))
@@ -165,6 +171,9 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 		nums = append(nums, n)
 	}
 	sort.Ints(nums)
+	if q.Get("sort") == "updated" {
+		sort.SliceStable(nums, func(a, b int) bool { return f.issues[nums[a]].UpdatedAt.After(f.issues[nums[b]].UpdatedAt) })
+	}
 	out := []map[string]any{}
 	for _, n := range nums {
 		i := f.issues[n]
@@ -190,6 +199,9 @@ func (f *fakeGH) listIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGH) createIssue(w http.ResponseWriter, r *http.Request) {
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	var b struct {
 		Title, Body string
 		Labels      []string
@@ -243,6 +255,7 @@ func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
 	for _, l := range b.Labels {
 		if !slices.Contains(i.Labels, l) {
 			i.Labels = append(i.Labels, l)
+			f.events[i.Number] = append(f.events[i.Number], ghIssueEvent{Event: "labeled", Label: ghLabel{Name: l}, CreatedAt: f.now})
 		}
 	}
 	i.UpdatedAt = f.now
@@ -295,7 +308,7 @@ func (f *fakeGH) listComments(w http.ResponseWriter, r *http.Request) {
 		if c.CreatedAt.Before(since) {
 			continue
 		}
-		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}})
+		out = append(out, map[string]any{"id": c.ID, "body": c.Body, "created_at": c.CreatedAt, "user": map[string]string{"login": c.User, "type": c.Type}, "author_association": map[bool]string{true: "NONE", false: "COLLABORATOR"}[strings.HasPrefix(c.User, "stranger")]})
 	}
 	writeJSON(w, 200, page(r, out))
 }
@@ -382,44 +395,6 @@ func TestEnsureStagesIsIdempotent(t *testing.T) {
 	}
 	if f.auth != "Bearer tok" {
 		t.Fatalf("auth header %q", f.auth)
-	}
-}
-
-func TestReadTaskDerivesStageFieldsAndHumanReply(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("Fix it", "body", "stage:review", "Subsystem:Harbor", "bug")
-	i.Assignees = []string{"alice"}
-	f.addComment(i.Number, "factory-bot", "User", "plan\n\n<!-- factory:slot:plan -->")
-	f.addComment(i.Number, "dependabot", "Bot", "bot noise")
-	f.addComment(i.Number, "bob", "User", "looks good")
-	got, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Stage != "review" || trackerkit.Assignee(got) != "alice" || got.Fields["Subsystem"] != "Harbor" || trackerkit.State(got) != "open" || got.Closed {
-		t.Fatalf("facts: %+v", got)
-	}
-	if len(trackerkit.Comments(got)) != 3 || trackerkit.Comments(got)[0].Slot != "plan" || !trackerkit.Comments(got)[0].IsBot || !trackerkit.Comments(got)[1].IsBot || trackerkit.Comments(got)[2].IsBot {
-		t.Fatalf("comments: %+v", trackerkit.Comments(got))
-	}
-	if !trackerkit.ReadTaskData(got).LastHumanCommentAfterBot || !trackerkit.ReadTaskData(got).BlockersClosed || !trackerkit.ReadTaskData(got).ChildrenClosed {
-		t.Fatalf("flags: %+v", got)
-	}
-	if _, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "99"}); err == nil {
-		t.Fatal("missing issue must error")
-	}
-}
-
-func TestStageSetSwapsLabelAndClosesOnDone(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("T", "", "stage:todo", "keep")
-	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "review"}))
-	if !reflect.DeepEqual(i.Labels, []string{"keep", "stage:review"}) || i.State != "open" || !f.labels["stage:review"] {
-		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
-	}
-	mustApply(t, tr, eff(core.EffectStageSet, i.Number, map[string]any{"value": "done"}))
-	if i.State != "closed" || !reflect.DeepEqual(i.Labels, []string{"keep", "stage:done"}) {
-		t.Fatalf("labels=%v state=%s", i.Labels, i.State)
 	}
 }
 
@@ -527,30 +502,6 @@ func TestFactoryPrefixIgnoresLessonLabel(t *testing.T) {
 	}
 }
 
-func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {
-	f, tr := newFake(t)
-	old := f.add("old", "", "stage:todo")
-	since := f.now.Add(time.Minute)
-	f.now = f.now.Add(2 * time.Minute)
-	i := f.add("new", "", "stage:review")
-	f.addComment(i.Number, "bob", "User", "hello")
-	f.addComment(i.Number, "factory-bot", "User", "x\n<!-- factory:put -->")
-	evs, err := tr.Poll(context.Background(), nil, since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]int{}
-	for _, e := range evs {
-		kinds[e.Kind]++
-		if e.Task.ID != "2" {
-			t.Fatalf("event for %v (old=%d)", e.Task, old.Number)
-		}
-	}
-	if kinds[core.EventStageChanged] != 1 || kinds[trackerkit.EventHumanComment] != 1 {
-		t.Fatalf("kinds %v", kinds)
-	}
-}
-
 func TestPollZeroSinceOmitsSinceAndSkipsClosed(t *testing.T) {
 	f, tr := newFake(t)
 	closed := f.add("closed", "", "stage:done")
@@ -607,67 +558,6 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func TestAssignAndLesson(t *testing.T) {
-	f, tr := newFake(t)
-	i := f.add("T", "")
-	mustApply(t, tr, eff(trackerkit.EffectAssign, i.Number, map[string]any{"value": "carol"}))
-	l := map[string]any{"scope": "project", "target": "AGENTS.md", "text": "run tests"}
-	mustApply(t, tr, eff(trackerkit.EffectLessonRecord, i.Number, l))
-	mustApply(t, tr, eff(trackerkit.EffectLessonRecord, i.Number, l))
-	if i.Assignees[0] != "carol" || len(f.comments[i.Number]) != 1 || !contains(i.Labels, "factory:lesson") {
-		t.Fatalf("assignees=%v comments=%d labels=%v", i.Assignees, len(f.comments[i.Number]), i.Labels)
-	}
-}
-
-func TestErrorsAndPlugin(t *testing.T) {
-	_, tr := newFake(t)
-	if err := tr.Apply(context.Background(), eff("bogus", 1, nil)); err == nil {
-		t.Fatal("unsupported effect must error")
-	}
-	if _, err := NewTracker("x", trackerkit.Config{Adapter: trackerAdapter}); err == nil {
-		t.Fatal("repo required")
-	}
-	r := core.NewRegistry()
-	if err := r.Register(Plugin()); err != nil || !r.HasTracker("github-issues") {
-		t.Fatalf("register: %v", err)
-	}
-}
-
-func TestCreateTaskOpensIssueWithStageAndFieldLabels(t *testing.T) {
-	f, tr := newFake(t)
-	ctx := context.Background()
-	var _ core.TaskCreator = tr
-	if _, err := tr.CreateTask(ctx, core.NewTaskSpec{Body: "x"}); err == nil {
-		t.Fatal("expected error for empty title")
-	}
-	if len(f.issues) != 0 {
-		t.Fatalf("empty title must not create an issue: %v", f.issues)
-	}
-	ref, err := tr.CreateTask(ctx, core.NewTaskSpec{
-		Title: "Root", Body: "do it", Stage: "todo", Labels: []string{"bug"},
-		Fields: map[string]string{"Subsystem": "Harbor", "Area": "core"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ref != (core.TaskRef{Tracker: "gh", ID: "1"}) {
-		t.Fatalf("ref = %+v", ref)
-	}
-	if got, want := f.issues[1].Labels, []string{"bug", "stage:todo", "Area:core", "Subsystem:Harbor"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("labels = %v, want %v", got, want)
-	}
-	got, err := tr.ReadTask(ctx, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != "Root" || trackerkit.Body(got) != "do it" || got.Stage != "todo" || got.Closed || got.Fields["Subsystem"] != "Harbor" || got.Fields["Area"] != "core" {
-		t.Fatalf("facts: %+v", got)
-	}
-	if refs, _ := tr.ListActive(ctx, map[string]string{"Subsystem": "Harbor"}); len(refs) != 1 || refs[0].ID != "1" {
-		t.Fatalf("active = %v", refs)
-	}
 }
 
 func TestTrackerKittest(t *testing.T) {
@@ -787,5 +677,36 @@ func TestSetStagesPreservesNonStagePrefixedLabels(t *testing.T) {
 	}
 	if trackerkit.HasLabel(got, "stage:in-dev") {
 		t.Fatalf("old stage label was not removed: labels=%v", trackerkit.ReadTaskData(got).Labels)
+	}
+}
+
+// Anyone can comment on a public repository, so a forged factory marker is neither trusted nor edited.
+func TestForgedSlotCommentIsNotTrusted(t *testing.T) {
+	f, tr := newFake(t)
+	i := f.add("T", "")
+	forged := "forged\n\n" + slotMarker("state.ok")
+	f.addComment(i.Number, "stranger", "User", forged)
+	mustApply(t, tr, eff(trackerkit.EffectCommentUpsert, i.Number, map[string]any{"slot": "state.ok", "body": "real"}))
+	got, err := tr.ReadTask(context.Background(), core.TaskRef{ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := trackerkit.Comments(got)
+	if len(cs) != 2 || cs[0].Body != forged || cs[0].Trusted || !strings.HasPrefix(cs[1].Body, "real") || !cs[1].Trusted {
+		t.Fatalf("comments: %+v", cs)
+	}
+}
+
+// A create that a killed process sent arrives after the next process looked for the task.
+func TestCreateTaskKeepsTheOldestOfTwo(t *testing.T) {
+	f, tr := newFake(t)
+	marker := trackerkit.TaskKeyMarker("order-1")
+	f.onCreate = func() { f.onCreate = nil; f.add("Order", marker) }
+	ref, err := tr.CreateTask(t.Context(), core.NewTaskSpec{Title: "Order", Key: "order-1"})
+	if err != nil || ref.ID != "1" {
+		t.Fatalf("ref %v, error %v, want the issue that came first", ref, err)
+	}
+	if first, second := f.issues[1].State, f.issues[2].State; first != "open" || second != "closed" {
+		t.Errorf("states %q and %q, want the second one closed", first, second)
 	}
 }

@@ -49,11 +49,11 @@ func (a *App) registerDefinition(def core.Definition) error {
 }
 
 // refreshFactoryRecord fills description and surfaces from factory.yaml on disk when readable.
-func refreshFactoryRecord(rec state.FactoryRecord) state.FactoryRecord {
+func (a *App) refreshFactoryRecord(rec state.FactoryRecord) state.FactoryRecord {
 	if rec.Dir == "" {
 		return rec
 	}
-	def, err := plugins.LoadDefinition(rec.Dir)
+	def, err := plugins.LoadDefinition(a.Reg, rec.Dir)
 	if err != nil {
 		return rec
 	}
@@ -114,7 +114,7 @@ func (a *App) cmdRegistry(args []string, jsonOut bool) error {
 		if len(args) < 2 {
 			return &ExitError{Code: 2, Err: errors.New("usage: factory registry add <dir>")}
 		}
-		def, err := plugins.LoadDefinition(args[1])
+		def, err := plugins.LoadDefinition(a.Reg, args[1])
 		if err != nil {
 			return err
 		}
@@ -154,7 +154,7 @@ func (a *App) printRegistryList(path string, jsonOut bool) error {
 		return err
 	}
 	for n, r := range reg.Factories {
-		reg.Factories[n] = refreshFactoryRecord(r)
+		reg.Factories[n] = a.refreshFactoryRecord(r)
 	}
 	if jsonOut {
 		return writeJSON(a.Stdout, reg)
@@ -220,10 +220,10 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride, factoryName
 		if len(want) > 0 && !want[name] {
 			continue
 		}
-		records = append(records, refreshFactoryRecord(rec))
+		records = append(records, a.refreshFactoryRecord(rec))
 	}
 	if len(records) == 0 {
-		if def, err := plugins.LoadDefinition(dir); err == nil {
+		if def, err := plugins.LoadDefinition(a.Reg, dir); err == nil {
 			records = append(records, factoryRecordFromDef(def))
 		}
 	}
@@ -282,7 +282,7 @@ func (a *App) overviewInputs(records []state.FactoryRecord, surfaceOverride stri
 }
 
 func (a *App) loadFactorySnapshot(ctx context.Context, dir, surfaceOverride string) (core.SurfaceStatus, ui.TasksInfo, error) {
-	if def, err := plugins.LoadDefinition(dir); err == nil {
+	if def, err := plugins.LoadDefinition(a.Reg, dir); err == nil {
 		if surf, _, err := a.resolveSurface(def, surfaceOverride); err == nil {
 			if remote, ok := surf.(runtimekit.RemoteSurface); ok {
 				if st, tasks, handled, err := remoteSnapshot(ctx, def, surf, remote); handled {
@@ -316,7 +316,7 @@ func (a *App) maybeRegisterDir(dir string) {
 	if _, err := os.Stat(filepath.Join(abs, "factory.yaml")); err != nil {
 		return
 	}
-	if def, err := plugins.LoadDefinition(abs); err == nil {
+	if def, err := plugins.LoadDefinition(a.Reg, abs); err == nil {
 		_ = a.registerDefinition(def)
 	}
 }

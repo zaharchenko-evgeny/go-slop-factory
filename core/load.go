@@ -41,10 +41,10 @@ func checkEnvironmentSetup(dir string, fc FactoryConfig) error {
 	return nil
 }
 
-// LoadDefinition reads factory.yaml and workflow.yaml from dir and records BaseDir
-// on provider configs so plugins can resolve their own relative paths. It adds no tracker:
+// LoadDefinition reads factory.yaml and the files of the process from dir, YAML ones and those of
+// formats (see Registry.WorkflowFormats). It records BaseDir on provider configs so plugins can resolve their own relative paths. It adds no tracker:
 // the host supplies the default for a definition without one.
-func LoadDefinition(dir string) (Definition, error) {
+func LoadDefinition(dir string, formats ...WorkflowFormat) (Definition, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return Definition{}, fmt.Errorf("resolve definition dir: %w", err)
@@ -67,13 +67,9 @@ func LoadDefinition(dir string) (Definition, error) {
 		tc.BaseDir = abs
 		fc.Trackers[name] = tc
 	}
-	wBytes, err := os.ReadFile(filepath.Join(abs, "workflow.yaml"))
-	if err != nil {
-		return Definition{}, fmt.Errorf("read workflow.yaml: %w", err)
+	def := Definition{Dir: abs, Factory: fc}
+	if err := loadWorkflow(&def, append([]WorkflowFormat{yamlWorkflow{}}, formats...)); err != nil {
+		return Definition{}, err
 	}
-	var wc WorkflowConfig
-	if err := yaml.Unmarshal(wBytes, &wc); err != nil {
-		return Definition{}, fmt.Errorf("parse workflow.yaml: %w", err)
-	}
-	return Definition{Dir: abs, Factory: fc, Workflow: wc}, nil
+	return def, nil
 }

@@ -23,7 +23,7 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 		return &ExitError{Code: 2, Err: errors.New("usage: factory run <task> [--step] [--dry-run] [--env E] [--tracker T]")}
 	}
 	ref := parseTaskRef(fs.Arg(0), *trackerName)
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

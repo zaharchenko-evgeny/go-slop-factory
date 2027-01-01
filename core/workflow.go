@@ -25,7 +25,7 @@ type CompiledRule struct {
 	Do           []CompiledEffect
 	// Probe is the event data that satisfies a node start rule; NodeProbeEvents reads it.
 	Probe map[string]any
-	// Node names the node a start or outcome rule belongs to; Authored marks a rule written in workflow.yaml.
+	// Node names the node a start, outcome or action rule belongs to; Authored marks a rule written in workflow.yaml.
 	Node     string
 	Authored bool
 }
@@ -50,6 +50,8 @@ type CompiledStage struct {
 	EvidenceSource string
 	EvidenceProg   cel.Program
 	NextOnEvidence string
+	PausedSource   string
+	PausedProg     cel.Program
 }
 
 // CompiledWorkflow is the immutable, validated rule IR for Decide.

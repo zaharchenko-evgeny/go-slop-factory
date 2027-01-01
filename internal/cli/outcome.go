@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,13 +15,14 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
-// cmdOutcome validates an outcome and applies it at once: inside an agent run straight to the
-// tracker, outside one through the surface.
-func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args []string, jsonOut bool) error {
+// cmdReport validates an outcome or an action, as what says, and applies it at once: inside an agent run
+// straight to the tracker, outside one through the surface.
+func (a *App) cmdReport(ctx context.Context, dir, surfaceOverride, what string, args []string, jsonOut bool) error {
 	dir = resolveRunDir(dir)
-	o, cw, err := parseOutcomeFlags(a, dir, args)
+	o, cw, err := parseReportFlags(a, dir, what, args)
 	if err != nil {
 		return err
 	}
@@ -31,322 +30,215 @@ func (a *App) cmdOutcome(ctx context.Context, dir, surfaceOverride string, args 
 	if err != nil {
 		return err
 	}
-	return a.reportOutcome(ctx, dir, surfaceOverride, cw, o, noteText, jsonOut)
+	_, err = a.report(ctx, dir, surfaceOverride, cw, o, noteText, jsonOut)
+	return err
 }
 
-// reportOutcome validates the outcome of o and applies it; `factory outcome` and the MCP tool share it.
-func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw *core.CompiledWorkflow, o *outcomeOpts, noteText string, jsonOut bool) error {
+// report validates o and applies it; the commands and the MCP tools share it. answer says what came of
+// it in one sentence.
+func (a *App) report(ctx context.Context, dir, surfaceOverride string, cw *core.CompiledWorkflow, o *reportOpts, noteText string, jsonOut bool) (answer string, err error) {
 	if noteText != "" && cw != nil && o.nodeName != "" {
-		if _, ok := o.data["summary"]; !ok && outcomeExpectsField(cw, o.nodeName, o.outcome, "summary") {
+		if _, ok := o.data["summary"]; !ok && reportExpectsField(cw, o, "summary") {
 			o.data["summary"] = noteText
 		}
 	}
-	rep := core.OutcomeReport{
-		Node:        o.nodeName,
-		Outcome:     o.outcome,
-		LaunchStage: o.launchStage,
-		Note:        noteText,
+	rep := core.OutcomeReport{Node: o.nodeName, LaunchStage: o.launchStage, Note: noteText}
+	if o.what == reportOutcome {
+		rep.Outcome = o.name
 	}
 	if len(o.data) > 0 {
 		rep.Data = o.data
 	}
 	run := runtimekit.ReadRunEnv(os.Getenv)
-	inRun := run.RunID != ""
-	tasklessNode := cw != nil && rep.Node != "" && cw.NodeTaskless(rep.Node)
-	if (inRun || tasklessNode) && o.taskArg == "" {
-		// A taskless run (in-process or Air scheduled/webhook routine) has no task state to update;
-		// validate declared outcome inputs and report cleanly.
-		if cw != nil && rep.Node != "" && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) > 0 {
-			if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
-				return &ExitError{Code: 2, Err: err}
-			}
-		}
+	taskless := o.taskArg == "" && rep.Node != "" && (run.RunID != "" || cw != nil && cw.NodeTaskless(rep.Node))
+	if o.what == reportOutcome && taskless && cw != nil && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) == 0 {
+		// The node declares no outcomes, so there is nothing to apply: exiting 0 finishes the run.
+		answer = "the node declares no outcomes, nothing to apply"
 		if jsonOut {
-			return json.NewEncoder(a.Stdout).Encode(map[string]any{"node": rep.Node, "outcome": rep.Outcome, "applied": 0})
+			return answer, writeJSON(a.Stdout, map[string]any{"node": rep.Node, "outcome": rep.Outcome, "applied": 0})
 		}
-		fmt.Fprintf(a.Stdout, "node=%s outcome=%s (taskless)\n", rep.Node, rep.Outcome)
-		return nil
+		fmt.Fprintf(a.Stdout, "node=%s outcome=%s: %s\n", rep.Node, rep.Outcome, answer)
+		return answer, nil
 	}
 	if cw != nil && rep.Node != "" {
-		if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
-			return &ExitError{Code: 2, Err: err}
+		validate := core.ValidateOutcomeInputs
+		if o.what == reportAction {
+			validate = core.ValidateActionInputs
+		}
+		if err := validate(cw, rep.Node, o.name, rep.Note, rep.Data); err != nil {
+			return "", &ExitError{Code: 2, Err: err}
 		}
 	}
-	if o.taskArg == "" || rep.Node == "" {
-		return &ExitError{Code: 2, Err: errors.New("outside an agent run, factory outcome needs --task ID and --node NODE")}
+	if !taskless && (o.taskArg == "" || rep.Node == "") {
+		return "", &ExitError{Code: 2, Err: fmt.Errorf("outside an agent run, factory %s needs --task ID and --node NODE", o.command())}
 	}
-	return a.applyOutcome(ctx, dir, firstNonEmpty(surfaceOverride, run.Surface), o, rep, run.RunID, jsonOut)
+	return a.applyReport(ctx, dir, firstNonEmpty(surfaceOverride, run.Surface), o, rep, run.RunID, jsonOut)
 }
 
-func outcomeExpectsField(cw *core.CompiledWorkflow, nodeName, outcome, field string) bool {
-	desc, err := core.DescribeNode(cw, nodeName)
+func reportExpectsField(cw *core.CompiledWorkflow, o *reportOpts, field string) bool {
+	desc, err := core.DescribeNode(cw, o.nodeName)
 	if err != nil {
 		return false
 	}
-	for _, o := range desc.Outcomes {
-		if o.Name != outcome {
-			continue
-		}
-		for _, in := range o.Inputs {
-			if in.Field == field {
-				return true
-			}
-		}
+	list := desc.Outcomes
+	if o.what == reportAction {
+		list = desc.Actions
 	}
-	return false
+	return slices.ContainsFunc(list, func(d core.OutcomeDescription) bool {
+		return d.Name == o.name && slices.ContainsFunc(d.Inputs, func(in core.InputSpec) bool { return in.Field == field })
+	})
 }
 
-// outcomeOpts holds the core flags and dynamically generated payload fields of `factory outcome`.
-type outcomeOpts struct {
-	outcome, nodeName, note, envName, taskArg, trackerName, launchStage string
-	dryRun                                                              bool
-	fields                                                              stringSliceFlag
-	data                                                                map[string]any
+// delivery is the event of o for a task.
+func (o *reportOpts) delivery(envName string, ref core.TaskRef, rep core.OutcomeReport) core.Delivery {
+	if o.what == reportAction {
+		return core.ActionDelivery(envName, ref, o.name, rep, time.Now().UTC())
+	}
+	return core.OutcomeDelivery(envName, ref, rep, time.Now().UTC())
 }
 
-type dynFlag struct {
-	set    func(string) error
-	isBool bool
-}
-
-func (f *dynFlag) String() string     { return "" }
-func (f *dynFlag) Set(s string) error { return f.set(s) }
-func (f *dynFlag) IsBoolFlag() bool   { return f.isBool }
-
-func (a *App) tryCompileWorkflow(dir string) (*core.CompiledWorkflow, bool) {
-	candidates := []string{dir}
-	if envDir := runtimekit.ReadRunEnv(os.Getenv).Dir; envDir != "" && envDir != dir {
-		candidates = append(candidates, envDir)
-	}
-	for _, d := range candidates {
-		if d == "" {
-			continue
-		}
-		def, err := plugins.LoadDefinition(d)
-		if err != nil {
-			continue
-		}
-		cw, err := core.Compile(def, a.Reg)
-		if err != nil {
-			continue
-		}
-		return cw, true
-	}
-	return nil, false
-}
-
-func peekFlag(args []string, name string) string {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-")
-		if trimmed == arg {
-			continue
-		}
-		if k, v, ok := strings.Cut(trimmed, "="); ok {
-			if k == name {
-				return v
-			}
-			continue
-		}
-		if trimmed == name && i+1 < len(args) {
-			return args[i+1]
-		}
-	}
-	return ""
-}
-
-func parseOutcomeFlags(a *App, dir string, args []string) (*outcomeOpts, *core.CompiledWorkflow, error) {
-	o := &outcomeOpts{data: map[string]any{}}
-	run := runtimekit.ReadRunEnv(os.Getenv)
-	fs := flag.NewFlagSet("outcome", flag.ContinueOnError)
-	fs.SetOutput(a.Stderr)
-	fs.StringVar(&o.nodeName, "node", run.Node, "node name")
-	fs.StringVar(&o.note, "note", "", "note text (or @path to file)")
-	fs.BoolVar(&o.dryRun, "dry-run", false, "preview the effects without writing")
-	fs.StringVar(&o.envName, "env", run.Env, "environment name")
-	fs.StringVar(&o.taskArg, "task", run.Task, "task ID")
-	fs.StringVar(&o.trackerName, "tracker", run.Tracker, "tracker name")
-	fs.StringVar(&o.launchStage, "launch-stage", run.Stage, "stage the run launched in (guards against stale late outcomes)")
-	fs.Var(&o.fields, "field", "repeatable extra payload field as key=value")
-
-	nodeHint := peekFlag(args, "node")
-	if nodeHint == "" {
-		nodeHint = run.Node
-	}
-	cw, _ := a.tryCompileWorkflow(dir)
-	inputs := core.DescribeInputs(cw, nodeHint)
-	byField := registerInputFlags(fs, inputs, o.data)
-
-	if err := parseFlagsFlexible(fs, args); err != nil {
-		return nil, nil, &ExitError{Code: 2, Err: err}
-	}
-	if fs.NArg() < 1 {
-		return nil, nil, &ExitError{Code: 2, Err: errors.New("usage: factory outcome <outcome> [--summary ...] [--task ID --node N]")}
-	}
-	o.outcome = fs.Arg(0)
-	for _, raw := range o.fields {
-		k, v, ok := strings.Cut(raw, "=")
-		if !ok || strings.TrimSpace(k) == "" {
-			return nil, nil, &ExitError{Code: 2, Err: fmt.Errorf("invalid --field %q: want key=value", raw)}
-		}
-		k = strings.TrimSpace(k)
-		parsed, err := parseOutcomeValue(byField[k].Type, v, false)
-		if err != nil {
-			return nil, nil, &ExitError{Code: 2, Err: fmt.Errorf("--field %s: %w", k, err)}
-		}
-		o.data[k] = parsed
-	}
-	return o, cw, nil
-}
-
-func registerInputFlags(fs *flag.FlagSet, inputs []core.InputSpec, data map[string]any) map[string]core.InputSpec {
-	byField := make(map[string]core.InputSpec, len(inputs))
-	for _, in := range inputs {
-		byField[in.Field] = in
-		fl := strings.ReplaceAll(in.Field, "_", "-")
-		if fs.Lookup(fl) != nil {
-			continue
-		}
-		usage := in.Description
-		if usage == "" {
-			usage = fmt.Sprintf("value for %s", in.Var)
-		}
-		field, typ := in.Field, in.Type
-		fs.Var(&dynFlag{
-			isBool: typ == core.ArgBool,
-			set: func(raw string) error {
-				v, err := parseOutcomeValue(typ, raw, false)
-				if err != nil {
-					return err
-				}
-				data[field] = v
-				return nil
-			},
-		}, fl, usage)
-		if typ == core.ArgJSON && fs.Lookup(fl+"-file") == nil {
-			fs.Var(&dynFlag{
-				set: func(raw string) error {
-					v, err := parseOutcomeValue(core.ArgJSON, raw, true)
-					if err != nil {
-						return err
-					}
-					data[field] = v
-					return nil
-				},
-			}, fl+"-file", fmt.Sprintf("path to JSON file for %s", in.Var))
-		}
-	}
-	return byField
-}
-
-func parseOutcomeValue(typ core.ArgType, raw string, fileOnly bool) (any, error) {
-	switch typ {
-	case core.ArgInt:
-		return strconv.Atoi(strings.TrimSpace(raw))
-	case core.ArgBool:
-		return strconv.ParseBool(strings.TrimSpace(raw))
-	case core.ArgStringList:
-		var out []string
-		for _, item := range strings.Split(raw, ",") {
-			if item = strings.TrimSpace(item); item != "" {
-				out = append(out, item)
-			}
-		}
-		return out, nil
-	case core.ArgJSON:
-		var b []byte
-		var err error
-		if fileOnly {
-			b, err = os.ReadFile(raw)
-		} else if path, ok := strings.CutPrefix(raw, "@"); ok {
-			b, err = os.ReadFile(path)
-		} else if trimmed := strings.TrimSpace(raw); len(trimmed) > 0 && strings.ContainsAny(trimmed[:1], `{["-0123456789tfn`) {
-			b = []byte(trimmed)
-		} else {
-			b, err = os.ReadFile(raw)
-		}
-		if err != nil {
-			return nil, err
-		}
-		var v any
-		if err := json.Unmarshal(b, &v); err != nil {
-			return nil, fmt.Errorf("parse JSON: %w", err)
-		}
-		return v, nil
-	default:
-		return readMaybeFile(raw)
-	}
-}
-
-// applyOutcome applies the outcome in the run or submits it to the surface, or previews it with --dry-run.
-func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, runID string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(dir)
+// applyReport applies o in the run or submits it to the surface, or previews it with --dry-run.
+func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *reportOpts, rep core.OutcomeReport, runID string, jsonOut bool) (string, error) {
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
-		return err
-	}
-	if err := core.ValidateOutcome(cw, rep.Node, rep.Outcome); err != nil {
-		return err
+		return "", err
 	}
 	ref := parseTaskRef(o.taskArg, o.trackerName)
 	if o.dryRun {
-		return a.previewOutcome(ctx, cw, surfaceOverride, o.envName, ref, rep, jsonOut)
+		return "previewed", a.previewReport(ctx, cw, surfaceOverride, o, ref, rep, jsonOut)
 	}
 	if runID != "" {
-		return a.applyOutcomeInRun(ctx, cw, surfaceOverride, o.envName, ref, rep, runID, jsonOut)
+		answer, tick, err := a.applyReportInRun(ctx, cw, surfaceOverride, o, ref, rep, runID, jsonOut)
+		a.recordReport(o, rep, answer, tick, err)
+		return answer, err
 	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
-		return err
+		return "", err
 	}
-	d := core.OutcomeDelivery(o.envName, ref, rep, time.Now().UTC())
+	d := o.delivery(o.envName, ref, rep)
 	res, err := surf.Submit(ctx, def, d)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !res.Queued {
+	if !res.Queued && o.what == reportOutcome {
 		a.observeCLIOutcome(ctx, def, surfaceOverride, o.envName, ref, &rep, res.Tick)
 	}
-	return a.printSubmit(d.Event.Key, res, jsonOut)
+	if err := a.printSubmit(d.Event.Key, res, jsonOut); err != nil || res.Queued {
+		return "queued", err
+	}
+	return a.concludeReport(cw, o, res.Tick, jsonOut)
 }
 
-// applyOutcomeInRun applies the running agent's outcome straight to the tracker and VCS. The surface
-// drives the task while it waits for this run, so a Submit would only queue the outcome; the
-// launch_stage guard of the outcome rules drops one the task already moved past. The driver owns the
-// run's observer session, so this path records none.
-func (a *App) applyOutcomeInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride, envName string, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) error {
+// applyReportInRun applies the outcome or the action of the running agent at once: to the tracker and
+// VCS, and for a run without a task to whatever its effects target (a notification, a webhook). run.start
+// effects are left to the driver, which starts the next nodes when this run ends (core.DataApplied). The
+// surface drives the task while it waits for this run, so a Submit would only queue the report; the
+// launch_stage guard of its rules drops one the task already moved past. The driver owns the run's
+// observer session, so this path records none.
+func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string, o *reportOpts, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) (answer string, _ *core.TickResult, err error) {
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	defer f.Close(ctx)
-	envResolved, ref, err := bindTask(ctx, f.Engine, envName, ref)
+	envResolved, ref, err := bindTask(ctx, f.Engine, o.envName, ref)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
+	// Whoever reacts to an outcome must find the commits, so the branch goes first. An action publishes
+	// nothing: the work it interrupts may be half done.
+	if o.what == reportOutcome {
+		if err := pushRunBranch(ctx, f.Engine, cw.Definition, runtimekit.ReadRunEnv(os.Getenv)); err != nil {
+			return "", nil, fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
+		}
+	}
+	d := o.delivery(envResolved, ref, rep)
 	d.Run.ActiveRunID = runID
-	var opts core.ProcessOpts
+	// The run has no journal, so the driver, which has one, decides what follows from the report.
+	opts := core.ProcessOpts{LeaveFollowUps: true}
 	if tws, ok := f.Surface.(runtimekit.TaskWorkSurface); ok {
 		opts.Runs = cliRunControl{def: cw.Definition, surf: tws}
 	}
 	pr, err := f.Engine.ProcessEvent(ctx, d.Event, d.Run, opts)
 	if err != nil {
-		return fmt.Errorf("apply outcome %s of %s: %w", rep.Outcome, rep.Node, err)
+		return "", nil, fmt.Errorf("apply %s %s of %s: %w", o.what, o.name, rep.Node, err)
 	}
 	if jsonOut {
-		return writeJSON(a.Stdout, pr.Tick)
-	}
-	if pr.Tick != nil {
+		if err := writeJSON(a.Stdout, pr.Tick); err != nil {
+			return "", pr.Tick, err
+		}
+	} else if pr.Tick != nil {
 		printTickResult(a.Stdout, pr.Tick)
 	}
-	return nil
+	answer, err = a.concludeReport(cw, o, pr.Tick, jsonOut)
+	return answer, pr.Tick, err
+}
+
+// recordReport adds the report to the record of the run, which the driver keeps and `factory trace`
+// shows. The effects are applied already, so a failure only warns.
+func (a *App) recordReport(o *reportOpts, rep core.OutcomeReport, answer string, tick *core.TickResult, err error) {
+	path := runtimekit.ReadRunEnv(os.Getenv).Reports
+	if path == "" {
+		return
+	}
+	r := runtimekit.RunReport{At: time.Now().UTC(), Kind: o.what, Name: o.name, Note: rep.Note, Data: rep.Data, Result: answer}
+	if err != nil {
+		r.Error = err.Error()
+	} else if tick != nil {
+		for _, eff := range tick.Effects {
+			name := eff.Kind
+			// A stage or a label tells what the effect did; a text is in the data of the report already.
+			if v := trackerkit.ArgValue(eff); v != "" && !strings.ContainsAny(v, " \n") {
+				name += " " + v
+			}
+			r.Effects = append(r.Effects, name)
+		}
+	}
+	if err := runtimekit.AppendRunReport(path, r); err != nil {
+		fmt.Fprintf(a.Stderr, "warning: %v\n", err)
+	}
+}
+
+// concludeReport tells the agent what came of its report. One that matched no rule of its node applied
+// nothing: because its condition is false, which the workflow allows for, or because the task is no
+// longer in the stage the run works on, which is an error.
+func (a *App) concludeReport(cw *core.CompiledWorkflow, o *reportOpts, tick *core.TickResult, jsonOut bool) (string, error) {
+	applied := fmt.Sprintf("%s %s applied", o.what, o.name)
+	if tick == nil || tick.Applied > 0 {
+		return applied, nil
+	}
+	id := fmt.Sprintf("node:%s:%s:%s", o.nodeName, o.what, o.name)
+	reason := ""
+	for _, tr := range tick.Traces {
+		if tr.Matched && (tr.RuleID == id || strings.HasPrefix(tr.RuleID, id+":else:")) {
+			return applied, nil
+		}
+		if tr.Reason != "" && (tr.RuleID == id || tr.RuleID == "env:scope") {
+			reason = ": " + tr.Reason
+		}
+	}
+	nothing := fmt.Sprintf("%s %s applied nothing", o.what, o.name)
+	if stage := tick.Facts.Task.Stage; o.launchStage != "" && stage != o.launchStage {
+		return "", &ExitError{Code: ExitIneligible, Err: fmt.Errorf("%s: the task left stage %q, where this run works, and is in %q: stop, its next step has started", nothing, o.launchStage, stage)}
+	}
+	node := cw.Definition.Workflow.Nodes[o.nodeName]
+	guard := node.Outcomes[o.name].If
+	if o.what == reportAction {
+		guard = node.Actions[o.name].If
+	}
+	if guard == "" {
+		return "", &ExitError{Code: ExitIneligible, Err: errors.New(nothing + reason)}
+	}
+	answer := fmt.Sprintf("%s: its condition is not met: %s%s", nothing, guard, reason)
+	if !jsonOut {
+		fmt.Fprintln(a.Stdout, answer)
+	}
+	return answer, nil
 }
 
 // cliRunControl stops sibling runs through the surface; a run.start is left to the driver.
@@ -361,19 +253,19 @@ func (c cliRunControl) CancelRun(ctx context.Context, eff core.Effect, facts cor
 	return c.surf.CancelTaskRuns(ctx, c.def, eff, facts)
 }
 
-// previewOutcome runs the outcome through the engine as a dry run and prints the tick.
-func (a *App) previewOutcome(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride, envName string, ref core.TaskRef, rep core.OutcomeReport, jsonOut bool) error {
+// previewReport runs o through the engine as a dry run and prints the tick.
+func (a *App) previewReport(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string, o *reportOpts, ref core.TaskRef, rep core.OutcomeReport, jsonOut bool) error {
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
 		return err
 	}
 	defer f.Close(ctx)
 	eng := f.Engine
-	envResolved, ref, err := bindTask(ctx, eng, envName, ref)
+	envResolved, ref, err := bindTask(ctx, eng, o.envName, ref)
 	if err != nil {
 		return err
 	}
-	d := core.OutcomeDelivery(envResolved, ref, rep, time.Now().UTC())
+	d := o.delivery(envResolved, ref, rep)
 	pr, err := eng.ProcessEvent(ctx, d.Event, d.Run, core.ProcessOpts{DryRun: true})
 	if err != nil {
 		return err

@@ -3,6 +3,8 @@
 package trackerkit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -153,12 +155,18 @@ func ResolveField(args map[string]any) (FieldSet, error) {
 	return FieldSet{Name: name, Value: buckets[len(buckets)-1].name}, nil
 }
 
+// TaskKeyMarker is the hidden mark by which a remote tracker finds the task it made for key.
+func TaskKeyMarker(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "<!-- factory:task:" + hex.EncodeToString(sum[:16]) + " -->"
+}
+
 // LastHumanAfterBot reports whether the factory has already commented and a
-// human has commented since its last comment.
+// human with access to the project has commented since its last comment.
 func LastHumanAfterBot(comments []Comment) bool {
 	lastBot := -1
 	for i, c := range comments {
-		if c.IsBot {
+		if c.IsBot && !c.Outsider {
 			lastBot = i
 		}
 	}
@@ -166,7 +174,7 @@ func LastHumanAfterBot(comments []Comment) bool {
 		return false
 	}
 	for _, c := range comments[lastBot+1:] {
-		if !c.IsBot {
+		if !c.IsBot && !c.Outsider {
 			return true
 		}
 	}
@@ -259,4 +267,24 @@ func ScopeMatches(scope, fields map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// RefText writes the reference to a task as text on tracker home: a number as #7, which trackers show
+// as a link, and a task of another tracker with its tracker.
+func RefText(ref core.TaskRef, home string) string {
+	switch {
+	case ref.Tracker != home:
+		return ref.String()
+	case strings.Trim(ref.ID, "0123456789") == "":
+		return "#" + ref.ID
+	}
+	return ref.ID
+}
+
+// ParseRef reads what RefText wrote.
+func ParseRef(text, home string) core.TaskRef {
+	if tracker, id, ok := strings.Cut(text, ":"); ok {
+		return core.TaskRef{Tracker: tracker, ID: id}
+	}
+	return core.TaskRef{Tracker: home, ID: strings.TrimPrefix(text, "#")}
 }

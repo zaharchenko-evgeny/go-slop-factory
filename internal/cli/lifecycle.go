@@ -28,7 +28,7 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (a *App) cmdUndeploy(ctx context.Context, dir, surfaceOverride string, args
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	if foreground && !*plain && !jsonOut && len(dirs) == 1 && isInteractiveTTY(a.Stdin, a.Stdout) {
-		def, err := plugins.LoadDefinition(dirs[0])
+		def, err := plugins.LoadDefinition(a.Reg, dirs[0])
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func isRemote(surf core.Surface) bool {
 }
 
 func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, explicitFg, jsonOut bool) (lifecycleResult, error) {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return lifecycleResult{}, err
 	}
@@ -206,7 +206,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	}
 	results := make([]lifecycleResult, 0, len(dirs))
 	for _, d := range dirs {
-		def, err := plugins.LoadDefinition(d)
+		def, err := plugins.LoadDefinition(a.Reg, d)
 		if err != nil {
 			return err
 		}
@@ -226,7 +226,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

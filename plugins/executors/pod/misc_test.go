@@ -6,9 +6,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -254,5 +258,35 @@ func TestFactoryImageDefaultsToEnvironment(t *testing.T) {
 	e, err = New("fx", runtimekit.ExecutorConfig{Type: "pod", Config: map[string]any{"image": "alpine/git", "factory_image": "mine:2"}})
 	if err != nil || e.cfg.FactoryImage != "mine:2" {
 		t.Fatalf("explicit factory_image must win: %v %q", err, e.cfg.FactoryImage)
+	}
+}
+
+// The script runs in a real shell on the process group of a real child.
+func TestStopAgentsScriptEndsAnAgentNobodyRemembers(t *testing.T) {
+	agent := exec.Command("sh", "-c", "sleep 60 & wait")
+	agent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- agent.Wait() }()
+	dir := t.TempDir()
+	record := filepath.Join(dir, "r1")
+	if err := os.WriteFile(record, []byte(strconv.Itoa(agent.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second time nothing is left
+		if out, err := exec.Command("sh", "-c", stopAgentsScript(dir)).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		_ = syscall.Kill(-agent.Process.Pid, syscall.SIGKILL)
+		t.Fatal("the agent still runs")
+	}
+	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the record is still there: %v", err)
 	}
 }

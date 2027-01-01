@@ -37,8 +37,12 @@ type loop struct {
 	lastReconcile map[string]time.Time        // per environment: last successful ListActive reconcile
 	lastPrune     time.Time
 	pruning       bool
-	backoff       map[string]taskBackoff // per task: exponential backoff after repeated synthetic reconcile errors
-	graphBusy     map[string]bool        // per environment: a background graph check is running
+	backoff       map[string]taskBackoff     // per task: exponential backoff after repeated synthetic reconcile errors
+	active        map[string][]core.TaskRef  // per environment: active tasks whose changes its tracker reports
+	polled        map[core.TaskRef]bool      // the tasks of active
+	changedAt     map[core.TaskRef]time.Time // when a change of a task was last seen
+	logged        map[string]string          // per check: the error logged last
+	graphBusy     map[string]bool            // per environment: a background graph check is running
 }
 
 // startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
@@ -141,6 +145,7 @@ func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 		if envName, ref, ok := d.taskForBranch(ctx, envs, branch); ok {
 			dl.Event.Task, dl.Event.Environment = ref, envName
 			l.spawn(ctx, envName, ref, &dl)
+			l.changed(ctx, ref)
 			return
 		}
 	}
@@ -249,14 +254,17 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 			continue
 		}
 		began := time.Now().UTC()
+		rest := !forceReconcile
 		l.mu.Lock()
 		since := l.since[envName]
 		lastRec := l.lastReconcile[envName]
 		l.mu.Unlock()
 		events, err := tr.Poll(ctx, env.Scope, since)
 		if err != nil {
-			d.s.logf("poll %s/%s: %v", envName, env.Tracker, err)
+			l.logNew(envName+"|poll", fmt.Sprintf("poll %s/%s: %v", envName, env.Tracker, err))
+			rest = false
 		} else {
+			l.logNew(envName+"|poll", "")
 			accepted := true
 			for _, ev := range events {
 				ev.Environment = envName
@@ -267,6 +275,7 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 				} else if fresh {
 					d.s.logf("event %s env=%s task=%s", ev.Kind, envName, ev.Task.ID)
 					l.spawn(ctx, envName, ev.Task, &dl)
+					l.changed(ctx, ev.Task)
 				}
 			}
 			if accepted { // else the next poll returns the events again; Accept drops the duplicates
@@ -281,20 +290,33 @@ func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 		}
 		refs, err := tr.ListActive(ctx, env.Scope)
 		if err != nil {
-			d.s.logf("list active %s/%s: %v", envName, env.Tracker, err)
+			l.logNew(envName+"|list", fmt.Sprintf("list active %s/%s: %v", envName, env.Tracker, err))
 			continue
 		}
+		l.logNew(envName+"|list", "")
 		l.mu.Lock()
 		l.lastReconcile[envName] = now
 		l.mu.Unlock()
 		l.pruneBackoff(envName, refs)
-		l.warnGraph(ctx, envName, env.Tracker, tr, l.checkable(envName, refs))
+		l.setPolled(envName, tr, refs, now)
+		l.warnGraph(ctx, envName, env.Tracker, restReader{tr, l, envName}, l.checkable(envName, refs))
 		for _, ref := range refs {
-			if l.backedOff(envName, ref) {
+			if l.backedOff(envName, ref) || rest && l.resting(envName, ref, now) {
 				continue
 			}
 			l.spawn(ctx, envName, ref, nil)
 		}
+	}
+}
+
+// logNew logs an error that a check did not report last time; an empty one says that the check passed.
+func (l *loop) logNew(check, text string) {
+	l.mu.Lock()
+	last := l.logged[check]
+	l.logged[check] = text
+	l.mu.Unlock()
+	if text != "" && text != last {
+		l.d.s.logf("%s", text)
 	}
 }
 
@@ -365,9 +387,16 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 				l.d.dl.Release(dl.Event.Key)
 				dl = nil
 			}
-			started := time.Now()
+			started, before := time.Now(), l.d.rests.stageOf(key)
+			l.d.rests.wake(key)
 			_, err := l.d.drive(ctx, envName, ref, false, dl)
 			l.noteDrive(ctx, key, ref, dl != nil, started, err)
+			if err != nil {
+				l.d.rests.wake(key)
+			}
+			if l.d.rests.stageOf(key) != before {
+				l.changed(ctx, ref)
+			}
 			l.mu.Lock()
 			q := l.queued[key]
 			if len(q) == 0 || ctx.Err() != nil {

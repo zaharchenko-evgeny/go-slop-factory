@@ -31,7 +31,7 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if *nodeName == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}
@@ -111,6 +111,9 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		"instructions": cliDesc.Instructions,
 		"task":         facts.Task,
 		"env":          facts.Env,
+	}
+	if len(cliDesc.Actions) > 0 {
+		out["actions"] = cliDesc.Actions
 	}
 	ask := askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride)
 	for _, ns := range cw.FactNamespaces {

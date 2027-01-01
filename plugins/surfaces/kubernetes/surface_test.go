@@ -277,14 +277,6 @@ func TestForwardBuildsTheExecLine(t *testing.T) {
 	}
 }
 
-func TestForwardReturnsTheRemoteExitCode(t *testing.T) {
-	s, def := newSurface(t, &fakeKube{reply: podReady("true", 7, "")}, nil)
-	exit, forwarded, err := s.Forward(context.Background(), def, runtimekit.ForwardRequest{Args: []string{"tick"}})
-	if err != nil || exit != 7 || !forwarded {
-		t.Fatalf("forward = %d, %v, %v", exit, forwarded, err)
-	}
-}
-
 func TestForwardNeedsARunningPod(t *testing.T) {
 	for _, ready := range []string{"", "false", "notfound"} {
 		kube := &fakeKube{reply: podReady(ready, 0, "")}

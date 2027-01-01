@@ -35,6 +35,7 @@ const (
 	EffectCommentUpsert = "comment.upsert"
 	EffectAssign        = "assign"
 	EffectIssueCreate   = "issue.create"
+	EffectTaskCreate    = "task.create"
 	EffectLessonRecord  = "lesson.record"
 	EffectBlockerPark   = "blocker.park"
 )
@@ -112,6 +113,7 @@ func (plugin) Register(r *core.Registry) error {
 		CELOptions: celOptions,
 		Effects:    effectSpecs(),
 		Rules:      requestRules(),
+		Extension:  newTaskCreateExtension,
 	})
 	return nil
 }
@@ -193,7 +195,7 @@ func matchTagList(labels []string, csv, key string) bool {
 	return key != "tagsAny"
 }
 
-func labelsVar(facts core.Facts) map[string]any {
+func labelsVar(_ *core.CompiledWorkflow, facts core.Facts) map[string]any {
 	ls := Labels(facts.Task)
 	if ls == nil {
 		ls = []string{}
@@ -274,7 +276,7 @@ func validateTrackers(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []e
 			errs = append(errs, fmt.Errorf("tracker %q: invalid config: %w", name, err))
 		}
 	}
-	return errs
+	return append(errs, validateTaskCreate(cw)...)
 }
 
 func lookupStateRule(pc core.ProviderConfig, state string) (string, bool) {

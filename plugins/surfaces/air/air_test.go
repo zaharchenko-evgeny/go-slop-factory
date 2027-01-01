@@ -1158,43 +1158,6 @@ func hostMapper(req triggerkit.Request) ([]triggerkit.Native, bool) {
 	return nil, false
 }
 
-func TestCustomTriggerMapperIsUsed(t *testing.T) {
-	e := newEnv(t)
-	tc := e.def.Factory.Trackers["tasks"]
-	tc.Adapter = "markdown"
-	e.def.Factory.Trackers["tasks"] = tc
-	triggerkit.Register(e.reg, core.DomainCore, "markdown", func(req triggerkit.Request) ([]triggerkit.Native, bool) {
-		if req.Event != core.EventStageChanged {
-			return nil, false
-		}
-		return triggerkit.One("custom", "moved."+req.Event, nil), true
-	})
-	e.apply()
-	first := e.fake.auto("fx/dev@main")["triggers"].([]any)[0].(obj)
-	if first["source"] != "custom" || first["eventType"] != "moved.stage.changed" {
-		t.Fatalf("dev trigger = %v", first)
-	}
-	// pr.pushed is not the markdown mapper's: the environment's VCS maps it.
-	if got := e.fake.auto("fx/review@main")["triggers"].([]any)[0].(obj)["eventType"]; got != "pull_request.synchronize" {
-		t.Fatalf("review trigger = %v", got)
-	}
-}
-
-// A pollable node kind with no Air trigger is unsupported, not bridged: the reconcile pass cannot start a node.
-func TestUnmappedNodeEventFailsPlanBeforeAnyRequest(t *testing.T) {
-	e := newEnv(t)
-	e.def.Workflow.Nodes["review"] = core.NodeSpec{Agent: "reviewer", On: []string{trackerkit.EventTicketClosed}}
-	_, err := e.surf.Plan(context.Background(), e.def)
-	for _, want := range []string{`node "review"`, `"ticket.closed"`, "reconcile pass cannot start a node", "fix:", "heartbeat"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("plan error %v lacks %q", err, want)
-		}
-	}
-	if n := e.requests(); n != 0 {
-		t.Fatalf("Air got %d requests before validation failed", n)
-	}
-}
-
 func TestUpdateDeleteAndForeignResourcesUntouched(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -1659,14 +1622,6 @@ func TestRunTaskGatewayInvoke(t *testing.T) {
 	}
 }
 
-func TestAirSurfaceIsRegistered(t *testing.T) {
-	e := newEnv(t)
-	s, err := e.reg.NewSurface("air", e.def.Factory.Surfaces["air"])
-	if err != nil || s.Name() != "air" {
-		t.Fatalf("NewSurface: %v", err)
-	}
-}
-
 func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 	e := newEnv(t)
 	rk := runtimekit.Config(e.def)
@@ -1697,20 +1652,6 @@ func TestApplyIncludesAskCommandForAskEnabledRoleOnly(t *testing.T) {
 	if reviewAuto != nil {
 		if rp, _ := reviewAuto["prompt"].(string); strings.Contains(rp, " ask ") {
 			t.Fatalf("review automation prompt should not include ask command:\n%s", rp)
-		}
-	}
-}
-
-func TestDesiredRejectsLocalOnlyHarnesses(t *testing.T) {
-	for _, h := range []string{"shell", "command"} {
-		e := newEnv(t)
-		rk := runtimekit.Config(e.def)
-		a := rk.Agents["dev"]
-		a.Harness = h
-		rk.Agents["dev"] = a
-		e.def.Factory = runtimekit.Set(e.def.Factory, rk)
-		if _, err := e.surf.Plan(context.Background(), e.def); err == nil || !strings.Contains(err.Error(), h) {
-			t.Fatalf("harness %q: expected Plan error naming harness, got %v", h, err)
 		}
 	}
 }

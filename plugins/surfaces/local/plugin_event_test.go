@@ -13,7 +13,7 @@ func TestPluginDeclaredTasklessKindRunsOnLocal(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.reg.RegisterDomain(core.Domain{Name: "acme", Events: []core.EventSpec{{Kind: "acme.ping", Description: "an acme ping", Taskless: true}}})
 	f.writeTask("T-1", "Add main", "done")
-	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
+	f.setAgent("bot", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": "true"}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
 		Nodes:  map[string]core.NodeSpec{"pinged": {Agent: "bot", On: []string{"acme.ping"}, Config: map[string]any{"output": "read-only"}}},

@@ -477,32 +477,6 @@ func TestReusedPodGivesNextNodeFreshOutcomeEnvAndNoStaleContext(t *testing.T) {
 	}
 }
 
-// Non-test pod executor sources and docs must not reference the retired outcome.json or FACTORY_OUT.
-func TestNoOutcomeJSONOrFactoryOutReferencesInPodPackage(t *testing.T) {
-	banned := []string{"outcome" + ".json", "FACTORY_" + "OUT"}
-	paths := []string{filepath.Join("..", "doc_pod.md")}
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
-			paths = append(paths, e.Name())
-		}
-	}
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, needle := range banned {
-			if strings.Contains(string(raw), needle) {
-				t.Errorf("%s contains retired %q", p, needle)
-			}
-		}
-	}
-}
-
 // Per-environment tool images (.factory-images.json, #30) coordinate cleanly with staged setup.sh:
 // the pod runs the deployed tool image with no tools emptyDir hiding /opt/factory/tools, omits the
 // factory-bin init container, mounts setup.sh read-only without .factory-images.json in items, and

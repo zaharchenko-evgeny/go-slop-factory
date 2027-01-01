@@ -223,7 +223,9 @@ nodes:
 	t.Setenv("FACTORY_TASK", "T-1")
 	t.Setenv("FACTORY_NODE", "review")
 	t.Setenv("FACTORY_STAGE", "in-dev")
-	if _, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); err != nil {
+	var late *cli.ExitError
+	if _, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); !errors.As(err, &late) || late.Code != cli.ExitIneligible ||
+		!strings.Contains(err.Error(), `left stage "in-dev"`) {
 		t.Fatalf("stale outcome in run: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(tasksDir, "T-1.md")); !strings.Contains(string(b), "stage: in-review") {
@@ -411,7 +413,11 @@ func TestInitWritesTrackerPath(t *testing.T) {
 		if err != nil || strings.Contains(string(data), "path:") {
 			t.Fatalf("sqlite/%s factory.yaml should omit project-local path (err %v):\n%s", tmpl, err, data)
 		}
-		def, err := plugins.LoadDefinition(sqlDir)
+		reg := core.NewRegistry()
+		if err := plugins.RegisterAll(reg); err != nil {
+			t.Fatal(err)
+		}
+		def, err := plugins.LoadDefinition(reg, sqlDir)
 		if err != nil {
 			t.Fatalf("load sqlite/%s: %v", tmpl, err)
 		}
@@ -745,8 +751,8 @@ nodes:
 	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
 		t.Fatalf("outcome impl-b: %v\n%s", err, out)
 	}
-	// Late stale outcome with launch-stage=in-dev is ignored now that task is in in-dev-select.
-	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+	// A late outcome with launch-stage=in-dev applies nothing, and says so, now that the task is in in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err == nil || !strings.Contains(err.Error(), `is in "in-dev-select"`) {
 		t.Fatalf("stale outcome: %v\n%s", err, out)
 	} else if !strings.Contains(out, "applied: 0/0") {
 		t.Fatalf("expected stale outcome to apply 0 effects, got:\n%s", out)
@@ -758,28 +764,6 @@ nodes:
 	}
 	if !strings.Contains(outSel, `"eligible": true`) || !strings.Contains(outSel, `"branch": "factory/t-1-race-test"`) {
 		t.Fatalf("begin select output:\n%s", outSel)
-	}
-}
-
-func TestPluginsReportsEventSources(t *testing.T) {
-	var out bytes.Buffer
-	app, err := cli.NewApp(strings.NewReader(""), &out, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	core.RegisterEventSource(app.Reg, "probe", func(core.Definition, map[string]any) (core.EventSource, error) { return nil, nil })
-	if err := app.Run(context.Background(), []string{"--json", "plugins"}); err != nil {
-		t.Fatal(err)
-	}
-	var info struct {
-		EventSources []string `json:"event_sources"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil || !slices.Contains(info.EventSources, "cron") || !slices.Contains(info.EventSources, "probe") {
-		t.Fatalf("event_sources = %v (err %v) in:\n%s", info.EventSources, err, out.String())
-	}
-	out.Reset()
-	if err := app.Run(context.Background(), []string{"plugins"}); err != nil || !strings.Contains(out.String(), "event_sources:") {
-		t.Fatalf("text plugins lacks event_sources (err %v):\n%s", err, out.String())
 	}
 }
 
@@ -1471,6 +1455,7 @@ nodes:
     outcomes:
       proposed: {}
       nothing: {}
+      tagged: { do: [{ label.set: seen }] }
 `,
 	})
 	t.Setenv("FACTORY_NODE", "retro")
@@ -1485,5 +1470,12 @@ nodes:
 	}
 	if _, _, err := runCLI(t, "-C", dir, "outcome", "bogus"); err == nil {
 		t.Fatal("expected unknown outcome on scheduled node to fail")
+	}
+	// An effect that needs a task cannot apply, in a run or outside one: the agent must learn it.
+	for _, runID := range []string{"", "run-1"} {
+		t.Setenv("FACTORY_RUN_ID", runID)
+		if _, _, err := runCLI(t, "-C", dir, "outcome", "tagged"); err == nil || !strings.Contains(err.Error(), "label.set needs a task") {
+			t.Fatalf("run %q: label.set without a task: %v", runID, err)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package pod
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -278,13 +279,23 @@ func newCapacityEnv(t *testing.T, quota int, cfg kubekit.PodConfig) *capacityEnv
 	return c
 }
 
+// executorIn returns another executor for the namespace of c.
+func executorIn(t *testing.T, c *capacityEnv, cfg kubekit.PodConfig) *Executor {
+	t.Helper()
+	cfg.Namespace = c.ns
+	e, _ := liveExecutorWith(t, nil, cfg)
+	return e
+}
+
 func (c *capacityEnv) podExists(name string) bool {
 	return exec.Command("kubectl", "--context", c.kctx, "-n", c.ns, "get", "pod", name).Run() == nil
 }
 
-// taskSpec is a reusable task: reuse needs a writable repository.
+// taskSpec is a reusable task: reuse needs a writable repository. Set FACTORY_K8S_REPO to one the
+// pods reach when they have no internet.
 func taskSpec(t *testing.T, id, task string) runtimekit.WorkspaceSpec {
-	sp := specFor(t, id, core.RepoSpec{Name: "hello", URL: "https://github.com/octocat/Hello-World.git", Write: true})
+	url := cmp.Or(os.Getenv("FACTORY_K8S_REPO"), "https://github.com/octocat/Hello-World.git")
+	sp := specFor(t, id, core.RepoSpec{Name: "hello", URL: url, Write: true})
 	sp.TaskKey = task
 	return sp
 }
@@ -366,6 +377,39 @@ func TestLiveEvictionSparesPodWithUnpushedCommits(t *testing.T) {
 		if p == podA {
 			t.Fatalf("log says %s was evicted", podA)
 		}
+	}
+}
+
+// A second executor stands for the orchestrator that starts after a crash and knows no run.
+func TestLiveStopTaskEndsTheAgentOfACrashedOrchestrator(t *testing.T) {
+	c := newCapacityEnv(t, 2, reusing())
+	ctx := t.Context()
+	ws, err := c.e.Prepare(ctx, taskSpec(t, fmt.Sprintf("it-lost-%d", time.Now().UnixNano()), "task-l"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beat := "while :; do date +%s%N > /workspace/beat; sleep 0.2; done"
+	if _, err := c.e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "sh", Args: []string{"-c", beat}}); err != nil {
+		t.Fatal(err)
+	}
+	pod := c.e.taskPod("task-l")
+	alive := func() bool {
+		out, err := exec.Command("kubectl", "--context", c.kctx, "-n", c.ns, "exec", pod, "--", "sh", "-c",
+			"a=$(cat /workspace/beat); sleep 1; b=$(cat /workspace/beat); [ \"$a\" = \"$b\" ] && echo no || echo yes").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out)) == "yes"
+	}
+	if !alive() {
+		t.Fatal("the agent does not run")
+	}
+	next := executorIn(t, c, reusing())
+	if err := next.StopTask(ctx, "task-l"); err != nil {
+		t.Fatal(err)
+	}
+	if alive() || !c.podExists(pod) {
+		t.Fatal("want the agent stopped and its pod kept")
 	}
 }
 

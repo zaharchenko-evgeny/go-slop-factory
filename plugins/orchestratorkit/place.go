@@ -32,8 +32,12 @@ func placeKind(cw *core.CompiledWorkflow, kind string, produced, derived map[str
 		return core.VerdictNative, "probed on reconcile and emitted by tracker polling", ""
 	case core.EventRunFinished:
 		return core.VerdictNative, "emitted when an agent run finishes", ""
+	case core.EventRunAction:
+		return core.VerdictNative, "emitted when a running agent calls an action", ""
 	case core.EventRunLost:
 		return core.VerdictNative, "emitted when a run is lost on recovery", ""
+	case core.EventRunActive:
+		return core.VerdictNative, "sent on every poll while an agent of the task runs", ""
 	case core.EventScheduleTick:
 		return core.VerdictNative, "probed on reconcile and fired by cron", ""
 	case core.EventManual:

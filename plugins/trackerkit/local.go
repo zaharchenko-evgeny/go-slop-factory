@@ -15,16 +15,6 @@ import (
 // ErrNotFound is returned by a Store when a task does not exist.
 var ErrNotFound = errors.New("task not found")
 
-// Comment is a stored task comment.
-type Comment struct {
-	ID        string    `yaml:"id" json:"id"`
-	Author    string    `yaml:"author,omitempty" json:"author,omitempty"`
-	IsBot     bool      `yaml:"is_bot,omitempty" json:"is_bot,omitempty"`
-	Body      string    `yaml:"body" json:"body"`
-	Slot      string    `yaml:"slot,omitempty" json:"slot,omitempty"`
-	CreatedAt time.Time `yaml:"created_at" json:"created_at"`
-}
-
 // Transition is one stage change in a task's history.
 type Transition struct {
 	Stage string    `yaml:"stage" json:"stage"`
@@ -49,12 +39,24 @@ type Task struct {
 	History    []Transition      `yaml:"history,omitempty" json:"history,omitempty"`
 	Comments   []Comment         `yaml:"comments,omitempty" json:"comments,omitempty"`
 	Lessons    []Lesson          `yaml:"lessons,omitempty" json:"lessons,omitempty"`
+	Key        string            `yaml:"key,omitempty" json:"key,omitempty"`
 	Body       string            `yaml:"-" json:"body,omitempty"`
+}
+
+// entered returns when the task entered its stage, zero when a person wrote the stage into the task and
+// nothing has recorded that yet.
+func (t *Task) entered() time.Time {
+	if n := len(t.History); n > 0 && t.History[n-1].Stage != t.Stage {
+		return time.Time{}
+	}
+	return t.StageSince
 }
 
 // Store persists tasks. Implementations need not be goroutine-safe: Base serializes access.
 type Store interface {
 	Init(ctx context.Context) error
+	// Lock keeps other processes from changing tasks until unlock: agents apply outcomes in their own process.
+	Lock(ctx context.Context) (unlock func(), err error)
 	Load(ctx context.Context, id string) (*Task, error) // ErrNotFound when missing
 	Save(ctx context.Context, t *Task) error
 	All(ctx context.Context) ([]*Task, error)
@@ -99,10 +101,13 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	if spec.Title == "" {
 		return core.TaskRef{}, fmt.Errorf("tracker %s: create task requires a title", b.name)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := b.store.Init(ctx); err != nil {
+	unlock, err := b.lock(ctx)
+	if err != nil {
 		return core.TaskRef{}, err
+	}
+	defer unlock()
+	if ref, found, err := b.findKey(ctx, spec.Key); err != nil || found {
+		return ref, err
 	}
 	var id string
 	for n := 1; ; n++ {
@@ -117,7 +122,7 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 	}
 	now := b.Now()
 	t := &Task{
-		ID: id, Title: spec.Title, Body: spec.Body,
+		ID: id, Title: spec.Title, Body: spec.Body, Key: spec.Key,
 		Labels:    append([]string(nil), spec.Labels...),
 		Fields:    core.CloneMap(spec.Fields),
 		Blockers:  append([]string(nil), spec.BlockedBy...),
@@ -156,7 +161,7 @@ func (b *Base) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFacts, 
 	}
 	f := core.TaskFacts{
 		ID: t.ID, Tracker: b.name, Title: t.Title, Stage: t.Stage,
-		Fields: core.CloneMap(t.Fields), StageSince: t.StageSince, Closed: t.Closed, URL: b.store.URL(t.ID),
+		Fields: core.CloneMap(t.Fields), StageSince: t.entered(), Closed: t.Closed, URL: b.store.URL(t.ID),
 	}
 	if f.Fields == nil {
 		f.Fields = map[string]string{}
@@ -249,13 +254,20 @@ func (b *Base) Poll(ctx context.Context, scope map[string]string, since time.Tim
 
 // Apply applies one tracker effect.
 func (b *Base) Apply(ctx context.Context, eff core.Effect) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	unlock, err := b.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, err := b.get(ctx, eff.Target.ID)
 	if err != nil {
 		return err
 	}
 	now := b.Now()
+	if leaves := eff.Kind == core.EffectStageSet && ArgValue(eff) != t.Stage; t.Stage != "" && t.entered().IsZero() && !leaves {
+		t.StageSince = now
+		t.History = append(t.History, Transition{Stage: t.Stage, At: now, By: "human"})
+	}
 	if err := b.mutate(ctx, t, eff, now); err != nil {
 		return err
 	}
@@ -338,7 +350,7 @@ func (b *Base) mutate(ctx context.Context, t *Task, eff core.Effect, now time.Ti
 }
 
 func (b *Base) botComment(t *Task, body, slot string, now time.Time) Comment {
-	return Comment{ID: fmt.Sprintf("c%d", len(t.Comments)+1), Author: "factory", IsBot: true, Body: body, Slot: slot, CreatedAt: now}
+	return Comment{ID: fmt.Sprintf("c%d", len(t.Comments)+1), Author: "factory", IsBot: true, Trusted: true, Body: body, Slot: slot, CreatedAt: now}
 }
 
 // newChildID picks the first unused "<parent>-<kind><n>".

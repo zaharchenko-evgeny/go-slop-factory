@@ -206,27 +206,43 @@ func (s *SafeWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-// LimitedBuffer keeps at most Max bytes (the head) and drops the rest.
+// LimitedBuffer keeps about Max bytes, the first and the last half, and drops the middle: a harness
+// names its session at the start of its output and gives its result at the end.
 type LimitedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	Max int
+	mu      sync.Mutex
+	head    bytes.Buffer
+	tail    bytes.Buffer
+	dropped bool
+	Max     int
 }
 
 func (l *LimitedBuffer) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if room := l.Max - l.buf.Len(); room > 0 {
-		l.buf.Write(p[:min(room, len(p))])
+	n := len(p)
+	half := l.Max / 2
+	if room := half - l.head.Len(); room > 0 {
+		k := min(room, len(p))
+		l.head.Write(p[:k])
+		p = p[k:]
 	}
-	return len(p), nil
+	l.tail.Write(p)
+	if over := l.tail.Len() - half; over > 0 {
+		l.tail.Next(over)
+		l.dropped = true
+	}
+	return n, nil
 }
 
-// String returns the captured text.
+// String returns the captured text. The line cut off on either side of a gap is ended, so that no line
+// joins two parts.
 func (l *LimitedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.buf.String()
+	if !l.dropped {
+		return l.head.String() + l.tail.String()
+	}
+	return l.head.String() + "\n... output dropped ...\n" + l.tail.String()
 }
 
 // ExplicitEnv is the environment an executor adds on purpose: cfg.Env pass-through entries

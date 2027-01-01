@@ -16,9 +16,9 @@ import (
 
 const (
 	defaultCacheTTL     = 15 * time.Second
-	defaultCacheEntries = 256
-	maxCacheEntryBytes  = 1 << 20
-	maxETagBytes        = 16 << 20
+	defaultCacheEntries = 2048 // a task takes about 10 entries, and an entry pushed out is a request that counts
+	maxCacheEntryBytes  = 4 << 20
+	maxETagBytes        = 32 << 20
 )
 
 type etagEntry struct {

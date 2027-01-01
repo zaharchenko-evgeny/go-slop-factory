@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"cel.dev/cel-go/cel"
 )
 
 // CoreTopic is one engine-level config guide shown by `factory plugins core <topic>`.
@@ -69,6 +71,8 @@ key fails Compile.
 - description: short human-readable summary of what this factory handles; shown by registry list, overview, and describe.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
+- workflow: list of files that describe the process, [workflow.yaml] by default. The suffix picks the
+  format: .yaml, .bpmn, or one that a plugin adds.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
   factory plugins tracker <type> for each adapter's config keys.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
@@ -159,9 +163,9 @@ Top-level keys (core.WorkflowConfig); compiled by core.Compile into flat rules.
 Every stage a task can be in must be declared exactly once:
 - final: list of terminal stages.
 - waiting: map stage -> {wait: CEL}; the wait condition decides when the task leaves the stage.
-- working: map stage -> {node, timeout, evidence, next_on_evidence}; node owns the stage, timeout
-  (Go duration, required) bounds a run, evidence is an optional CEL that moves the task to
-  next_on_evidence.
+- working: map stage -> {node, timeout, evidence, next_on_evidence, paused_when}; node owns the stage,
+  timeout (Go duration, required) bounds a run, evidence is an optional CEL that moves the task to
+  next_on_evidence, and while the optional CEL paused_when holds the timeout does not count.
 
 ## settings
 - environments: default environments for nodes that name none.
@@ -175,7 +179,8 @@ Map name -> agent node:
 - agent: a key of factory.yaml agents (required).
 - environment / environments: where the node runs; else settings.environments, else all.
 - on: event kinds that start it; schedule (+ timezone) adds schedule.tick; webhook: <name>
-  starts it on that webhook; after: [node] starts it when those nodes finish.
+  starts it on that webhook; after: [node] starts it when those nodes finish
+  without moving the stage (not when they fail). It does not see which outcome they reported.
 - filters, when: extra start conditions; when is CEL.
 - output: read-only | create-pr | push-to-source | push-to-new-branch | as-instructed
   (+ results_branch_prefix). create-pr needs the environment's branch_pattern.
@@ -183,6 +188,9 @@ Map name -> agent node:
 - settings: node settings merged over environment settings.
 - outcomes: map outcome -> {if: CEL, else: <other outcome>, do: [effects]}. The agent reports
   the outcome; if picks between this outcome's do and the else outcome's do.
+- actions: map action -> {description, if: CEL, do: [effects]}. The agent calls factory do <action>
+  while it works, as often as it needs; the effects apply at once and the run goes on. An action
+  cannot move the task, start a run or cancel one: use an outcome.
 
 ## rules
 Flat rules: {id, environments, on: [event kinds], when: CEL, do: [effects]}.
@@ -236,7 +244,7 @@ var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
 	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs, cost_usd."},
 	{"env", "name, write_repo, plus surface data."},
-	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
+	{"event", "kind, key, environment, node, outcome, action, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},
 	{"stage_age_minutes", "minutes since the task entered its stage."},
 }
@@ -274,6 +282,11 @@ func workflowGuide(r *Registry) string {
 				funcs = append(funcs, name)
 			}
 		}
+		for _, m := range full.Macros() {
+			if name := m.Function(); !slices.Contains(funcs, name) && !slices.ContainsFunc(base.Macros(), func(b cel.Macro) bool { return b.Function() == name }) {
+				funcs = append(funcs, name)
+			}
+		}
 		sort.Strings(vars)
 		sort.Strings(funcs)
 		for _, v := range vars {
@@ -307,7 +320,7 @@ func effectsGuide(r *Registry) string {
 		specs, aliases = r.effectSpecs(), r.preconditionAliases()
 	}
 	var b strings.Builder
-	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do. \"target:\" overrides the default target.\n\n")
+	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do and\nnodes.*.actions.*.do. \"target:\" overrides the default target.\n\n")
 	b.WriteString("## Engine effects\n\n| kind | default target | args |\n|---|---|---|\n")
 	for _, e := range engineEffectDocs {
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", e.kind, defaultTarget(specs, e.kind), e.args)
@@ -342,8 +355,10 @@ func effectsGuide(r *Registry) string {
 
 var eventDocs = []struct{ kind, desc string }{
 	{EventStageChanged, "task moved to another stage"},
-	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage)"},
+	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage; applied: the run applied its own outcome, so outcome is empty and only run.start effects follow; started_by: the event behind a run without a task)"},
+	{EventRunAction, "a running agent called an action of its node (data: node, action, launch_stage)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
+	{EventRunActive, "an agent of the task is still running; sent on every poll"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},
 	{EventManual, "manual trigger (factory run / tick)"},
 }

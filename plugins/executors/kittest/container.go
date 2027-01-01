@@ -176,6 +176,9 @@ func (cs containerSuite) gitOperations(t *testing.T) {
 		if un, err := h.Executor.HasUnpushedCommits(ctx, ws); err != nil || un != want {
 			t.Fatalf("HasUnpushedCommits(%q) = %v, %v, want %v", out, un, err, want)
 		}
+		if ahead, err := h.Executor.AheadOfBase(ctx, ws, core.RepoSpec{Name: "app", Branch: "main"}); err != nil || ahead != want {
+			t.Fatalf("AheadOfBase(%q) = %v, %v, want %v", out, ahead, err, want)
+		}
 	}
 	log.set("", nil)
 	if err := h.Executor.VerifyHygiene(ctx, ws); err != nil {
