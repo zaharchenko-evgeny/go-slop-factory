@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/bpmn"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
@@ -18,15 +17,11 @@ const DefaultTracker = "local"
 
 // LoadDefinition is core.LoadDefinition with the bundle default: a definition without trackers gets
 // a sqlite tracker named DefaultTracker at <state>/<factory>/tasks.sqlite, and every environment
-// without a tracker uses it. Any configured sqlite tracker with no path also defaults there. The
-// BPMN files the definition lists become part of its workflow.
-func LoadDefinition(dir string) (core.Definition, error) {
+// without a tracker uses it. Any configured sqlite tracker with no path also defaults there.
+func LoadDefinition(reg *core.Registry, dir string) (core.Definition, error) {
 	dir = definitionDir(dir)
-	def, err := core.LoadDefinition(dir)
+	def, err := core.LoadDefinition(dir, reg.WorkflowFormats()...)
 	if err != nil {
-		return def, err
-	}
-	if err := bpmn.Expand(&def); err != nil {
 		return def, err
 	}
 	normalizeFixNodes(&def.Workflow)

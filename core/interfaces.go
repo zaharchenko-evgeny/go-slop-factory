@@ -42,6 +42,11 @@ type TaskCreator interface {
 	CreateTask(ctx context.Context, spec NewTaskSpec) (TaskRef, error)
 }
 
+// TaskFinder is implemented by trackers that can find the task CreateTask made with a key.
+type TaskFinder interface {
+	FindTask(ctx context.Context, key string) (ref TaskRef, found bool, err error)
+}
+
 // PlanItem describes a single planned infrastructure or tracker change during deploy.
 type PlanItem struct {
 	Action string `json:"action"` // "create", "update", "delete", "noop"

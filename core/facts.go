@@ -45,6 +45,7 @@ func (e *Engine) ReadFacts(ctx context.Context, envName string, ref TaskRef, run
 	}
 
 	if hasEnv {
+		ctx := context.WithValue(ctx, trackersContextKey{}, e.trackers)
 		for _, fp := range e.factProviders {
 			val, err := fp.Read(ctx, envName, envSpec, ref, facts)
 			if err != nil {

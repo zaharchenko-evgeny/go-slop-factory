@@ -49,6 +49,7 @@ func coreEvents() []EventSpec {
 			DataApplied:  "true when the run applied its outcome itself: outcome is empty and the event only starts nodes",
 			"started_by": "kind, at and data of the event that started the chain of a run without a task"}},
 		{Kind: EventRunLost, Description: "an agent run vanished without an outcome", Data: map[string]string{"node": "node of the run", "run_id": "run id"}},
+		{Kind: EventRunActive, Description: "an agent of the task is still running: sent again and again, so that a rule can react before the run ends", Pollable: true, Data: map[string]string{"stage": "stage of the task"}},
 		{Kind: EventScheduleTick, Description: "a schedule fired or a reconcile pass looked at the task", Probed: true, Data: map[string]string{"node": "node whose schedule fired", "schedule": "the schedule expression"}},
 		{Kind: EventManual, Description: "a person started the node by hand"},
 	}

@@ -30,7 +30,7 @@ func (a *App) cmdDescribe(dir, surfaceOverride string, args []string, jsonOut bo
 	if target == "" && fs.NArg() > 0 {
 		target = fs.Arg(0)
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

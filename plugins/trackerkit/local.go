@@ -110,16 +110,8 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 		return core.TaskRef{}, err
 	}
 	defer unlock()
-	if spec.Key != "" {
-		all, err := b.store.All(ctx)
-		if err != nil {
-			return core.TaskRef{}, err
-		}
-		for _, t := range all {
-			if t.Key == spec.Key {
-				return core.TaskRef{Tracker: b.name, ID: t.ID}, nil
-			}
-		}
+	if ref, found, err := b.findKey(ctx, spec.Key); err != nil || found {
+		return ref, err
 	}
 	var id string
 	for n := 1; ; n++ {

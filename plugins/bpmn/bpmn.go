@@ -1,5 +1,5 @@
 // Package bpmn lets a factory describe its process as a BPMN 2.0 diagram. It has no engine of its own:
-// Expand turns the diagram into the stages, nodes and rules of the workflow when the definition is
+// Load turns the diagram into the stages, nodes and rules of the workflow when the definition is
 // loaded, and the kernel runs those like any other.
 //
 // The diagram says what follows what. workflow.yaml says how a step works, under the ID of the step.
@@ -7,41 +7,37 @@ package bpmn
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-// Section is the factory.yaml key this plugin owns: the list of .bpmn files of the definition.
-const Section = "bpmn"
+const name = "bpmn"
 
-// Plugin claims the `bpmn` section.
+// Plugin registers the .bpmn format of a process.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
 
-func (plugin) Name() string { return Section }
+func (plugin) Name() string { return name }
 
 func (plugin) Register(r *core.Registry) error {
-	r.RegisterDomain(core.Domain{Name: Section, Sections: []string{Section}})
+	r.RegisterWorkflowFormat(Format{})
 	return nil
 }
 
-// Expand adds the processes of the .bpmn files listed in factory.yaml to def.Workflow.
-func Expand(def *core.Definition) error {
-	var files []string
-	if _, err := def.Factory.Section(Section, &files); err != nil {
-		return fmt.Errorf("factory.yaml: %s must list .bpmn files: %w", Section, err)
-	}
+// Format reads the processes of .bpmn files.
+type Format struct{}
+
+func (Format) Name() string   { return name }
+func (Format) Suffix() string { return ".bpmn" }
+
+// Load adds the processes of files to def.Workflow.
+func (Format) Load(def *core.Definition, files []string) error {
 	tr := newTranslator(def)
 	for _, file := range files {
-		path, err := core.SafeJoin(def.Dir, file)
+		raw, err := core.ReadDefinitionFile(*def, file)
 		if err != nil {
-			return fmt.Errorf("bpmn %q: %w", file, err)
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read bpmn: %w", err)
+			return err
 		}
 		procs, err := parse(raw)
 		if err != nil {
@@ -53,8 +49,6 @@ func Expand(def *core.Definition) error {
 			}
 		}
 	}
-	if len(files) > 0 {
-		def.Workflow = tr.workflow()
-	}
+	def.Workflow = tr.workflow()
 	return nil
 }

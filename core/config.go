@@ -49,11 +49,13 @@ func decodeValue(v, dst any) error {
 
 // FactoryConfig represents factory.yaml: providers, environments and surfaces. Every other top-level key belongs to a domain (see Section).
 type FactoryConfig struct {
-	Name        string                    `yaml:"name" json:"name"`
-	Description string                    `yaml:"description,omitempty" json:"description,omitempty"`
-	Owner       string                    `yaml:"owner,omitempty" json:"owner,omitempty"`
-	Surface     string                    `yaml:"surface,omitempty" json:"surface,omitempty"`
-	Trackers    map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Owner       string `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Surface     string `yaml:"surface,omitempty" json:"surface,omitempty"`
+	// Workflow lists the files that describe the process, each in the format its name says.
+	Workflow []string                  `yaml:"workflow,omitempty" json:"workflow,omitempty"`
+	Trackers map[string]ProviderConfig `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 
 	Effects      map[string]EffectPluginConfig `yaml:"effects,omitempty" json:"effects,omitempty"`
 	Environments map[string]EnvironmentSpec    `yaml:"environments,omitempty" json:"environments,omitempty"`
@@ -261,9 +263,11 @@ func (n NodeSpec) Decode(dst any) error { return decodeInline(n.Config, dst) }
 
 // OutcomeSpec describes what effects apply when an agent reports a named outcome.
 type OutcomeSpec struct {
-	If   string           `yaml:"if,omitempty" json:"if,omitempty"`
-	Else string           `yaml:"else,omitempty" json:"else,omitempty"`
-	Do   []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
+	// Description tells the agent when to report this outcome.
+	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
+	If          string           `yaml:"if,omitempty" json:"if,omitempty"`
+	Else        string           `yaml:"else,omitempty" json:"else,omitempty"`
+	Do          []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
 }
 
 // EffectiveEnvironments resolves which environments a node applies to.

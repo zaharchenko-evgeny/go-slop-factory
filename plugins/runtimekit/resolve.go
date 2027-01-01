@@ -36,18 +36,18 @@ type ResolveInput struct {
 // Resolved is one run's inputs, resolved once before any workspace is prepared and passed through
 // workspace preparation so no step rereads the working tree.
 type Resolved struct {
-	Repository       string   `json:"repository,omitempty"`        // team repository the definition comes from
-	Revision         string   `json:"revision"`                    // trusted revision: the checkout's commit, else the content hash
-	Root             string   `json:"root"`                        // team checkout root holding the definition
-	DefinitionDir    string   `json:"definition_dir"`              // trusted definition directory, beside the project
-	DefinitionSubdir string   `json:"definition_subdir,omitempty"` // "" for a root definition, "factory" for a nested one
-	Hash             string   `json:"hash"`                        // identity of everything the run resolved
-	Environment      string   `json:"environment"`
-	Node             string   `json:"node,omitempty"`
-	Agent            string   `json:"agent"`
-	Role             string   `json:"role,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	Harness          string   `json:"harness"`
+	Repository       string           `json:"repository,omitempty"`        // team repository the definition comes from
+	Revision         string           `json:"revision"`                    // trusted revision: the checkout's commit, else the content hash
+	Root             string           `json:"root"`                        // team checkout root holding the definition
+	DefinitionDir    string           `json:"definition_dir"`              // trusted definition directory, beside the project
+	DefinitionSubdir string           `json:"definition_subdir,omitempty"` // "" for a root definition, "factory" for a nested one
+	Hash             string           `json:"hash"`                        // identity of everything the run resolved
+	Environment      string           `json:"environment"`
+	Node             string           `json:"node,omitempty"`
+	Agent            string           `json:"agent"`
+	Role             string           `json:"role,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	Harness          string           `json:"harness"`
 	Executor         string           `json:"executor,omitempty"`
 	Resources        *ResourceProfile `json:"resources,omitempty"`
 	Tools            []Tool           `json:"tools,omitempty"`
@@ -59,7 +59,7 @@ type Resolved struct {
 // agent, role or harness, and on a definition with no trusted revision, so a run fails before an
 // executor prepares a workspace or a harness builds a command.
 func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in ResolveInput) (Resolved, error) {
-	defDir, root, subdir, contentHash, revision, err := resolveTrustedDefinition(ctx, def.Dir, in.ProjectRoot)
+	defDir, root, subdir, contentHash, revision, err := resolveTrustedDefinition(ctx, def.Dir, in.ProjectRoot, def.Factory.WorkflowFiles())
 	if err != nil {
 		return Resolved{}, err
 	}
@@ -128,7 +128,7 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 	return r, nil
 }
 
-func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string) (defDir, root, subdir, contentHash, revision string, err error) {
+func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string, workflow []string) (defDir, root, subdir, contentHash, revision string, err error) {
 	defDir, err = filepath.Abs(dir)
 	if err != nil || dir == "" {
 		return "", "", "", "", "", fmt.Errorf("resolve definition %q: no trusted revision", dir)
@@ -140,7 +140,7 @@ func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string) (def
 	if err := refuseProjectCopy(root, projectRoot); err != nil {
 		return "", "", "", "", "", err
 	}
-	contentHash, err = definitionContentHash(defDir)
+	contentHash, err = definitionContentHash(defDir, workflow)
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("hash definition %q: %w", dir, err)
 	}
@@ -186,9 +186,9 @@ func refuseProjectCopy(root, projectRoot string) error {
 
 // definitionContentHash hashes the files that make up a definition, so an edit to it changes the
 // run's identity.
-func definitionContentHash(dir string) (string, error) {
+func definitionContentHash(dir string, workflow []string) (string, error) {
 	h := sha256.New()
-	for _, name := range []string{"factory.yaml", "workflow.yaml"} {
+	for _, name := range append([]string{"factory.yaml"}, workflow...) {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return "", err

@@ -19,7 +19,7 @@ import (
 
 const factoryYAML = `
 name: f
-bpmn: [p.bpmn]
+workflow: [workflow.yaml, p.bpmn]
 trackers: { t: { adapter: markdown } }
 environments: { main: { tracker: t } }
 webhooks: { mail: {} }
@@ -48,11 +48,7 @@ func load(t *testing.T, workflow string, process ...string) (core.Definition, er
 			t.Fatal(err)
 		}
 	}
-	def, err := core.LoadDefinition(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return def, bpmn.Expand(&def)
+	return core.LoadDefinition(dir, bpmn.Format{})
 }
 
 func compile(t *testing.T, workflow string, process ...string) *core.CompiledWorkflow {

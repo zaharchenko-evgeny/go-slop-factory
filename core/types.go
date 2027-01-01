@@ -13,6 +13,7 @@ const (
 	EventStageChanged = "stage.changed"
 	EventRunFinished  = "run.finished"
 	EventRunLost      = "run.lost"
+	EventRunActive    = "run.active"
 	EventScheduleTick = "schedule.tick"
 	EventManual       = "manual"
 )
@@ -66,16 +67,19 @@ type Event struct {
 
 // TaskFacts holds core stage-machine state for a task plus tracker-specific facts in Data.
 type TaskFacts struct {
-	ID            string            `json:"id"`
-	Tracker       string            `json:"tracker"`
-	Title         string            `json:"title,omitempty"`
-	Stage         string            `json:"stage"`
-	StageSince    time.Time         `json:"stage_since,omitempty"`
-	StageAttempts int               `json:"stage_attempts,omitempty"`
-	Closed        bool              `json:"closed,omitempty"`
-	URL           string            `json:"url,omitempty"`
-	Fields        map[string]string `json:"fields,omitempty"`
-	Data          map[string]any    `json:"data,omitempty"`
+	ID            string    `json:"id"`
+	Tracker       string    `json:"tracker"`
+	Title         string    `json:"title,omitempty"`
+	Stage         string    `json:"stage"`
+	StageSince    time.Time `json:"stage_since,omitempty"`
+	StageAttempts int       `json:"stage_attempts,omitempty"`
+	// StageVisits counts how often the task entered the stage, for a tracker whose StageAttempts starts
+	// again at each visit: without it a node would not run on a second visit.
+	StageVisits int               `json:"stage_visits,omitempty"`
+	Closed      bool              `json:"closed,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Fields      map[string]string `json:"fields,omitempty"`
+	Data        map[string]any    `json:"data,omitempty"`
 }
 
 // OutcomeReport is submitted by an agent via `factory outcome` (or the local MCP tool).

@@ -288,14 +288,12 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 
 		// 2. If agents are running, wait for the next completion.
 		if rs.Active() > 0 {
-			done, ok := rs.Next(ctx)
-			if !ok {
-				if err := ctx.Err(); err != nil {
-					return last, err
-				}
-				continue
+			done, pr, err := d.awaitRun(ctx, envName, ref, rs)
+			if err != nil {
+				return last, err
 			}
-			pending = append(pending, done)
+			pending = append(pending, done...)
+			handleProcess(pr)
 			continue
 		}
 

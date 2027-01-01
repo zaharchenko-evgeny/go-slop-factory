@@ -157,7 +157,7 @@ func (a *App) resolveAskTarget(ctx context.Context, dir, surfaceOverride, envFla
 		return askTarget{}, &ExitError{Code: 2, Err: errors.New("task ID is required (pass --task or set FACTORY_TASK)")}
 	}
 
-	def, err := plugins.LoadDefinition(resolvedDir)
+	def, err := plugins.LoadDefinition(a.Reg, resolvedDir)
 	if err != nil {
 		return askTarget{}, err
 	}

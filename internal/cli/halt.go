@@ -30,7 +30,7 @@ func (a *App) cmdHalt(ctx context.Context, dir, surfaceOverride string, args []s
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (a *App) cmdHalt(ctx context.Context, dir, surfaceOverride string, args []s
 }
 
 func (a *App) cmdResume(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

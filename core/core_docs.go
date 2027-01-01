@@ -69,6 +69,8 @@ key fails Compile.
 - description: short human-readable summary of what this factory handles; shown by registry list, overview, and describe.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
+- workflow: list of files that describe the process, [workflow.yaml] by default. The suffix picks the
+  format: .yaml, .bpmn, or one that a plugin adds.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
   factory plugins tracker <type> for each adapter's config keys.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,
@@ -345,6 +347,7 @@ var eventDocs = []struct{ kind, desc string }{
 	{EventStageChanged, "task moved to another stage"},
 	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage; applied: the run applied its own outcome, so outcome is empty and only run.start effects follow; started_by: the event behind a run without a task)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
+	{EventRunActive, "an agent of the task is still running; sent on every poll"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},
 	{EventManual, "manual trigger (factory run / tick)"},
 }

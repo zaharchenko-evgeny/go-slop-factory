@@ -110,24 +110,6 @@ func (t *Tracker) issue(ctx context.Context, id string) (ghIssue, error) {
 	return is, err
 }
 
-func (t *Tracker) comments(ctx context.Context, id, since string) ([]ghComment, error) {
-	p := t.path("/issues/%s/comments", url.PathEscape(id))
-	if since != "" {
-		p += "?since=" + url.QueryEscape(since)
-	}
-	return getAll[ghComment](ctx, t.c, p)
-}
-
-func (t *Tracker) coreComment(c ghComment) trackerkit.Comment {
-	cc := trackerkit.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt,
-		IsBot: c.User.Type == "Bot" || isFactoryBody(c.Body), Trusted: c.trusted()}
-	if m := slotRe.FindStringSubmatch(c.Body); m != nil {
-		cc.Slot = m[1]
-	}
-	return cc
-}
-
-// fieldsFromLabels maps "k:v" labels (other than stage labels) to fields.
 func (t *Tracker) fieldsFromLabels(labels []string) map[string]string {
 	f := map[string]string{}
 	for _, l := range labels {
@@ -163,6 +145,9 @@ func (t *Tracker) ReadTask(ctx context.Context, ref core.TaskRef) (core.TaskFact
 	}
 	for _, c := range cs {
 		info.Comments = append(info.Comments, t.coreComment(c))
+	}
+	if err := t.loadStageHistory(ctx, &f, &info); err != nil {
+		return core.TaskFacts{}, err
 	}
 	info.LastHumanCommentAfterBot = trackerkit.LastHumanAfterBot(info.Comments)
 	info.Blockers = matchIDs(blockedByRe, is.Body, 1)

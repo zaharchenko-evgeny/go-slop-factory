@@ -39,7 +39,7 @@ func (a *App) cmdTUI(ctx context.Context, dir, surfaceOverride string, args []st
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

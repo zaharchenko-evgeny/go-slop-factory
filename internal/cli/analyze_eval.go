@@ -81,7 +81,7 @@ func (a *App) cmdAnalyze(ctx context.Context, dir string, args []string, jsonOut
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

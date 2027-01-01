@@ -81,7 +81,7 @@ func (a *App) cmdTaskOpen(ctx context.Context, dir, surfaceOverride string, args
 // refuseRemoteCheckout fails task open and handback on a surface whose state lives elsewhere: the
 // lease, the checkout and the push would land in this machine's state dir, which that surface never reads.
 func (a *App) refuseRemoteCheckout(dir, surfaceOverride, verb string) error {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return nil // the command reports the bad definition itself
 	}

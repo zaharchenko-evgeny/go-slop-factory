@@ -19,7 +19,7 @@ import (
 // when the command must run in this process: the surface is not remote, forwards nothing from here, or
 // the definition or surface cannot be resolved (the command then reports that error itself).
 func (a *App) forward(ctx context.Context, c invocation, name string) (exit int, forwarded bool, err error) {
-	def, err := plugins.LoadDefinition(c.dir)
+	def, err := plugins.LoadDefinition(a.Reg, c.dir)
 	if err != nil {
 		return 0, false, nil
 	}

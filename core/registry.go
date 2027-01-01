@@ -58,6 +58,7 @@ const (
 	kindJournal  = "journal"
 	kindObserver = "observer"
 	kindRunStats = "run_stats"
+	kindFormat   = "workflow format"
 	kindSlot     = "slot " // followed by the slot name
 )
 

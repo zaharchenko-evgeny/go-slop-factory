@@ -59,6 +59,7 @@ type driver struct {
 	embedded map[string][]byte
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
+	pollInterval time.Duration // how often a running task gets run.active
 }
 
 func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (_ *driver, err error) {
@@ -68,6 +69,9 @@ func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.C
 			d.close(ctx)
 		}
 	}()
+	if d.pollInterval, _, err = parseIntervals(s.name, s.cfg); err != nil {
+		return nil, err
+	}
 	d.obs, err = observerkit.Open(ctx, def, s.reg)
 	if err != nil {
 		return nil, err

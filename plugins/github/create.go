@@ -41,6 +41,11 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(n)}, nil
 }
 
+// FindTask returns the task that CreateTask made with key, if it is among the newest.
+func (t *Tracker) FindTask(ctx context.Context, key string) (core.TaskRef, bool, error) {
+	return t.findTask(ctx, trackerkit.TaskKeyMarker(key))
+}
+
 // findTask looks for marker in the newest issues. It lists them because the search index lags behind
 // a create, and a repeated event arrives soon after the first one.
 func (t *Tracker) findTask(ctx context.Context, marker string) (core.TaskRef, bool, error) {

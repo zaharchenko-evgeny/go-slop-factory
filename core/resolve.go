@@ -69,7 +69,11 @@ func naturalKey(wf *CompiledWorkflow, eff Effect, facts Facts, ev Event) string 
 				parts = append(parts, tok)
 			}
 		}
-		parts = append(parts, fmt.Sprintf("%d", facts.Task.StageAttempts))
+		attempt := fmt.Sprintf("%d", facts.Task.StageAttempts)
+		if facts.Task.StageVisits > 1 {
+			attempt = fmt.Sprintf("%d.%d", facts.Task.StageVisits, facts.Task.StageAttempts)
+		}
+		parts = append(parts, attempt)
 		return EffectKey(parts...)
 	}
 	if spec, ok := wf.EffectSpecs[eff.Kind]; ok && spec.NaturalKey != nil {

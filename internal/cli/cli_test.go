@@ -411,7 +411,11 @@ func TestInitWritesTrackerPath(t *testing.T) {
 		if err != nil || strings.Contains(string(data), "path:") {
 			t.Fatalf("sqlite/%s factory.yaml should omit project-local path (err %v):\n%s", tmpl, err, data)
 		}
-		def, err := plugins.LoadDefinition(sqlDir)
+		reg := core.NewRegistry()
+		if err := plugins.RegisterAll(reg); err != nil {
+			t.Fatal(err)
+		}
+		def, err := plugins.LoadDefinition(reg, sqlDir)
 		if err != nil {
 			t.Fatalf("load sqlite/%s: %v", tmpl, err)
 		}

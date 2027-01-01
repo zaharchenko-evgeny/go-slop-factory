@@ -23,10 +23,19 @@ func writeDefinition(t *testing.T, factoryYAML string) string {
 	return dir
 }
 
+func load(t *testing.T, dir string) (core.Definition, error) {
+	t.Helper()
+	reg := core.NewRegistry()
+	if err := plugins.RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	return plugins.LoadDefinition(reg, dir)
+}
+
 func TestLoadDefinitionFallsBackToLocalSQLiteTracker(t *testing.T) {
 	stateRoot := t.TempDir()
 	t.Setenv("FACTORY_STATE", stateRoot)
-	def, err := plugins.LoadDefinition(writeDefinition(t, `
+	def, err := load(t, writeDefinition(t, `
 name: f
 environments:
   a: {}
@@ -53,7 +62,7 @@ func TestLoadDefinitionDefaultsPathlessSQLiteTrackersToStateDir(t *testing.T) {
 	t.Setenv("FACTORY_STATE", stateRoot)
 
 	// Single pathless sqlite tracker gets tasks.sqlite in StateDir; explicit path is untouched.
-	def, err := plugins.LoadDefinition(writeDefinition(t, `
+	def, err := load(t, writeDefinition(t, `
 name: demo
 trackers:
   main: { adapter: sqlite }
@@ -70,7 +79,7 @@ trackers:
 	}
 
 	// Multiple pathless sqlite trackers get distinct files under StateDir.
-	multi, err := plugins.LoadDefinition(writeDefinition(t, `
+	multi, err := load(t, writeDefinition(t, `
 name: demo
 trackers:
   a: { adapter: sqlite }
@@ -88,7 +97,7 @@ trackers:
 }
 
 func TestLoadDefinitionKeepsConfiguredTrackers(t *testing.T) {
-	def, err := plugins.LoadDefinition(writeDefinition(t, `
+	def, err := load(t, writeDefinition(t, `
 name: f
 trackers:
   md: { adapter: markdown, path: tasks }
@@ -105,7 +114,7 @@ environments:
 
 func TestLoadDefinitionKeepsPodEnvironmentKey(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
-	def, err := plugins.LoadDefinition(writeDefinition(t, `
+	def, err := load(t, writeDefinition(t, `
 name: f
 environments:
   a: { pod: { template: pods/a.yaml } }
@@ -126,7 +135,7 @@ func TestLoadDefinitionFindsANestedFactoryDirectory(t *testing.T) {
 	if err := os.Rename(nested, filepath.Join(team, "factory")); err != nil {
 		t.Fatal(err)
 	}
-	def, err := plugins.LoadDefinition(team)
+	def, err := load(t, team)
 	if err != nil {
 		t.Fatalf("team root with a nested definition: %v", err)
 	}
@@ -137,7 +146,7 @@ func TestLoadDefinitionFindsANestedFactoryDirectory(t *testing.T) {
 
 func TestBPMNExampleIsValid(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
-	def, err := plugins.LoadDefinition("../docs/bpmn")
+	def, err := load(t, "../docs/bpmn")
 	if err != nil {
 		t.Fatal(err)
 	}

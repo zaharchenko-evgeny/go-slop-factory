@@ -1,5 +1,5 @@
 name: bpmn-example
-bpmn: [request.bpmn, watch.bpmn]
+workflow: [workflow.yaml, request.bpmn, watch.bpmn]
 
 trackers:
   tasks: { adapter: markdown, path: tasks }

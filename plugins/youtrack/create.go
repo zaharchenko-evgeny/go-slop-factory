@@ -55,6 +55,11 @@ func (t *Tracker) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.T
 	return core.TaskRef{Tracker: t.name, ID: id}, nil
 }
 
+// FindTask returns the task that CreateTask made with key, if it is among the newest.
+func (t *Tracker) FindTask(ctx context.Context, key string) (core.TaskRef, bool, error) {
+	return t.findTask(ctx, trackerkit.TaskKeyMarker(key))
+}
+
 // findTask looks for marker in the newest issues of the project.
 func (t *Tracker) findTask(ctx context.Context, marker string) (core.TaskRef, bool, error) {
 	var newest []ytIssue

@@ -106,7 +106,7 @@ func taskBody(v any) (string, error) {
 			return "", fmt.Errorf("task.create: body: %w", err)
 		}
 	}
-	return strings.ReplaceAll(body, "<!-- factory:", "&lt;!-- factory:"), nil
+	return NoMarkers(body), nil
 }
 
 func fieldsArg(v any) (map[string]string, error) {

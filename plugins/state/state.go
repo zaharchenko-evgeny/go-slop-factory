@@ -18,7 +18,7 @@ const (
 	EffectStateSet = "state.set"
 
 	domain     = "state"
-	slotPrefix = "state."
+	slotPrefix = trackerkit.StateSlot
 	// maxValue keeps a value with its comment frame under the smallest comment limit of the trackers.
 	maxValue = 32 << 10
 )
@@ -116,22 +116,6 @@ type facts struct{}
 func (facts) Name() string      { return domain }
 func (facts) Namespace() string { return domain }
 
-// Read trusts only comments the factory, or someone who may change the task, wrote: on a shared
-// tracker anyone can post a comment that looks like state.
 func (facts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _ core.TaskRef, current core.Facts) (any, error) {
-	out := map[string]any{}
-	for _, c := range trackerkit.Comments(current.Task) {
-		key, ok := strings.CutPrefix(c.Slot, slotPrefix)
-		if !ok || !c.Trusted {
-			continue
-		}
-		value, ok, err := trackerkit.ParseValue(key, c.Body)
-		if err != nil {
-			return nil, fmt.Errorf("the state comment of %s cannot be read: %w", key, err)
-		}
-		if ok {
-			out[key] = value
-		}
-	}
-	return out, nil
+	return trackerkit.StateValues(current.Task)
 }

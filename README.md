@@ -281,7 +281,7 @@ Setup and observability:
 
 ## Describe a process in BPMN
 
-`bpmn: [process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
+`workflow: [workflow.yaml, process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
 into stages, nodes and rules when the definition loads. Agents, outputs and effects stay in `workflow.yaml` under
 the IDs of the diagram. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
 

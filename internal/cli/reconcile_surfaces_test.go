@@ -179,7 +179,7 @@ labels: [unblocked]
 		if err := plugins.RegisterAll(reg); err != nil {
 			t.Fatal(err)
 		}
-		def, err := plugins.LoadDefinition(dir)
+		def, err := plugins.LoadDefinition(reg, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +295,7 @@ labels: [evidence-ready]
 		if err := plugins.RegisterAll(reg); err != nil {
 			t.Fatal(err)
 		}
-		def, err := plugins.LoadDefinition(dir)
+		def, err := plugins.LoadDefinition(reg, dir)
 		if err != nil {
 			t.Fatal(err)
 		}

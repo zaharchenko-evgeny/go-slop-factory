@@ -29,6 +29,7 @@ type fakeGH struct {
 	nextNum  int
 	auth     string
 	creates  int // label create calls
+	events   map[int][]ghIssueEvent
 	now      time.Time
 }
 
@@ -54,13 +55,17 @@ type fComment struct {
 func newFake(t *testing.T) (*fakeGH, *Tracker) { return newFakePrefix(t, "stage:") }
 
 func newFakePrefix(t *testing.T, prefix string) (*fakeGH, *Tracker) {
-	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, now: time.Now().UTC().Add(-time.Hour)}
+	f := &fakeGH{issues: map[int]*fIssue{}, labels: map[string]bool{}, comments: map[int][]*fComment{}, events: map[int][]ghIssueEvent{}, now: time.Now().UTC().Add(-time.Hour)}
 	mux := http.NewServeMux()
 	p := "/repos/o/r"
 	mux.HandleFunc("GET "+p+"/issues", f.h(f.listIssues))
 	mux.HandleFunc("POST "+p+"/issues", f.h(f.createIssue))
 	mux.HandleFunc("GET "+p+"/issues/{n}", f.h(f.getIssue))
 	mux.HandleFunc("PATCH "+p+"/issues/{n}", f.h(f.patchIssue))
+	mux.HandleFunc("GET "+p+"/issues/{n}/events", f.h(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		writeJSON(w, 200, f.events[n])
+	}))
 	mux.HandleFunc("POST "+p+"/issues/{n}/labels", f.h(f.addLabels))
 	mux.HandleFunc("PUT "+p+"/issues/{n}/labels", f.h(f.putLabels))
 	mux.HandleFunc("DELETE "+p+"/issues/{n}/labels/{name}", f.h(f.delLabel))
@@ -243,6 +248,7 @@ func (f *fakeGH) addLabels(w http.ResponseWriter, r *http.Request) {
 	for _, l := range b.Labels {
 		if !slices.Contains(i.Labels, l) {
 			i.Labels = append(i.Labels, l)
+			f.events[i.Number] = append(f.events[i.Number], ghIssueEvent{Event: "labeled", Label: ghLabel{Name: l}, CreatedAt: f.now})
 		}
 	}
 	i.UpdatedAt = f.now

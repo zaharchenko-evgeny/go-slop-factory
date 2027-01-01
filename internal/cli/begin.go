@@ -31,7 +31,7 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	if *nodeName == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

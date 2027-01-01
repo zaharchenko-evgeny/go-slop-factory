@@ -20,6 +20,14 @@ func toFactValue(v any) any {
 	return v
 }
 
+// StageSinceText is task.stage_since: when the task entered its stage, in RFC 3339, "" when unknown.
+func StageSinceText(t TaskFacts) string {
+	if t.StageSince.IsZero() {
+		return ""
+	}
+	return t.StageSince.UTC().Format(time.RFC3339Nano)
+}
+
 func taskToMap(t TaskFacts) map[string]any {
 	fields := t.Fields
 	if fields == nil {
@@ -33,6 +41,7 @@ func taskToMap(t TaskFacts) map[string]any {
 	m["stage"] = t.Stage
 	m["fields"] = fields
 	m["stage_attempts"] = int64(t.StageAttempts)
+	m["stage_since"] = StageSinceText(t)
 	m["closed"] = t.Closed
 	m["url"] = t.URL
 	return m

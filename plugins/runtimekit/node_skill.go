@@ -48,6 +48,9 @@ func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *
 	}
 	for _, o := range desc.Outcomes {
 		fmt.Fprintf(&b, "\n#### `%s`\n\n", o.Name)
+		if o.Description != "" {
+			fmt.Fprintf(&b, "- When: %s\n", o.Description)
+		}
 		fmt.Fprintf(&b, "- Command: `%s`\n", o.Command)
 		for _, in := range o.Inputs {
 			fmt.Fprintf(&b, "- Flag `%s` (%s)", in.Flag, in.Type)

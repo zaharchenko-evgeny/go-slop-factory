@@ -268,3 +268,23 @@ func ScopeMatches(scope, fields map[string]string) bool {
 	}
 	return true
 }
+
+// RefText writes the reference to a task as text on tracker home: a number as #7, which trackers show
+// as a link, and a task of another tracker with its tracker.
+func RefText(ref core.TaskRef, home string) string {
+	switch {
+	case ref.Tracker != home:
+		return ref.String()
+	case strings.Trim(ref.ID, "0123456789") == "":
+		return "#" + ref.ID
+	}
+	return ref.ID
+}
+
+// ParseRef reads what RefText wrote.
+func ParseRef(text, home string) core.TaskRef {
+	if tracker, id, ok := strings.Cut(text, ":"); ok {
+		return core.TaskRef{Tracker: tracker, ID: id}
+	}
+	return core.TaskRef{Tracker: home, ID: strings.TrimPrefix(text, "#")}
+}

@@ -28,7 +28,7 @@ func (a *App) cmdTick(ctx context.Context, dir, surfaceOverride string, args []s
 	if !*all && *nodeName == "" && *taskArg == "" {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory tick --all [--dry-run] OR factory tick --task ID [--env E] [--dry-run] OR factory tick --env E --node N")}
 	}
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

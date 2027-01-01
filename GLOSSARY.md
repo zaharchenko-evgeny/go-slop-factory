@@ -33,7 +33,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Process state.** What a process knows between runs. It lives on the task: the stage, labels, fields, and `state.<key>` values that `state.set` writes as comments people can read and edit. An event without a task gets one from `task.create`.
 
-**BPMN process.** A diagram listed under `bpmn:` in `factory.yaml`. `bpmn.Expand` translates it into stages, nodes and rules when `plugins.LoadDefinition` reads the definition, so the kernel, the surfaces and the UI see an ordinary workflow. The position in the process is the stage of the task. An entry of `workflow.yaml` with the ID of an element says how that step works.
+**WorkflowFormat.** A way to describe a process, `core.WorkflowFormat`: a plugin that turns files listed under `workflow:` in `factory.yaml` into a `WorkflowConfig`, the only thing the kernel runs. YAML is built in, `bpmn` is a plugin.
+
+**BPMN process.** A `.bpmn` file listed under `workflow:`. The format translates it into stages, nodes and rules when the definition is loaded, so the kernel, the surfaces and the UI see an ordinary workflow. The position in the process is the stage of the task. An entry of `workflow.yaml` with the ID of an element says how that step works.
 
 **Start event.** The webhook, schedule tick or plugin event that began a chain of runs without a task. It is their only input, so each run of the chain gets it in `FACTORY_EVENT` and in its prompt (`runtimekit.StartedBy`), and `run.finished` carries it as `started_by`.
 

@@ -115,7 +115,7 @@ func (a *App) tryCompileWorkflow(dir string) (*core.CompiledWorkflow, bool) {
 		if d == "" {
 			continue
 		}
-		def, err := plugins.LoadDefinition(d)
+		def, err := plugins.LoadDefinition(a.Reg, d)
 		if err != nil {
 			continue
 		}
@@ -276,7 +276,7 @@ func parseOutcomeValue(typ core.ArgType, raw string, fileOnly bool) (any, error)
 
 // applyOutcome applies the outcome in the run or submits it to the surface, or previews it with --dry-run.
 func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *outcomeOpts, rep core.OutcomeReport, runID string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return err
 	}

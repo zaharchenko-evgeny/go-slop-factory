@@ -18,6 +18,16 @@ type EffectDispatcher interface {
 	Now() time.Time
 }
 
+type trackersContextKey struct{}
+
+// TrackerFrom returns a tracker of the engine that reads facts under ctx, so a FactProvider can read
+// another task.
+func TrackerFrom(ctx context.Context, name string) (Tracker, bool) {
+	trackers, _ := ctx.Value(trackersContextKey{}).(map[string]Tracker)
+	tr, ok := trackers[name]
+	return tr, ok
+}
+
 type dispatcherContextKey struct{}
 
 // WithEffectDispatcher returns a child context carrying d.

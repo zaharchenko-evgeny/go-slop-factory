@@ -115,7 +115,7 @@ func resolveSurfaceConfig(def core.Definition, override string) (string, core.Su
 // openFactory loads def, compiles workflow, constructs the Engine, resolves effective surface
 // config (honoring --surface), and opens the journal if it already exists.
 func (a *App) openFactory(ctx context.Context, dir, surfaceOverride string) (*openedFactory, error) {
-	def, err := plugins.LoadDefinition(dir)
+	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
 		return nil, err
 	}

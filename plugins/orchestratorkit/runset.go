@@ -144,9 +144,14 @@ func (rs *runSet) Supersede(newStage string) []runCompletion {
 }
 
 // Next waits for the next non-cancelled completion. It returns (zero, false) when no runs remain or ctx ends.
-func (rs *runSet) Next(ctx context.Context) (runCompletion, bool) {
+func (rs *runSet) Next(ctx context.Context) (runCompletion, bool) { return rs.NextOr(ctx, nil) }
+
+// NextOr is Next that also returns (zero, false) when wake is ready.
+func (rs *runSet) NextOr(ctx context.Context, wake <-chan time.Time) (runCompletion, bool) {
 	for len(rs.running) > 0 {
 		select {
+		case <-wake:
+			return runCompletion{}, false
 		case <-ctx.Done():
 			return runCompletion{cancelled: true, err: ctx.Err()}, false
 		case done := <-rs.doneCh:

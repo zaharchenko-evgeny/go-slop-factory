@@ -29,13 +29,14 @@ type EffectDescription struct {
 // Stage is the stage its task-targeted stage.set moves the task to, empty when it declares no move.
 // Command is a `factory outcome` call with a sample value of the right type for every input.
 type OutcomeDescription struct {
-	Name    string              `json:"name"`
-	If      string              `json:"if,omitempty"`
-	Else    string              `json:"else,omitempty"`
-	Inputs  []InputSpec         `json:"inputs,omitempty"`
-	Effects []EffectDescription `json:"effects,omitempty"`
-	Stage   string              `json:"stage,omitempty"`
-	Command string              `json:"command"`
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	If          string              `json:"if,omitempty"`
+	Else        string              `json:"else,omitempty"`
+	Inputs      []InputSpec         `json:"inputs,omitempty"`
+	Effects     []EffectDescription `json:"effects,omitempty"`
+	Stage       string              `json:"stage,omitempty"`
+	Command     string              `json:"command"`
 }
 
 // NodeDescription is the machine- and human-readable contract for one workflow node.
@@ -91,13 +92,14 @@ func DescribeNode(cw *CompiledWorkflow, nodeName string) (NodeDescription, error
 			inputs = append(inputs, inputSet[k])
 		}
 		outcomes = append(outcomes, OutcomeDescription{
-			Name:    oname,
-			If:      spec.If,
-			Else:    spec.Else,
-			Inputs:  inputs,
-			Effects: effDescs,
-			Stage:   stage,
-			Command: outcomeCommand(oname, inputs),
+			Name:        oname,
+			If:          spec.If,
+			Else:        spec.Else,
+			Description: spec.Description,
+			Inputs:      inputs,
+			Effects:     effDescs,
+			Stage:       stage,
+			Command:     outcomeCommand(oname, inputs),
 		})
 	}
 

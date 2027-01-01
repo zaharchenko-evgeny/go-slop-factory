@@ -45,7 +45,6 @@ func TestBPMNProcessRunsToItsEnd(t *testing.T) {
 		return n
 	}
 	f.def.Factory.Config["webhooks"] = map[string]any{"mail": map[string]any{}}
-	f.def.Factory.Config[bpmn.Section] = []string{"request.bpmn"}
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Waiting: map[string]core.WaitingStageSpec{"approval": {Wait: `hasLabel("approved")`}}},
 		Nodes: map[string]core.NodeSpec{
@@ -58,11 +57,10 @@ func TestBPMNProcessRunsToItsEnd(t *testing.T) {
 		},
 	}
 	f.sync()
-	if err := bpmn.Expand(&f.def); err != nil {
+	// runDaemon writes the definition again, now with the process in workflow.yaml.
+	if err := (bpmn.Format{}).Load(&f.def, []string{"request.bpmn"}); err != nil {
 		t.Fatal(err)
 	}
-	// runDaemon writes the definition again, now with the process in workflow.yaml.
-	delete(f.def.Factory.Config, bpmn.Section)
 
 	tr, err := f.reg.NewTracker("tasks", f.def.Factory.Trackers["tasks"])
 	if err != nil {

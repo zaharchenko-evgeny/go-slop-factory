@@ -852,6 +852,9 @@ func TestReadTaskStageAttemptsResetsAfterLeavingStage(t *testing.T) {
 	if got.StageAttempts != 1 {
 		t.Fatalf("StageAttempts = %d, want 1 (prior visits left stage)", got.StageAttempts)
 	}
+	if got.StageVisits != 3 {
+		t.Fatalf("StageVisits = %d, want 3: a node must run again on every visit", got.StageVisits)
+	}
 	if !got.StageSince.Equal(t0.Add(120 * time.Minute)) {
 		t.Fatalf("StageSince = %v, want %v", got.StageSince, t0.Add(120*time.Minute))
 	}
