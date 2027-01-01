@@ -5,7 +5,7 @@ Draw it in any editor that saves standard BPMN, such as [bpmn.io](https://demo.b
 
 ```yaml
 # factory.yaml
-workflow: [workflow.yaml, request.bpmn, watch.bpmn, release.bpmn, license-check.bpmn]
+workflow: [workflow.yaml, request.bpmn, watch.bpmn, release.bpmn, license-check.bpmn, retro.bpmn]
 ```
 
 There is no second engine. When the factory loads the definition, the `bpmn` plugin turns the diagram into
@@ -14,7 +14,8 @@ tracker work the same way, on every surface that can run the resulting triggers.
 
 [docs/bpmn](bpmn) is a complete example: a request from mail with an estimate, a budget approval, tests that
 send the work back, two parallel reviews, an hourly check for news, and a release that builds each component in
-its own subtask, calls another process and waits for an answer of the customer.
+its own subtask, calls another process and waits for an answer of the customer. `retro.bpmn` is an optional
+process beside them: see [docs/observability.md](observability.md#improve-the-factory-from-it).
 
 `workflow` lists the files that describe the process, each in the format its suffix says. YAML and BPMN are two
 formats of the same thing, and another plugin can add one with `RegisterWorkflowFormat`. Without the key the

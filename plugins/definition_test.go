@@ -111,24 +111,35 @@ func TestLoadDefinitionFindsANestedFactoryDirectory(t *testing.T) {
 	}
 }
 
-func TestBPMNExampleIsValid(t *testing.T) {
+func TestExamplesAreValid(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
-	def, err := load(t, "../docs/bpmn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := core.NewRegistry()
-	if err := plugins.RegisterAll(reg); err != nil {
-		t.Fatal(err)
-	}
-	cw, err := core.Compile(def, reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := cw.Stages["approval"]; !ok || !cw.NodeTaskless("look-around") {
-		t.Errorf("stages %v, look-around taskless %v", cw.Stages, cw.NodeTaskless("look-around"))
+	t.Setenv("GH_TOKEN", "test")
+	for dir, taskless := range map[string][]string{
+		"../docs/bpmn":  {"look-around", "retro"},
+		"../docs/retro": {"retro"},
+	} {
+		def, err := load(t, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := core.NewRegistry()
+		if err := plugins.RegisterAll(reg); err != nil {
+			t.Fatal(err)
+		}
+		cw, err := core.Compile(def, reg)
+		if err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		if err := errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...); err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		if _, ok := cw.Stages["approval"]; dir == "../docs/bpmn" && !ok {
+			t.Errorf("%s: no stage for the user task approval: %v", dir, cw.Stages)
+		}
+		for _, node := range taskless {
+			if !cw.NodeTaskless(node) {
+				t.Errorf("%s: %s needs a task, its timer cannot start it", dir, node)
+			}
+		}
 	}
 }

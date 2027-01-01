@@ -1,0 +1,10 @@
+# Reads the closed tasks and opens one pull request to this definition. A person merges it.
+nodes:
+  retro:
+    agent: retro
+    environments: [definition]
+    schedule: "13 2 * * *"
+    output: as-instructed
+    outcomes:
+      proposed: {}
+      nothing: {}

@@ -32,17 +32,48 @@ Live telemetry is separate: the observers `otel` (traces and metrics over OTLP) 
 
 ## Improve the factory from it
 
-The improvement is a process like any other, described in the definition: a role, a skill, and a node. In
-[`factory/workflow.yaml`](../factory/workflow.yaml) the node `retro` runs every night beside the tasks:
+A retro is not a part of the engine. It is a role, a skill, and a step of your process, in the repository of your
+definition, and every part of it is yours to change:
 
-1. The agent reads the traces of the last day and looks for rework, refused reports, questions, and wasted tokens.
-2. It calls `factory do propose` for each improvement. The action opens a draft ticket with the evidence. Its `key`
-   names the problem, so the next night does not open it again.
-3. A person labels the ticket `factory:ready`, and the factory builds it like any other task. Nothing changes the
-   roles, skills, or workflow before that.
+1. **Agents record lessons while they work.** An action of a node puts a comment that starts with `Lesson` on the task,
+   and the label `factory:lesson`:
 
-When the definition lives in its own repository, give the draft tickets an environment whose repository is that one.
+   ```yaml
+   nodes:
+     implement:
+       actions:
+         lesson:
+           description: record a rule that a later agent needs
+           do:
+             - lesson.record: { text: $run.text, evidence: $run.evidence }
+   ```
 
-Limits: `factory trace` needs the state dir, so the retro agent must run where the journal is (the `worktree`
-executor). In a container executor, export the traces on the host. The `air` surface keeps no journal. A run that was
-lost with its daemon keeps its prompt and output, but not its reports.
+   The agent calls `factory do lesson --text "..." --evidence "..."`.
+2. **A retro agent reads what the tracker has**: the closed tasks, their comments and lessons, the commits and reviews.
+   So it needs no journal and works on every surface, `air` too. Where there is a journal, `factory trace` adds how
+   each step came to its result.
+3. **It opens one pull request** to the definition: lessons, roles, skills, the workflow, knowledge of the project. A
+   person merges it.
+
+Put it where your process needs it:
+
+| Where | How |
+| --- | --- |
+| Beside the tasks, in YAML | A node with a `schedule`, as in [`docs/retro/retro.yaml`](retro/retro.yaml). |
+| Beside the tasks, in BPMN | A timer start event before the step, as in [`docs/bpmn/retro.bpmn`](bpmn/retro.bpmn). |
+| In the delivery of each task | One more step before the end event, or a node on the last stage in YAML. |
+
+The first two are files of their own, so one line of `factory.yaml` switches them on:
+
+```yaml
+workflow: [workflow.yaml, retro.yaml]
+```
+
+[docs/retro](retro) is a complete example of such a repository: lessons, the [role](retro/roles/retro.md) and the
+[skill](retro/skills/retro/SKILL.md) of the retro, and an environment in which it opens its pull request.
+
+## Limits
+
+`factory trace` needs the state dir, so an agent can call it only where the journal is (the `worktree` executor). For
+a container executor, export the traces on the host. The `air` surface keeps no journal. A run that was lost with its
+daemon keeps its prompt and output, but not its reports.

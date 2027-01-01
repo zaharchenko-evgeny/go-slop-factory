@@ -1,0 +1,34 @@
+# A definition in a repository of its own. Its agents build the project `app` and improve this definition.
+name: retro-example
+workflow: [workflow.yaml, retro.yaml]   # without retro.yaml there is no retro
+
+trackers:
+  issues: { adapter: github-issues, repo: acme/app, token_env: GH_TOKEN }
+vcs:
+  gh: { adapter: github, token_env: GH_TOKEN }
+environments:
+  app:
+    tracker: issues
+    vcs: gh
+    repos:
+      - { name: app, url: https://github.com/acme/app, branch: main, write: true }
+  definition:                           # where the retro opens its pull request
+    vcs: gh
+    repos:
+      - { name: factory, url: https://github.com/acme/factory, branch: main, write: true }
+
+surfaces:
+  local: { type: local, executor: host }
+executors:
+  host: { type: worktree }
+
+skills:
+  retro: { path: skills/retro }
+roles:
+  developer: { prompt: roles/developer.md }
+  reviewer: { prompt: roles/reviewer.md }
+  retro: { prompt: roles/retro.md, skills: [retro] }
+agents:
+  developer: { role: developer, harness: claude }
+  reviewer: { role: reviewer, harness: claude }
+  retro: { role: retro, harness: claude }

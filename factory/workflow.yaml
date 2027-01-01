@@ -342,17 +342,3 @@ nodes:
         do:
           - comment.upsert: { slot: automerge, body: "$run.summary" }
           - stage.set: needs-review
-
-  # Runs beside the tasks: reads the traces of the last day and proposes improvements. A proposal is a
-  # draft ticket, so nothing changes until a person labels it factory:ready; then the factory builds it.
-  retro:
-    agent: retro
-    schedule: "13 2 * * *"
-    output: read-only
-    actions:
-      propose:
-        description: open a draft ticket for one improvement; key names the problem, so it opens only once
-        do:
-          - task.create: { title: "$run.title", body: "$run.summary", stage: draft, labels: "factory:retro", key: "$run.key" }
-    outcomes:
-      done: {}

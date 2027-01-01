@@ -1010,68 +1010,6 @@
       ]
     },
     {
-      "ID": "node:retro:action:propose",
-      "Node": "",
-      "On": [
-        "run.action"
-      ],
-      "Environments": [
-        "engine"
-      ],
-      "Filters": null,
-      "When": "event.node == \"retro\" \u0026\u0026 event.action == \"propose\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
-      "Do": [
-        {
-          "Kind": "task.create",
-          "Target": "",
-          "Args": {
-            "body": "$run.summary",
-            "key": "$run.key",
-            "labels": "factory:retro",
-            "stage": "draft",
-            "title": "$run.title"
-          },
-          "Expect": {}
-        }
-      ]
-    },
-    {
-      "ID": "node:retro:outcome:done",
-      "Node": "",
-      "On": [
-        "run.finished"
-      ],
-      "Environments": [
-        "engine"
-      ],
-      "Filters": null,
-      "When": "event.node == \"retro\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
-      "Do": []
-    },
-    {
-      "ID": "node:retro:start:schedule",
-      "Node": "retro",
-      "On": [
-        "schedule.tick"
-      ],
-      "Environments": [
-        "engine"
-      ],
-      "Filters": null,
-      "When": "event.node == \"retro\"",
-      "Do": [
-        {
-          "Kind": "run.start",
-          "Target": "",
-          "Args": {
-            "node": "retro",
-            "output": "read-only"
-          },
-          "Expect": null
-        }
-      ]
-    },
-    {
       "ID": "node:review:outcome:approve",
       "Node": "",
       "On": [

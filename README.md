@@ -287,7 +287,7 @@ Setup and observability:
 ## See how a step came to its result
 
 `factory trace <task>` shows every step of a task: what its agent did, and what it reported. `--out` exports the
-trajectories in Harbor's format (ATIF) for another process, such as the node `retro`, which proposes improvements of
+trajectories in Harbor's format (ATIF) for another process, such as an optional retro that proposes improvements of
 the factory. See [docs/observability.md](docs/observability.md).
 
 ## Describe a process in BPMN

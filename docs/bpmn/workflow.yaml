@@ -27,6 +27,7 @@ nodes:
     outcomes:
       news: {}
       nothing: {}
+  retro: { agent: developer, output: as-instructed }
 
 stages:
   waiting:
