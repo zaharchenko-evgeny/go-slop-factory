@@ -32,10 +32,10 @@ var (
 // Config is the kubernetes-specific keys of a surfaces.<name> block. The runtime keys (executor,
 // harness, max_parallel, poll_interval, reconcile_interval, extra) belong to orchestratorkit.Config.
 type Config struct {
-	Context     string   `yaml:"context,omitempty"`
-	Namespace   string   `yaml:"namespace,omitempty"`
-	Image       string   `yaml:"image,omitempty"`
-	Storage     Storage  `yaml:"storage,omitempty"`
+	Context     string                      `yaml:"context,omitempty"`
+	Namespace   string                      `yaml:"namespace,omitempty"`
+	Image       string                      `yaml:"image,omitempty"`
+	Storage     Storage                     `yaml:"storage,omitempty"`
 	GracePeriod string                      `yaml:"grace_period,omitempty"`
 	EnvFrom     []string                    `yaml:"env_from,omitempty"`
 	Manifests   []string                    `yaml:"manifests,omitempty"`

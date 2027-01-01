@@ -13,15 +13,15 @@ import (
 // check the pod contract and to name the tool images `factory deploy` pushes.
 type PodConfig struct {
 	common.Config   `yaml:",inline"`
-	Namespace       string `yaml:"namespace,omitempty"`
-	Context         string `yaml:"context,omitempty"`
-	Image           string `yaml:"image,omitempty"`
-	Registry        string `yaml:"registry,omitempty"`
-	PodTemplate     string `yaml:"pod_template,omitempty"`
-	Container       string `yaml:"container,omitempty"`
-	Isolation       string `yaml:"isolation,omitempty"`
-	FactoryImage    string `yaml:"factory_image,omitempty"`
-	QueueTimeoutSec int    `yaml:"queue_timeout,omitempty"`
+	Namespace       string              `yaml:"namespace,omitempty"`
+	Context         string              `yaml:"context,omitempty"`
+	Image           string              `yaml:"image,omitempty"`
+	Registry        string              `yaml:"registry,omitempty"`
+	PodTemplate     string              `yaml:"pod_template,omitempty"`
+	Container       string              `yaml:"container,omitempty"`
+	Isolation       string              `yaml:"isolation,omitempty"`
+	FactoryImage    string              `yaml:"factory_image,omitempty"`
+	QueueTimeoutSec int                 `yaml:"queue_timeout,omitempty"`
 	EvictAfterSec   int                 `yaml:"evict_after,omitempty"`
 	NetworkEnforced bool                `yaml:"network_enforced,omitempty"`
 	Resources       *ContainerResources `yaml:"resources,omitempty"`
