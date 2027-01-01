@@ -223,7 +223,9 @@ nodes:
 	t.Setenv("FACTORY_TASK", "T-1")
 	t.Setenv("FACTORY_NODE", "review")
 	t.Setenv("FACTORY_STAGE", "in-dev")
-	if _, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); err != nil {
+	var late *cli.ExitError
+	if _, _, err := runCLI(t, "outcome", "approve", "--note", "Looks great"); !errors.As(err, &late) || late.Code != cli.ExitIneligible ||
+		!strings.Contains(err.Error(), `left stage "in-dev"`) {
 		t.Fatalf("stale outcome in run: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(tasksDir, "T-1.md")); !strings.Contains(string(b), "stage: in-review") {
@@ -749,8 +751,8 @@ nodes:
 	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-b", "--launch-stage", "in-dev"); err != nil {
 		t.Fatalf("outcome impl-b: %v\n%s", err, out)
 	}
-	// Late stale outcome with launch-stage=in-dev is ignored now that task is in in-dev-select.
-	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err != nil {
+	// A late outcome with launch-stage=in-dev applies nothing, and says so, now that the task is in in-dev-select.
+	if out, _, err := runCLI(t, "-C", dir, "outcome", "done", "--env", "main", "--task", "T-1", "--node", "impl-a", "--launch-stage", "in-dev"); err == nil || !strings.Contains(err.Error(), `is in "in-dev-select"`) {
 		t.Fatalf("stale outcome: %v\n%s", err, out)
 	} else if !strings.Contains(out, "applied: 0/0") {
 		t.Fatalf("expected stale outcome to apply 0 effects, got:\n%s", out)

@@ -188,6 +188,9 @@ Map name -> agent node:
 - settings: node settings merged over environment settings.
 - outcomes: map outcome -> {if: CEL, else: <other outcome>, do: [effects]}. The agent reports
   the outcome; if picks between this outcome's do and the else outcome's do.
+- actions: map action -> {description, if: CEL, do: [effects]}. The agent calls factory do <action>
+  while it works, as often as it needs; the effects apply at once and the run goes on. An action
+  cannot move the task, start a run or cancel one: use an outcome.
 
 ## rules
 Flat rules: {id, environments, on: [event kinds], when: CEL, do: [effects]}.
@@ -241,7 +244,7 @@ var celCoreDocs = []struct{ name, desc string }{
 	{"task", "id, tracker, title, stage, fields, stage_attempts, closed, url, plus tracker data."},
 	{"run", "active_run_id, node, outcome, note, fix_rounds, agent_runs, cost_usd."},
 	{"env", "name, write_repo, plus surface data."},
-	{"event", "kind, key, environment, node, outcome, launch_stage and the event data (webhook, ...)."},
+	{"event", "kind, key, environment, node, outcome, action, launch_stage and the event data (webhook, ...)."},
 	{"extras", "free-form facts from the surface."},
 	{"stage_age_minutes", "minutes since the task entered its stage."},
 }
@@ -317,7 +320,7 @@ func effectsGuide(r *Registry) string {
 		specs, aliases = r.effectSpecs(), r.preconditionAliases()
 	}
 	var b strings.Builder
-	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do. \"target:\" overrides the default target.\n\n")
+	b.WriteString("# Effects\n\nUsed in rules[].do and nodes.*.outcomes.*.do and\nnodes.*.actions.*.do. \"target:\" overrides the default target.\n\n")
 	b.WriteString("## Engine effects\n\n| kind | default target | args |\n|---|---|---|\n")
 	for _, e := range engineEffectDocs {
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", e.kind, defaultTarget(specs, e.kind), e.args)
@@ -353,6 +356,7 @@ func effectsGuide(r *Registry) string {
 var eventDocs = []struct{ kind, desc string }{
 	{EventStageChanged, "task moved to another stage"},
 	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage; applied: the run applied its own outcome, so outcome is empty and only run.start effects follow; started_by: the event behind a run without a task)"},
+	{EventRunAction, "a running agent called an action of its node (data: node, action, launch_stage)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
 	{EventRunActive, "an agent of the task is still running; sent on every poll"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},

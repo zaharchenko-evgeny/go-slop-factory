@@ -55,7 +55,7 @@ Then apply the interview answers:
 - Fill each provider block with the keys `factory plugins <kind> <name>` documents.
 - Keep role prompts generic: name no repository, model or harness in a role file. Keep those in `factory.yaml` and pass them as settings.
 - For agent-driven workflows where agents run `git push`, `gh pr create`, and `gh api` themselves (using skills such as `pr`), omit `output:` on nodes and rely on working stage `evidence` + `next_on_evidence` (such as `"head_changed" in extras && extras.head_changed` or `pr != null && pr.unresolved_threads == 0`) so clean exits advance without requiring a `factory outcome` call. Keep `outcomes:` on multi-branch decision nodes (`intake`, `review`).
-- Give every outcome an agent can report an entry under its node's `outcomes`.
+- Give every outcome an agent can report an entry under its node's `outcomes`. Put an effect that it needs on the way, such as a progress comment, a memory entry or a new task, under `actions`: the agent applies it with `factory do <action>` and goes on working.
 - Pass single dotted `$path` expressions in effect arguments (for example `"$task.title"` or `"$run.summary"`). Mixed strings such as `"$task.id: $task.title"` are not interpolated and resolve to empty.
 - Pair each `stages.waiting.<name>.wait` condition with a `rules:` entry on its wake event (for example `comment.by_person` or `label.added`) to transition the task to its next stage.
 - Add a `run.finished` rule for `event.outcome == "failed"` (posting `$run.note` and moving to `blocked`) so a failed run never leaves a task silently parked in a working stage with its `start_key` consumed.

@@ -37,6 +37,7 @@ type NodeInfo struct {
 	When         string   `json:"when,omitempty"`
 	Output       string   `json:"output,omitempty"`
 	Outcomes     []string `json:"outcomes"`
+	Actions      []string `json:"actions,omitempty"`
 }
 
 type RuleInfo struct {

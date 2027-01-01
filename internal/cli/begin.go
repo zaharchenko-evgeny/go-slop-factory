@@ -112,6 +112,9 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 		"task":         facts.Task,
 		"env":          facts.Env,
 	}
+	if len(cliDesc.Actions) > 0 {
+		out["actions"] = cliDesc.Actions
+	}
 	ask := askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride)
 	for _, ns := range cw.FactNamespaces {
 		switch {

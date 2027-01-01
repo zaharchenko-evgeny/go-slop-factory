@@ -156,7 +156,7 @@ flowchart LR
 | An agent is lost | The run is marked lost, the agent is stopped, and the task's stage starts a new run | Nobody starts it again, unless the node lists `schedule.tick` and the surface has a `heartbeat` |
 | The tracker does not answer, or answers 429, 502, 503 or 504 | The event waits and uses no attempt | The command fails |
 | An event fails in another way five times | It is retired and logged. The task itself goes on, because each reconcile pass reads its stage again. An event without a task, such as a webhook, is lost | The command fails |
-| The same event arrives twice | The second one is dropped by its key | `factory begin` refuses a task that left the stage, and a late `factory outcome` changes nothing. Two sessions that begin at the same moment both work |
+| The same event arrives twice | The second one is dropped by its key | `factory begin` refuses a task that left the stage, and a late `factory outcome` or `factory do` changes nothing and exits 10. Two sessions that begin at the same moment both work |
 | Two factories start for one state directory | The lock lets one run | There is no lock |
 
 An agent can therefore do the same work twice, but its outcome moves the task once. `journal: none` gives up the
@@ -190,8 +190,9 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
 | `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the effects of the outcome synchronously through the engine and leaves the rules that react to them to the surface; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
+| `factory do <action> [--field value]` | applies an action of the node the same way while the agent works; nothing is pushed and the run goes on; one MCP tool `factory_do_<action>` for each action | built |
 | `factory ask [channels] "q"` | plugin command | **not built** (still a host command in `internal/cli/ask.go`, not yet in a command slot) |
-| per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, effects, commands) | built |
+| per-run node skill | `factory-node/SKILL.md` generated from `DescribeNode` (node, stage, outcomes, actions, effects, commands) | built |
 
 ## 7. Surfaces and runtime requirements
 

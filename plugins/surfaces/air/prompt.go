@@ -104,6 +104,10 @@ func nodePrompt(def core.Definition, envName, nodeName string, node core.NodeSpe
 		fmt.Fprintf(&b, "   To ask a person, run `%s %s` (omit `--wait` to not block). On timeout (exit 124), finish with `%s`.\n",
 			bound, ask.Command, ask.FallbackOutcome)
 	}
+	if len(node.Actions) > 0 {
+		fmt.Fprintf(&b, "   While you work, `%s factory do <action> [flags]` applies an action at once (`<action>`: %s).\n",
+			bound, strings.Join(slices.Sorted(maps.Keys(node.Actions)), ", "))
+	}
 	fmt.Fprintf(&b, "4. Finish with `%s factory outcome <outcome> [flags]`", bound)
 	if len(node.Outcomes) > 0 {
 		fmt.Fprintf(&b, " (`<outcome>`: %s)", strings.Join(slices.Sorted(maps.Keys(node.Outcomes)), ", "))

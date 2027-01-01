@@ -27,7 +27,9 @@ func printTickResult(w io.Writer, res *core.TickResult) {
 		mode = "dry-run"
 	}
 	subject := fmt.Sprintf("task=%s env=%s stage=%s", res.Event.Task, res.Event.Environment, res.Facts.Task.Stage)
-	if res.Event.Task.ID == "" && res.Event.Kind == core.EventRunFinished {
+	if res.Event.Task.ID == "" && res.Event.Kind == core.EventRunAction {
+		subject = fmt.Sprintf("node=%v action=%v env=%s", res.Event.Data["node"], res.Event.Data["action"], res.Event.Environment)
+	} else if res.Event.Task.ID == "" && res.Event.Kind == core.EventRunFinished {
 		subject = fmt.Sprintf("node=%v outcome=%v env=%s", res.Event.Data["node"], res.Event.Data["outcome"], res.Event.Environment)
 	}
 	fmt.Fprintf(w, "%s (%s: %d/%d effects)\n", subject, mode, res.Applied, len(res.Effects))

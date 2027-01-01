@@ -139,14 +139,25 @@ func effectSignature(effs []Effect) string {
 // OutcomeDelivery is the run.finished delivery of an outcome reported for a node from outside a
 // run the surface launched. Each call has its own key, so two reports are two events.
 func OutcomeDelivery(envName string, ref TaskRef, rep OutcomeReport, at time.Time) Delivery {
-	data := map[string]any{"node": rep.Node, "outcome": rep.Outcome}
+	return reportDelivery(EventRunFinished, "outcome", rep.Outcome, envName, ref, rep, at)
+}
+
+// ActionDelivery is the run.action delivery of an action that the agent of rep.Node asked for; rep
+// carries its inputs. Each call has its own key, so an action applies every time it is called.
+func ActionDelivery(envName string, ref TaskRef, action string, rep OutcomeReport, at time.Time) Delivery {
+	rep.Outcome = ""
+	return reportDelivery(EventRunAction, "action", action, envName, ref, rep, at)
+}
+
+func reportDelivery(kind, field, name, envName string, ref TaskRef, rep OutcomeReport, at time.Time) Delivery {
+	data := map[string]any{"node": rep.Node, field: name}
 	if rep.LaunchStage != "" {
 		data["launch_stage"] = rep.LaunchStage
 	}
 	return Delivery{
 		Event: Event{
-			Key:         EffectKey("outcome", envName, ref.Tracker, ref.ID, rep.Node, rep.Outcome, strconv.FormatInt(at.UnixNano(), 36)),
-			Kind:        EventRunFinished,
+			Key:         EffectKey(field, envName, ref.Tracker, ref.ID, rep.Node, name, strconv.FormatInt(at.UnixNano(), 36)),
+			Kind:        kind,
 			Environment: envName,
 			Task:        ref,
 			Data:        data,

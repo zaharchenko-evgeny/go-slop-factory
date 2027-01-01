@@ -88,6 +88,7 @@ func eventToMap(ev Event) map[string]any {
 	m := map[string]any{
 		"node":         "",
 		"outcome":      "",
+		"action":       "",
 		"launch_stage": "",
 	}
 	maps.Copy(m, ev.Data)

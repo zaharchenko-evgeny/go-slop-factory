@@ -74,6 +74,8 @@ Two CEL functions help with conditions. `holds(x)` is false where `x` fails, for
 
 - `state.set` replaces the old value. For a log that people follow, add a `comment.put` with a sentence,
   such as `$run.summary`, to the outcome.
+- An agent that works for long can report on the way: put the `comment.put` or `state.set` under `actions` of
+  its node, and it calls `factory do <action>` as often as it needs.
 - Store in `state.set` only what a rule or a later step reads.
 - The factory marks its comments with `<!-- factory:... -->`, which Markdown does not show.
 

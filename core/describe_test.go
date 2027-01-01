@@ -3,6 +3,7 @@ package core_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
@@ -130,5 +131,69 @@ func TestDescribeNodeArgsAndEnvironmentNeeds(t *testing.T) {
 	secs, eg = core.EnvironmentNeeds(cw, "staging")
 	if len(secs) != 0 || len(eg) != 0 {
 		t.Fatalf("staging should have no needs, got secrets=%v egress=%v", secs, eg)
+	}
+}
+
+func TestActionsApplyWhileTheAgentWorks(t *testing.T) {
+	def := sampleDefinition(t)
+	rev := def.Workflow.Nodes["review"]
+	rev.Actions = map[string]core.ActionSpec{"note": {Description: "You found something.", If: `task.title != ""`, Do: []map[string]any{{"comment.put": map[string]any{"body": "$run.text"}}}}}
+	def.Workflow.Nodes["review"] = rev
+	cw, err := core.Compile(def, testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := core.DescribeNode(cw, "review")
+	if err != nil || len(desc.Actions) != 1 || desc.Actions[0].Command != `factory do note --text "..."` || desc.Actions[0].Description != "You found something." {
+		t.Fatalf("actions = %+v, %v", desc.Actions, err)
+	}
+	for _, tc := range []struct{ name, stage, title, want string }{
+		{"in the stage", "in-review", "T", "comment.put"},
+		{"after the task moved on", "approved", "T", ""},
+		{"with a false condition", "in-review", "", ""},
+	} {
+		d := core.ActionDelivery("jbeval", core.TaskRef{Tracker: "lme", ID: "LME-1"}, "note",
+			core.OutcomeReport{Node: "review", LaunchStage: "in-review", Data: map[string]any{"text": "hi"}}, time.Now())
+		effs, _ := core.Decide(cw, core.Facts{Task: core.TaskFacts{ID: "LME-1", Tracker: "lme", Stage: tc.stage, Title: tc.title}, Run: d.Run,
+			Namespaces: map[string]any{"pr": prFacts{}}}, d.Event)
+		got := ""
+		if len(effs) == 1 {
+			got = effs[0].Kind
+		}
+		if got != tc.want || got != "" && effs[0].Args["body"] != "hi" {
+			t.Errorf("%s: effects = %+v, want %q", tc.name, effs, tc.want)
+		}
+	}
+	for call, want := range map[string]error{
+		"factory do note":    core.ValidateOutcome(cw, "review", "note"),
+		"factory outcome ap": core.ValidateActionInputs(cw, "review", "approve", "", nil),
+		"requires --text":    core.ValidateActionInputs(cw, "review", "note", "", nil),
+	} {
+		if want == nil || !strings.Contains(want.Error(), call) {
+			t.Errorf("error %v, want one that says %q", want, call)
+		}
+	}
+}
+
+func TestCompileRejectsActionsThatEndTheStep(t *testing.T) {
+	note := []map[string]any{{"comment.put": "hi"}}
+	for name, tc := range map[string]struct {
+		action string
+		do     []map[string]any
+		want   string
+	}{
+		"moves the task": {"go", []map[string]any{{"stage.set": "done"}}, "declare an outcome"},
+		"starts a run":   {"go", []map[string]any{{"run.start": map[string]any{"node": "review"}}}, "still working"},
+		"does nothing":   {"go", nil, "declare its effects"},
+		"is an outcome":  {"approve", note, "both an outcome and an action"},
+		"is no name":     {"a b", note, "becomes a tool"},
+	} {
+		def := sampleDefinition(t)
+		rev := def.Workflow.Nodes["review"]
+		rev.Actions = map[string]core.ActionSpec{tc.action: {Do: tc.do}}
+		def.Workflow.Nodes["review"] = rev
+		if _, err := core.Compile(def, testRegistry()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("an action that %s: %v, want %q", name, err, tc.want)
+		}
 	}
 }

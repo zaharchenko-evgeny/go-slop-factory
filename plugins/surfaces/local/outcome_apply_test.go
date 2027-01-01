@@ -160,3 +160,38 @@ func TestRulesAfterAnOutcomeDoNotWaitForOtherAgents(t *testing.T) {
 		t.Fatalf("task = stage %q labels %v, runs %+v", task.Stage, trackerkit.Labels(task), f.runs())
 	}
 }
+
+// An action applies at once and every time the agent calls it, and the run goes on to its outcome. A
+// call after the outcome moved the task fails, so the agent learns that it changed nothing.
+func TestActionsApplyBeforeTheRunEnds(t *testing.T) {
+	f := newFixture(t, devScript)
+	sent := f.inbox()
+	late := filepath.Join(t.TempDir(), "late")
+	f.setAgent("first", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
+		"command": `set -e
+factory do tell --text one
+factory do tell --text two
+factory do mark
+grep -q checked "` + f.tasksDir + `/T-1.md"
+factory outcome ok
+factory do tell --text three 2>"` + late + `" || echo "exit $?" >>"` + late + `"`}})
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "first", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+			Config:   map[string]any{"output": "read-only"},
+			Outcomes: map[string]core.OutcomeSpec{"ok": {Do: effects{{"stage.set": "done"}}}},
+			Actions:  map[string]core.ActionSpec{"tell": {Do: notify("$run.text")}, "mark": {Do: effects{{"label.set": "checked"}}}}}},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if task := f.task(); task.Stage != "done" || !trackerkit.HasLabel(task, "checked") || succeeded(f.runs(), "first", "T-1") != 1 {
+		t.Fatalf("task = stage %q labels %v, runs %+v", task.Stage, trackerkit.Labels(task), f.runs())
+	}
+	if got := sent(); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("messages = %q", got)
+	}
+	if b, _ := os.ReadFile(late); !strings.Contains(string(b), "applied nothing") || !strings.Contains(string(b), "exit 10") {
+		t.Fatalf("a late action answered %q", b)
+	}
+}

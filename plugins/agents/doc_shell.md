@@ -34,6 +34,7 @@ Runs `sh -c <settings.command>`. Use it for tests and scripted nodes.
 - An empty `command` fails the run.
 - MCP servers are not supported. No config file is written.
 - The command reports its outcome synchronously via `factory outcome <name> [flags]`.
+- `factory do <action> [flags]` applies an action of the node while the script goes on.
 - On a node that declares outcomes, exiting 0 reports none of them: call `factory outcome`. On a node without a task and without outcomes, exit 0 is `done` and any other code is `failed`, so a script can gate an `after:` node.
 
 ## Example

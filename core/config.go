@@ -256,6 +256,8 @@ type NodeSpec struct {
 	When         string                 `yaml:"when,omitempty" json:"when,omitempty"`
 	Settings     map[string]any         `yaml:"settings,omitempty" json:"settings,omitempty"`
 	Outcomes     map[string]OutcomeSpec `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	// Actions are the effects the agent may apply while it works, by name. See ActionSpec.
+	Actions map[string]ActionSpec `yaml:"actions,omitempty" json:"actions,omitempty"`
 	// Config holds the node keys that a domain claims in Domain.NodeKeys; read them with Decode.
 	Config map[string]any `yaml:",inline" json:"config,omitempty"`
 }
@@ -270,6 +272,15 @@ type OutcomeSpec struct {
 	If          string           `yaml:"if,omitempty" json:"if,omitempty"`
 	Else        string           `yaml:"else,omitempty" json:"else,omitempty"`
 	Do          []map[string]any `yaml:"do,omitempty" json:"do,omitempty"`
+}
+
+// ActionSpec describes what effects apply each time a running agent calls a named action. Unlike an
+// outcome it leaves the agent working, so it may neither move the task nor start or cancel a run.
+type ActionSpec struct {
+	// Description tells the agent when to use the action.
+	Description string           `yaml:"description,omitempty" json:"description,omitempty"`
+	If          string           `yaml:"if,omitempty" json:"if,omitempty"`
+	Do          []map[string]any `yaml:"do" json:"do"`
 }
 
 // EffectiveEnvironments resolves which environments a node applies to.

@@ -93,6 +93,7 @@ func workflowInfo(def core.Definition, cw *core.CompiledWorkflow) WorkflowInfo {
 			When:         n.When,
 			Output:       string(vcs.NodeOutput(n)),
 			Outcomes:     nonNil(sortedKeys(n.Outcomes)),
+			Actions:      sortedKeys(n.Actions),
 		})
 		for _, oc := range sortedKeys(n.Outcomes) {
 			for _, to := range stageSets(n.Outcomes[oc].Do) {

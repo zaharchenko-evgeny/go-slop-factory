@@ -33,6 +33,10 @@ nodes:
       done:
         do:
           - state.set: { key: estimate, value: $run.estimate }
+    actions:                 # factory do progress --text "...", while the agent works
+      progress:
+        do:
+          - comment.put: $run.text
 stages:
   waiting:
     approval:                # <userTask id="approval">
@@ -43,6 +47,8 @@ rules:
       - notify: { title: $task.title, text: The request is ready. }
 ```
 
+- An outcome takes a flow out of the step. An action takes none: the task stays in the step and its agent goes
+  on working.
 - The diagram adds the moves between stages. `stage.set`, `after` and `when` in these entries are errors.
 - The ID is the stage that people see on the task, so an ID made up by the editor, such as
   `Activity_0x1y2z3`, is an error. Set a readable one in the properties panel.

@@ -120,9 +120,10 @@ func TestOutcomesLeadTheTask(t *testing.T) {
 <boundaryEvent id="stuck" attachedToRef="a"><errorEventDefinition errorRef="err"/></boundaryEvent><textAnnotation id="n"/>`,
 		flow("1", "s", "a"), flow("2", "a", "merge"), flow("3", "merge", "g"), flow("4", "g", "no", `outcome == "rejected"`), flow("else", "g", "b"),
 		flow("5", "stuck", "no"), flow("6", "b", "done")}
-	cw := compile(t, `nodes: { a: { agent: bot, outcomes: { ok: { do: [{ label.set: seen }] } } }, b: { agent: bot } }`, process...)
+	cw := compile(t, `nodes: { a: { agent: bot, outcomes: { ok: { do: [{ label.set: seen }] } }, actions: { mark: { do: [{ label.set: half }] } } }, b: { agent: bot } }`, process...)
 	want(t, "start", decide(cw, "a", 0, nil, changed()), "run.start a")
 	want(t, "declared outcome takes the default flow", decide(cw, "a", 0, nil, finished("a", "ok")), "label.set seen", "stage.set b")
+	want(t, "an action leaves the task in its step", decide(cw, "a", 0, nil, core.Event{Kind: core.EventRunAction, Data: map[string]any{"node": "a", "action": "mark"}}), "label.set half")
 	want(t, "named outcome", decide(cw, "a", 0, nil, finished("a", "rejected")), "stage.set no")
 	want(t, "error event", decide(cw, "a", 0, nil, finished("a", "blocked")), "stage.set no")
 	want(t, "undeclared outcome", decide(cw, "a", 0, nil, finished("a", "done")))

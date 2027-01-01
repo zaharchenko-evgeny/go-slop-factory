@@ -59,7 +59,7 @@ func (s *Surface) serve(cw *core.CompiledWorkflow, env string, t core.CompiledTr
 	if t.IsRule() {
 		// Air applies rules to the event of a run it hosts or of a probe, so only core's own run events and pollable kinds reach them.
 		switch kind {
-		case core.EventRunFinished, core.EventRunLost, core.EventManual:
+		case core.EventRunFinished, core.EventRunAction, core.EventRunLost, core.EventManual:
 			return native("applied by the run's own report"), nil
 		}
 		return s.bridgedOrNot(cw, kind), nil

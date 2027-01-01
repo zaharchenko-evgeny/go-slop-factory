@@ -12,6 +12,7 @@ import (
 const (
 	EventStageChanged = "stage.changed"
 	EventRunFinished  = "run.finished"
+	EventRunAction    = "run.action"
 	EventRunLost      = "run.lost"
 	EventRunActive    = "run.active"
 	EventScheduleTick = "schedule.tick"

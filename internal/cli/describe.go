@@ -201,8 +201,17 @@ func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jso
 	if cliDesc.When != "" {
 		fmt.Fprintf(a.Stdout, "when: %s\n", cliDesc.When)
 	}
-	fmt.Fprintln(a.Stdout, "outcomes:")
-	for _, o := range cliDesc.Outcomes {
+	a.writeReports("outcomes", cliDesc.Outcomes)
+	if len(cliDesc.Actions) > 0 {
+		a.writeReports("actions", cliDesc.Actions)
+	}
+	return nil
+}
+
+// writeReports prints the outcomes or the actions of a node.
+func (a *App) writeReports(title string, list []core.OutcomeDescription) {
+	fmt.Fprintf(a.Stdout, "%s:\n", title)
+	for _, o := range list {
 		guard := ""
 		if o.If != "" {
 			guard = fmt.Sprintf(" (if: %s", o.If)
@@ -228,7 +237,6 @@ func (a *App) writeNodeDescription(cw *core.CompiledWorkflow, target string, jso
 		}
 		fmt.Fprintf(a.Stdout, "    cmd:    %s\n", o.Command)
 	}
-	return nil
 }
 
 // cliNodeDescription is the `factory --json describe --node` answer: core.DescribeNode plus the node's
@@ -241,6 +249,7 @@ type cliNodeDescription struct {
 	Environments []string                  `json:"environments,omitempty"`
 	Settings     map[string]any            `json:"settings,omitempty"`
 	Outcomes     []core.OutcomeDescription `json:"outcomes"`
+	Actions      []core.OutcomeDescription `json:"actions,omitempty"`
 	Instructions string                    `json:"instructions"`
 }
 
@@ -253,6 +262,7 @@ func formatNodeDescription(cw *core.CompiledWorkflow, desc core.NodeDescription,
 		Environments: desc.Environments,
 		Settings:     desc.Settings,
 		Outcomes:     desc.Outcomes,
+		Actions:      desc.Actions,
 		Instructions: runtimekit.RenderNodeInstructions(desc, launchStage, ask),
 	}
 }

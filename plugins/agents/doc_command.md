@@ -48,7 +48,7 @@ Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `F
 
 - A missing `binary` fails the run.
 - `mcp_format` with MCP servers needs a config directory; an unsupported format fails the run.
-- The process reports its outcome synchronously via `factory outcome <name> [flags]`.
+- The process reports its outcome synchronously via `factory outcome <name> [flags]`, and applies actions of the node on the way with `factory do <action> [flags]`.
 
 ## Session resume
 
