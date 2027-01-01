@@ -68,8 +68,8 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 	case runErr != nil:
 		result.State = core.RunStateFailed
 		rep = &core.OutcomeReport{Node: meta.Node, Outcome: failedOutcome, Note: runErr.Error()}
-	case ref.ID == "":
-		// A taskless run reports done by exiting 0, so its after: chain starts.
+	case ref.ID == "" && len(d.def.Workflow.Nodes[meta.Node].Outcomes) == 0:
+		// Nothing to report: exiting 0 is done, and the after: chain starts.
 		rep = &core.OutcomeReport{Node: meta.Node, Outcome: "done"}
 	case out != nil && out.evidenceStage != "":
 		return result, &core.Delivery{
@@ -83,18 +83,31 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 			},
 		}
 	default:
-		// The agent applied its outcome itself with `factory outcome`.
+		// The agent applied its outcome itself with `factory outcome`, all but the run.start effects.
+		// A moved stage starts its own nodes; else the run.finished below starts the next ones.
 		result.Outcome = "done"
-		return result, nil
+		if out != nil && out.stageMoved {
+			return result, nil
+		}
+		return result, d.finishedDelivery(bg, meta, result, &core.OutcomeReport{Node: meta.Node}, true)
 	}
 	result.Outcome, result.Note = rep.Outcome, rep.Note
-	return result, &core.Delivery{
+	return result, d.finishedDelivery(bg, meta, result, rep, false)
+}
+
+// finishedDelivery is the run.finished delivery of a run. applied marks one whose agent applied the
+// outcome itself, so the event only starts nodes.
+func (d *driver) finishedDelivery(ctx context.Context, meta runtimekit.RunMeta, result runtimekit.RunResult, rep *core.OutcomeReport, applied bool) *core.Delivery {
+	data := runtimekit.FinishedData(meta, map[string]any{"node": meta.Node, "outcome": rep.Outcome, "run_id": string(meta.RunID),
+		"launch_stage": meta.Stage, "run_state": string(result.State)})
+	if applied {
+		data[core.DataApplied] = true
+	}
+	return &core.Delivery{
 		Event: core.Event{
-			Key: runFinishedKey(runID), Kind: core.EventRunFinished, Environment: envName, Task: ref, At: result.At,
-			Data: map[string]any{"node": meta.Node, "outcome": rep.Outcome, "run_id": string(runID),
-				"launch_stage": meta.Stage, "run_state": string(result.State)},
+			Key: runFinishedKey(meta.RunID), Kind: core.EventRunFinished, Environment: meta.Environment, Task: meta.Task, At: result.At, Data: data,
 		},
-		Run: d.runFacts(bg, ref, runID, rep),
+		Run: d.runFacts(ctx, meta.Task, meta.RunID, rep),
 	}
 }
 
@@ -131,7 +144,7 @@ func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSessi
 			perr := d.publish(publishCtx, run, *publication)
 			cancel()
 			if perr != nil {
-				result, delivery = d.failedPublication(bg, run, result, delivery, perr)
+				result, delivery = d.failedPublication(bg, meta, result, perr)
 			}
 		}
 		if usage, ok := d.j.(runtimekit.UsageRecorder); ok && !result.Usage.IsZero() {
@@ -164,20 +177,10 @@ func (d *driver) completeAgent(runCtx context.Context, sess *runtimekit.RunSessi
 }
 
 // failedPublication turns a succeeded run whose publication failed into a failed one.
-func (d *driver) failedPublication(ctx context.Context, run runtimekit.RunRecord, result runtimekit.RunResult, _ *core.Delivery, cause error) (runtimekit.RunResult, *core.Delivery) {
+func (d *driver) failedPublication(ctx context.Context, meta runtimekit.RunMeta, result runtimekit.RunResult, cause error) (runtimekit.RunResult, *core.Delivery) {
 	note := fmt.Sprintf("publication failed: %v", cause)
-	result.State, result.Outcome, result.Note = core.RunStateFailed, failedOutcome, note
-	ref := core.TaskRef{Tracker: run.Tracker, ID: run.TaskID}
-	rep := &core.OutcomeReport{Node: run.Node, Outcome: failedOutcome, Note: note}
-	dl := &core.Delivery{
-		Event: core.Event{
-			Key: runFinishedKey(run.RunID), Kind: core.EventRunFinished, Environment: run.Environment, Task: ref, At: time.Now().UTC(),
-			Data: map[string]any{"node": run.Node, "outcome": failedOutcome, "run_id": string(run.RunID),
-				"launch_stage": run.Stage, "run_state": string(core.RunStateFailed)},
-		},
-		Run: d.runFacts(ctx, ref, run.RunID, rep),
-	}
-	return result, dl
+	result.State, result.Outcome, result.Note, result.At = core.RunStateFailed, failedOutcome, note, time.Now().UTC()
+	return result, d.finishedDelivery(ctx, meta, result, &core.OutcomeReport{Node: meta.Node, Outcome: failedOutcome, Note: note}, false)
 }
 
 // refuseCancelledRun stops a launch whose run another driver cancelled meanwhile.

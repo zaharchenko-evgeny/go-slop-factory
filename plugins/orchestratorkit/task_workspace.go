@@ -221,16 +221,23 @@ func (d *driver) readPreWriteHead(ws runtimekit.Workspace, hostPreHead string) s
 	return strings.Join(lines, "\n")
 }
 
-// agentOutput is a collected run with the stage its evidence moves the task to, when it does.
+// runVerdict is how an accepted run left its task: the agent moved the stage, or the stage evidence
+// holds and moves the task to evidenceStage. Both are zero for a run that did neither.
+type runVerdict struct {
+	stageMoved    bool
+	evidenceStage string
+}
+
+// agentOutput is a collected run with its verdict.
 type agentOutput struct {
 	runtimekit.RunOutput
-	evidenceStage string
+	runVerdict
 }
 
 // checkRunResult accepts a run that exited 0 when it is taskless, when its agent moved the task with
 // `factory outcome`, when stage evidence holds (returned as the stage to move to), or when its node
 // has an outcome that does not move the stage. A run that did none of these failed.
-func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) (string, error) {
+func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, preHead string, out *runtimekit.RunOutput) (runVerdict, error) {
 	bg := context.WithoutCancel(ctx)
 	var fresh *core.Facts
 	if meta.Task.ID != "" {
@@ -238,20 +245,20 @@ func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws
 			fresh = &f
 			if d.agentMovedStage(bg, meta, f) && out.State == core.RunStateSucceeded {
 				d.s.logf("run %s: done node=%s (stage moved %s -> %s)", meta.RunID, meta.Node, meta.Stage, f.Task.Stage)
-				return "", nil
+				return runVerdict{stageMoved: true}, nil
 			}
 		}
 	}
 	if out.State != core.RunStateSucceeded {
 		msg := tail(out.Stderr+out.Stdout, 600)
 		if isTransientRunOutput(out.Stderr, out.Stdout) {
-			return "", fmt.Errorf("%w: agent run %s (exit %d): %s", errInfraLaunch, out.State, out.ExitCode, msg)
+			return runVerdict{}, fmt.Errorf("%w: agent run %s (exit %d): %s", errInfraLaunch, out.State, out.ExitCode, msg)
 		}
 		d.s.logf("run %s: failed node=%s state=%s exit=%d: %s", meta.RunID, meta.Node, out.State, out.ExitCode, msg)
-		return "", fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, msg)
+		return runVerdict{}, fmt.Errorf("agent run %s (exit %d): %s", out.State, out.ExitCode, msg)
 	}
 	if meta.Task.ID == "" {
-		return "", nil
+		return runVerdict{}, nil
 	}
 	if fresh != nil {
 		pre := d.readPreWriteHead(ws, preHead)
@@ -263,19 +270,19 @@ func (d *driver) checkRunResult(ctx context.Context, meta runtimekit.RunMeta, ws
 		if effs, traces := core.ReconcileDecide(d.cw, *fresh, meta.Environment, time.Now().UTC()); len(effs) > 0 && len(traces) > 0 && strings.HasPrefix(traces[0].RuleID, "reconcile:evidence:") {
 			if next := trackerkit.ArgValue(effs[0]); next != "" {
 				d.s.logf("run %s: done node=%s (evidence satisfied -> %s)", meta.RunID, meta.Node, next)
-				return next, nil
+				return runVerdict{evidenceStage: next}, nil
 			}
 		}
 	}
 	if !nodeAlwaysMovesStage(d.cw, meta.Node) {
 		d.s.logf("run %s: done node=%s", meta.RunID, meta.Node)
-		return "", nil
+		return runVerdict{}, nil
 	}
 	if isTransientRunOutput(out.Stderr, out.Stdout) {
-		return "", fmt.Errorf("%w: agent interrupted by transient network/auth error: %s", errInfraLaunch, tail(out.Stderr+out.Stdout, 300))
+		return runVerdict{}, fmt.Errorf("%w: agent interrupted by transient network/auth error: %s", errInfraLaunch, tail(out.Stderr+out.Stdout, 300))
 	}
 	d.s.logf("run %s: no transition node=%s", meta.RunID, meta.Node)
-	return "", errors.New("agent finished without reporting an outcome or satisfying stage evidence")
+	return runVerdict{}, errors.New("agent finished without reporting an outcome or satisfying stage evidence")
 }
 
 func effectKindsSummary(tr *core.TickResult) string {

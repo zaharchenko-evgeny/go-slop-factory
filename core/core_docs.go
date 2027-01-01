@@ -175,7 +175,8 @@ Map name -> agent node:
 - agent: a key of factory.yaml agents (required).
 - environment / environments: where the node runs; else settings.environments, else all.
 - on: event kinds that start it; schedule (+ timezone) adds schedule.tick; webhook: <name>
-  starts it on that webhook; after: [node] starts it when those nodes finish.
+  starts it on that webhook; after: [node] starts it when those nodes finish
+  without moving the stage (not when they fail). It does not see which outcome they reported.
 - filters, when: extra start conditions; when is CEL.
 - output: read-only | create-pr | push-to-source | push-to-new-branch | as-instructed
   (+ results_branch_prefix). create-pr needs the environment's branch_pattern.
@@ -342,7 +343,7 @@ func effectsGuide(r *Registry) string {
 
 var eventDocs = []struct{ kind, desc string }{
 	{EventStageChanged, "task moved to another stage"},
-	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage)"},
+	{EventRunFinished, "agent run finished (data: node, outcome, run_id, launch_stage; applied: the run applied its own outcome, so outcome is empty and only run.start effects follow; started_by: the event behind a run without a task)"},
 	{EventRunLost, "agent run disappeared without an outcome"},
 	{EventScheduleTick, "cron tick for nodes with schedule:"},
 	{EventManual, "manual trigger (factory run / tick)"},

@@ -1471,6 +1471,7 @@ nodes:
     outcomes:
       proposed: {}
       nothing: {}
+      tagged: { do: [{ label.set: seen }] }
 `,
 	})
 	t.Setenv("FACTORY_NODE", "retro")
@@ -1485,5 +1486,12 @@ nodes:
 	}
 	if _, _, err := runCLI(t, "-C", dir, "outcome", "bogus"); err == nil {
 		t.Fatal("expected unknown outcome on scheduled node to fail")
+	}
+	// An effect that needs a task cannot apply, in a run or outside one: the agent must learn it.
+	for _, runID := range []string{"", "run-1"} {
+		t.Setenv("FACTORY_RUN_ID", runID)
+		if _, _, err := runCLI(t, "-C", dir, "outcome", "tagged"); err == nil || !strings.Contains(err.Error(), "label.set needs a task") {
+			t.Fatalf("run %q: label.set without a task: %v", runID, err)
+		}
 	}
 }

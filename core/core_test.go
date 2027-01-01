@@ -437,6 +437,22 @@ func TestNodeAfterAndOutput(t *testing.T) {
 		t.Fatalf("after step-a: got %+v, want run.start step-b", effs)
 	}
 
+	// A run that applied its outcome itself still starts step-b, and nothing else is decided again.
+	withOutcome := baseDef()
+	stepA := withOutcome.Workflow.Nodes["step-a"]
+	stepA.Outcomes = map[string]core.OutcomeSpec{"ok": {Do: []map[string]any{{"stage.set": "done"}}}}
+	withOutcome.Workflow.Nodes["step-a"] = stepA
+	withOutcome.Workflow.Rules = append(withOutcome.Workflow.Rules, core.RawRule{ID: "any-finish", On: []string{core.EventRunFinished}, Do: []map[string]any{{"stage.set": "done"}}})
+	cw, err = core.Compile(withOutcome, testRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := core.Event{Key: "f2", Kind: core.EventRunFinished, Environment: "main", Data: map[string]any{"node": "step-a", "outcome": "", core.DataApplied: true}}
+	effs, _ = core.Decide(cw, facts, finished)
+	if len(effs) != 1 || effs[0].Kind != core.EffectRunStart || effs[0].Args["node"] != "step-b" {
+		t.Fatalf("applied outcome of step-a: got %+v, want only run.start step-b", effs)
+	}
+
 	// Reject unknown after node and invalid output mode.
 	badAfter := baseDef()
 	badAfter.Workflow.Nodes["step-b"] = core.NodeSpec{Agent: "bot", After: []string{"ghost"}}

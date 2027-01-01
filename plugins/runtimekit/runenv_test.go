@@ -7,10 +7,10 @@ import (
 
 func TestRunEnvRoundTrip(t *testing.T) {
 	want := RunEnv{Dir: "/def", Surface: "local", Env: "main", Tracker: "issues", Task: "42", Node: "dev", Stage: "ready",
-		RunID: "run-1", Branch: "factory/42", SkillsDir: "/skills", AskSocket: "/ask.sock"}
+		RunID: "run-1", Branch: "factory/42", SkillsDir: "/skills", AskSocket: "/ask.sock", Event: `{"kind":"webhook"}`}
 	env := map[string]string{}
 	want.Apply(env)
-	if len(env) != 11 || env[EnvTask] != "42" || env[EnvBranch] != "factory/42" {
+	if len(env) != 12 || env[EnvTask] != "42" || env[EnvBranch] != "factory/42" {
 		t.Fatalf("Apply = %v", env)
 	}
 	if got := ReadRunEnv(func(k string) string { return env[k] }); got != want {

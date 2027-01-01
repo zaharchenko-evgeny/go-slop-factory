@@ -26,8 +26,11 @@ func printTickResult(w io.Writer, res *core.TickResult) {
 	if res.DryRun {
 		mode = "dry-run"
 	}
-	fmt.Fprintf(w, "task=%s env=%s stage=%s (%s: %d/%d effects)\n",
-		res.Event.Task, res.Event.Environment, res.Facts.Task.Stage, mode, res.Applied, len(res.Effects))
+	subject := fmt.Sprintf("task=%s env=%s stage=%s", res.Event.Task, res.Event.Environment, res.Facts.Task.Stage)
+	if res.Event.Task.ID == "" && res.Event.Kind == core.EventRunFinished {
+		subject = fmt.Sprintf("node=%v outcome=%v env=%s", res.Event.Data["node"], res.Event.Data["outcome"], res.Event.Environment)
+	}
+	fmt.Fprintf(w, "%s (%s: %d/%d effects)\n", subject, mode, res.Applied, len(res.Effects))
 	for _, tr := range res.Traces {
 		if tr.Matched {
 			fmt.Fprintf(w, "  matched rule: %s\n", tr.RuleID)

@@ -17,6 +17,8 @@ type RuleTrace struct {
 }
 
 // Decide is the pure core decision function: zero I/O, fail-closed CEL, natural keys, commit-last ordering.
+// A run.finished event marked DataApplied decides only run.start effects (and the limit effects that
+// replace a refused start): the run already applied the rest.
 func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace) {
 	if wf == nil {
 		return nil, nil
@@ -35,6 +37,7 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 	if now.IsZero() {
 		now = time.Now()
 	}
+	startsOnly := outcomeApplied(ev)
 	vars := buildCELVars(wf, facts, ev, now)
 
 	var effects []Effect
@@ -59,6 +62,9 @@ func Decide(wf *CompiledWorkflow, facts Facts, ev Event) ([]Effect, []RuleTrace)
 		}
 		for _, cef := range rule.Do {
 			eff := instantiateEffect(wf, cef, facts, ev)
+			if startsOnly && eff.Kind != EffectRunStart {
+				continue
+			}
 			if eff.Kind == EffectRunStart {
 				if kind, reason, exceeded := checkRunLimits(wf, facts, eff); exceeded {
 					traces = append(traces, RuleTrace{RuleID: "limit:" + kind, Matched: true, Reason: reason})

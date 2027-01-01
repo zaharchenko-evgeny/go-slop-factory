@@ -42,7 +42,7 @@ Runs any CLI or script as the agent. The binary and its arguments come from `set
 
 ## Environment
 
-Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`, `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env`, `environments.<env>.env`, and `agents.<name>.env`.
+Same as the other harnesses: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`, `FACTORY_EVENT` (a run without a task: the JSON of the event that began it), `GIT_TERMINAL_PROMPT=0`, resolved git identity (`defaults.git`, else host `GIT_*` env or `git config` in the factory definition directory, else `factory <factory@localhost>`), plus `defaults.env`, `environments.<env>.env`, and `agents.<name>.env`.
 
 ## Caveats
 

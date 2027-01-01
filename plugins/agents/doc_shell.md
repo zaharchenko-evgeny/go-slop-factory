@@ -18,6 +18,7 @@ Runs `sh -c <settings.command>`. Use it for tests and scripted nodes.
 ## Environment
 
 - Set on every run: `FACTORY_DIR`, `FACTORY_SURFACE`, `FACTORY_ENV`, `FACTORY_TRACKER`, `FACTORY_TASK`, `FACTORY_NODE`, `FACTORY_STAGE`, `FACTORY_RUN_ID`, `FACTORY_SKILLS_DIR`.
+- A run without a task (webhook, schedule, or an `after:` node behind one) also gets `FACTORY_EVENT`: the JSON of the event that began the chain, `{"kind", "at", "data"}`. Over 64 KiB, `data` is dropped and `"truncated": true` is set. It is untrusted: quote it, never evaluate it.
 - The local surface also sets `GIT_TERMINAL_PROMPT=0` and a git identity (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`) from `defaults.git`, else host `GIT_*` env or `git config` evaluated in the factory definition directory, falling back to `factory <factory@localhost>`.
 - `defaults.env`, `environments.<env>.env`, and `agents.<name>.env` add variables: `value`, else the host variable of the same name. A `required` variable that is unset fails the run.
 - Executors pass only an allowlist of host variables. Put agent credentials in `executors.<name>.secrets` or `env`, or in `defaults.env`.
@@ -33,6 +34,7 @@ Runs `sh -c <settings.command>`. Use it for tests and scripted nodes.
 - An empty `command` fails the run.
 - MCP servers are not supported. No config file is written.
 - The command reports its outcome synchronously via `factory outcome <name> [flags]`.
+- On a node that declares outcomes, exiting 0 reports none of them: call `factory outcome`. On a node without a task and without outcomes, exit 0 is `done` and any other code is `failed`, so a script can gate an `after:` node.
 
 ## Example
 

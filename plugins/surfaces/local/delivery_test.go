@@ -204,15 +204,14 @@ func TestFailedTasklessCompletionDoesNotCancelItsSibling(t *testing.T) {
 	f.slowPoll()
 	f.writeTask("T-1", "Add main", "done")
 	f.def.Factory.Config["webhooks"] = map[string]any{"deploy": map[string]any{}}
-	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": doneScript}})
-	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell",
-		Settings: map[string]any{"command": `sleep 1; factory outcome done`}})
+	f.setAgent("fast", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `true`}})
+	f.setAgent("slow", runtimekit.AgentSpec{Role: "dev", Harness: "shell", Settings: map[string]any{"command": `sleep 1`}})
 	f.def.Workflow = core.WorkflowConfig{
 		Stages: core.StagesConfig{Final: []string{"done"}},
+		// boom has no task to apply to, so processing fast's run.finished fails.
+		Rules: []core.RawRule{{ID: "boom", On: []string{core.EventRunFinished}, When: `event.node == "fast"`, Do: effects{{"boom": map[string]any{}}}}},
 		Nodes: map[string]core.NodeSpec{
-			// boom has no task to apply to, so processing fast's run.finished fails.
-			"fast": {Agent: "fast", Config: map[string]any{"webhook": "deploy", "output": "read-only"},
-				Outcomes: map[string]core.OutcomeSpec{"done": {Do: effects{{"boom": map[string]any{}}}}}},
+			"fast": {Agent: "fast", Config: map[string]any{"webhook": "deploy", "output": "read-only"}},
 			"slow": {Agent: "slow", Config: map[string]any{"webhook": "deploy", "output": "read-only"}},
 		},
 	}

@@ -51,20 +51,13 @@ func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw
 		rep.Data = o.data
 	}
 	run := runtimekit.ReadRunEnv(os.Getenv)
-	inRun := run.RunID != ""
-	tasklessNode := cw != nil && rep.Node != "" && cw.NodeTaskless(rep.Node)
-	if (inRun || tasklessNode) && o.taskArg == "" {
-		// A taskless run (in-process or Air scheduled/webhook routine) has no task state to update;
-		// validate declared outcome inputs and report cleanly.
-		if cw != nil && rep.Node != "" && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) > 0 {
-			if err := core.ValidateOutcomeInputs(cw, rep.Node, rep.Outcome, rep.Note, rep.Data); err != nil {
-				return &ExitError{Code: 2, Err: err}
-			}
-		}
+	taskless := o.taskArg == "" && rep.Node != "" && (run.RunID != "" || cw != nil && cw.NodeTaskless(rep.Node))
+	if taskless && cw != nil && len(cw.Definition.Workflow.Nodes[rep.Node].Outcomes) == 0 {
+		// The node declares no outcomes, so there is nothing to apply: exiting 0 finishes the run.
 		if jsonOut {
-			return json.NewEncoder(a.Stdout).Encode(map[string]any{"node": rep.Node, "outcome": rep.Outcome, "applied": 0})
+			return writeJSON(a.Stdout, map[string]any{"node": rep.Node, "outcome": rep.Outcome, "applied": 0})
 		}
-		fmt.Fprintf(a.Stdout, "node=%s outcome=%s (taskless)\n", rep.Node, rep.Outcome)
+		fmt.Fprintf(a.Stdout, "node=%s outcome=%s: the node declares no outcomes, nothing to apply\n", rep.Node, rep.Outcome)
 		return nil
 	}
 	if cw != nil && rep.Node != "" {
@@ -72,7 +65,7 @@ func (a *App) reportOutcome(ctx context.Context, dir, surfaceOverride string, cw
 			return &ExitError{Code: 2, Err: err}
 		}
 	}
-	if o.taskArg == "" || rep.Node == "" {
+	if !taskless && (o.taskArg == "" || rep.Node == "") {
 		return &ExitError{Code: 2, Err: errors.New("outside an agent run, factory outcome needs --task ID and --node NODE")}
 	}
 	return a.applyOutcome(ctx, dir, firstNonEmpty(surfaceOverride, run.Surface), o, rep, run.RunID, jsonOut)
@@ -316,7 +309,9 @@ func (a *App) applyOutcome(ctx context.Context, dir, surfaceOverride string, o *
 	return a.printSubmit(d.Event.Key, res, jsonOut)
 }
 
-// applyOutcomeInRun applies the running agent's outcome straight to the tracker and VCS. The surface
+// applyOutcomeInRun applies the running agent's outcome at once: to the tracker and VCS, and for a run
+// without a task to whatever its effects target (a notification, a webhook). run.start effects are left
+// to the driver, which starts the next nodes when this run ends (core.DataApplied). The surface
 // drives the task while it waits for this run, so a Submit would only queue the outcome; the
 // launch_stage guard of the outcome rules drops one the task already moved past. The driver owns the
 // run's observer session, so this path records none.

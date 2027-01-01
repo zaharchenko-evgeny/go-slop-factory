@@ -26,13 +26,18 @@ import (
 // The run.finished delivery is accepted before FinishRun, so a run that leaves the active state
 // always has its outcome durable; it is returned claimed.
 func (d *driver) execRun(runCtx context.Context, runID core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts) (*core.Delivery, error) {
+	return d.startRun(runCtx, runID, envName, ref, eff, facts, nil)
+}
+
+// startRun is execRun for a run that startedBy describes, nil for a run of a task.
+func (d *driver) startRun(runCtx context.Context, runID core.RunID, envName string, ref core.TaskRef, eff core.Effect, facts core.Facts, startedBy map[string]any) (*core.Delivery, error) {
 	nodeName, _ := eff.Args["node"].(string)
 	branchOverride := str(eff.Args["branch"])
 	id := d.identify(nodeName)
 	meta := runtimekit.RunMeta{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
-		Executor: d.exName, StartKey: eff.Key,
+		Executor: d.exName, StartKey: eff.Key, StartedBy: startedBy,
 	}
 	return d.runAgent(runCtx, meta, facts, branchOverride)
 }
@@ -186,6 +191,21 @@ func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.
 	run.Apply(env)
 }
 
+// runEnv is the declared environment of agent plus the run binding and, without a task, the start event.
+func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent, branch string) (map[string]string, error) {
+	env, err := agentEnv(ctx, d.def, meta.Environment, agent)
+	if err != nil {
+		return nil, err
+	}
+	startEvent, err := runtimekit.RenderStartEvent(meta.StartedBy)
+	if err != nil {
+		return nil, err
+	}
+	d.runIdentityEnv(env, meta.Environment, meta.Task, meta.Stage, meta.Node, meta.RunID, branch)
+	runtimekit.RunEnv{Event: startEvent}.Apply(env)
+	return env, nil
+}
+
 // agentRunLimit is the agent run's time budget: the workflow limit plus a waiting ask.
 func agentRunLimit(limits core.LimitsConfig, askPol askkit.AskPolicy) time.Duration {
 	if limits.RunTimeoutMinutes <= 0 {
@@ -223,11 +243,10 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
 		return out, err
 	}
-	env, err := agentEnv(ctx, d.def, envName, resolved.Agent)
+	env, err := d.runEnv(ctx, meta, resolved.Agent, branch)
 	if err != nil {
 		return out, err
 	}
-	d.runIdentityEnv(env, envName, meta.Task, meta.Stage, nodeName, runID, branch)
 	if askPol.Enabled && meta.Task.ID != "" {
 		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
 			if ev.Environment == "" {
@@ -313,7 +332,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if parsed, ok := d.parseRunUsage(harness, runID, out.RunOutput); ok {
 		out.Usage = parsed
 	}
-	out.evidenceStage, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
+	out.runVerdict, err = d.checkRunResult(ctx, meta, ws, preHead, &out.RunOutput)
 	return out, err
 }
 
