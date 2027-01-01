@@ -1,0 +1,45 @@
+settings:
+  limits: { agent_runs_per_ticket: 10, run_timeout_minutes: 30 }
+
+stages:
+  final: [done]
+  working:
+    scope: { node: scope, timeout: 2h }
+    build: { node: build, timeout: 2h }
+    review: { node: review, timeout: 2h }
+
+nodes:
+  scope:
+    agent: scout
+    on: [stage.changed]
+    when: task.stage == "scope"
+    output: read-only
+    outcomes:
+      done:
+        do:
+          - comment.put: $run.summary
+          - stage.set: build
+  build:
+    agent: developer
+    on: [stage.changed]
+    when: task.stage == "build"
+    output: push-to-new-branch
+    outcomes:
+      done:
+        do:
+          - comment.put: $run.summary
+          - stage.set: review
+  review:
+    agent: reviewer
+    on: [stage.changed]
+    when: task.stage == "review"
+    output: read-only
+    outcomes:
+      approve:
+        do:
+          - comment.put: $run.summary
+          - stage.set: done
+      changes:
+        do:
+          - comment.put: $run.summary
+          - stage.set: build

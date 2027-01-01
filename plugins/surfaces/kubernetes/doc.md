@@ -82,6 +82,7 @@ The loop touches `<state>/heartbeat` at the start and end of every pass. The liv
 
 ## Caveats
 
+- A fresh agent pod has no settings of the agent CLIs, and Claude Code then refuses most commands because nobody can approve them. Ship the settings with the definition, as [docs/kubernetes](../../../docs/kubernetes) does.
 - The orchestrator needs `pods/exec` in its namespace. Run agents in a dedicated namespace. Anyone who can exec into the orchestrator pod can read every token it holds.
 - A `sqlite` or `markdown` tracker lives on the PVC, where agent pods cannot read it, so `factory ask --wait` fails in agent pods. `plan` warns about it.
 - The definition mount is read-only. Nothing may write into the definition directory.
