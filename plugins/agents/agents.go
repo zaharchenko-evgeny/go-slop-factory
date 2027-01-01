@@ -86,7 +86,8 @@ var (
 		session:  assignedSession,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			// Claude Code has no reasoning flag in this adapter; --effort is passed when set.
-			args := []string{"-p", "--output-format", "json"}
+			// stream-json logs every step of the agent, not only its result; print mode needs --verbose for it.
+			args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 			args = appendFlag(args, "--model", s.Model)
 			args = appendFlag(args, "--effort", s.Reasoning)
 			if s.ResumeSessionID != "" {
@@ -96,7 +97,7 @@ var (
 		},
 		mcpFormat: runtimekit.MCPFormatTyped,
 		mcpFlag:   func(p string) []string { return []string{"--mcp-config", p} },
-		summary:   "Claude Code CLI (claude -p --output-format json) with --model, --effort and --mcp-config",
+		summary:   "Claude Code CLI (claude -p --output-format stream-json) with --model, --effort and --mcp-config",
 		doc:       docClaude,
 	}
 

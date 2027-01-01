@@ -156,6 +156,33 @@ func TestCollectReconnectsAfterDroppedStream(t *testing.T) {
 	}
 }
 
+func TestCollectBringsTheReportsOfTheAgentHome(t *testing.T) {
+	ctx := context.Background()
+	k := newFakeKube(t)
+	const line = `{"kind":"outcome","name":"done"}` + "\n"
+	k.shellOut = func(_, script string) (string, error) {
+		if strings.HasPrefix(script, "#op:reports") {
+			return line, nil
+		}
+		return "", nil
+	}
+	e := newExec(t, kubekit.PodConfig{}, k)
+	spec := specFor(t, "r")
+	if err := os.MkdirAll(spec.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := e.Prepare(ctx, spec)
+	if _, err := e.Start(ctx, ws, runtimekit.AgentCmd{Binary: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Collect(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(spec.ConfigDir, runtimekit.RunReportsFile)); err != nil || string(b) != line {
+		t.Fatalf("reports on the host = %q, %v", b, err)
+	}
+}
+
 func TestCollectGivesUpWhenStreamNeverRecovers(t *testing.T) {
 	ctx := context.Background()
 	k := newFakeKube(t)

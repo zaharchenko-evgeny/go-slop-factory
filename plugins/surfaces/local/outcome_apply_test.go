@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/webhook"
@@ -193,5 +194,48 @@ factory do tell --text three 2>"` + late + `" || echo "exit $?" >>"` + late + `"
 	}
 	if b, _ := os.ReadFile(late); !strings.Contains(string(b), "applied nothing") || !strings.Contains(string(b), "exit 10") {
 		t.Fatalf("a late action answered %q", b)
+	}
+}
+
+// TestRunKeepsWhatItsAgentReported covers the record of a run: the journal names the outcome the agent
+// chose, and the log dir keeps the prompt and every report, also one that came too late.
+func TestRunKeepsWhatItsAgentReported(t *testing.T) {
+	f := newFixture(t, devScript)
+	f.setAgent("first", runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
+		"command": "factory do mark && factory outcome changes --note 'two findings' && factory do mark || true"}})
+	f.def.Workflow = core.WorkflowConfig{
+		Stages: core.StagesConfig{Final: []string{"done"}, Working: map[string]core.WorkingStageSpec{"in-dev": {Node: "first", Timeout: "1h"}}},
+		Nodes: map[string]core.NodeSpec{"first": {Agent: "first", On: []string{core.EventStageChanged}, When: `task.stage == "in-dev"`,
+			Config:   map[string]any{"output": "read-only"},
+			Outcomes: map[string]core.OutcomeSpec{"changes": {Do: effects{{"stage.set": "done"}}}},
+			Actions:  map[string]core.ActionSpec{"mark": {Do: effects{{"label.set": "checked"}}}}}},
+	}
+	if _, err := f.surf.RunTask(context.Background(), f.sync(), f.ref(), core.RunOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || runs[0].State != core.RunStateSucceeded || runs[0].Outcome != "changes" || runs[0].Note != "two findings" {
+		t.Fatalf("runs = %+v, want the outcome and the note of the agent", runs)
+	}
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(sd.LogsDir(), string(runs[0].RunID))
+	reports, err := runtimekit.ReadRunReports(filepath.Join(dir, runtimekit.RunReportsFile))
+	if err != nil || len(reports) != 3 {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	if r := reports[0]; r.Kind != runtimekit.ReportAction || r.Name != "mark" || !slices.Equal(r.Effects, []string{"label.set checked"}) {
+		t.Errorf("action report = %+v", r)
+	}
+	if r := reports[1]; r.Kind != runtimekit.ReportOutcome || !slices.Equal(r.Effects, []string{"stage.set done"}) || r.Error != "" {
+		t.Errorf("outcome report = %+v", r)
+	}
+	if r := reports[2]; !strings.Contains(r.Error, "applied nothing") {
+		t.Errorf("late report = %+v, want why it was refused", r)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, runtimekit.RunPromptFile)); err != nil || !strings.Contains(string(b), "T-1") {
+		t.Errorf("prompt = %q, %v", b, err)
 	}
 }

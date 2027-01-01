@@ -33,7 +33,7 @@ func TestBuildCommandPerHarness(t *testing.T) {
 		wantBinary string
 		wantArgs   []string
 	}{
-		{claude, "claude", []string{"-p", "--output-format", "json", "--model", "claude-sonnet-5-5", "--effort", "high"}},
+		{claude, "claude", []string{"-p", "--output-format", "stream-json", "--verbose", "--model", "claude-sonnet-5-5", "--effort", "high"}},
 		{codex, "codex", []string{"exec", "--json", "--model", "claude-sonnet-5-5", "-c", "model_reasoning_effort=high", "-"}},
 		{pi, "pi", []string{"-p", "--mode", "json", "--model", "claude-sonnet-5-5", "--thinking", "high"}},
 		{junie, "junie", []string{"--task=do the thing", "--output-format", "json-stream"}},

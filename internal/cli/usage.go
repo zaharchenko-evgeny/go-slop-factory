@@ -64,6 +64,9 @@ Setup & observability commands:
   tui [dir]                       Open interactive terminal dashboard for tasks, agent activity, next states, and replies
   logs (--run <run_id> | --daemon) [--follow]
                                   Print one agent run's output.log or the daemon log from the state dir
+  trace [<task>] [--run R] [--since 7d] [--steps] [--out DIR]
+                                  Show how each step of a task came to what it handed in; --out writes
+                                  the whole trajectories in Harbor's format (ATIF)
   analyze [--window 7d] [--telemetry path] [--prometheus url]
                                   Aggregate run and telemetry stats and suggest improvements
   eval <export|run|compare> [args]

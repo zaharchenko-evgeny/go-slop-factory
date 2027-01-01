@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -144,8 +143,8 @@ func (tw *taskWorkContext) buildFollowupCmd(ctx context.Context, runID core.RunI
 	if err != nil {
 		return runtimekit.AgentCmd{}, fmt.Errorf("resolve mcps: %w", err)
 	}
-	promptFile := filepath.Join(ws.ConfigDir, "prompt.md")
-	if err := os.WriteFile(promptFile, []byte(followupPrompt(tw.facts.Task, tw.branch, prompt, resumeID != "")), 0o644); err != nil {
+	promptFile, err := tw.d.writePrompt(ws, followupPrompt(tw.facts.Task, tw.branch, prompt, resumeID != ""))
+	if err != nil {
 		return runtimekit.AgentCmd{}, err
 	}
 	env, err := agentEnv(ctx, tw.d.def, tw.envName, ag.resolved.Agent)
@@ -284,7 +283,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		return runtimekit.FollowupResult{}, fmt.Errorf("start followup agent: %w", err)
 	}
 	_ = d.j.UpdateRun(context.WithoutCancel(ctx), runID, runtimekit.RunUpdate{State: core.RunStateRunning, ExternalID: handle.ExternalID})
-	out, err := d.ex.Collect(ctx, ws)
+	out, _, err := d.collect(ctx, ws)
 	if err != nil {
 		_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
 		_ = d.j.FinishRun(context.WithoutCancel(ctx), runID, core.RunStateFailed, "failed", err.Error())

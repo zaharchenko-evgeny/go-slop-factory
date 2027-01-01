@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -273,6 +276,7 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 	if err != nil {
 		return out, err
 	}
+	e.fetchReports(ctx, r)
 	e.End(ws.RunID)
 	out.ExitCode = code
 	switch {
@@ -293,6 +297,22 @@ func (e *Executor) settle(ctx context.Context, r *runState, out runtimekit.RunOu
 		}
 	}
 	return out, nil
+}
+
+// fetchReports copies what the agent reported from the pod to the run's config dir on this host. The
+// reports explain the run and decide nothing, so a failure is only logged.
+func (e *Executor) fetchReports(ctx context.Context, r *runState) {
+	if r.ws.ConfigDir == "" {
+		return
+	}
+	file := filepath.Join(r.ws.ConfigDir, runtimekit.RunReportsFile)
+	res, err := e.shell(ctx, r.pod, "#op:reports\ncat "+common.ShQuote(file)+" 2>/dev/null || true\n")
+	if err == nil && res.Stdout != "" {
+		err = os.WriteFile(file, []byte(res.Stdout), 0o600)
+	}
+	if err != nil {
+		log.Printf("pod executor %s: fetch reports of run %s: %v", e.name, r.ws.RunID, err)
+	}
 }
 
 // lost reports a run whose pod vanished; whatever outcome reached the host is still read.

@@ -17,6 +17,9 @@ import (
 // a superseded run does not fail the publication.
 const publishTimeout = 5 * time.Minute
 
+// maxRunNote bounds the note a run record takes from the agent's report; `factory trace` shows it whole.
+const maxRunNote = 2000
+
 // agentMovedStage reports whether the task left the stage the run launched in. The agent's
 // `factory outcome` engine keeps no stage entries, so the move is recorded here: the next run.start
 // key of a stage the task re-enters must differ from the last one.
@@ -53,6 +56,9 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 	result := runtimekit.RunResult{State: core.RunStateSucceeded, Err: runErr, At: time.Now().UTC()}
 	if out != nil {
 		result.ExitCode, result.Usage = out.ExitCode, out.Usage
+		if out.reported != nil {
+			result.Outcome, result.Note = out.reported.Name, head(out.reported.Summary(), maxRunNote)
+		}
 	}
 	if runCtx.Err() != nil && (runErr != nil || errors.Is(context.Cause(runCtx), errRunCancelled)) {
 		result.State, result.Note, result.Err = core.RunStateCancelled, "run cancelled", runCtx.Err()
@@ -85,7 +91,7 @@ func (d *driver) buildRunOutcome(runCtx context.Context, meta runtimekit.RunMeta
 	default:
 		// The agent applied its outcome itself with `factory outcome`, all but the run.start effects.
 		// A moved stage starts its own nodes; else the run.finished below starts the next ones.
-		result.Outcome = "done"
+		result.Outcome = firstNonEmpty(result.Outcome, "done")
 		if out != nil && out.stageMoved {
 			return result, nil
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // cmdReport validates an outcome or an action, as what says, and applies it at once: inside an agent run
@@ -111,7 +112,9 @@ func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *r
 		return "previewed", a.previewReport(ctx, cw, surfaceOverride, o, ref, rep, jsonOut)
 	}
 	if runID != "" {
-		return a.applyReportInRun(ctx, cw, surfaceOverride, o, ref, rep, runID, jsonOut)
+		answer, tick, err := a.applyReportInRun(ctx, cw, surfaceOverride, o, ref, rep, runID, jsonOut)
+		a.recordReport(o, rep, answer, tick, err)
+		return answer, err
 	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
@@ -137,21 +140,21 @@ func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *r
 // surface drives the task while it waits for this run, so a Submit would only queue the report; the
 // launch_stage guard of its rules drops one the task already moved past. The driver owns the run's
 // observer session, so this path records none.
-func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string, o *reportOpts, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) (string, error) {
+func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, surfaceOverride string, o *reportOpts, ref core.TaskRef, rep core.OutcomeReport, runID string, jsonOut bool) (answer string, _ *core.TickResult, err error) {
 	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer f.Close(ctx)
 	envResolved, ref, err := bindTask(ctx, f.Engine, o.envName, ref)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Whoever reacts to an outcome must find the commits, so the branch goes first. An action publishes
 	// nothing: the work it interrupts may be half done.
 	if o.what == reportOutcome {
 		if err := pushRunBranch(ctx, f.Engine, cw.Definition, runtimekit.ReadRunEnv(os.Getenv)); err != nil {
-			return "", fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
+			return "", nil, fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
 		}
 	}
 	d := o.delivery(envResolved, ref, rep)
@@ -163,16 +166,42 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	}
 	pr, err := f.Engine.ProcessEvent(ctx, d.Event, d.Run, opts)
 	if err != nil {
-		return "", fmt.Errorf("apply %s %s of %s: %w", o.what, o.name, rep.Node, err)
+		return "", nil, fmt.Errorf("apply %s %s of %s: %w", o.what, o.name, rep.Node, err)
 	}
 	if jsonOut {
 		if err := writeJSON(a.Stdout, pr.Tick); err != nil {
-			return "", err
+			return "", pr.Tick, err
 		}
 	} else if pr.Tick != nil {
 		printTickResult(a.Stdout, pr.Tick)
 	}
-	return a.concludeReport(cw, o, pr.Tick, jsonOut)
+	answer, err = a.concludeReport(cw, o, pr.Tick, jsonOut)
+	return answer, pr.Tick, err
+}
+
+// recordReport adds the report to the record of the run, which the driver keeps and `factory trace`
+// shows. The effects are applied already, so a failure only warns.
+func (a *App) recordReport(o *reportOpts, rep core.OutcomeReport, answer string, tick *core.TickResult, err error) {
+	path := runtimekit.ReadRunEnv(os.Getenv).Reports
+	if path == "" {
+		return
+	}
+	r := runtimekit.RunReport{At: time.Now().UTC(), Kind: o.what, Name: o.name, Note: rep.Note, Data: rep.Data, Result: answer}
+	if err != nil {
+		r.Error = err.Error()
+	} else if tick != nil {
+		for _, eff := range tick.Effects {
+			name := eff.Kind
+			// A stage or a label tells what the effect did; a text is in the data of the report already.
+			if v := trackerkit.ArgValue(eff); v != "" && !strings.ContainsAny(v, " \n") {
+				name += " " + v
+			}
+			r.Effects = append(r.Effects, name)
+		}
+	}
+	if err := runtimekit.AppendRunReport(path, r); err != nil {
+		fmt.Fprintf(a.Stderr, "warning: %v\n", err)
+	}
 }
 
 // concludeReport tells the agent what came of its report. One that matched no rule of its node applied

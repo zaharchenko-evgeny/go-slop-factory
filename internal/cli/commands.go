@@ -197,6 +197,9 @@ func stateCommands() map[string]command {
 		"logs": stateCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdLogs(ctx, c.dir, c.args)
 		}),
+		"trace": stateCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdTrace(ctx, c.dir, c.args, c.json)
+		}),
 		"tui": {
 			run: func(a *App, ctx context.Context, c invocation) error {
 				return a.cmdTUI(ctx, c.dir, c.surface, c.args)

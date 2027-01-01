@@ -185,7 +185,7 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 // runIdentityEnv exports the run binding `factory` commands and command-harness placeholders read inside the run.
 func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, ws runtimekit.Workspace, branch string) {
 	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(ws.RunID), Branch: branch,
-		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"]}
+		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"], Reports: filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)}
 	if ref.ID != "" {
 		run.Task, run.Tracker, run.Stage = ref.ID, ref.Tracker, stage
 	}
@@ -240,8 +240,8 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if mcps, err = runtimekit.ResolveLocalMCPs(d.def, envName, resolved.Agent, os.Getenv); err != nil {
 		return out, fmt.Errorf("resolve mcps: %w", err)
 	}
-	promptFile := filepath.Join(configDir, "prompt.md")
-	if err := os.WriteFile(promptFile, []byte(prompt), 0o644); err != nil {
+	promptFile, err := d.writePrompt(ws, prompt)
+	if err != nil {
 		return out, err
 	}
 	env, err := d.runEnv(ctx, meta, resolved.Agent, ws, branch)
@@ -322,7 +322,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	collectCtx, stopCollect := context.WithCancel(runCtx)
 	defer stopCollect()
 	go d.watchRunCancellation(collectCtx, runID, stopCollect)
-	out.RunOutput, err = d.ex.Collect(collectCtx, ws)
+	out.RunOutput, out.reported, err = d.collect(collectCtx, ws)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			_ = d.ex.Stop(context.WithoutCancel(ctx), runID)
@@ -335,6 +335,14 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	}
 	out.runVerdict, err = d.checkRunResult(ctx, meta, ws, out.preHead, &out.RunOutput)
 	return out, err
+}
+
+func head(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return strings.ToValidUTF8(s[:n], "") + "..."
+	}
+	return s
 }
 
 func tail(s string, n int) string {

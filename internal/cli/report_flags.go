@@ -16,8 +16,8 @@ import (
 
 // The two things an agent reports about its node: an outcome ends the step, an action leaves it working.
 const (
-	reportOutcome = "outcome"
-	reportAction  = "action"
+	reportOutcome = runtimekit.ReportOutcome
+	reportAction  = runtimekit.ReportAction
 )
 
 // reportOpts holds the core flags and dynamically generated payload fields of `factory outcome` and

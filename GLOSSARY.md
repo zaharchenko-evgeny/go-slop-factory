@@ -25,6 +25,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Action.** A named, declared effect list of a node that its agent applies while it works with `factory do <name>` or the MCP tool `factory_do_<name>`, as often as it needs. An outcome ends the step; an action leaves it running, so `ActionSpec` may not set the stage of the task, start a run or cancel one. It compiles to one rule on `run.action` with the same launch-stage guard as an outcome.
 
+**Run record.** What a run leaves for people and for the processes that improve the factory: `prompt.md`, `output.log` and `reports.jsonl` (`runtimekit.RunReport`, one per `factory outcome` or `factory do`) in `<state>/<factory>/logs/<run-id>/`. `factory trace` joins it with the journal. No decision is made from it.
+
 **Fact.** Freshly read state passed to `Decide`: `Facts` with `Task`, `Run`, `Env`, `Namespaces` (plugin-owned fact namespaces such as `pr` from `plugins/vcs`), and `Extras`. CEL sees core vars (`task`, `run`, `env`, `event`, `extras`, `stage_age_minutes`) plus plugin-registered namespaces and variables (such as `pr` and `labels`). Facts are always re-read, never taken from the event.
 
 **Event.** A wake hint, `core.Event`, with a `Kind` such as `label.added`, `stage.changed`, `pr.opened`, `pr.merged`, `run.finished`, `webhook`, or `schedule.tick`. An event says that something may have changed. It does not carry the state. A plugin declares every kind it emits or derives (see Event declaration).

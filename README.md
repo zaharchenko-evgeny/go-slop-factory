@@ -273,6 +273,8 @@ Setup and observability:
 | `skills install --agent <A>` | Install embedded engine skills (`claude`, `codex`, `pi`, `junie`). |
 | `plugins [<kind> [name] \| core [topic]]` | List registered plugins or show config guides. |
 | `ui` | Serve the read-only progress UI or export a static snapshot. |
+| `logs (--run <run_id> \| --daemon)` | Print the raw output of one agent run or the daemon log. |
+| `trace [<task>] [--steps] [--since 7d] [--out <dir>]` | Show how each step of a task came to what it handed in: prompt, tool calls, reported actions and outcome. See [docs/observability.md](docs/observability.md). |
 | `analyze` | Aggregate journal and telemetry data and print deterministic improvement suggestions. |
 | `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
 | `replay` | Replay recorded decisions against the current workflow and show diffs. |
@@ -281,6 +283,12 @@ Setup and observability:
 
 `task.create` opens a task for an event that has none, and `state.set` stores data on it that rules read as
 `state.<key>`. See [docs/process-state.md](docs/process-state.md).
+
+## See how a step came to its result
+
+`factory trace <task>` shows every step of a task: what its agent did, and what it reported. `--out` exports the
+trajectories in Harbor's format (ATIF) for another process, such as the node `retro`, which proposes improvements of
+the factory. See [docs/observability.md](docs/observability.md).
 
 ## Describe a process in BPMN
 

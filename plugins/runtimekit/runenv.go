@@ -17,13 +17,15 @@ const (
 	EnvEvent     = "FACTORY_EVENT"
 	EnvWorkDir   = "FACTORY_WORKDIR"
 	EnvCheckout  = "FACTORY_CHECKOUT"
+	EnvReports   = "FACTORY_REPORTS"
 )
 
 // RunEnv is the run binding the FACTORY_* variables carry. Stage is the stage the run launched in.
 // Event is the JSON of the event that started a run without a task (RenderStartEvent). WorkDir is
 // Workspace.WorkDir, and Checkout is "container" when the repositories were cloned inside the container.
+// Reports is the file where `factory outcome` and `factory do` record what the agent reported (RunReport).
 type RunEnv struct {
-	Dir, Surface, Env, Tracker, Task, Node, Stage, RunID, Branch, SkillsDir, AskSocket, Event, WorkDir, Checkout string
+	Dir, Surface, Env, Tracker, Task, Node, Stage, RunID, Branch, SkillsDir, AskSocket, Event, WorkDir, Checkout, Reports string
 }
 
 func (r *RunEnv) fields() map[string]*string {
@@ -31,7 +33,7 @@ func (r *RunEnv) fields() map[string]*string {
 		EnvDir: &r.Dir, EnvSurface: &r.Surface, EnvEnv: &r.Env, EnvTracker: &r.Tracker, EnvTask: &r.Task,
 		EnvNode: &r.Node, EnvStage: &r.Stage, EnvRunID: &r.RunID, EnvBranch: &r.Branch,
 		EnvSkillsDir: &r.SkillsDir, EnvAskSocket: &r.AskSocket, EnvEvent: &r.Event,
-		EnvWorkDir: &r.WorkDir, EnvCheckout: &r.Checkout,
+		EnvWorkDir: &r.WorkDir, EnvCheckout: &r.Checkout, EnvReports: &r.Reports,
 	}
 }
 
