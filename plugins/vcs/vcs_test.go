@@ -121,7 +121,7 @@ func TestVCSPluginFactProviderTargetHandlerAndPreconditions(t *testing.T) {
 
 	// Derived event for review.put emits pr.reviewed.
 	devs := core.DerivedEvents(cw, "main", ev.Task, fv.applied, time.Now())
-	if len(devs) != 1 || devs[0].Kind != vcs.EventPRReviewed || devs[0].Data["verdict"] != "approve" {
+	if len(devs) != 1 || devs[0].Event.Kind != vcs.EventPRReviewed || devs[0].Event.Data["verdict"] != "approve" {
 		t.Fatalf("derived events = %+v", devs)
 	}
 

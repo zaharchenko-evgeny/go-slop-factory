@@ -54,9 +54,9 @@ Anything that is not in this table fails `factory validate` with the name of the
 
 | Element | Becomes |
 |---------|---------|
-| Task, service task, business rule task | A stage and a node. The agent is `nodes.<id>.agent`, else the name of the lane. |
+| Task, service task, business rule task | A stage and a node. The agent is `nodes.<id>.agent`, else the name of the lane. Either may be a [group](groups.md#a-group-performs-a-step): its agent starts, and its people decide when it cannot. |
 | Script task | The same, and its script is the command of an agent with `harness: shell`. Exit code 0 reports `done`, any other one `failed`. A script that calls `factory outcome` reports for itself. |
-| User task, manual task | A stage that waits for `stages.waiting.<id>.wait`, or a node with a `harness: human` agent that ends with `factory outcome <name> --task <id> --node <id>`. |
+| User task, manual task | In the lane of a [group](groups.md#a-group-performs-a-step) with people, they answer with a comment. Else a stage that waits for `stages.waiting.<id>.wait`, or a node with a `harness: human` agent that ends with `factory outcome <name> --task <id> --node <id>`. |
 | Send task, message or plain throw event | The effects of the rule with the same ID. It is not a stage: they apply with the move that passes the step, so `$run.summary` still works. |
 | Receive task, message catch event | A stage that waits for the message. See [Messages and signals](#messages-and-signals). |
 | Signal catch event, signal throw event | A stage that waits for the signal, and a step that sends it. |

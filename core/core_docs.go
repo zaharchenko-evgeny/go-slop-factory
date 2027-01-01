@@ -163,9 +163,9 @@ Top-level keys (core.WorkflowConfig); compiled by core.Compile into flat rules.
 Every stage a task can be in must be declared exactly once:
 - final: list of terminal stages.
 - waiting: map stage -> {wait: CEL}; the wait condition decides when the task leaves the stage.
-- working: map stage -> {node, timeout, evidence, next_on_evidence}; node owns the stage, timeout
-  (Go duration, required) bounds a run, evidence is an optional CEL that moves the task to
-  next_on_evidence.
+- working: map stage -> {node, timeout, evidence, next_on_evidence, paused_when}; node owns the stage,
+  timeout (Go duration, required) bounds a run, evidence is an optional CEL that moves the task to
+  next_on_evidence, and while the optional CEL paused_when holds the timeout does not count.
 
 ## settings
 - environments: default environments for nodes that name none.

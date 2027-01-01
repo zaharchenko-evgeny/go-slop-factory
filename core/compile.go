@@ -118,6 +118,10 @@ func (c *compiler) stages() error {
 		if err != nil {
 			return fmt.Errorf("working stage %q evidence: %w", name, err)
 		}
+		pausedPrg, err := c.expr(spec.PausedWhen)
+		if err != nil {
+			return fmt.Errorf("working stage %q paused_when: %w", name, err)
+		}
 		c.cw.Stages[name] = CompiledStage{
 			Name:           name,
 			Kind:           StageWorking,
@@ -126,6 +130,8 @@ func (c *compiler) stages() error {
 			EvidenceSource: spec.Evidence,
 			EvidenceProg:   evPrg,
 			NextOnEvidence: spec.NextOnEvidence,
+			PausedSource:   spec.PausedWhen,
+			PausedProg:     pausedPrg,
 		}
 	}
 	return nil

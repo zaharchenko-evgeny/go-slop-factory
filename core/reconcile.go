@@ -64,6 +64,11 @@ func reconcileWorking(wf *CompiledWorkflow, stage CompiledStage, facts Facts, va
 	if facts.Task.StageSince.IsZero() || ev.At.Sub(facts.Task.StageSince) < stage.Timeout {
 		return nil, nil, false
 	}
+	if stage.PausedProg != nil {
+		if paused, _ := evalCELFailClosed(stage.PausedProg, vars); paused {
+			return nil, nil, false
+		}
+	}
 	attempts := fmt.Sprintf("%d", facts.Task.StageAttempts)
 	lostEv := Event{
 		Key:         EffectKey("run.lost", ev.Environment, facts.Task.Tracker, facts.Task.ID, stage.Name, attempts),

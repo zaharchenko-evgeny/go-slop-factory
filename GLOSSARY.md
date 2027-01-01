@@ -15,7 +15,7 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 **Stage.** The tracked state of one task, stored as a tracker label or field. `StagesConfig` puts each stage in one of three kinds:
 - **Final.** Terminal. No node runs and nothing moves the task out.
 - **Waiting.** Blocked until a `wait` CEL condition becomes true.
-- **Working.** Has a primary `node` for timeout recovery, a `timeout`, an optional `evidence` CEL that shows the work is done, and an optional `next_on_evidence` stage. Several parallel nodes may run concurrently in one working stage (fan-out).
+- **Working.** Has a primary `node` for timeout recovery, a `timeout`, an optional `evidence` CEL that shows the work is done, an optional `next_on_evidence` stage, and an optional `paused_when` CEL under which the timeout does not count. Several parallel nodes may run concurrently in one working stage (fan-out).
 
 **Rule.** A flat `when` + `do` entry in `workflow.yaml` `rules`. It fires on the listed `on` events and applies its effects, with no agent involved. `RawRule` is the authored form and `CompiledRule` the compiled one.
 
@@ -63,7 +63,9 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Role.** A pure identity and guidance, `runtimekit.RoleSpec`. It names a `description`, a `prompt` file of plain Markdown (default `roles/<name>/role.md`, the same on every surface; `{{ include "path" }}` is the only directive), `skills`, and `settings`. Runtime access (`tools`, `mcps`, `env`) belongs on `agents`, `environments`, or `defaults`.
 
-**Group.** `groupkit.Group`, a named list of agents and people under `groups:` in `factory.yaml`: who answers for something, where a role says how an agent works. Conditions such as `approvedBy("owners")` name it. See docs/groups.md.
+**Group.** `groupkit.Group`, a named list of agents and people under `groups:` in `factory.yaml`: who answers for something, where a role says how an agent works. Conditions such as `approvedBy("owners")` name it, and a node or a BPMN lane may have it as its performer. See docs/groups.md.
+
+**Hand-over.** The outcome `hand-over` that `groupkit.Expand` adds to a node that a group with an agent and people performs. The agent reports it when it cannot decide, and the people of the group answer with a comment that names an outcome.
 
 **Outsider.** The author of a comment or a review who has no access to the repository, as its tracker or VCS reports (`Comment.Outsider`, `Review.Outsider`). Nothing happens because of an outsider unless a group takes them.
 

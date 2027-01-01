@@ -25,7 +25,7 @@ const (
 
 var conditions = []string{condApproved, condApprovedPerson, condAnswered}
 
-// Plugin registers the groups section and its conditions.
+// Plugin registers the groups section, its conditions and what lets people finish a step.
 func Plugin() core.Plugin { return plugin{} }
 
 type plugin struct{}
@@ -35,6 +35,7 @@ func (plugin) Name() string { return Section }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name: Section, Sections: []string{Section}, Validate: validate, CELVars: celVars,
+		Effects: effectSpecs(), FactNamespaces: []string{FactPeople}, Extension: extension,
 		CELOptions: []cel.EnvOption{
 			cel.Variable(Section, cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.BoolType))),
 			cel.Macros(macros(func(string, string) {})...),
@@ -131,6 +132,7 @@ func checkConditions(cw *core.CompiledWorkflow, groups map[string]Group) []error
 		s := cw.Stages[name]
 		check("stage "+name, s.WaitSource)
 		check("stage "+name, s.EvidenceSource)
+		check("stage "+name, s.PausedSource)
 	}
 	return errs
 }

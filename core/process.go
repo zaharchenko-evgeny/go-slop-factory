@@ -27,7 +27,7 @@ type eventChain struct {
 	root    string
 	out     *ProcessResult
 	task    TaskRef
-	queue   []Event
+	queue   []Delivery
 	seenSig map[string]bool
 }
 
@@ -84,7 +84,7 @@ func (c *eventChain) drain(ctx context.Context) error {
 		}
 		next := c.queue[0]
 		c.queue = c.queue[1:]
-		r, a, err := c.e.tick(ctx, next, nil, c.opts, c.root, true)
+		r, a, err := c.e.tick(ctx, next.Event, next.Run, c.opts, c.root, true)
 		if r != nil && (len(r.Effects) > 0 || err != nil) {
 			c.merge(r)
 		}
@@ -96,7 +96,7 @@ func (c *eventChain) drain(ctx context.Context) error {
 		}
 		steps++
 		c.task = taskRefOf(r.Facts, c.task)
-		c.enqueue(next.Environment, r, a)
+		c.enqueue(next.Event.Environment, r, a)
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func (c *eventChain) enqueue(envName string, r *TickResult, a tickApplied) {
 	}
 	c.seenSig[sig] = true
 	for _, dev := range DerivedEvents(c.e.workflow, envName, c.task, a.effects, c.e.Now()) {
-		if c.opts.StopOnStageChange && a.stageMoved && dev.Kind == EventStageChanged {
+		if c.opts.StopOnStageChange && a.stageMoved && dev.Event.Kind == EventStageChanged {
 			continue
 		}
 		c.queue = append(c.queue, dev)

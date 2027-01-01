@@ -287,12 +287,13 @@ type DerivedEventSpec struct {
 	Kind     string
 	DedupKey string // defaults to Kind when empty
 	Data     map[string]any
+	Run      *RunFacts // the run facts to decide the event with, for a run.finished
 }
 
 // DerivedEvents maps applied effects to follow-up domain events in order, using core rules for
 // stage.set and plugin-registered EffectSpecs for all domain effects.
-func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied []Effect, at time.Time) []Event {
-	var out []Event
+func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied []Effect, at time.Time) []Delivery {
+	var out []Delivery
 	seen := map[string]int{}
 	for _, eff := range applied {
 		var specs []DerivedEventSpec
@@ -317,18 +318,18 @@ func DerivedEvents(cw *CompiledWorkflow, envName string, task TaskRef, applied [
 			}
 			key := EffectKey("derived", ds.Kind, envName, task.Tracker, task.ID, eff.Key)
 			if idx, dup := seen[dedupKey]; dup {
-				out[idx].Key = key
+				out[idx].Event.Key = key
 				continue
 			}
 			seen[dedupKey] = len(out)
-			out = append(out, Event{
+			out = append(out, Delivery{Run: ds.Run, Event: Event{
 				Key:         key,
 				Kind:        ds.Kind,
 				Environment: envName,
 				Task:        task,
 				Data:        ds.Data,
 				At:          at,
-			})
+			}})
 		}
 	}
 	return out

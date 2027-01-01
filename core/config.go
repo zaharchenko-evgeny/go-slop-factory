@@ -194,6 +194,8 @@ type WorkingStageSpec struct {
 	Timeout        string `yaml:"timeout" json:"timeout"`
 	Evidence       string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
 	NextOnEvidence string `yaml:"next_on_evidence,omitempty" json:"next_on_evidence,omitempty"`
+	// PausedWhen is a CEL condition under which the timeout does not count, for a step that waits for a person.
+	PausedWhen string `yaml:"paused_when,omitempty" json:"paused_when,omitempty"`
 }
 
 // ParsedTimeout parses the stage timeout duration.

@@ -55,7 +55,7 @@ func TestTrackerkitPluginCELMacrosStateRulesAndDerivedEvents(t *testing.T) {
 
 	// Derived event for label.set emits label.added.
 	devs := core.DerivedEvents(cw, "main", core.TaskRef{Tracker: "yt", ID: "YT-1"}, effs, time.Now())
-	if len(devs) != 1 || devs[0].Kind != trackerkit.EventLabelAdded || devs[0].Data["label"] != "tier:strong" {
+	if len(devs) != 1 || devs[0].Event.Kind != trackerkit.EventLabelAdded || devs[0].Event.Data["label"] != "tier:strong" {
 		t.Fatalf("DerivedEvents = %+v", devs)
 	}
 

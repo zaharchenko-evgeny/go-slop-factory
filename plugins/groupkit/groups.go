@@ -109,11 +109,8 @@ func validate(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 		for _, err := range groups[name].check(rk, def.Factory.Trackers, providers) {
 			errs = append(errs, fmt.Errorf("group %q: %w", name, err))
 		}
-		if _, clash := rk.Agents[name]; clash {
-			errs = append(errs, fmt.Errorf("group %q: an agent has the same name", name))
-		}
 	}
-	return append(errs, checkConditions(cw, groups)...)
+	return slices.Concat(errs, checkConditions(cw, groups), checkSteps(cw))
 }
 
 func (g Group) check(rk runtimekit.Declared, trackers, providers map[string]core.ProviderConfig) []error {

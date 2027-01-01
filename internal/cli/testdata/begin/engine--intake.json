@@ -168,6 +168,7 @@
     }
   ],
   "output": "read-only",
+  "people": null,
   "pr": {
     "number": 7,
     "repo": "go-slop-factory",

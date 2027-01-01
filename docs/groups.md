@@ -45,6 +45,50 @@ rules:
       - merge: { expect: { head: $pr.head } }
 ```
 
+## A group performs a step
+
+Name a group where a node names its agent, or give a BPMN lane the name of a group:
+
+```yaml
+# workflow.yaml
+stages:
+  working: { approval: { node: approval, timeout: 20m } }
+nodes:
+  approval:
+    agent: approvers
+    on: [stage.changed]
+    when: task.stage == "approval"
+    outcomes:
+      merge: { description: The change is safe., do: [{ stage.set: merged }] }
+      reject: { do: [{ stage.set: rejected }] }
+```
+
+| Members | What happens |
+|---------|--------------|
+| One agent and people | The agent starts. When it cannot decide, it reports the outcome `hand-over`, which the factory adds to the node, and the people of the group are asked. |
+| People only | They are asked as soon as the task enters the step. |
+| One agent only | The same as naming the agent. |
+| Several agents | `factory validate` reports an error, because nothing says which of them starts. |
+
+The factory asks with a comment on the task that lists the possible answers. A person answers with a comment that
+has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. The
+factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.
+
+- A person may answer before the agent is done. The factory then stops the agent.
+- Where several steps of one stage wait for people, as in parallel branches, the answer also names the step:
+  `merge approval`. The question shows what to write.
+- An outcome that leaves the task in the step is applied once for each answer, and people can answer again.
+- Only people of the group count, and only comments since the task entered the stage.
+- While people are asked, the agent does not start again and the timeout of the stage does not count. To limit the
+  wait, use a timer on the BPMN step, or a rule.
+- People can choose only outcomes that need nothing but `--summary` or `--note`.
+- An agent that fails does not hand over. That goes by the retries and the timeout of the stage.
+- To also notify somebody, add effects to the outcome: `hand-over: { do: [{ notify: ... }] }`. It must not set the stage.
+- The step must say when it is under way: it is the `node` of a working stage, or its `when` tests the task and
+  not the event.
+
+## Reviews of agents
+
 Agents usually share one token, so a login does not tell them apart. An agent approves with the effect `review.put`
 of its outcome, and the factory records which agent it was.
 

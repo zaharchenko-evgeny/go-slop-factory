@@ -110,6 +110,7 @@
     }
   ],
   "output": "as-instructed",
+  "people": null,
   "pr": {
     "number": 7,
     "repo": "go-slop-factory",

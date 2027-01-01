@@ -401,8 +401,8 @@ func TestDerivedEventsEmitsOneEventPerDistinctLabel(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("got %d events (%+v), want 2", len(evs), evs)
 	}
-	if evs[0].Data["label"] != "done:a" || evs[1].Data["label"] != "done:b" {
-		t.Fatalf("labels = %v, %v", evs[0].Data["label"], evs[1].Data["label"])
+	if evs[0].Event.Data["label"] != "done:a" || evs[1].Event.Data["label"] != "done:b" {
+		t.Fatalf("labels = %v, %v", evs[0].Event.Data["label"], evs[1].Event.Data["label"])
 	}
 }
 
@@ -719,7 +719,7 @@ func TestCustomEffectSpecNaturalKeyTargetAndDerived(t *testing.T) {
 		t.Fatalf("ping = %+v", effs[0])
 	}
 	evs := core.DerivedEvents(cw, "main", core.TaskRef{Tracker: "t", ID: "T-9"}, effs[:1], time.Now())
-	if len(evs) != 1 || evs[0].Kind != "pinged" || evs[0].Data["v"] != "x" {
+	if len(evs) != 1 || evs[0].Event.Kind != "pinged" || evs[0].Event.Data["v"] != "x" {
 		t.Fatalf("derived = %+v", evs)
 	}
 }

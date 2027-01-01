@@ -34,8 +34,11 @@ const (
 // outcome of a run says whose it is, so an author cannot claim another agent.
 func ReviewAgent(eff core.Effect) string { return eff.Target.Attr(attrAgent) }
 
+// DataPerson is the key of a run.finished event with the person who gave the outcome in place of the agent.
+const DataPerson = "person"
+
 func reviewingNode(ref core.Ref, _ core.Facts, ev core.Event) core.Ref {
-	if node, _ := ev.Data["node"].(string); node != "" && ev.Kind == core.EventRunFinished {
+	if node, _ := ev.Data["node"].(string); node != "" && ev.Kind == core.EventRunFinished && ev.Data[DataPerson] == nil {
 		ref.Attrs = maps.Clone(ref.Attrs)
 		if ref.Attrs == nil {
 			ref.Attrs = map[string]string{}

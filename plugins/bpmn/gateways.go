@@ -291,6 +291,7 @@ func (t *translator) branchNode(e *element, when string, finish, leave effects) 
 	if err != nil {
 		return err
 	}
+	restore := t.handOver(&spec)
 	spec.Outcomes = orEmpty(spec.Outcomes)
 	if len(spec.Outcomes) == 0 {
 		spec.Outcomes[outcomeDone] = core.OutcomeSpec{}
@@ -312,6 +313,7 @@ func (t *translator) branchNode(e *element, when string, finish, leave effects) 
 		}
 		spec.Outcomes[h.outcome] = core.OutcomeSpec{Do: slices.Concat(effects{{core.EffectRunCancel: map[string]any{}}}, leave, logRun(e, h.outcome, nil), r.move())}
 	}
+	restore()
 	wakeOn(&spec, core.EventStageChanged, trackerkit.EventLabelAdded)
 	spec.When = when
 	t.wf.Nodes[e.id] = spec

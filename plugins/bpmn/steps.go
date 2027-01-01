@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -21,6 +22,7 @@ func (t *translator) agentStep(e *element) error {
 	if e.adHoc && t.wf.Settings.Limits.AgentRunsPerTicket == 0 {
 		return fmt.Errorf("%s: its agent decides how often the steps run: set settings.limits.agent_runs_per_ticket", e)
 	}
+	restore := t.handOver(&spec)
 	if spec.Outcomes, err = t.outcomes(e, spec, func(name string, r route, do effects) (effects, error) {
 		out := slices.Concat(do, e.cleanup(), logRun(e, name, do))
 		if !r.failed {
@@ -30,6 +32,7 @@ func (t *translator) agentStep(e *element) error {
 	}); err != nil {
 		return err
 	}
+	restore()
 	guard, err := t.watch(e, e.cleanup(), !t.isPerson(e))
 	if err != nil {
 		return err
@@ -66,16 +69,17 @@ func (t *translator) userStep(e *element) error {
 func (t *translator) userWait(e *element) (cond string, waits bool, err error) {
 	_, isNode := t.wf.Nodes[e.id]
 	w, waits := t.given[e.id]
+	people, _ := groupkit.HasPeople(t.def.Factory, t.agentOf(e))
 	switch {
 	case isNode && waits:
 		return "", false, fmt.Errorf("%s: workflow.yaml has both a node and a waiting stage for it", e)
-	case waits || isNode || t.isPerson(e):
+	case waits || isNode || people || t.isPerson(e):
 		return w.Wait, waits, nil
 	}
-	return "", false, fmt.Errorf("%s: say how a person finishes it: add stages.waiting.%s.wait or a node with a human agent to workflow.yaml", e, e.id)
+	return "", false, fmt.Errorf("%s: say how a person finishes it: put it in the lane of a group with people, or add stages.waiting.%s.wait or a node with a human agent to workflow.yaml", e, e.id)
 }
 
-// agentOf is the agent of workflow.yaml, else the name of the lane.
+// agentOf is the agent of workflow.yaml, else the name of the lane. Either may be a group.
 func (t *translator) agentOf(e *element) string {
 	if a := t.wf.Nodes[e.id].Agent; a != "" {
 		return a
@@ -83,15 +87,30 @@ func (t *translator) agentOf(e *element) string {
 	return e.lane
 }
 
+// isPerson reports whether only people perform e: its agent is a person or a group without agents.
 func (t *translator) isPerson(e *element) bool {
-	return runtimekit.Config(*t.def).IsHuman(t.agentOf(e))
+	people, agents := groupkit.HasPeople(t.def.Factory, t.agentOf(e))
+	return people && !agents || runtimekit.Config(*t.def).IsHuman(t.agentOf(e))
+}
+
+// handOver takes the outcome that asks people out of spec when a group with an agent performs it: the
+// task stays in the step, so no flow takes it. restore puts it back.
+func (t *translator) handOver(spec *core.NodeSpec) (restore func()) {
+	people, _ := groupkit.HasPeople(t.def.Factory, spec.Agent)
+	o, ok := spec.Outcomes[groupkit.OutcomeHandOver]
+	if !ok || !people {
+		return func() {}
+	}
+	spec.Outcomes = maps.Clone(spec.Outcomes)
+	delete(spec.Outcomes, groupkit.OutcomeHandOver)
+	return func() { spec.Outcomes[groupkit.OutcomeHandOver] = o }
 }
 
 // nodeSpec is the node of workflow.yaml for e with the agent and the script of the diagram.
 func (t *translator) nodeSpec(e *element) (core.NodeSpec, error) {
 	spec := t.wf.Nodes[e.id]
 	if spec.Agent = t.agentOf(e); spec.Agent == "" {
-		return spec, fmt.Errorf("%s has no agent: set nodes.%s.agent in workflow.yaml or put it in a lane named after the agent", e, e.id)
+		return spec, fmt.Errorf("%s has no agent: set nodes.%s.agent in workflow.yaml or put it in a lane named after the agent or the group", e, e.id)
 	}
 	if len(spec.After) > 0 || len(spec.Filters) > 0 || spec.When != "" || spec.Config["schedule"] != nil || spec.Config["webhook"] != nil {
 		return spec, fmt.Errorf("%s: remove after, when, filters, schedule and webhook from nodes.%s, the diagram starts the node", e, e.id)

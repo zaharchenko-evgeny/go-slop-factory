@@ -50,6 +50,8 @@ type CompiledStage struct {
 	EvidenceSource string
 	EvidenceProg   cel.Program
 	NextOnEvidence string
+	PausedSource   string
+	PausedProg     cel.Program
 }
 
 // CompiledWorkflow is the immutable, validated rule IR for Decide.
