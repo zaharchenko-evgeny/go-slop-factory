@@ -110,17 +110,18 @@ func (d *driver) stopTaskWorkspaceIfIdle(ctx context.Context, envName, taskID st
 }
 
 func (d *driver) stopTaskWorkspace(ctx context.Context, envName, taskID string) {
+	if err := d.stopReusedTarget(ctx, envName, taskID); err != nil {
+		d.s.logf("stop task container of %s: %v", taskID, err)
+	}
+}
+
+// stopReusedTarget stops whatever runs in the container a task keeps across runs, if it has one.
+func (d *driver) stopReusedTarget(ctx context.Context, envName, taskID string) error {
 	cex, ok := d.containerExecutor()
 	if !ok || !cex.ReusesTask() || taskID == "" {
-		return
+		return nil
 	}
-	taskKey := taskWorkspaceKey(envName, taskID)
-	if taskKey == "" {
-		return
-	}
-	if err := cex.StopTask(ctx, taskKey); err != nil {
-		d.s.logf("stop task container %s: %v", taskKey, err)
-	}
+	return cex.StopTask(ctx, taskWorkspaceKey(envName, taskID))
 }
 
 func (d *driver) releaseTaskWorkspace(ctx context.Context, envName, taskID string) {

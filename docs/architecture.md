@@ -146,6 +146,21 @@ flowchart LR
 - Air: Air runs the triggers itself. The surface asks `triggerkit` for the vendor's native mapper
   (github, youtrack, or a third-party plugin) and deploys Air triggers; it never names a vendor.
 
+### What each surface guarantees
+
+| If this happens | `local` and `kubernetes` with the `sqlite` journal | `air` |
+| --- | --- | --- |
+| The factory dies after it accepted an event | The event is in the journal and is processed again | Nothing is queued. `factory outcome` applies at once, and reports an error the agent can retry |
+| The factory dies between two effects | Applied effects are in the ledger and are skipped. The one that was applied but not yet written down is repeated once, so a handler must tolerate that | A repeated `factory outcome` applies all effects again |
+| An agent is lost | The run is marked lost, the agent is stopped, and the task's stage starts a new run | Nobody starts it again, unless the node lists `schedule.tick` and the surface has a `heartbeat` |
+| The tracker does not answer, or answers 429, 502, 503 or 504 | The event waits and uses no attempt | The command fails |
+| An event fails in another way five times | It is retired and logged. The task itself goes on, because each reconcile pass reads its stage again. An event without a task, such as a webhook, is lost | The command fails |
+| The same event arrives twice | The second one is dropped by its key | `factory begin` refuses a task that left the stage, and a late `factory outcome` changes nothing. Two sessions that begin at the same moment both work |
+| Two factories start for one state directory | The lock lets one run | There is no lock |
+
+An agent can therefore do the same work twice, but its outcome moves the task once. `journal: none` gives up the
+middle column. The `kubernetes` journal is on the volume claim, so it survives the pod, not the volume.
+
 ## 5. How effects are applied
 
 ```

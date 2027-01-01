@@ -111,7 +111,8 @@ func (d *driver) settleStaleRun(ctx context.Context, id core.RunID) error {
 		d.removeStaleWorkspace(bg, id)
 		return nil
 	}
-	if err := d.stopRun(bg, id); err != nil {
+	// The executor has forgotten which container the run used: an agent in a reused one is stopped through its task.
+	if err := errors.Join(d.stopRun(bg, id), d.stopReusedTarget(bg, r.Environment, r.TaskID)); err != nil {
 		return fmt.Errorf("stop stale run %s: %w", id, err)
 	}
 	lost := core.Delivery{Event: core.Event{Key: core.EffectKey("run.lost", string(id)), Kind: core.EventRunLost,

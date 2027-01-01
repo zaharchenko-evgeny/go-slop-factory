@@ -56,6 +56,7 @@ A notification channel reaches Air only through its `air` binding (`notification
 
 ## Caveats
 
+- Air keeps no journal, so there is no delivery guarantee: a node whose trigger or session is lost is not started again. For a node that has to finish, list `schedule.tick` in its `on:` and set `heartbeat`.
 - Run Now needs a deployed automation named `<factory>/<node>@<env>`.
 - `run.cancel` always stops the Air run.
 - An environment `network.mode` without an Air equivalent fails the deploy.
