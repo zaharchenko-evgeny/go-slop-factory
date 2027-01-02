@@ -119,6 +119,7 @@ func TestExamplesAreValid(t *testing.T) {
 		"../docs/bpmn":               {"look-around", "retro"},
 		"../docs/retro":              {"retro"},
 		"../docs/kubernetes/factory": nil,
+		"../docs/hello":              nil,
 	} {
 		def, err := load(t, dir)
 		if err != nil {

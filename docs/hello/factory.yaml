@@ -1,0 +1,22 @@
+# A factory that runs on your machine without an API key: its agents are shell scripts.
+name: hello
+workflow: [workflow.yaml, hello.bpmn]
+
+trackers:
+  tasks: { adapter: sqlite }             # one file in the state dir of the factory
+environments:
+  main: { tracker: tasks }
+surfaces:
+  local: { type: local, poll_interval: 1s }
+
+# To see a real agent work, replace `harness: shell` by `harness: claude` and give it a role with a prompt.
+agents:
+  planner:
+    harness: shell
+    settings: { command: 'sleep 2; factory outcome done --summary "Two steps: write the greeting, then check it."' }
+  developer:
+    harness: shell
+    settings: { command: 'sleep 3; factory outcome done --summary "The greeting says: Hello, factory."' }
+
+groups:
+  owner: { people: { access: anyone } }  # whoever can write to the tracker. Name logins for a real one
