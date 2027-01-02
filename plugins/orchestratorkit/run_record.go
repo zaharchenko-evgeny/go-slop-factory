@@ -37,7 +37,7 @@ func (d *driver) collect(ctx context.Context, ws runtimekit.Workspace) (runtimek
 func (d *driver) keepReports(ws runtimekit.Workspace) *runtimekit.RunReport {
 	src := filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)
 	data, err := os.ReadFile(src)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(data) == 0 {
 		return nil
 	}
 	if err == nil {

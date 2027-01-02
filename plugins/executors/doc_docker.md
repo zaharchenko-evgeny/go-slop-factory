@@ -83,6 +83,7 @@ still installs the agent's default tool into `/opt/factory/tools` inside the con
 - The tool image build needs BuildKit, which `docker build` uses by default: it mounts the
   definition and the build secrets with `RUN --mount` instead of copying them into a layer.
 - The container runs as the host user (`--user uid:gid`).
+- The config dir of the run mounts `ro`, except for `reports.jsonl`, where `factory outcome` and `factory do` record what the agent reported.
 - Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
 - The definition and the engine binary mount read-only, so agent edits cannot reach them.
 - Containers are named `factory-<factory>-<run>` and labelled `factory.name` and `factory.run`.

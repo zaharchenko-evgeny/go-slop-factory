@@ -173,6 +173,9 @@ func (e *Executor) runArgs(image string, tools bool, entry common.Entry, ws runt
 	for _, m := range common.Mounts(entry.Spec, ws, e.cfg.Config, !tools) {
 		args = append(args, mount(m)...)
 	}
+	if ws.ConfigDir != "" {
+		args = append(args, mount(common.RepoMount{Path: reportsFile(ws)})...) // the only file of the config dir that the agent may write
+	}
 	if len(ws.RepoDirs) > 0 {
 		args = append(args, mount(common.RepoMount{Path: common.MirrorsDir(entry.Spec)})...) // git object stores behind the worktrees
 	}
@@ -220,6 +223,25 @@ func (e *Executor) writeEnv(ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (e
 	return p, nil, nil
 }
 
+func reportsFile(ws runtimekit.Workspace) string {
+	return filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)
+}
+
+// createReportsFile makes the file to mount: docker would make a directory in its place.
+func createReportsFile(ws runtimekit.Workspace) error {
+	if ws.ConfigDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(ws.ConfigDir, 0o755); err != nil {
+		return fmt.Errorf("create the reports file: %w", err)
+	}
+	f, err := os.OpenFile(reportsFile(ws), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create the reports file: %w", err)
+	}
+	return f.Close()
+}
+
 func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
 	entry, ok := e.book.Get(ws.RunID)
 	if !ok {
@@ -245,6 +267,10 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	}
 	envFile, envFlags, err := e.writeEnv(ws, cmd)
 	if err != nil {
+		releaseRunning()
+		return runtimekit.RunHandle{}, err
+	}
+	if err := createReportsFile(ws); err != nil {
 		releaseRunning()
 		return runtimekit.RunHandle{}, err
 	}
