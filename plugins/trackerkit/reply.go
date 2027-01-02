@@ -49,8 +49,11 @@ func (b *Base) AddHumanComment(ctx context.Context, ref core.TaskRef, author, bo
 	if strings.TrimSpace(author) == "" {
 		author = "human"
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	unlock, err := b.lock(ctx) // the daemon writes the same task from another process
+	if err != nil {
+		return Comment{}, err
+	}
+	defer unlock()
 	t, err := b.get(ctx, ref.ID)
 	if err != nil {
 		return Comment{}, err
