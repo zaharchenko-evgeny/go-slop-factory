@@ -263,6 +263,8 @@ func TestUnsupportedDiagramsFail(t *testing.T) {
 		{"cron on a step", wf, `needs a cycle such as`, with(`<task id="a"/><boundaryEvent id="t" attachedToRef="a"><timerEventDefinition><timeCycle>0 * * * *</timeCycle></timerEventDefinition></boundaryEvent>`, flow("3", "t", "done"))},
 		{"error nobody catches", wf, `add a boundary error event`, with(`<callActivity id="a" calledElement="q"/></process><process id="q"><startEvent id="qs"/><task id="b"/><endEvent id="broken"><errorEventDefinition errorRef="err"/></endEvent>`, flow("3", "qs", "b"), flow("4", "b", "broken"))},
 		{"list with the name of its step", wf + "\nrules: [{ id: a, do: [{ subtask.start: { each: $state.a } }] }]", `keep the list under another name`, with(`<task id="a"><multiInstanceLoopCharacteristics/></task>`)},
+		{"loop without a limit", wf, `"a": the diagram leads back to this step`, with(`<task id="a"/><boundaryEvent id="t" attachedToRef="a"><errorEventDefinition/></boundaryEvent>`, flow("3", "t", "a"))},
+		{"list of instances", wf, `does not name the process value with its items`, with(`<task id="a"><multiInstanceLoopCharacteristics><loopDataInputRef>get items()</loopDataInputRef></multiInstanceLoopCharacteristics></task>`)},
 		{"script format", wf, `scriptFormat "groovy" does not run here`, with(`<scriptTask id="a" scriptFormat="groovy"><script>x</script></scriptTask>`)},
 		{"performer", wf, `does not name who performs it`, with(`<userTask id="a"><potentialOwner><resourceAssignmentExpression><formalExpression>${owner}</formalExpression></resourceAssignmentExpression></potentialOwner></userTask>`)},
 		{"two performers", wf, `several performers`, with(`<userTask id="a" c:assignee="alice" c:candidateGroups="owners" xmlns:c="http://camunda.org/schema/1.0/bpmn"/>`)},

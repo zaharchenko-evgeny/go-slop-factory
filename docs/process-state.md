@@ -65,10 +65,20 @@ A [BPMN diagram](bpmn.md) writes these effects by itself. In YAML they work too:
 | `signal.send` | Gives `name` to every open task in one of `stages`. |
 | `process.log` | Writes `**<step>:** <result>` and `text` as a comment. |
 | `subtask.start` | Opens the subtasks of a step. The BPMN plugin fills in what it needs beside `title`, `each` and the other arguments of [its rule](bpmn.md#subtasks). |
+| `event.fired` | Counts an event that may come again. `since` is `$task.stage_since`, or `process` for the whole life of the task, and `round` is the count so far, `$state.fired_<event>.round`. |
+| `decision.make` | Stores the result of a [DMN decision](dmn.md) as `state.<key>`. |
 | `subtask.cancel` | Moves the open subtasks of `step`, or of all steps, to the stage `cancelled`. |
 
-Two CEL functions help with conditions. `holds(x)` is false where `x` fails, for example on a value nobody set.
-`minutesIn(["a", "b"])` is how long the task has been in these stages without leaving them.
+These CEL functions help with conditions:
+
+| Function | Value |
+|----------|-------|
+| `holds(x)` | `x`, and false where `x` fails, for example on a value nobody set. |
+| `minutesIn(["a", "b"])` | How long the task has been in these stages without leaving them. |
+| `visitsIn("a", ["a", "b"])` | How often it entered `a` since it has been only in these stages. |
+| `reached(state.due)` | Whether the date is over. `now` is the time. |
+| `minutesOf("PT90M")` | An ISO 8601 duration in minutes. |
+| `fired("reminder")` | How often `event.fired` has counted this event since the task entered its stage. |
 
 ## Keep the task readable
 

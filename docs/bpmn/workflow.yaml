@@ -1,4 +1,6 @@
 # The diagrams decide the order of the steps. This file says how each step works, under its ID.
+settings:
+  limits: { agent_runs_per_ticket: 30 } # the tests can send the work back
 nodes:
   triage:
     agent: analyst

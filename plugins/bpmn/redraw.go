@@ -310,3 +310,51 @@ func (p *process) wrapAll() error {
 	}
 	return nil
 }
+
+// checkLoops refuses a way back to an agent that nothing limits: each round costs money, and a diagram does
+// not show that it may go on for ever.
+func (t *translator) checkLoops(p *process) error {
+	if t.wf.Settings.Limits.AgentRunsPerTicket > 0 {
+		return nil
+	}
+	for _, e := range p.order {
+		if t.worksIn(e) && comesBack(e) {
+			return fmt.Errorf("%s: the diagram leads back to this step, so set settings.limits.agent_runs_per_ticket in workflow.yaml: then a process that never ends stops", e)
+		}
+		if e.body != nil {
+			if err := t.checkLoops(e.body); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// worksIn reports whether an agent works in e or inside it. A subtask counts its own runs.
+func (t *translator) worksIn(e *element) bool {
+	return t.hasAgent(e) || e.body != nil && slices.ContainsFunc(e.body.order, t.worksIn)
+}
+
+// comesBack reports whether a flow out of e leads to e again, other than through a loop with a maximum.
+func comesBack(e *element) bool {
+	seen := map[*element]bool{}
+	var visit func(*element) bool
+	visit = func(from *element) bool {
+		for _, f := range from.out {
+			if from.rounds > 0 && f.to == from.loops {
+				continue
+			}
+			if f.to == e {
+				return true
+			}
+			if !seen[f.to] {
+				seen[f.to] = true
+				if visit(f.to) {
+					return true
+				}
+			}
+		}
+		return slices.ContainsFunc(from.boundary, visit)
+	}
+	return visit(e)
+}

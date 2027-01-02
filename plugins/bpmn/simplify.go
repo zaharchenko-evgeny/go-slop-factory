@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 )
 
 // simplify redraws the shapes that are only a shorter way to draw others, so that the translator does
@@ -63,6 +65,11 @@ func (p *process) repeat(e *element) error {
 		return p.loop(e, n)
 	}
 	m := &many{sequential: n.attr("isSequential") == "true"}
+	for _, attr := range []string{"collection", "inputCollection"} {
+		if err := m.list(e, n.extension(attr)); err != nil {
+			return err
+		}
+	}
 	for _, c := range n.Children {
 		text := strings.TrimSpace(c.Text)
 		switch c.tag() {
@@ -70,6 +77,10 @@ func (p *process) repeat(e *element) error {
 			var err error
 			if m.count, err = strconv.Atoi(text); err != nil || m.count < 1 {
 				return fmt.Errorf("%s: loopCardinality must be a number, not %q: give a list as `each` of subtask.start instead", e, text)
+			}
+		case "loopDataInputRef":
+			if err := m.list(e, text); err != nil {
+				return err
 			}
 		case "completionCondition":
 			var err error
@@ -95,6 +106,19 @@ func (p *process) repeat(e *element) error {
 	connect(start, e.body.add(&item), "")
 	connect(&item, end, "")
 	e.kind, e.script = kindSub, ""
+	return nil
+}
+
+// list reads the process value with the items: its name, or state.<name>.
+func (m *many) list(e *element, text string) error {
+	if text == "" {
+		return nil
+	}
+	name := strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(text, "=")), "state.")
+	if processkit.StateKey(name) != name {
+		return fmt.Errorf("%s: %q does not name the process value with its items, such as state.components", e, text)
+	}
+	m.items = "$state." + name
 	return nil
 }
 

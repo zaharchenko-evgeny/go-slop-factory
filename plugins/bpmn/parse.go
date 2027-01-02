@@ -149,6 +149,7 @@ type element struct {
 type many struct {
 	sequential bool
 	count      int
+	items      string // the process value with the list
 	until      string
 }
 

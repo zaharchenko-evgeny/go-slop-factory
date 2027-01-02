@@ -197,7 +197,7 @@ rules: [{ id: tell, do: [{ comment.put: hi }] }]`, `<startEvent id="s"/><endEven
 }
 
 func TestLinksAndLoops(t *testing.T) {
-	cw := compile(t, twoAgents, `<startEvent id="s"/><endEvent id="done"/><task id="a"><standardLoopCharacteristics><loopCondition>hasLabel("again")</loopCondition></standardLoopCharacteristics></task><task id="b"/>
+	cw := compile(t, twoAgents+"\nsettings: { limits: { agent_runs_per_ticket: 9 } }", `<startEvent id="s"/><endEvent id="done"/><task id="a"><standardLoopCharacteristics><loopCondition>hasLabel("again")</loopCondition></standardLoopCharacteristics></task><task id="b"/>
 <intermediateThrowEvent id="out"><linkEventDefinition name="L"/></intermediateThrowEvent><intermediateCatchEvent id="in"><linkEventDefinition name="L"/></intermediateCatchEvent>`,
 		flow("1", "s", "a"), flow("2", "a", "out"), flow("3", "in", "b"), flow("4", "b", "done"))
 	want(t, "test", decide(cw, "a", 0, nil, finished("a", "done")), "stage.set a-repeat")

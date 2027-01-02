@@ -115,6 +115,9 @@ func (t *translator) subtaskArgs(e *element, body *process) (map[string]any, err
 	if e.many.sequential {
 		args["sequential"] = true
 	}
+	if args["each"] == nil && e.many.items != "" {
+		args["each"] = e.many.items
+	}
 	switch {
 	case args["each"] == "$state."+processkit.StateKey(e.id):
 		return nil, fmt.Errorf("%s: its results replace state.%s, so keep the list under another name", e, processkit.StateKey(e.id))

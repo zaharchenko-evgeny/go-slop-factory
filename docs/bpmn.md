@@ -61,27 +61,33 @@ Anything that is not in this table fails `factory validate` with the name of the
 
 | Element | Becomes |
 |---------|---------|
-| Task, service task, business rule task | A stage and a node. The agent is `nodes.<id>.agent`, else the name of the lane. Either may be a [group](groups.md#a-group-performs-a-step): its agent starts, and its people decide when it cannot. |
-| Script task | The same, and its script is the command of an agent with `harness: shell`. Exit code 0 reports `done`, any other one `failed`. A script that calls `factory outcome` reports for itself. |
-| User task, manual task | In the lane of a [group](groups.md#a-group-performs-a-step) with people, they answer with a comment. Else a stage that waits for `stages.waiting.<id>.wait`, or a node with a `harness: human` agent that ends with `factory outcome <name> --task <id> --node <id>`. |
+| Task, service task | A stage and a node. Its agent is `nodes.<id>.agent`, else its [performer](#who-performs-a-step), else the name of the lane. Each may be a [group](groups.md#a-group-performs-a-step): its agent starts, and its people decide when it cannot. |
+| Business rule task | With a decision (`camunda:decisionRef` or `zeebe:calledDecision`), the effect `decision.make` of a [DMN table](dmn.md). The result is `state.<resultVariable>`, else `state.<id>`. It is not a stage. Without a decision, a service task. |
+| Script task | The same, and its script is the command of an agent with `harness: shell`. Exit code 0 reports `done`, any other one `failed`. A script that calls `factory outcome` reports for itself. It is a `sh` script, or a Bash one with `scriptFormat="bash"`; start another language from there. |
+| User task, manual task | With a [performer](#who-performs-a-step), or in the lane of a [group](groups.md#a-group-performs-a-step) with people, they answer with a comment. Else a stage that waits for `stages.waiting.<id>.wait`, or a node with a `harness: human` agent that ends with `factory outcome <name> --task <id> --node <id>`. |
 | Send task, message or plain throw event | The effects of the rule with the same ID. It is not a stage: they apply with the move that passes the step, so `$run.summary` still works. |
 | Receive task, message catch event | A stage that waits for the message. See [Messages and signals](#messages-and-signals). |
 | Signal catch event, signal throw event | A stage that waits for the signal, and a step that sends it. |
 | Conditional catch event | A stage that waits for its condition. |
-| Timer catch event | A stage that waits for a duration such as `PT30M` or `P2D`. |
+| Timer catch event | A stage that waits for a [duration or a date](#timers). |
 | Link events | The flow goes on at the catch event with the same name. |
 | Exclusive gateway | See [Conditions](#conditions). |
-| Parallel gateway | One stage in which the nodes of all branches run. A label `done:<id>` marks a finished node, and the join removes the labels. A branch is a chain of tasks, or ends in a sub-process for anything more. |
+| Parallel gateway | One stage in which the nodes of all branches run. A label `done:<id>` marks a finished node, and the join removes the labels. A branch that is more than a chain of tasks, with a gateway or a boundary event inside, becomes a subtask. |
+| Several flows out of a task | The gateway that they stand for: exclusive when the flows have conditions, else parallel. |
 | Inclusive gateway | The same, with the branches whose condition is true. A label `branch:<id>` marks each of them. |
+| Complex gateway | A join that opens when its activation condition is true, such as `activationCount >= 2`. The agents and the subtasks of the other branches stop. |
 | Event-based gateway | A stage that waits for the first of its events. |
 | Sub-process | Its steps, as stages of the same task. Inside a branch of a gateway it is a subtask. |
 | Call activity | A subtask that goes through the process `calledElement`, which may be in another file. |
 | Several instances | One subtask for each item of a list. See [Subtasks](#subtasks). |
-| Loop | The step repeats while the loop condition holds. |
+| Loop | The step repeats while the loop condition holds, at most `loopMaximum` times. |
 | Ad-hoc sub-process | An agent picks the next step. See [Let an agent pick the steps](#let-an-agent-pick-the-steps). |
 | Boundary error event | The outcome named by its error code, `failed` without one. On a sub-process or a call activity, the error end event with that code. |
 | Boundary escalation event | The escalation that a step inside throws. |
-| Boundary timer, message, signal or conditional event | Leaves the step when the event comes, ends its agent and its subtasks. A non-interrupting one only runs the send steps behind it. |
+| Transaction | A sub-process. A cancel end event undoes its finished steps, as compensation does, and leaves through the boundary cancel event. |
+| Boundary timer, message, signal or conditional event | Leaves the step when the event comes, ends its agent and its subtasks. |
+| Event that does not interrupt | The task stays in its step. Send steps behind the event run at once, and from the first step with a stage on a subtask goes its own way. Nothing waits for it. |
+| Event with several definitions | Any of them, or all of them with `parallelMultiple`. |
 | Event sub-process | The same for the whole process or sub-process around it. |
 | Compensation | A compensation throw or end event runs the steps attached to the finished steps, against the order of the diagram. A label `undo:<id>` marks a step that has something to undo. |
 | Start event | The process starts when something puts a task in the first stage. |
@@ -89,12 +95,41 @@ Anything that is not in this table fails `factory validate` with the name of the
 | Timer start event | The `schedule` of the first step (five cron fields or `interval: ...`). That step runs without a task, so a check that finds nothing leaves no trace. An outcome that goes on needs `task.create`. |
 | End event | A final stage, with the effects of the rule with the same ID. A terminate end event is the same. |
 
-Not supported: complex gateways, transactions with a cancel event, one event with several definitions, timers that
-repeat or name a date, and a non-interrupting event with anything but send steps behind it. For the last one,
-open a task with `task.create`: two things at once on one task have no place in a tracker.
+Not supported: choreographies, conversations, and a start event with several definitions.
 
-Notes, groups and data objects are drawings and have no effect. Extensions of other engines, such as
-`camunda:` attributes, are ignored.
+Notes, groups and data objects are drawings and have no effect. Of the extensions of other engines only people,
+decisions and the collection of several instances are read. Forms, listeners and topics are ignored: the agent or
+`workflow.yaml` has their place.
+
+When an agent works in a step that the diagram leads back to, `settings.limits.agent_runs_per_ticket` is required,
+so a process that never ends stops. A loop with `loopMaximum` needs no limit.
+
+## Who performs a step
+
+A `potentialOwner`, `humanPerformer` or `performer`, or the attributes `camunda:assignee`,
+`camunda:candidateUsers` and `camunda:candidateGroups`, name who does a step. A sub-process passes its performer on
+to the steps inside that have none.
+
+| Expression | Who |
+|------------|-----|
+| `approvers` or `group(approvers)` | A [group](groups.md) or an agent of `factory.yaml`. |
+| `user(alice, bob)` | These people. An assignee is a login without `user()`. |
+| `user(state.owner)` | The people in a process value: a login, a list, or logins with commas. So an earlier step can decide who approves. |
+
+`${expressions}` are errors. People answer as [a group does](groups.md#a-group-performs-a-step).
+
+## Timers
+
+| Timer | Example | On an event in the process | On a start event |
+|-------|---------|----------------------------|------------------|
+| Duration | `PT30M`, `P2D` | Since the task entered the step | |
+| Date | `2026-12-01`, `2026-12-01T09:00:00+01:00` | From then on. Without a zone it is UTC. | |
+| Cycle | `R3/PT1H`, `R/P1D` | Each time, on a boundary event that does not interrupt | `R/PT1H` without a number |
+| Cron | `0 9 * * 1-5`, `interval: ...` | | The schedule |
+
+A date or a duration can come from the task: `state.due`. An event that the factory missed while it was down comes
+once, not once for each round. The clock is read on each reconcile pass, so a timer can be late by
+`reconcile_interval`.
 
 ## Conditions
 
@@ -123,7 +158,8 @@ rules:
       - subtask.start: { each: $state.components, title: Build $item, max: 10 }
 ```
 
-- `each` is the list. The step of a subtask reads its item as `state.item`. Several sequential instances open
+- `each` is the list. The diagram can name it instead: `loopDataInputRef` or `camunda:collection` with
+  `state.components`. The step of a subtask reads its item as `state.item`. Several sequential instances open
   one at a time.
 - A subtask gets a copy of the process values of its parent. `environment` opens it in another environment, with
   its own tracker, repositories and roles. `labels`, `fields` and `body` work as in `task.create`.
@@ -194,7 +230,10 @@ Data that later steps need is a comment too, see [process state](process-state.m
 ## Limits
 
 - On `air`, a node starts only on an event that Air can subscribe to. List it under the node, for example
-  `on: [label.added]` with GitHub issues, where a stage is a label. A message start event needs `local` or `kubernetes`.
+  `on: [label.added]` with GitHub issues, where a stage is a label. There, a script task is a
+  session that runs `factory script`, and a message start event gets an automation with a webhook of its own.
+  `run.cancel` stops only a run whose ID the factory knows, so an agent that Air started itself works on after an
+  interrupting event. What it reports then changes nothing.
 - A parent notices a finished subtask, and a task a new message, on the next poll or reconcile pass
   (`poll_interval`, `reconcile_interval`). With GitHub issues, a subtask that an agent finishes wakes its parent at once.
 - A change to the diagram applies to tasks already under way. A task whose stage is gone stays where it is:

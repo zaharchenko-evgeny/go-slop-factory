@@ -236,3 +236,16 @@ func TestBashScript(t *testing.T) {
 		t.Errorf("command %q", cmd)
 	}
 }
+
+func TestInstancesOfAListInTheDiagram(t *testing.T) {
+	for name, marker := range map[string]string{
+		"standard": `<multiInstanceLoopCharacteristics><loopDataInputRef>parts</loopDataInputRef></multiInstanceLoopCharacteristics>`,
+		"Camunda":  `<multiInstanceLoopCharacteristics c:collection="state.parts" xmlns:c="http://camunda.org/schema/1.0/bpmn"/>`,
+	} {
+		cw := compile(t, twoAgents, `<startEvent id="s"/><endEvent id="done"/><task id="a">`+marker+`</task>`, flow("1", "s", "a"), flow("2", "a", "done"))
+		effs := decideWith(t, cw, "a", with(t, 0, nil, map[string]any{"parts": []any{"api", "ui"}}), changed())
+		if len(effs) != 1 || len(trackerkit.StrList(effs[0].Args["each"])) != 2 {
+			t.Errorf("%s: %+v", name, effs)
+		}
+	}
+}
