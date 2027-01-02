@@ -61,6 +61,7 @@ func DefaultRunner(ctx context.Context, args ...string) (Result, error) {
 
 type execRun struct {
 	cancel   context.CancelFunc
+	unrelay  func() // ends the relay of the run
 	done     chan struct{}
 	res      Result
 	err      error
@@ -75,6 +76,7 @@ type Executor struct {
 	name   string
 	cfg    Config
 	sbx    Runner
+	stream common.StreamRunner
 	docker Runner
 	book   common.Book
 	getenv func(string) string
@@ -144,6 +146,7 @@ func NewWithRunner(name string, cfg Config, sbx Runner) (*Executor, error) {
 		name:      name,
 		cfg:       cfg,
 		sbx:       sbx,
+		stream:    common.StreamCLI("sbx"),
 		docker:    defaultDockerRunner,
 		getenv:    os.Getenv,
 		now:       time.Now,
@@ -169,7 +172,7 @@ func (e *Executor) Name() string { return e.name }
 func (e *Executor) MountsEngineBinary() bool { return true }
 
 func (e *Executor) Caps() runtimekit.Caps {
-	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
+	return runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse, Relay: true}
 }
 
 func (e *Executor) prefix() string { return "factory-" + common.Sanitize(e.name) + "-" }
@@ -258,6 +261,8 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		e.End(ws.RunID)
 	}
 
+	hostSock := common.RunSocket(cmd)
+	cmd, sock := common.RelocateRunSocket(cmd, ws.RunID)
 	envFile, envFlags, err := e.writeEnvFile(ws, cmd)
 	if err != nil {
 		releaseRun()
@@ -284,6 +289,10 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 
 	// sbx exec cannot detach, so it runs in a goroutine that outlives the Start call.
 	args := e.execArgs(ws, cmd, envFile, envFlags, setupDirs, common.EnginePathDir(entry.Spec))
+	stopRelay := e.relay(ws.RunID, name, hostSock, sock).Start(runCtx)
+	r.mu.Lock()
+	r.unrelay = stopRelay
+	r.mu.Unlock()
 	go func() {
 		defer close(r.done)
 		defer cancel()
@@ -294,6 +303,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 			defer c()
 		}
 		res, err := e.sbx(execCtx, args...)
+		stopRelay() // before sbx stop: an exec would start the sandbox again
 		r.mu.Lock()
 		r.res, r.err = res, err
 		r.timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
@@ -361,10 +371,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 	if r := e.run(id); r != nil {
-		r.mu.Lock()
-		r.stopped = true
-		r.mu.Unlock()
-		r.cancel()
+		r.stop()
 	}
 	return e.stopSandbox(ctx, e.Target(id))
 }
@@ -382,10 +389,7 @@ func isNoSuch(err error) bool {
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
 	var rerr error
 	if r := e.run(id); r != nil {
-		r.mu.Lock()
-		r.stopped = true
-		r.mu.Unlock()
-		r.cancel()
+		r.stop()
 		select {
 		case <-r.done:
 		case <-ctx.Done():

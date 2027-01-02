@@ -10,6 +10,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/worktree"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -81,5 +82,43 @@ rm -rf def`}})
 	}
 	if task := f.task(); task.Stage != "in-review" {
 		t.Fatalf("stage = %q, want in-review", task.Stage)
+	}
+}
+
+// The worktree of an agent in a container is on the host, so the driver pushes it: the agent needs no
+// access to the git host. What the agent was told reaches the record of its run the same way.
+func TestTheDriverPushesAndRecordsForAnAgentWithoutAccess(t *testing.T) {
+	f := newFixture(t, devScript)
+	hook := filepath.Join(f.vcsDir, "app.git", "hooks", "pre-receive")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'protected by test' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.labelDev(commitMain + f.hideTracker() + `
+export GIT_ALLOW_PROTOCOL=none FACTORY_REPORTS=/nonexistent/reports.jsonl
+if factory outcome done 2> ../err; then echo "a rejected push must fail the outcome" >&2; exit 1; fi
+grep -q 'outcome done was not applied' ../err && grep -q 'protected by test' ../err || { cat ../err >&2; exit 1; }
+rm '` + hook + `'
+factory outcome done 2> ../err
+[ ! -s ../err ] || { cat ../err >&2; exit 1; }
+[ "$(git --git-dir='` + filepath.Join(f.vcsDir, "app.git") + `' rev-parse "$FACTORY_BRANCH")" = "$(git rev-parse HEAD)" ] || { echo "not pushed when the outcome returned" >&2; exit 1; }
+rm -rf def`)
+	f.runOnce()
+	if !trackerkit.HasLabel(f.task(), "built") {
+		t.Fatal("the outcome did not apply")
+	}
+	run := f.runs()[0]
+	sd, err := statekit.NewStateDir(f.def.Factory.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := runtimekit.ReadRunReports(filepath.Join(sd.LogsDir(), string(run.RunID), runtimekit.RunReportsFile))
+	if err != nil || len(reports) != 2 || !strings.Contains(reports[0].Error, "protected by test") || reports[1].Error != "" {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	if run.Outcome != "done" {
+		t.Errorf("outcome of the run = %q", run.Outcome)
 	}
 }

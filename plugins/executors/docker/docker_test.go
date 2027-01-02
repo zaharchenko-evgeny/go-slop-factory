@@ -102,7 +102,7 @@ func newExec(t *testing.T, cfg Config, fr *fakeRunner) *Executor {
 
 func TestCaps(t *testing.T) {
 	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
-	want := runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+	want := runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, Relay: true}
 	if e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
@@ -152,7 +152,6 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v", common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
-		"-v", filepath.Join(ws.ConfigDir, "reports.jsonl") + ":" + filepath.Join(ws.ConfigDir, "reports.jsonl") + ":rw",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),

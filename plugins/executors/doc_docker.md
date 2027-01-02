@@ -67,6 +67,8 @@ still installs the agent's default tool into `/opt/factory/tools` inside the con
 ## Environment
 
 - The container gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
+- `factory outcome`, `factory do` and `factory ask` reach the orchestrator through a socket in the container (`FACTORY_REPORT_SOCKET`, `FACTORY_ASK_SOCKET`) that one `docker exec -i` stream of `factory relay` carries. The orchestrator applies the effects, for the task and the node of the run only, so the agent needs neither the tracker nor its token, also with `network.mode: none`. When the stream drops, the command waits up to 30 seconds for the next one; a report that was on its way then fails, and the agent reports again. Any other `factory` command that reads the tracker still needs access to it.
+- Before an outcome of a node that publishes applies, its commits are pushed. With `checkout: host` the orchestrator pushes the worktree from the host, with the access of the host. With `checkout: container` the command pushes from the container, which needs the network and `GH_TOKEN` or `GITHUB_TOKEN`.
 - `environments.<name>.network` wins over the executor's `network`.
 
 ## Prerequisites
@@ -83,7 +85,7 @@ still installs the agent's default tool into `/opt/factory/tools` inside the con
 - The tool image build needs BuildKit, which `docker build` uses by default: it mounts the
   definition and the build secrets with `RUN --mount` instead of copying them into a layer.
 - The container runs as the host user (`--user uid:gid`).
-- The config dir of the run mounts `ro`, except for `reports.jsonl`, where `factory outcome` and `factory do` record what the agent reported.
+- With `checkout: host` the config dir of the run mounts `ro`.
 - Writable repos mount `rw`, sibling repos `ro`. The git mirrors dir mounts `rw`.
 - The definition and the engine binary mount read-only, so agent edits cannot reach them.
 - Containers are named `factory-<factory>-<run>` and labelled `factory.name` and `factory.run`.

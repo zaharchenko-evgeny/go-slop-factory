@@ -104,7 +104,7 @@ func newExec(t *testing.T, cfg Config, f *fakeSBX) *Executor {
 
 func TestCaps(t *testing.T) {
 	e := newExec(t, Config{}, &fakeSBX{})
-	if want := (runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true}); e.Caps() != want {
+	if want := (runtimekit.Caps{Isolation: "microvm", NetworkPolicy: true, ReadOnlyMount: true, Relay: true}); e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}
 }
