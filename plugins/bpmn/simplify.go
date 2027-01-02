@@ -1,6 +1,7 @@
 package bpmn
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,7 +18,8 @@ func (p *process) simplify() error {
 			errs = append(errs, e.body.simplify())
 		}
 	}
-	errs = append(errs, p.links())
+	errs = append(errs, p.links(), p.complexGateways(), p.cancellation(), p.checkCancel())
+	p.splits()
 	for _, e := range slices.Clone(p.order) {
 		if e.adHoc {
 			errs = append(errs, e.chooseFreely())
@@ -26,7 +28,10 @@ func (p *process) simplify() error {
 			errs = append(errs, p.repeat(e))
 		}
 	}
-	return errors.Join(append(errs, p.compensation())...)
+	if err := errors.Join(append(errs, p.compensation())...); err != nil || p.owner != nil {
+		return err
+	}
+	return p.wrapAll()
 }
 
 // links connects every throwing link event with the catching one of the same name.
@@ -97,10 +102,22 @@ func (p *process) repeat(e *element) error {
 func (p *process) loop(e *element, n node) error {
 	c, _ := n.child("loopCondition")
 	cond, err := condition(c.Text)
-	if err != nil || cond == "" || n.attr("loopMaximum") != "" {
-		return errors.Join(err, fmt.Errorf("%s: a loop needs a loopCondition and no loopMaximum: test task.stage_attempts or a value in `state`", e))
+	if err != nil {
+		return fmt.Errorf("%s: %w", e, err)
 	}
-	gate := p.add(&element{id: e.id + "-repeat", tag: "exclusiveGateway", kind: kindExclusive})
+	gate := p.add(&element{id: e.id + "-repeat", tag: "exclusiveGateway", kind: kindExclusive, loops: e})
+	if most := n.attr("loopMaximum"); most != "" {
+		if gate.rounds, err = strconv.Atoi(most); err != nil || gate.rounds < 1 || outcomeCond.MatchString(cond) {
+			return fmt.Errorf("%s: loopMaximum %q must be a number, and the loopCondition must not test an outcome", e, most)
+		}
+		if n.attr("testBefore") == "true" {
+			gate.rounds++ // the gateway is passed once more than the step
+		}
+		cond = cmp.Or(cond, "true")
+	}
+	if cond == "" {
+		return fmt.Errorf("%s: a loop needs a loopCondition or a loopMaximum", e)
+	}
 	gate.out, e.out = e.out, nil
 	for _, f := range gate.out {
 		f.from = gate

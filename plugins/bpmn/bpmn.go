@@ -53,7 +53,7 @@ func (Format) Load(def *core.Definition, files []string) error {
 		}
 	}
 	// A process can call another and wake it with a signal, so all are known before one is translated.
-	for _, step := range []func(*process) error{tr.index, tr.translate} {
+	for _, step := range []func(*process) error{tr.index, tr.people, tr.translate} {
 		for _, s := range all {
 			if err := step(s.p); err != nil {
 				return fmt.Errorf("%s: %w", s.file, err)

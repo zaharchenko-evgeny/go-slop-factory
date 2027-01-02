@@ -4,10 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
-	"time"
-
-	isoduration "github.com/sosodev/duration"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
@@ -93,9 +89,9 @@ func (t *translator) timerStart(e *element) error {
 	if err != nil {
 		return err
 	}
-	cycle, ok := e.timer.child("timeCycle")
-	if !ok {
-		return fmt.Errorf("%s needs a cycle: five cron fields or `interval: ...`, as in `schedule`", e)
+	schedule, err := startSchedule(e)
+	if err != nil {
+		return err
 	}
 	spec, err := t.nodeSpec(step)
 	if err != nil {
@@ -110,20 +106,7 @@ func (t *translator) timerStart(e *element) error {
 		return err
 	}
 	spec.Config = orEmpty(spec.Config)
-	spec.Config["schedule"] = strings.TrimSpace(cycle.Text)
+	spec.Config["schedule"] = schedule
 	t.wf.Nodes[step.id] = spec
 	return nil
 }
-
-// duration reads the ISO 8601 timeDuration of a timer in minutes.
-func duration(e *element) (int, error) {
-	d, _ := e.timer.child("timeDuration")
-	text := strings.TrimSpace(d.Text)
-	parsed, err := isoduration.Parse(text)
-	if err != nil || parsed.ToTimeDuration() < time.Minute {
-		return 0, fmt.Errorf("%s needs a duration of a minute or more, such as PT30M or P2D, not %q", e, text)
-	}
-	return int(parsed.ToTimeDuration().Minutes()), nil
-}
-
-func olderThan(minutes int) string { return fmt.Sprintf("stage_age_minutes >= %d.0", minutes) }

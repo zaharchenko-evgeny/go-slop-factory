@@ -113,6 +113,7 @@ type fixture struct {
 	surf     core.Surface
 	tasksDir string
 	vcsDir   string
+	loaded   bool // def is what the files of the definition load to, so sync leaves them
 }
 
 type effects = []map[string]any
@@ -128,6 +129,9 @@ func (f *fixture) setRuntime(mutate func(*runtimekit.Declared)) {
 // the test drives.
 func (f *fixture) sync() core.Definition {
 	f.t.Helper()
+	if f.loaded {
+		return f.def
+	}
 	writeYAML(f.t, filepath.Join(f.def.Dir, "factory.yaml"), f.def.Factory)
 	writeYAML(f.t, filepath.Join(f.def.Dir, "workflow.yaml"), f.def.Workflow)
 	return f.def
