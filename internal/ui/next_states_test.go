@@ -2,11 +2,9 @@ package ui
 
 import (
 	"testing"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -113,32 +111,5 @@ func TestStageNextStates(t *testing.T) {
 	}
 	if !hasKindTarget(waitNext, "rule", "in-dev") {
 		t.Errorf("missing rule -> in-dev in %+v", waitNext)
-	}
-}
-
-func TestOpenQuestionAndNeedsReply(t *testing.T) {
-	now := time.Now().UTC()
-	asked := askkit.FormatAskComment(askkit.AskMarker{ID: "ask-1", At: now.Format(time.RFC3339), Node: "intake"}, "Which DB engine?")
-	comments := []trackerkit.Comment{
-		{ID: "c1", Author: "bot", IsBot: true, Body: asked, CreatedAt: now},
-	}
-	m, text, open := OpenQuestion(comments)
-	if !open || m == nil || m.ID != "ask-1" || text != "Which DB engine?" {
-		t.Fatalf("OpenQuestion = (%+v, %q, %v), want open ask-1", m, text, open)
-	}
-	tf := core.TaskFacts{Stage: "in-dev", Data: map[string]any{"comments": comments}}
-	if !TaskNeedsReply(tf, nil) {
-		t.Errorf("expected TaskNeedsReply=true with unanswered question")
-	}
-
-	comments = append(comments, trackerkit.Comment{
-		ID: "c2", Author: "alice", IsBot: false, Body: "Use SQLite.", CreatedAt: now.Add(time.Minute),
-	})
-	if _, _, open := OpenQuestion(comments); open {
-		t.Errorf("expected OpenQuestion=false after human reply")
-	}
-	tf.Data["comments"] = comments
-	if TaskNeedsReply(tf, nil) {
-		t.Errorf("expected TaskNeedsReply=false after human reply")
 	}
 }

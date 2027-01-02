@@ -247,6 +247,7 @@ Lifecycle:
 | `start [--foreground]` | Start the daemon loop (`local`) or enable automations (`air`). |
 | `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |
 | `status`, `overview` | Show deployed/running status for one factory or across all registered factories. |
+| `watch [--once] [--attention] [--only <N>]` | Print a line for each change in the registered factories (`--json` for one JSON object a line): a task needs a person, moved or finished, or a factory fails or stopped. A saved cursor makes the next `watch` go on where the last one ended. |
 | `registry <list\|add\|remove>` | Manage the local factory registry. |
 | `task <submit\|attach\|stage\|list\|show\|open\|handback\|reply\|reset-limits\|followup\|exec>` | Create, attach, move stages, inspect, lease locally, reply, reset usage limits, follow up, exec in sandbox, and hand back tasks. |
 | `run <task> [--step] [--dry-run]` | Drive one task once (`Surface.RunTask`). |

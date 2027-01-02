@@ -27,6 +27,8 @@ const (
 	askSlot   = "people."
 	usedSlot  = "people.used."
 	attrSince = "since"
+
+	answerHint = "\nTo answer, write a comment"
 )
 
 func effectSpecs() []core.EffectSpec {
@@ -123,16 +125,23 @@ func (p peopleFacts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _
 	comments := trackerkit.Comments(facts.Task)
 	out := make(map[string]any, len(p))
 	for node, s := range p {
-		slot := askSlot + node + "." + core.StageSinceText(facts.Task)
-		question := slices.IndexFunc(comments, func(c trackerkit.Comment) bool { return c.Trusted && c.Slot == slot })
-		since := facts.Task.StageSince
-		if since.IsZero() && question >= 0 { // somebody wrote the stage by hand
-			since = comments[question].CreatedAt
-		}
+		question, since := asked(node, facts.Task, comments)
 		c, outcome, text := s.answer(node, facts.Task.Tracker, comments, since)
 		out[node] = map[string]any{"asked": question >= 0, "outcome": outcome, "text": text, "by": c.Author, "comment": c.ID}
 	}
 	return out, nil
+}
+
+// asked finds the comment that asked people in the current stage, -1 without one, and the time after which
+// a comment can answer.
+func asked(node string, task core.TaskFacts, comments []trackerkit.Comment) (question int, since time.Time) {
+	slot := askSlot + node + "." + core.StageSinceText(task)
+	question = slices.IndexFunc(comments, func(c trackerkit.Comment) bool { return c.Trusted && c.Slot == slot })
+	since = task.StageSince
+	if since.IsZero() && question >= 0 { // somebody wrote the stage by hand
+		since = comments[question].CreatedAt
+	}
+	return question, since
 }
 
 // answer is the last comment of a person of the group that names an outcome, written after since. There is
@@ -208,7 +217,7 @@ func (s step) question(node, tracker, text string) string {
 	if text = strings.TrimSpace(text); text != "" {
 		b.WriteString("\n" + text + "\n")
 	}
-	b.WriteString("\nTo answer, write a comment with one of these alone on the first line. A reason can follow below it.\n\n")
+	b.WriteString(answerHint + " with one of these alone on the first line. A reason can follow below it.\n\n")
 	for _, o := range s.answers {
 		b.WriteString("- `" + s.reply(node, o.Name) + "`")
 		if o.Description != "" {

@@ -34,7 +34,7 @@ func TestCommandPlacements(t *testing.T) {
 		{"registry", nil, PlaceLaptop}, {"describe", nil, PlaceLaptop}, {"validate", nil, PlaceLaptop},
 		{"doctor", nil, PlaceLaptop}, {"deploy", nil, PlaceLaptop}, {"undeploy", nil, PlaceLaptop},
 		{"start", nil, PlaceLaptop}, {"stop", nil, PlaceLaptop}, {"status", nil, PlaceLaptop},
-		{"overview", nil, PlaceLaptop}, {"eval", nil, PlaceLaptop},
+		{"overview", nil, PlaceLaptop}, {"watch", nil, PlaceLaptop}, {"eval", nil, PlaceLaptop},
 		{"ui", nil, PlaceLaptop}, {"ui", []string{"--export", "d"}, PlaceState},
 		{"task", []string{"open", "T-1"}, PlaceLaptop}, {"task", nil, PlaceLaptop},
 		{"task", []string{"show", "T-1"}, PlaceState}, {"task", []string{"handback", "T-1"}, PlaceLaptop},

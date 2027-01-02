@@ -23,6 +23,10 @@ Lifecycle commands:
   resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
   overview [--only N[,N]]        Show status and tasks across registered factories (-F N / --only narrow it)
+  watch [--only N[,N]] [--once] [--attention] [--interval 15s] [--timeout D] [--cursor NAME]
+                                  Print a line for each change in the registered factories: a task needs a person,
+                                  moved, finished, or a factory fails or stopped. The next watch with the same
+                                  cursor goes on where this one ended
   registry <list|add|remove>      Manage the local factory registry
   task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
                                   Submit, attach, change stage, inspect, open locally, reply to, reset limits,

@@ -60,22 +60,30 @@ func remoteSnapshot(ctx context.Context, def core.Definition, surf core.Surface,
 	if st, err = surf.Status(ctx, def); err != nil || !st.Running {
 		return st, tasks, true, err
 	}
+	handled, err = forwardJSON(ctx, def, remote, &tasks, "task", "list")
+	return st, tasks, handled, err
+}
+
+// forwardJSON runs a command next to the state and decodes its JSON into v. It reports false inside the
+// surface's own pod.
+func forwardJSON(ctx context.Context, def core.Definition, remote runtimekit.RemoteSurface, v any, args ...string) (bool, error) {
 	var out, errOut bytes.Buffer
 	exit, forwarded, err := remote.Forward(ctx, def, runtimekit.ForwardRequest{
-		Args: []string{"--json", "task", "list"}, Stdout: &out, Stderr: &errOut,
+		Args: append([]string{"--json"}, args...), Stdout: &out, Stderr: &errOut,
 	})
+	name := strings.Join(args[:min(2, len(args))], " ")
 	switch {
 	case err != nil:
-		return st, tasks, true, err
+		return true, err
 	case !forwarded:
-		return st, tasks, false, nil
+		return false, nil
 	case exit != 0:
-		return st, tasks, true, fmt.Errorf("task list exited %d: %s", exit, strings.TrimSpace(errOut.String()))
+		return true, fmt.Errorf("%s exited %d: %s", name, exit, strings.TrimSpace(errOut.String()))
 	}
-	if err := json.Unmarshal(out.Bytes(), &tasks); err != nil {
-		return st, ui.TasksInfo{}, true, fmt.Errorf("parse task list: %w", err)
+	if err := json.Unmarshal(out.Bytes(), v); err != nil {
+		return true, fmt.Errorf("parse %s: %w", name, err)
 	}
-	return st, tasks, true, nil
+	return true, nil
 }
 
 // flagKind is how a forwarded flag's laptop file argument becomes literal input.

@@ -300,6 +300,31 @@ func (m Model) renderActivityTab(width int) string {
 	return b.String()
 }
 
+// waitText says what a person has to do.
+func (m Model) waitText(w ui.Wait, width int) string {
+	title, hint := "WAITING FOR REPLY", "press r to reply"
+	switch w.How {
+	case ui.HowReview:
+		title, hint = "WAITING FOR REVIEW", "review the pull request"
+	case ui.HowWork:
+		title, hint = "WAITING FOR A PERSON", "the step has no agent"
+	}
+	if w.Group != "" {
+		hint = "group " + w.Group + " · " + hint
+	}
+	if w.Node != "" {
+		hint = "step " + w.Node + " · " + hint
+	}
+	text := m.theme.warn.Render(title) + m.theme.muted.Render(" ("+hint+")")
+	if w.Question != "" {
+		text += "\n" + wrapText(w.Question, width)
+	}
+	for _, r := range w.Replies {
+		text += "\n" + wrapText(strings.TrimSuffix("- "+r.Text+": "+r.Description, ": "), width)
+	}
+	return text
+}
+
 func (m Model) renderCommentsTab(width int) string {
 	row, ok := m.selectedRow()
 	if !ok {
@@ -313,17 +338,10 @@ func (m Model) renderCommentsTab(width int) string {
 	}
 
 	var b strings.Builder
-	if marker, qText, open := ui.OpenQuestion(m.detail.Comments); open {
-		header := m.theme.warn.Render("WAITING FOR REPLY")
-		if marker.Node != "" {
-			header += m.theme.muted.Render(" (asked by " + marker.Node + " · press r to reply)")
+	for _, w := range m.detail.WaitingOn {
+		if w.Who == ui.WaitPerson {
+			b.WriteString(m.theme.callout.Width(max(20, width-2)).Render(m.waitText(w, max(16, width-6))) + "\n\n")
 		}
-		content := header + "\n" + wrapText(qText, max(16, width-6))
-		b.WriteString(m.theme.callout.Width(max(20, width-2)).Render(content) + "\n\n")
-	} else if row.card.NeedsReply {
-		b.WriteString(m.theme.callout.Width(max(20, width-2)).Render(
-			m.theme.warn.Render("WAITING FOR HUMAN REPLY")+"  "+m.theme.muted.Render("press r to reply"),
-		) + "\n\n")
 	}
 
 	if len(m.detail.Comments) == 0 {

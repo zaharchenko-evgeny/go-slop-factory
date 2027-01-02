@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -101,6 +103,32 @@ func formatEdges(edges []TaskEdge) string {
 	return strings.Join(parts, ", ")
 }
 
+// waitLine is one wait as a line of text.
+func waitLine(w ui.Wait) string {
+	parts := []string{w.Who}
+	add := func(name, value string) {
+		if value != "" {
+			parts = append(parts, name+"="+value)
+		}
+	}
+	add("how", w.How)
+	add("node", w.Node)
+	add("group", w.Group)
+	add("run", w.RunID)
+	if w.Who == ui.WaitCondition {
+		add("condition", w.Condition)
+	}
+	if w.Question != "" {
+		parts = append(parts, strconv.Quote(w.Question))
+	}
+	replies := make([]string, 0, len(w.Replies))
+	for _, r := range w.Replies {
+		replies = append(replies, r.Text)
+	}
+	add("replies", strings.Join(replies, "|"))
+	return strings.Join(parts, " ")
+}
+
 func writeTaskShowText(w io.Writer, view TaskShowView) {
 	fmt.Fprintf(w, "%s:%s stage=%s branch=%s %s\n", view.Task.Tracker, view.Task.ID, view.Task.Stage, view.Branch, view.Task.Title)
 	if len(view.Labels) > 0 {
@@ -117,6 +145,9 @@ func writeTaskShowText(w io.Writer, view TaskShowView) {
 			pairs = append(pairs, k+"="+view.Task.Fields[k])
 		}
 		fmt.Fprintf(w, "fields: %s\n", strings.Join(pairs, " "))
+	}
+	for _, wait := range view.WaitingOn {
+		fmt.Fprintf(w, "waiting on: %s\n", waitLine(wait))
 	}
 	if view.PR != nil && view.PR.URL != "" {
 		fmt.Fprintf(w, "pr: %s (ci=%s)\n", view.PR.URL, view.PR.CI)

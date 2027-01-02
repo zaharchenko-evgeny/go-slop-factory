@@ -55,12 +55,17 @@ func LoadRegistry(path string) (RegistryFile, error) {
 	return reg, nil
 }
 
-// SaveRegistry writes reg to path atomically (temp file + rename).
+// SaveRegistry writes reg to path atomically.
 func SaveRegistry(path string, reg RegistryFile) error {
 	if reg.Factories == nil {
 		reg.Factories = map[string]FactoryRecord{}
 	}
-	b, err := json.MarshalIndent(reg, "", "  ")
+	return WriteJSON(path, reg)
+}
+
+// WriteJSON writes v to path atomically (temp file + rename).
+func WriteJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -68,7 +73,7 @@ func SaveRegistry(path string, reg RegistryFile) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "registry-*.tmp")
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
 	}

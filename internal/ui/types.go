@@ -93,7 +93,8 @@ type TaskCard struct {
 	StageAgeMinutes float64    `json:"stage_age_minutes"`
 	TimeoutMinutes  float64    `json:"timeout_minutes,omitempty"`
 	Overdue         bool       `json:"overdue"`
-	NeedsReply      bool       `json:"needs_reply,omitempty"`
+	NeedsReply      bool       `json:"needs_reply,omitempty"` // a comment of a person ends one of the waits
+	WaitingOn       []Wait     `json:"waiting_on,omitempty"`
 	PR              *PRSummary `json:"pr,omitempty"`
 	CostUSD         float64    `json:"cost_usd,omitempty"`
 }
@@ -140,6 +141,8 @@ type TaskDetail struct {
 	History  []trackerkit.StageTransition `json:"history"`
 	Comments []trackerkit.Comment         `json:"comments"`
 	Runs     []RunView                    `json:"runs"`
+	// WaitingOn is empty on a final stage.
+	WaitingOn []Wait `json:"waiting_on,omitempty"`
 }
 
 // FactoryEntry is one row of /api/factories.
