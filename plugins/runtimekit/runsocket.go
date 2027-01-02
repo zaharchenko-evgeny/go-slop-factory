@@ -22,8 +22,12 @@ import (
 // maxRunMessage caps one request or answer on the socket of a run.
 const maxRunMessage = 8 << 20
 
-// ReportPath is where the socket of a run takes the reports of its agent.
-const ReportPath = "/report"
+// ReportPath is where the socket of a run takes the reports of its agent, and RecordPath is where it
+// takes what the agent was told about each of them.
+const (
+	ReportPath = "/report"
+	RecordPath = "/record"
+)
 
 // reportAnswer is what the driver made of a report.
 type reportAnswer struct {
@@ -88,14 +92,29 @@ func ReportHandler(handle func(context.Context, RunReport) (*core.TickResult, er
 
 // SendReport hands r to the driver of the run through its socket and returns what the driver applied.
 func SendReport(ctx context.Context, sock string, r RunReport) (*core.TickResult, error) {
+	return sendTo(ctx, sock, ReportPath, r)
+}
+
+func sendTo(ctx context.Context, sock, path string, r RunReport) (*core.TickResult, error) {
 	var ans reportAnswer
-	if err := PostRun(ctx, sock, ReportPath, r, &ans); err != nil {
+	if err := PostRun(ctx, sock, path, r, &ans); err != nil {
 		return nil, err
 	}
 	if ans.Error != "" {
 		return ans.Tick, errors.New(ans.Error)
 	}
 	return ans.Tick, nil
+}
+
+// RecordHandler appends the reports SendRecord posts to the reports file at path.
+func RecordHandler(path string) http.Handler {
+	return ReportHandler(func(_ context.Context, r RunReport) (*core.TickResult, error) { return nil, AppendRunReport(path, r) })
+}
+
+// SendRecord is AppendRunReport for an agent that cannot write to the record of its run.
+func SendRecord(ctx context.Context, sock string, r RunReport) error {
+	_, err := sendTo(ctx, sock, RecordPath, r)
+	return err
 }
 
 // PostRun posts in as JSON to path on the socket of a run and decodes the answer into out. It waits

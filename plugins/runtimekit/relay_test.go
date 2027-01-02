@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -89,5 +90,20 @@ func TestServeRunLeavesNoGoroutine(t *testing.T) {
 	}
 	if got := runtime.NumGoroutine(); got > before {
 		t.Fatalf("goroutines: before=%d after=%d", before, got)
+	}
+}
+
+// The command that carries the relay may end at any time, and the driver must notice it.
+func TestServeRelayEndsWithItsCommand(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	err := runtimekit.ServeRelay(ctx, "unused", func(ctx context.Context, in io.Reader, out io.Writer) error {
+		cmd := exec.CommandContext(ctx, "sh", "-c", "exit 3")
+		cmd.Stdin, cmd.Stdout = in, out
+		return cmd.Run()
+	})
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 3 {
+		t.Fatalf("err = %v, want exit status 3", err)
 	}
 }

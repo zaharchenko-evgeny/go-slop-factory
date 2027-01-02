@@ -1,4 +1,4 @@
-package cli
+package orchestratorkit
 
 import (
 	"context"
@@ -14,9 +14,17 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// pushRunBranch pushes the commits of the running agent, if its node publishes them. The driver
-// pushes again after the run, which covers later commits, and it opens the PR. A container checkout
-// needs no eng.
+// PushForOutcome pushes the commits of a running agent, if its node publishes them, before outcome is
+// applied: whoever reacts to it must find them. It runs where the checkout is: in the target for a
+// container checkout, which needs no eng, else on the host. The driver pushes again after the run,
+// which covers later commits, and it opens the PR.
+func PushForOutcome(ctx context.Context, eng *core.Engine, def core.Definition, run runtimekit.RunEnv, outcome string) error {
+	if err := pushRunBranch(ctx, eng, def, run); err != nil {
+		return fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", outcome, err)
+	}
+	return nil
+}
+
 func pushRunBranch(ctx context.Context, eng *core.Engine, def core.Definition, run runtimekit.RunEnv) error {
 	node, ok := def.Workflow.Nodes[run.Node]
 	if !ok || !vcs.NodeOutput(node).Pushes() || run.Branch == "" || run.WorkDir == "" {
