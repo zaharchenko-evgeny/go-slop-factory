@@ -134,6 +134,17 @@ func Comments(tf core.TaskFacts) []Comment {
 	}
 }
 
+// NoComment is what LastComment returns for a task without comments.
+const NoComment = "-"
+
+// LastComment returns the ID of the last comment of tf.
+func LastComment(tf core.TaskFacts) string {
+	if all := Comments(tf); len(all) > 0 {
+		return all[len(all)-1].ID
+	}
+	return NoComment
+}
+
 // History extracts typed stage transitions from tf.Data["history"].
 func History(tf core.TaskFacts) []StageTransition {
 	if tf.Data == nil || tf.Data["history"] == nil {

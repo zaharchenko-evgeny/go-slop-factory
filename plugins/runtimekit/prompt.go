@@ -14,6 +14,10 @@ import (
 
 var includeDirective = regexp.MustCompile(`\{\{\s*include\s+"([^"]+)"\s*\}\}`)
 
+// RoleOperator is the role of the agent that talks with the person for the factory: how it words their
+// tasks and answers. No node runs it, `factory describe` and the operator's MCP server pass it on.
+const RoleOperator = "operator"
+
 // LoadRolePrompt returns a role's Markdown identity: its prompt file (default roles/<name>/role.md) with
 // every {{ include "path" }} replaced by that file, recursively. Nothing else in the file is interpreted.
 func LoadRolePrompt(def core.Definition, roleName string) (string, error) {

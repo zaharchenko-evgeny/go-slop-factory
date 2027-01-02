@@ -19,6 +19,7 @@ const (
 	EnvWorkDir      = "FACTORY_WORKDIR"
 	EnvCheckout     = "FACTORY_CHECKOUT"
 	EnvReports      = "FACTORY_REPORTS"
+	EnvSeen         = "FACTORY_SEEN_COMMENT"
 )
 
 // RunEnv is the run binding the FACTORY_* variables carry. Stage is the stage the run launched in.
@@ -27,9 +28,9 @@ const (
 // Reports is the file where `factory outcome` and `factory do` record what the agent reported (RunReport);
 // with a ReportSocket the driver writes it.
 // AskSocket takes `factory ask`. ReportSocket is set where the agent cannot reach the tracker itself, and
-// takes `factory outcome` and `factory do`; both are the socket ServeRun listens on.
+// takes `factory outcome` and `factory do`; both are the socket ServeRun listens on. Seen is RunMeta.Seen.
 type RunEnv struct {
-	Dir, Surface, Env, Tracker, Task, Node, Stage, RunID, Branch, SkillsDir, AskSocket, ReportSocket, Event, WorkDir, Checkout, Reports string
+	Dir, Surface, Env, Tracker, Task, Node, Stage, RunID, Branch, SkillsDir, AskSocket, ReportSocket, Event, WorkDir, Checkout, Reports, Seen string
 }
 
 func (r *RunEnv) fields() map[string]*string {
@@ -37,7 +38,7 @@ func (r *RunEnv) fields() map[string]*string {
 		EnvDir: &r.Dir, EnvSurface: &r.Surface, EnvEnv: &r.Env, EnvTracker: &r.Tracker, EnvTask: &r.Task,
 		EnvNode: &r.Node, EnvStage: &r.Stage, EnvRunID: &r.RunID, EnvBranch: &r.Branch,
 		EnvSkillsDir: &r.SkillsDir, EnvAskSocket: &r.AskSocket, EnvReportSocket: &r.ReportSocket, EnvEvent: &r.Event,
-		EnvWorkDir: &r.WorkDir, EnvCheckout: &r.Checkout, EnvReports: &r.Reports,
+		EnvWorkDir: &r.WorkDir, EnvCheckout: &r.Checkout, EnvReports: &r.Reports, EnvSeen: &r.Seen,
 	}
 }
 

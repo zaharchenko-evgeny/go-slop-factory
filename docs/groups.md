@@ -21,6 +21,7 @@ groups:
 |-----|-------------|
 | `agents` | Names from `agents:`. |
 | `people.access` | `member`: everyone with access to the repository or the project. `anyone`: also strangers. |
+| `people.question` | The comment that asks them in a step without an agent. |
 | `people.state` | A process value with logins, such as `owner` for `state.owner`. |
 | `people.logins` | People by login. When a person has several, list them for each tracker and VCS: `logins: { issues: [alice], gh: [alice-dev] }`. |
 
@@ -88,22 +89,54 @@ nodes:
 | One agent only | The same as naming the agent. |
 | Several agents | `factory validate` reports an error, because nothing says which of them starts. |
 
-The factory asks with a comment on the task that lists the possible answers. A person answers with a comment that
-has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. The
-factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.
+The question is a comment on the task. An agent that hands over writes it: its summary is posted word for word, and
+the factory only tells it whom to mention and which answers count. How to write is up to its role. In a step without
+an agent the factory asks with a short text of its own, or with yours:
+
+```yaml
+groups:
+  owners:
+    people:
+      logins: [alice]
+      question: "{people}, can we release this? Answer with one of these on the first line:\n\n{answers}"
+```
+
+`{step}` is the name of the step. A person answers with a comment that
+has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. An
+answer through an agent or `factory task reply <ref> "Checked the invoices, go ahead." --decision merge` can be any
+text: the choice travels in an HTML comment at its end, which GitHub does not show. The factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.
 
 - A person may answer before the agent is done. The factory then stops the agent.
 - Where several steps of one stage wait for people, as in parallel branches, the answer also names the step:
   `merge approval`. The question shows what to write.
 - An outcome that leaves the task in the step is applied once for each answer, and people can answer again.
 - Only people of the group count, and only comments since the task entered the stage.
-- While people are asked, the agent does not start again and the timeout of the stage does not count. To limit the
-  wait, use a timer on the BPMN step, or a rule.
+- While people are asked, the timeout of the stage does not count, and the agent starts again only to
+  [read a reply](#talk-to-the-agents). To limit the wait, use a timer on the BPMN step, or a rule.
 - People can choose only outcomes that need nothing but `--summary` or `--note`.
 - An agent that fails does not hand over. That goes by the retries and the timeout of the stage.
 - To also notify somebody, add effects to the outcome: `hand-over: { do: [{ notify: ... }] }`. It must not set the stage.
 - The step must say when it is under way: it is the `node` of a working stage, or its `when` tests the task and
   not the event.
+
+## Talk to the agents
+
+People need not know the names of the outcomes. Nothing has to be set up for it: the process says already who takes
+part and what comes next.
+
+| A person of the group writes | What happens |
+|------------------------------|--------------|
+| `merge`, alone on the first line | The outcome `merge`. |
+| `/dev rename the flag` | The outcome that leads to the step of the agent `dev`, with the comment as the reason. From there on everything goes as if the reviewer had asked for the changes, with the same limits on rounds and cost. |
+| Anything else, such as “is the migration reversible?” or “fine, go ahead” | The agent that asked starts again and reads it. It reports the outcome the person means, or hands over again with its answer. |
+
+- `/dev` or `@dev` is the name from `agents:` and has to begin the comment. It works when exactly one outcome of the step
+  leads to that agent. On GitHub `@dev` also notifies the account of that name, so prefer `/dev`.
+- Agents call each other by reporting an outcome, and for work beside their own [by opening a
+  subtask](process-state.md#ask-another-process).
+- In a group without an agent nobody reads free words, so there only an outcome or a call counts.
+- An outcome that the agent reports after such a comment is its own. Where only the word of a person may
+  decide, keep a condition such as `approvedByPerson` on the merge.
 
 ## Reviews of agents
 

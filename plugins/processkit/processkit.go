@@ -25,6 +25,7 @@ import (
 const (
 	EffectSubtaskStart  = "subtask.start"
 	EffectSubtaskCancel = "subtask.cancel"
+	EffectSubtaskReport = "subtask.report"
 	EffectMessageSend   = "message.send"
 	EffectSignalSend    = "signal.send"
 	EffectProcessLog    = "process.log"
@@ -52,6 +53,7 @@ func (plugin) Name() string { return name }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name: name, Effects: effectSpecs(), FactNamespaces: []string{FactSubtasks}, CELOptions: slices.Concat(celOptions, timeOptions), CELVars: celVars,
+		Validate: validateSubtasks,
 		Extension: func(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, error) {
 			return core.Extension{Facts: subtaskFacts{cw: cw}, Effects: handler{cw: cw}}, nil
 		},
@@ -119,20 +121,27 @@ func celVars(_ *core.CompiledWorkflow, facts core.Facts) map[string]any {
 func effectSpecs() []core.EffectSpec {
 	str := func(text string) core.ArgSpec { return core.ArgSpec{Type: core.ArgString, Description: text} }
 	return []core.EffectSpec{{
-		Kind: EffectSubtaskStart, DefaultTarget: "task", Description: "open the subtasks of a step",
+		Kind: EffectSubtaskStart, DefaultTarget: "task", Description: "open a subtask, or the subtasks of a step that waits for them",
 		Args: map[string]core.ArgSpec{
+			"stage": str("stage the subtasks start in"), "step": str("step that waits for them, none by default"),
 			"title": str("title; $item is the item of this subtask"), "body": str("text"),
 			"each":        {Type: core.ArgJSON, Description: "list: one subtask for each item, which finds it in state.item"},
 			"max":         {Type: core.ArgInt, Description: "how many items are allowed, 20 by default"},
 			"environment": str("environment of the subtasks, the one of the task by default"),
 			"labels":      {Type: core.ArgStringList, Description: "labels"}, "fields": {Type: core.ArgJSON, Description: "fields"},
 		},
-		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
+		NaturalKey: func(eff core.Effect, _ core.Facts, ev core.Event) string {
+			if text(eff, "step") == "" {
+				return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, text(eff, "stage"), ev.Key)
+			}
 			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, text(eff, "step"), visit(eff), fmt.Sprint(len(trackerkit.StrList(eff.Args["tasks"]))))
 		},
 	}, {
 		Kind: EffectSubtaskCancel, DefaultTarget: "task", Description: "end the open subtasks of a step",
 		Args: map[string]core.ArgSpec{"step": str("step that opened them")},
+	}, {
+		Kind: EffectSubtaskReport, DefaultTarget: "task", Description: "comment on the task that this one is a part of; does nothing without one",
+		Args: map[string]core.ArgSpec{"value": str("comment text")},
 	}, {
 		Kind: EffectMessageSend, DefaultTarget: "env", Description: "hand a message to the task that waits for it",
 		Args: map[string]core.ArgSpec{
@@ -165,7 +174,7 @@ type handler struct{ cw *core.CompiledWorkflow }
 
 func (handler) Name() string { return name }
 func (handler) Kinds() []string {
-	return []string{EffectSubtaskStart, EffectSubtaskCancel, EffectMessageSend, EffectSignalSend, EffectProcessLog, EffectEventFired}
+	return []string{EffectSubtaskStart, EffectSubtaskCancel, EffectSubtaskReport, EffectMessageSend, EffectSignalSend, EffectProcessLog, EffectEventFired}
 }
 
 func (h handler) Apply(ctx context.Context, eff core.Effect) error {
@@ -178,6 +187,8 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 		return h.startSubtasks(ctx, disp, eff)
 	case EffectSubtaskCancel:
 		return h.cancelSubtasks(ctx, disp, core.TaskRef{Tracker: eff.Target.Tracker, ID: eff.Target.ID}, text(eff, "step"))
+	case EffectSubtaskReport:
+		return h.reportToParent(ctx, disp, eff)
 	case EffectMessageSend:
 		return h.sendMessage(ctx, disp, eff)
 	case EffectSignalSend:
@@ -185,12 +196,30 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	case EffectEventFired:
 		return h.countEvent(ctx, disp, eff)
 	}
-	body := fmt.Sprintf("**%s:** %s", text(eff, "step"), text(eff, "result"))
-	if details := text(eff, "text"); details != "" {
-		body += "\n\n" + details
-	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentPut, Target: eff.Target,
-		Args: map[string]any{"body": trackerkit.NoMarkers(body)}})
+		Args: map[string]any{"body": trackerkit.NoMarkers(logText(text(eff, "step"), text(eff, "result"), text(eff, "text")))}})
+}
+
+// logText tells how a step ended. What the agent of the step wrote stands as it is.
+func logText(step, result, details string) string {
+	said := ""
+	switch result {
+	case "done":
+		said = fmt.Sprintf("“%s” is done.", step)
+	case "failed":
+		said = fmt.Sprintf("“%s” failed.", step)
+	case "stopped":
+		said = fmt.Sprintf("“%s” was stopped.", step)
+	default:
+		said = fmt.Sprintf("“%s” ended with “%s”.", step, result)
+	}
+	switch {
+	case details == "":
+		return said
+	case result == "failed" || result == "stopped":
+		return said + "\n\n" + details
+	}
+	return details
 }
 
 func taskTarget(ref core.TaskRef) core.Ref {

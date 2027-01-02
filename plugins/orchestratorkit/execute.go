@@ -16,6 +16,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/executors/common"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -38,6 +39,9 @@ func (d *driver) startRun(runCtx context.Context, runID core.RunID, envName stri
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
 		Executor: d.exName, Version: d.def.Version, StartKey: eff.Key, StartedBy: startedBy,
+	}
+	if ref.ID != "" {
+		meta.Seen = trackerkit.LastComment(facts.Task)
 	}
 	return d.runAgent(runCtx, meta, facts, branchOverride)
 }
@@ -211,7 +215,7 @@ func (d *driver) runEnv(ctx context.Context, meta runtimekit.RunMeta, agent stri
 		return nil, err
 	}
 	d.runIdentityEnv(env, meta.Environment, meta.Task, meta.Stage, meta.Node, ws, branch)
-	runtimekit.RunEnv{Event: startEvent}.Apply(env)
+	runtimekit.RunEnv{Event: startEvent, Seen: meta.Seen}.Apply(env)
 	return env, nil
 }
 

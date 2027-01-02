@@ -29,6 +29,7 @@ type RunMeta struct {
 	Version     string
 	StartKey    string
 	StartedAt   time.Time
+	Seen        string         // the last comment the prompt shows, trackerkit.LastComment
 	StartedBy   map[string]any // run without a task: kind, at and data of the event that started its chain
 }
 

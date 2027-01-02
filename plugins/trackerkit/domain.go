@@ -42,12 +42,15 @@ const (
 
 // Config is the decoded tracker configuration block from factory.yaml's `trackers:` section.
 type Config struct {
-	Adapter      string            `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	URL          string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Project      string            `yaml:"project,omitempty" json:"project,omitempty"`
-	Repo         string            `yaml:"repo,omitempty" json:"repo,omitempty"`
-	Path         string            `yaml:"path,omitempty" json:"path,omitempty"`
-	TokenEnv     string            `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+	Adapter  string `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	URL      string `yaml:"url,omitempty" json:"url,omitempty"`
+	Project  string `yaml:"project,omitempty" json:"project,omitempty"`
+	Repo     string `yaml:"repo,omitempty" json:"repo,omitempty"`
+	Path     string `yaml:"path,omitempty" json:"path,omitempty"`
+	TokenEnv string `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+	// ReplyTokenEnv names the env var with the token of the person who answers through the factory.
+	ReplyTokenEnv string `yaml:"reply_token_env,omitempty" json:"reply_token_env,omitempty"`
+
 	LabelPrefix  string            `yaml:"label_prefix,omitempty" json:"label_prefix,omitempty"`
 	DoneState    string            `yaml:"done_state,omitempty" json:"done_state,omitempty"`
 	StateMirror  map[string]string `yaml:"state_mirror,omitempty" json:"state_mirror,omitempty"`
@@ -83,15 +86,6 @@ type Lesson struct {
 	Target   string `json:"target" yaml:"target"`
 	Text     string `json:"text" yaml:"text"`
 	Evidence string `json:"evidence,omitempty" yaml:"evidence,omitempty"`
-}
-
-// ChildIssueSpec describes a split child or follow-up ticket to create.
-type ChildIssueSpec struct {
-	Title  string            `json:"title" yaml:"title"`
-	Body   string            `json:"body" yaml:"body"`
-	Repo   string            `json:"repo,omitempty" yaml:"repo,omitempty"`
-	Labels []string          `json:"labels,omitempty" yaml:"labels,omitempty"`
-	Fields map[string]string `json:"fields,omitempty" yaml:"fields,omitempty"`
 }
 
 // Plugin registers the issue-tracker domain kit: tracker EffectSpecs and EventSpecs, hasLabel/hasPrefix CEL

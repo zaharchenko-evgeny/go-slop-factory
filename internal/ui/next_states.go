@@ -3,13 +3,9 @@ package ui
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/askkit"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // NextTransition describes one possible next stage or node transition from a stage.
@@ -203,66 +199,4 @@ func whenMatchesStage(when, stage string) bool {
 		return false
 	}
 	return strings.Contains(when, dq) || strings.Contains(when, sq)
-}
-
-// OpenQuestion returns the latest unanswered askkit question comment, if any.
-func OpenQuestion(comments []trackerkit.Comment) (*askkit.AskMarker, string, bool) {
-	m, ok := askkit.LatestAskMarker(comments)
-	if !ok {
-		return nil, "", false
-	}
-	var askedAt time.Time
-	if m.At != "" {
-		askedAt, _ = time.Parse(time.RFC3339, m.At)
-	}
-	if len(askkit.HumanRepliesAfter(comments, m.ID, askedAt)) > 0 {
-		return nil, "", false
-	}
-	for i := len(comments) - 1; i >= 0; i-- {
-		if cm, ok := askkit.ParseAskMarker(comments[i].Body); ok && cm.ID == m.ID {
-			return &m, stripAskMarker(comments[i].Body), true
-		}
-	}
-	return &m, "", true
-}
-
-func stripAskMarker(body string) string {
-	if idx := strings.Index(body, "-->"); idx >= 0 && strings.Contains(body[:idx], "factory:ask") {
-		return strings.TrimSpace(body[idx+3:])
-	}
-	return strings.TrimSpace(body)
-}
-
-// StageWaitsForHuman reports whether st is a waiting stage waiting on a human comment.
-func StageWaitsForHuman(st core.CompiledStage) bool {
-	if st.Kind != core.StageWaiting {
-		return false
-	}
-	w := strings.ToLower(st.WaitSource)
-	return strings.Contains(w, "human_comment") || strings.Contains(w, "human_reply")
-}
-
-// TaskNeedsReply reports whether task has an unanswered askkit question or is waiting on a human reply.
-func TaskNeedsReply(t core.TaskFacts, cw *core.CompiledWorkflow) bool {
-	comments := trackerkit.Comments(t)
-	if _, _, open := OpenQuestion(comments); open {
-		return true
-	}
-	if cw != nil {
-		if st, ok := cw.Stages[t.Stage]; ok && StageWaitsForHuman(st) {
-			return !lastCommentIsHuman(comments)
-		}
-	}
-	return false
-}
-
-func lastCommentIsHuman(comments []trackerkit.Comment) bool {
-	if len(comments) == 0 {
-		return false
-	}
-	sorted := append([]trackerkit.Comment(nil), comments...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].CreatedAt.Before(sorted[j].CreatedAt)
-	})
-	return !sorted[len(sorted)-1].IsBot
 }

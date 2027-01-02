@@ -75,6 +75,13 @@ func newFakePrefix(t *testing.T, prefix string) (*fakeGH, *Tracker) {
 	mux.HandleFunc("PATCH "+p+"/issues/comments/{id}", f.h(f.patchComment))
 	mux.HandleFunc("GET "+p+"/labels", f.h(f.listLabels))
 	mux.HandleFunc("POST "+p+"/labels", f.h(f.createLabel))
+	mux.HandleFunc("GET /user", f.h(func(w http.ResponseWriter, _ *http.Request) {
+		if f.auth == "Bearer alice-token" {
+			writeJSON(w, 200, map[string]string{"login": "alice", "type": "User"})
+			return
+		}
+		writeJSON(w, 403, map[string]string{"message": "Resource not accessible by integration"})
+	}))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Setenv("GH_TEST_TOKEN", "tok")
@@ -325,8 +332,13 @@ func (f *fakeGH) postComment(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.PathValue("n"))
 	var b struct{ Body string }
 	_ = json.NewDecoder(r.Body).Decode(&b)
-	f.addComment(n, "factory-bot", "User", b.Body)
-	writeJSON(w, 201, map[string]any{})
+	login := "factory-bot"
+	if f.auth == "Bearer alice-token" {
+		login = "alice"
+	}
+	f.addComment(n, login, "User", b.Body)
+	c := f.comments[n][len(f.comments[n])-1]
+	writeJSON(w, 201, map[string]any{"id": c.ID, "user": map[string]string{"login": login, "type": "User"}, "created_at": c.CreatedAt})
 }
 
 func (f *fakeGH) patchComment(w http.ResponseWriter, r *http.Request) {

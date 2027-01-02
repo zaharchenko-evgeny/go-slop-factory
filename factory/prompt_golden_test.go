@@ -9,7 +9,7 @@ import (
 )
 
 // TestRolePromptGolden pins the identity every repo role loads with, the same on every surface, and
-// checks that each role runs in some node of the workflow.
+// checks that each role but the operator runs in some node of the workflow.
 func TestRolePromptGolden(t *testing.T) {
 	def, _ := load(t)
 	rk := runtimekit.Config(def)
@@ -20,7 +20,7 @@ func TestRolePromptGolden(t *testing.T) {
 		}
 	}
 	for _, role := range sortedKeys(rk.Roles) {
-		if !seenRoles[role] {
+		if !seenRoles[role] && role != runtimekit.RoleOperator {
 			t.Errorf("role %q runs in no node of the workflow", role)
 		}
 		prompt, err := runtimekit.LoadRolePrompt(def, role)

@@ -1,6 +1,6 @@
 ---
 name: to-tickets
-description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the configured tracker (edges as text in one file per ticket locally, or native blocking links on a real tracker).
+description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, which the factory publishes to the configured tracker and links.
 disable-model-invocation: true
 ---
 
@@ -39,48 +39,36 @@ Give each ticket its **blocking edges**: the other tickets that must complete be
 
 **Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
 
-### 4. Quiz the user
+### 4. Check the breakdown
 
-Present the proposed breakdown as a numbered list. For each ticket, show:
+Nobody approves the breakdown, so check it yourself before you report it:
 
-- **Title**: short descriptive name
-- **Blocked by**: which other tickets (if any) must complete first
-- **What it delivers**: the end-to-end behaviour this ticket makes work
-
-Ask the user:
-
-- Does the granularity feel right? (too coarse / too fine)
-- Are the blocking edges correct: does each ticket only depend on tickets that genuinely gate it?
-- Should any tickets be merged or split further?
-
-Iterate until the user approves the breakdown.
+- Is each ticket worth a pull request of its own, and small enough for one?
+- Does each ticket only depend on tickets that genuinely gate it?
+- Do all tickets together deliver everything the task asks for, and nothing else?
 
 ### 5. Hand the slices to the factory
 
-You write no ticket. When your node's outcomes include a split (`children`), report each slice in delivery order: its title, a body that passes intake by itself (scope, acceptance checks, size, its blockers), and the order. When your node has no split outcome, report the size the ticket really has and say in one line why it does not fit in one slice.
+You write no ticket. When your node has an outcome that takes `children`, report the slices there in delivery order. The factory creates them, links them to this task and starts each one when those before it are done:
+
+```json
+[
+  {"title": "Store the address of a customer", "body": "..."},
+  {"title": "Show the address in the order", "body": "...", "after": ["Store the address of a customer"]}
+]
+```
+
+- `title`: names the result. Every title is different.
+- `body`: passes intake by itself, for a reader who sees only this ticket: what to build, acceptance checks, and what is left to the other tickets.
+- `after`: the titles of earlier tickets that must be merged first. Leave it out when there are none.
+
+The summary tells the owner in a few sentences how you cut the task and why in this order.
+
+When your node has no such outcome, report the size the ticket really has and say in one line why it does not fit in one slice.
 
 Work the **frontier**: any slice whose blockers are all done. For a purely linear chain that means top to bottom.
 
-<local-ticket-template>
-
-# <NN>: <Ticket title>
-
-**What to build:** the end-to-end behaviour this ticket makes work, from the user's perspective, not a layer-by-layer implementation list.
-
-**Blocked by:** the numbers/titles of the tickets that gate this one, or "None (can start immediately)".
-
-**Status:** ready-for-agent
-
-- [ ] Acceptance criterion 1
-- [ ] Acceptance criterion 2
-
-</local-ticket-template>
-
-<issue-template>
-
-## Parent
-
-A reference to the parent issue on the tracker (if the source was an existing issue, otherwise omit this section).
+<ticket-body-template>
 
 ## What to build
 
@@ -91,10 +79,10 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
 - [ ] Criterion 1
 - [ ] Criterion 2
 
-## Blocked by
+## Not in this ticket
 
-- A reference to each blocking ticket, or "None (can start immediately)". Omit this section when blockers were set as native edges.
+What the other tickets deliver, if a reader could expect it here.
 
-</issue-template>
+</ticket-body-template>
 
-In either form, avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
+Avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.

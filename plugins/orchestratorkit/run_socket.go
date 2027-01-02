@@ -85,6 +85,7 @@ func (d *driver) applyReport(ctx context.Context, meta runtimekit.RunMeta, r run
 		return nil, err
 	}
 	dl.Run.ActiveRunID = string(meta.RunID)
+	dl.Event.Data[runtimekit.DataSeen] = meta.Seen
 	// An agent that stops waiting must not leave half of the effects applied. run.start effects wait for
 	// the end of the run, whose run.finished starts the next nodes (core.DataApplied).
 	pr, err := d.eng.ProcessEvent(context.WithoutCancel(ctx), dl.Event, dl.Run, core.ProcessOpts{LeaveFollowUps: true, Runs: runControl{d: d}})

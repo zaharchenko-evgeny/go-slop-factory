@@ -64,7 +64,7 @@ The journal, task locks and executor live on the PVC, in the orchestrator pod. T
 Laptop files named by `--body @file`, `--prompt @file`, `--batch file` and the `outcome` payload flags are read on the laptop and sent through stdin.
 Run these with `factory --surface <name> ...` as for any other surface; the factory must be started, or the command fails and says to run `factory start`.
 
-- `status` and `overview` stay on the laptop and merge the StatefulSet with the pod's own `status` and `task list`.
+- `status`, `overview` and `watch` stay on the laptop and merge the StatefulSet with the pod's own `status` and `task list`.
 - `ui` runs `kubectl port-forward` to the `ui` container of the pod and prints the local URL (`--addr`, default `127.0.0.1:8765`). That container mounts the state volume read-only; `ui --export` is forwarded.
 - `task open` and `task handback` are refused: they would lease a checkout on the laptop, which the pod never sees. Use `task followup` and `task exec`, which run in the pod executor.
 - `describe --json` reports `capabilities.remote: true`.

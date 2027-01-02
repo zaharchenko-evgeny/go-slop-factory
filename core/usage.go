@@ -46,18 +46,18 @@ func checkRunLimits(wf *CompiledWorkflow, facts Facts, eff Effect) (kind, reason
 	}
 	if limits.MaxCostUSDPerTicket > 0 && facts.Run.CostUSD >= limits.MaxCostUSDPerTicket {
 		return "max_cost_usd_per_ticket",
-			fmt.Sprintf("limit exceeded: cost_usd %.4f >= %.4f", facts.Run.CostUSD, limits.MaxCostUSDPerTicket),
+			fmt.Sprintf("the task has cost $%.2f, its limit is $%.2f", facts.Run.CostUSD, limits.MaxCostUSDPerTicket),
 			true
 	}
 	if limits.AgentRunsPerTicket > 0 && facts.Run.AgentRuns >= limits.AgentRunsPerTicket {
 		return "agent_runs_per_ticket",
-			fmt.Sprintf("limit exceeded: agent_runs %d >= %d", facts.Run.AgentRuns, limits.AgentRunsPerTicket),
+			fmt.Sprintf("the task has taken %d agent runs, its limit is %d", facts.Run.AgentRuns, limits.AgentRunsPerTicket),
 			true
 	}
 	nodeName, _ := eff.Args["node"].(string)
 	if limits.FixRounds > 0 && slices.Contains(limits.FixNodes, nodeName) && facts.Run.FixRounds >= limits.FixRounds {
 		return "fix_rounds",
-			fmt.Sprintf("limit exceeded: fix_rounds %d >= %d", facts.Run.FixRounds, limits.FixRounds),
+			fmt.Sprintf("the task has gone through %d rounds of fixes, its limit is %d", facts.Run.FixRounds, limits.FixRounds),
 			true
 	}
 	return "", "", false

@@ -8,6 +8,8 @@ stages:
       wait: 'hasLabel("factory:ready")'
     ready:
       wait: 'task.blockers_closed'
+    split:
+      wait: 'task.children_closed'
     needs-answers:
       wait: 'task.last_human_comment_after_bot'
     blocked:
@@ -83,6 +85,12 @@ rules:
     when: 'task.stage == "ready" && task.blockers_closed && !task.closed'
     do:
       - stage.set: in-dev
+
+  - id: finish-split
+    on: [stage.changed, schedule.tick]
+    when: 'task.stage == "split" && task.children_closed'
+    do:
+      - stage.set: done
 
   - id: run-failed-to-blocked
     on: [run.finished]
@@ -185,6 +193,12 @@ nodes:
           - label.set: "risk:high"
           - comment.upsert: { slot: intake, body: "$run.summary" }
           - stage.set: ready
+      # The router writes the parts. Each is a linked task with an intake of its own.
+      split:
+        do:
+          - issue.create: { children: "$run.children", stage: triage }
+          - comment.upsert: { slot: intake, body: "$run.summary" }
+          - stage.set: split
       investigate:
         do:
           - comment.upsert: { slot: intake, body: "$run.summary" }

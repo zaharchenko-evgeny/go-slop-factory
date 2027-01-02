@@ -70,7 +70,7 @@ func newFakePrefix(t *testing.T, prefix string, extra map[string]any) (*fakeYT, 
 	mux.HandleFunc("DELETE /api/issues/{id}/tags/{tag}", f.h(f.delTag))
 	mux.HandleFunc("POST /api/issues/{id}/comments", f.h(f.comment))
 	mux.HandleFunc("POST /api/issues/{id}/comments/{cid}", f.h(f.editComment))
-	mux.HandleFunc("GET /api/users/me", f.h(func(w http.ResponseWriter, _ *http.Request) { js(w, 200, map[string]string{"login": "factory"}) }))
+	mux.HandleFunc("GET /api/users/me", f.h(func(w http.ResponseWriter, _ *http.Request) { js(w, 200, map[string]string{"login": f.login()}) }))
 	mux.HandleFunc("GET /api/tags", f.h(f.listTags))
 	mux.HandleFunc("POST /api/tags", f.h(f.makeTag))
 	mux.HandleFunc("POST /api/commands", f.h(f.command))
@@ -97,6 +97,13 @@ func (f *fakeYT) h(fn func(w http.ResponseWriter, r *http.Request)) http.Handler
 		f.clock += 1000
 		fn(w, r)
 	}
+}
+
+func (f *fakeYT) login() string {
+	if f.auth == "Bearer alice-token" {
+		return "alice"
+	}
+	return "factory"
 }
 
 func js(w http.ResponseWriter, code int, v any) {
@@ -324,9 +331,9 @@ func (f *fakeYT) comment(w http.ResponseWriter, r *http.Request) {
 	}
 	var b map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&b)
-	i.Comments = append(i.Comments, yComment{ID: fmt.Sprintf("c%d", len(i.Comments)+1), Text: b["text"], Created: f.clock, Login: "factory"})
+	i.Comments = append(i.Comments, yComment{ID: fmt.Sprintf("c%d", len(i.Comments)+1), Text: b["text"], Created: f.clock, Login: f.login()})
 	i.Updated = f.clock
-	js(w, 200, map[string]string{})
+	js(w, 200, map[string]any{"id": i.Comments[len(i.Comments)-1].ID, "created": f.clock, "author": map[string]string{"login": f.login()}})
 }
 
 func (f *fakeYT) editComment(w http.ResponseWriter, r *http.Request) {

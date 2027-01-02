@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,8 +24,15 @@ const (
 	recordOf      = "of"    // how many there will be
 )
 
+// partOf is the line of the text of a subtask that names the task which opened it.
+var partOf = regexp.MustCompile(`(?m)^Part of (\S+)\.\s*$`)
+
 func (h handler) startSubtasks(ctx context.Context, disp core.EffectDispatcher, eff core.Effect) error {
 	step, since := text(eff, "step"), text(eff, "since")
+	if step == "" { // nobody waits for it
+		_, err := h.openSubtask(ctx, disp, eff, nil, 1, 1, false)
+		return err
+	}
 	if since == "" { // the tracker lags behind, or a person wrote the stage: confirm it, the next pass opens the subtasks
 		tr, ok := disp.Tracker(eff.Target.Tracker)
 		if !ok {
@@ -119,9 +127,13 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 	for k, v := range fields {
 		given[k] = trackerkit.Str(v)
 	}
+	key := core.EffectKey("subtask", eff.Target.Tracker, eff.Target.ID, text(eff, "step"), visit(eff), fmt.Sprint(n))
+	if text(eff, "step") == "" {
+		key = eff.Key
+	}
 	ref, err := creator.CreateTask(ctx, core.NewTaskSpec{Title: title, Body: body, Labels: trackerkit.StrList(eff.Args["labels"]),
 		Fields: trackerkit.ScopedFields(given, h.cw.Definition.Factory.Environments[env].Scope),
-		Key:    core.EffectKey("subtask", eff.Target.Tracker, eff.Target.ID, text(eff, "step"), visit(eff), fmt.Sprint(n))})
+		Key:    key})
 	if err != nil {
 		return ref, err
 	}
@@ -148,6 +160,50 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 		}
 	}
 	return ref, tr.Apply(ctx, core.Effect{Kind: core.EffectStageSet, Target: taskTarget(ref), Args: map[string]any{"value": text(eff, "stage")}})
+}
+
+// validateSubtasks refuses a subtask.start that would fail on its first task.
+func validateSubtasks(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
+	var errs []error
+	for _, rule := range cw.Rules {
+		for _, eff := range rule.Do {
+			if eff.Kind != EffectSubtaskStart {
+				continue
+			}
+			arg := func(name string) string { return trackerkit.Str(eff.Args[name]) }
+			if _, ok := cw.Stages[arg("stage")]; !ok {
+				errs = append(errs, fmt.Errorf("rule %q: %s needs the stage its tasks start in, %q is none", rule.ID, eff.Kind, arg("stage")))
+			}
+			if arg("title") == "" {
+				errs = append(errs, fmt.Errorf("rule %q: %s needs a title", rule.ID, eff.Kind))
+			}
+			if eff.Args["each"] != nil && arg("step") == "" {
+				errs = append(errs, fmt.Errorf("rule %q: %s with each needs the step that waits for the subtasks", rule.ID, eff.Kind))
+			}
+		}
+	}
+	return errs
+}
+
+// reportToParent writes a comment on the task that the target of eff is a part of.
+func (h handler) reportToParent(ctx context.Context, disp core.EffectDispatcher, eff core.Effect) error {
+	tr, ok := disp.Tracker(eff.Target.Tracker)
+	if !ok {
+		return fmt.Errorf("%s: no tracker %q", eff.Kind, eff.Target.Tracker)
+	}
+	tf, err := tr.ReadTask(ctx, core.TaskRef{Tracker: eff.Target.Tracker, ID: eff.Target.ID})
+	if err != nil {
+		return err
+	}
+	named, body := partOf.FindAllStringSubmatch(trackerkit.Body(tf), -1), text(eff, "value")
+	if len(named) == 0 || body == "" {
+		return nil
+	}
+	parent := trackerkit.ParseRef(named[len(named)-1][1], eff.Target.Tracker) // the text before it may quote another
+	if tr, ok = disp.Tracker(parent.Tracker); !ok {
+		return fmt.Errorf("%s: no tracker %q", eff.Kind, parent.Tracker)
+	}
+	return tr.Apply(ctx, core.Effect{Key: eff.Key, Kind: trackerkit.EffectCommentPut, Target: taskTarget(parent), Args: map[string]any{"body": trackerkit.NoMarkers(body)}})
 }
 
 // shortItem names an item in a title: a text or a number as it is, anything else by its position.

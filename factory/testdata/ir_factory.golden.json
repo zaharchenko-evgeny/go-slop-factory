@@ -80,6 +80,27 @@
       ]
     },
     {
+      "ID": "finish-split",
+      "Node": "",
+      "On": [
+        "schedule.tick",
+        "stage.changed"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"split\" \u0026\u0026 task.children_closed",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
       "ID": "merge-approved",
       "Node": "",
       "On": [
@@ -701,6 +722,46 @@
           "Target": "",
           "Args": {
             "value": "not-actionable"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "node:intake:outcome:split",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"split\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "issue.create",
+          "Target": "",
+          "Args": {
+            "children": "$run.children",
+            "stage": "triage"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "comment.upsert",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "slot": "intake"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "split"
           },
           "Expect": {}
         }
@@ -1595,6 +1656,15 @@
       "OwnerNode": "",
       "Timeout": "0s",
       "Wait": "task.blockers_closed",
+      "Evidence": "",
+      "NextOnEvidence": ""
+    },
+    {
+      "Name": "split",
+      "Kind": "waiting",
+      "OwnerNode": "",
+      "Timeout": "0s",
+      "Wait": "task.children_closed",
       "Evidence": "",
       "NextOnEvidence": ""
     },

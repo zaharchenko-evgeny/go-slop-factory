@@ -1,0 +1,1 @@
+Write every comment as you would write to a colleague in the thread: in the language of the task, the point first, whole sentences. No headings, no labels such as `Status:`, no step or stage names, no run IDs, no thanks and no small talk.

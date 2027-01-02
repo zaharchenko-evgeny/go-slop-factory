@@ -35,7 +35,7 @@ func (plugin) Name() string { return Section }
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
 		Name: Section, Sections: []string{Section}, Validate: validate, CELVars: celVars,
-		Effects: effectSpecs(), FactNamespaces: []string{FactPeople}, Extension: extension,
+		Node: hearComments, RunKey: heardKey, Effects: effectSpecs(), FactNamespaces: []string{FactPeople}, Extension: extension,
 		CELOptions: []cel.EnvOption{
 			cel.Variable(Section, cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.BoolType))),
 			cel.Macros(macros(func(string, string) {})...),

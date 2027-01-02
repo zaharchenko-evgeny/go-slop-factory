@@ -14,9 +14,20 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
+// textFile reports whether the value of a text flag names a file, as in @notes.md. A text that begins by
+// mentioning somebody, as in "@alice, is it safe?", has a space and is a file only when there is one.
+func textFile(v string) (path string, ok bool) {
+	path, ok = strings.CutPrefix(v, "@")
+	if ok && strings.ContainsAny(path, " \t\n") {
+		_, err := os.Stat(path)
+		ok = err == nil
+	}
+	return path, ok
+}
+
 func readMaybeFile(v string) (string, error) {
-	if strings.HasPrefix(v, "@") {
-		b, err := os.ReadFile(strings.TrimPrefix(v, "@"))
+	if path, ok := textFile(v); ok {
+		b, err := os.ReadFile(path)
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", v, err)
 		}

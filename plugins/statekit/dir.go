@@ -233,8 +233,12 @@ var ErrLocked = errors.New("state directory is locked by another process")
 var ErrTaskLocked = errors.New("task is being driven by another process")
 
 // AcquireLock takes the exclusive flock and records the current PID in it.
-func (s *StateDir) AcquireLock() (*Lock, error) {
-	l, pid, err := flock(s.LockPath())
+func (s *StateDir) AcquireLock() (*Lock, error) { return LockFile(s.LockPath()) }
+
+// LockFile takes the exclusive flock on path and records the current PID in it. It fails at once with
+// ErrLocked while another process holds it.
+func LockFile(path string) (*Lock, error) {
+	l, pid, err := flock(path)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		if pid > 0 {
 			return nil, fmt.Errorf("%w (pid %d)", ErrLocked, pid)

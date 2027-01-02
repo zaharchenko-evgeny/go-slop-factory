@@ -207,13 +207,8 @@ A completion condition is tested when the agent reports `done`: while it is fals
 
 ## The log on the task
 
-Every finished step that has a name leaves a comment that a person can read, with the summary of the agent:
-
-```markdown
-**Plan the work:** done
-
-Two parts: api and ui.
-```
+Every finished step that has a name leaves a comment that a person can read: the summary of the agent word for word,
+or a sentence such as “Build” is done. when there is none. A step that failed or was stopped says so first.
 
 Data that later steps need is a comment too, see [process state](process-state.md).
 

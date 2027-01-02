@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -126,6 +128,30 @@ func TestWaitingTaskRestsUntilItChanges(t *testing.T) {
 	f.replaceInTask("T-1", "Waits", "Go")
 	st.announce("T-1", "changed-1")
 	waitFor(t, "the event did not wake the task", f.inStage("T-1", "done"))
+}
+
+// A step that asked people waits in a working stage, often for days.
+func TestTaskRestsWhilePeopleAreAsked(t *testing.T) {
+	f, st := restFixture(t, "false")
+	f.def.Factory.Config["groups"] = map[string]any{"owners": map[string]any{"people": map[string]any{"logins": []any{"alice"}}}}
+	f.def.Workflow.Stages.Working = map[string]core.WorkingStageSpec{"approval": {Node: "approval", Timeout: "1h"}}
+	f.def.Workflow.Nodes = map[string]core.NodeSpec{"approval": {Agent: "owners", On: []string{core.EventStageChanged}, When: "task.stage == 'approval'",
+		Outcomes: map[string]core.OutcomeSpec{"merge": {Do: effects{{"stage.set": "done"}}}}}}
+	if err := errors.Join(f.reg.Register(processkit.Plugin()), f.reg.Register(groupkit.Plugin()), groupkit.Expand(&f.def)); err != nil {
+		t.Fatal(err)
+	}
+	f.writeTask("T-2", "Asks", "approval")
+	startDaemon(t, f)
+	settled(t, st, "T-2")
+	tr, err := f.reg.NewTracker("tasks", core.ProviderConfig{Adapter: "markdown", Config: map[string]any{"path": f.tasksDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.(trackerkit.HumanCommenter).AddHumanComment(t.Context(), core.TaskRef{Tracker: "tasks", ID: "T-2"}, "alice", "merge"); err != nil {
+		t.Fatal(err)
+	}
+	st.announce("T-2", "changed-1")
+	waitFor(t, "the answer did not wake the task", f.inStage("T-2", "done"))
 }
 
 // The clock changes the decision without any event or request.

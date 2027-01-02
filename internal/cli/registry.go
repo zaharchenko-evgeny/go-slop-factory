@@ -191,43 +191,10 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride, factoryName
 	if fs.NArg() > 0 {
 		return &ExitError{Code: 2, Err: fmt.Errorf("unexpected overview argument %q", fs.Arg(0))}
 	}
-	want := map[string]bool{}
-	for _, v := range only {
-		for _, name := range strings.Split(v, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				want[name] = true
-			}
-		}
-	}
-	if factoryName != "" {
-		want[factoryName] = true
-	}
-	path, err := state.RegistryPath()
+	records, err := a.overviewRecords(dir, factoryName, only)
 	if err != nil {
 		return err
 	}
-	reg, err := state.LoadRegistry(path)
-	if err != nil {
-		return err
-	}
-	for name := range want {
-		if _, ok := reg.Factories[name]; !ok {
-			return unknownFactoryError(reg, name)
-		}
-	}
-	records := make([]state.FactoryRecord, 0, len(reg.Factories))
-	for name, rec := range reg.Factories {
-		if len(want) > 0 && !want[name] {
-			continue
-		}
-		records = append(records, a.refreshFactoryRecord(rec))
-	}
-	if len(records) == 0 {
-		if def, err := plugins.LoadDefinition(a.Reg, dir); err == nil {
-			records = append(records, factoryRecordFromDef(def))
-		}
-	}
-
 	inputs := a.overviewInputs(records, surfaceOverride)
 	ov := ui.CollectOverview(ctx, func() time.Time { return time.Now().UTC() }, inputs)
 	if jsonOut {
@@ -254,6 +221,48 @@ func (a *App) cmdOverview(ctx context.Context, dir, surfaceOverride, factoryName
 			f.Name, f.Surface, stateLabel, f.Tasks.Total, f.Tasks.Overdue, costPart)
 	}
 	return nil
+}
+
+// overviewRecords returns the registered factories that only and factoryName choose, or all of them. With
+// an empty registry it is the one in dir.
+func (a *App) overviewRecords(dir, factoryName string, only []string) ([]state.FactoryRecord, error) {
+	want := map[string]bool{}
+	for _, v := range only {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				want[name] = true
+			}
+		}
+	}
+	if factoryName != "" {
+		want[factoryName] = true
+	}
+	path, err := state.RegistryPath()
+	if err != nil {
+		return nil, err
+	}
+	reg, err := state.LoadRegistry(path)
+	if err != nil {
+		return nil, err
+	}
+	for name := range want {
+		if _, ok := reg.Factories[name]; !ok {
+			return nil, unknownFactoryError(reg, name)
+		}
+	}
+	records := make([]state.FactoryRecord, 0, len(reg.Factories))
+	for name, rec := range reg.Factories {
+		if len(want) > 0 && !want[name] {
+			continue
+		}
+		records = append(records, a.refreshFactoryRecord(rec))
+	}
+	if len(records) == 0 {
+		if def, err := plugins.LoadDefinition(a.Reg, dir); err == nil {
+			records = append(records, factoryRecordFromDef(def))
+		}
+	}
+	return records, nil
 }
 
 // overviewInputs makes one overview input per factory record, loading each through the surface.

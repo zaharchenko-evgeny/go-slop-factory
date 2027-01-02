@@ -92,7 +92,8 @@ func TestConcurrentNewOnSameDatabase(t *testing.T) {
 	}
 }
 
-// Agents apply outcomes in processes of their own, so two trackers over one store must not lose a label.
+// Agents apply outcomes and people answer in processes of their own, so two trackers over one store must
+// not lose a label or an answer.
 func TestTwoTrackersDoNotLoseUpdates(t *testing.T) {
 	cfg := trackerkit.Config{Path: filepath.Join(t.TempDir(), "t.db")}
 	open := func() core.Tracker {
@@ -119,12 +120,15 @@ func TestTwoTrackersDoNotLoseUpdates(t *testing.T) {
 				if err := tr.Apply(t.Context(), core.Effect{Kind: trackerkit.EffectLabelSet, Target: core.Ref{Kind: "task", ID: ref.ID}, Args: map[string]any{"value": fmt.Sprintf("l-%d-%d", w, i)}}); err != nil {
 					t.Error(err)
 				}
+				if _, err := tr.(trackerkit.HumanCommenter).AddHumanComment(t.Context(), ref, "alice", "go"); err != nil {
+					t.Error(err)
+				}
 			}
 		})
 	}
 	wg.Wait()
 	task, err := first.ReadTask(t.Context(), ref)
-	if err != nil || len(trackerkit.Labels(task)) != writers*labels {
-		t.Fatalf("%d labels, %v, want %d", len(trackerkit.Labels(task)), err, writers*labels)
+	if got := len(trackerkit.Labels(task)); err != nil || got != writers*labels || len(trackerkit.Comments(task)) != got {
+		t.Fatalf("%d labels and %d comments, %v, want %d of each", got, len(trackerkit.Comments(task)), err, writers*labels)
 	}
 }

@@ -15,6 +15,15 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+// forwardCommand forwards a command and turns its exit code into an error.
+func (a *App) forwardCommand(ctx context.Context, c invocation, name string) (bool, error) {
+	exit, forwarded, err := a.forward(ctx, c, name)
+	if err == nil && forwarded && exit != 0 {
+		err = &ExitError{Code: exit}
+	}
+	return forwarded, err
+}
+
 // forward runs a state command through the surface's RemoteSurface, when it has one. It reports false
 // when the command must run in this process: the surface is not remote, forwards nothing from here, or
 // the definition or surface cannot be resolved (the command then reports that error itself).
@@ -60,22 +69,30 @@ func remoteSnapshot(ctx context.Context, def core.Definition, surf core.Surface,
 	if st, err = surf.Status(ctx, def); err != nil || !st.Running {
 		return st, tasks, true, err
 	}
+	handled, err = forwardJSON(ctx, def, remote, &tasks, "task", "list")
+	return st, tasks, handled, err
+}
+
+// forwardJSON runs a command next to the state and decodes its JSON into v. It reports false inside the
+// surface's own pod.
+func forwardJSON(ctx context.Context, def core.Definition, remote runtimekit.RemoteSurface, v any, args ...string) (bool, error) {
 	var out, errOut bytes.Buffer
 	exit, forwarded, err := remote.Forward(ctx, def, runtimekit.ForwardRequest{
-		Args: []string{"--json", "task", "list"}, Stdout: &out, Stderr: &errOut,
+		Args: append([]string{"--json"}, args...), Stdout: &out, Stderr: &errOut,
 	})
+	name := strings.Join(args[:min(2, len(args))], " ")
 	switch {
 	case err != nil:
-		return st, tasks, true, err
+		return true, err
 	case !forwarded:
-		return st, tasks, false, nil
+		return false, nil
 	case exit != 0:
-		return st, tasks, true, fmt.Errorf("task list exited %d: %s", exit, strings.TrimSpace(errOut.String()))
+		return true, fmt.Errorf("%s exited %d: %s", name, exit, strings.TrimSpace(errOut.String()))
 	}
-	if err := json.Unmarshal(out.Bytes(), &tasks); err != nil {
-		return st, ui.TasksInfo{}, true, fmt.Errorf("parse task list: %w", err)
+	if err := json.Unmarshal(out.Bytes(), v); err != nil {
+		return true, fmt.Errorf("parse %s: %w", name, err)
 	}
-	return st, tasks, true, nil
+	return true, nil
 }
 
 // flagKind is how a forwarded flag's laptop file argument becomes literal input.
@@ -164,7 +181,7 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 	switch kind {
 	case kindField:
 		k, v, ok := strings.Cut(val, "=")
-		if !ok || !strings.HasPrefix(v, "@") {
+		if _, isFile := textFile(v); !ok || !isFile {
 			return val, nil
 		}
 		text, err := readForwardText(flagName, v)
@@ -177,7 +194,7 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 		}
 		return val, nil
 	default:
-		if !strings.HasPrefix(val, "@") {
+		if _, ok := textFile(val); !ok {
 			return val, nil
 		}
 		return readForwardText(flagName, val)
@@ -190,7 +207,7 @@ func readForwardText(flagName, val string) (string, error) {
 		return "", fmt.Errorf("read --%s %s: %w", flagName, val, err)
 	}
 	// The remote side would read a text that starts with @ as another file name.
-	if strings.HasPrefix(string(b), "@") {
+	if _, ok := textFile(string(b)); ok {
 		return "", fmt.Errorf("cannot forward --%s %s: the file text starts with @", flagName, val)
 	}
 	return string(b), nil

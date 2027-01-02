@@ -255,6 +255,7 @@ Lifecycle:
 | `start [--foreground]` | Start the daemon loop (`local`) or enable automations (`air`). |
 | `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |
 | `status`, `overview` | Show deployed/running status for one factory or across all registered factories. |
+| `watch [--once] [--attention] [--only <N>] [--timeout <D>]` | Print a line for each change in the registered factories (`--json` for one JSON object a line): a task needs a person, moved or finished, or a factory fails or stopped. It stops after `--timeout` (`10m` by default, `0` never stops). A saved cursor makes the next `watch` go on where the last one ended. |
 | `registry <list\|add\|remove>` | Manage the local factory registry. |
 | `task <submit\|attach\|stage\|list\|show\|open\|handback\|reply\|reset-limits\|followup\|exec>` | Create, attach, move stages, inspect, lease locally, reply, reset usage limits, follow up, exec in sandbox, and hand back tasks. |
 | `run <task> [--step] [--dry-run]` | Drive one task once (`Surface.RunTask`). |
@@ -271,6 +272,7 @@ Agent and automation:
 | `do <action>` | Apply an action of the node at once while its agent goes on working. |
 | `tick`, `reconcile` | Run one tick, node sweep, or full reconcile sweep (`reconcile` is an alias for `tick --all`). |
 | `mcp [--node <N>]` | Serve stdio JSON-RPC MCP tools: `factory_outcome`, one `factory_do_<action>` for each action of the node, `factory_status`. |
+| `mcp --operator [--only <N>]` | Serve MCP tools for the agent that a person talks to. See [One agent for all tasks](#one-agent-for-all-tasks). |
 
 Setup and observability:
 
@@ -287,6 +289,55 @@ Setup and observability:
 | `analyze` | Aggregate journal and telemetry data and print deterministic improvement suggestions. |
 | `eval` | Export tickets, run optional evaluation suites (`harbor`), and compare baseline vs candidate reports. |
 | `replay` | Replay recorded decisions against the current workflow and show diffs. |
+
+## One agent for all tasks
+
+`factory mcp --operator` lets one agent be your single entry point: you tell it what you need, it puts the
+task into the right factory, tells you what waits for you, and carries your answers back. It does none of the
+work itself, so a small model is enough. Register the factories first (`factory registry add <dir>`), then put
+this in a file, here `operator.json`:
+
+```json
+{ "mcpServers": { "factory": { "command": "factory", "args": ["mcp", "--operator"] } } }
+```
+
+Start Claude Code with these tools and no others:
+
+```sh
+claude --model haiku --tools "" --strict-mcp-config --mcp-config operator.json --allowedTools "mcp__factory"
+```
+
+| Tool | Action |
+| --- | --- |
+| `list_factories`, `list_tasks`, `show_task` | What there is, where each task stands and what it waits for. |
+| `submit_tasks` | Create one or more tasks, which can block each other. |
+| `reply_to_task` | Send your answer to a question. |
+| `move_task`, `control_factory` | Change the stage of a task. Start, stop, halt or resume a factory. |
+| `watch` | Wait, up to 25 minutes, until something needs you. |
+
+An answer that decides something (a merge, any comment that can choose an outcome), a move and a change of a
+factory open a dialog that only you can accept. The server asks for it through MCP elicitation, not through the
+model. A client without elicitation gets a refusal with the command to run by hand, and so does `claude -p`, where
+nobody can answer. This holds only while the agent has no shell: with one it can run `factory task reply` itself.
+On GitHub and YouTrack the answer is a comment from your own account, so a group sees your login. When the factory
+works with an account of its own, name the variable with your token in the tracker:
+
+```yaml
+trackers:
+  gh: { adapter: github-issues, repo: acme/app, token_env: GITHUB_TOKEN, reply_token_env: MY_GITHUB_TOKEN }
+```
+
+How the agent words your tasks and answers is a setting of the factory, the role with the name `operator`:
+
+```yaml
+roles:
+  operator: { prompt: roles/operator.md } # such as "In Russian, one or two sentences, as in a chat."
+```
+
+Export the token only where you start the agent, never in the cluster. Without `reply_token_env` the token of the
+factory is used, or your `gh` login. A review of a pull request is still yours to give on the site.
+
+`--only` limits the server to some factories, and two agents at a time need a `--cursor` each.
 
 ## Keep process state in the tracker
 

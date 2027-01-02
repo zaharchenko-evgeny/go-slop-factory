@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,19 +9,25 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
-func (a *App) cmdMCP(ctx context.Context, dir string, args []string) error {
-	dir = resolveRunDir(dir)
+func (a *App) cmdMCP(ctx context.Context, c invocation) error {
+	dir, args := resolveRunDir(c.dir), c.args
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	nodeName := fs.String("node", os.Getenv("FACTORY_NODE"), "workflow node name")
+	operator := fs.Bool("operator", false, "serve tools to submit, watch and answer tasks of the registered factories, for the agent a person talks to")
+	var only stringSliceFlag
+	fs.Var(&only, "only", "with --operator: only these registered factories (repeatable or comma-separated)")
+	cursor := fs.String("cursor", "operator", "with --operator: the saved position of its watch")
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
+	}
+	if *operator {
+		return a.serveOperator(ctx, c, only, *cursor)
 	}
 	cw, _ := a.tryCompileWorkflow(dir)
 	status := func() (any, error) {
@@ -57,25 +62,8 @@ type mcpTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 
 	call func(ctx context.Context, arguments json.RawMessage) (string, error)
-}
-
-type mcpRPCRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type mcpRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-type mcpRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
-	Error   *mcpRPCError    `json:"error,omitempty"`
+	// async lets the server read on while the call runs: for one that waits or asks the person.
+	async bool
 }
 
 func argJSONSchema(in core.InputSpec) map[string]any {
@@ -203,128 +191,4 @@ func decodeReport(arguments json.RawMessage) (core.OutcomeReport, error) {
 		return rep, fmt.Errorf("invalid arguments: %w", err)
 	}
 	return rep, nil
-}
-
-func mcpToolText(text string, isErr bool) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{{"type": "text", "text": text}},
-		"isError": isErr,
-	}
-}
-
-func handleMCPToolCall(ctx context.Context, params json.RawMessage, tools []mcpTool) map[string]any {
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(params, &p); err != nil {
-		return mcpToolText("invalid params: "+err.Error(), true)
-	}
-	for _, t := range tools {
-		if t.Name != p.Name {
-			continue
-		}
-		text, err := t.call(ctx, p.Arguments)
-		if err != nil {
-			return mcpToolText(err.Error(), true)
-		}
-		return mcpToolText(text, false)
-	}
-	return mcpToolText("unknown tool "+p.Name, true)
-}
-
-// serveStdioMCP serves a minimal MCP server over newline-delimited JSON-RPC 2.0
-// until r hits EOF or ctx is cancelled.
-func serveStdioMCP(ctx context.Context, r io.Reader, w io.Writer, tools []mcpTool) error {
-	done := make(chan struct{})
-	defer close(done)
-	lines := readMCPLines(r, done)
-	enc := json.NewEncoder(w)
-	for {
-		var l mcpLine
-		var ok bool
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case l, ok = <-lines:
-			if !ok {
-				return nil
-			}
-		}
-		if l.err != nil {
-			return l.err
-		}
-		if len(strings.TrimSpace(string(l.b))) == 0 {
-			continue
-		}
-		var req mcpRPCRequest
-		if err := json.Unmarshal(l.b, &req); err != nil {
-			if err := enc.Encode(mcpRPCResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &mcpRPCError{-32700, "parse error"}}); err != nil {
-				return err
-			}
-			continue
-		}
-		if len(req.ID) == 0 {
-			// A notification gets no reply, but its tool call still runs.
-			mcpReply(ctx, req, tools)
-			continue
-		}
-		if err := enc.Encode(mcpReply(ctx, req, tools)); err != nil {
-			return err
-		}
-	}
-}
-
-// mcpLine is one input line, or the read error that ended the input.
-type mcpLine struct {
-	b   []byte
-	err error
-}
-
-// readMCPLines reads r line by line in a goroutine. The channel closes at EOF, or when done closes.
-func readMCPLines(r io.Reader, done <-chan struct{}) <-chan mcpLine {
-	lines := make(chan mcpLine)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			b := append([]byte(nil), sc.Bytes()...)
-			select {
-			case lines <- mcpLine{b: b}:
-			case <-done:
-				return
-			}
-		}
-		if err := sc.Err(); err != nil {
-			select {
-			case lines <- mcpLine{err: err}:
-			case <-done:
-			}
-		}
-	}()
-	return lines
-}
-
-// mcpReply answers one request by method name.
-func mcpReply(ctx context.Context, req mcpRPCRequest, tools []mcpTool) mcpRPCResponse {
-	resp := mcpRPCResponse{JSONRPC: "2.0", ID: req.ID}
-	switch req.Method {
-	case "initialize":
-		resp.Result = map[string]any{
-			"protocolVersion": "2024-11-05",
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "factory", "version": "1"},
-		}
-	case "ping":
-		resp.Result = map[string]any{}
-	case "tools/list":
-		sorted := slices.SortedFunc(slices.Values(tools), func(a, b mcpTool) int { return cmp.Compare(a.Name, b.Name) })
-		resp.Result = map[string]any{"tools": sorted}
-	case "tools/call":
-		resp.Result = handleMCPToolCall(ctx, req.Params, tools)
-	default:
-		resp.Error = &mcpRPCError{-32601, "method not found: " + req.Method}
-	}
-	return resp
 }

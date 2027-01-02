@@ -41,6 +41,8 @@ type Group struct {
 type People struct {
 	Access Access `yaml:"access,omitempty"`
 	Logins Logins `yaml:"logins,omitempty"`
+	// Question is the comment that asks them where no agent does. {people}, {step} and {answers} are filled in.
+	Question string `yaml:"question,omitempty"`
 	// State names a process value with a login or a list of logins, so that a step can pick who decides.
 	State string `yaml:"state,omitempty"`
 }
@@ -158,6 +160,9 @@ func (g Group) check(rk runtimekit.Declared, trackers, providers map[string]core
 	}
 	if g.People == nil {
 		return errs
+	}
+	if g.People.Question != "" && len(g.Agents) > 0 {
+		errs = append(errs, errors.New("people.question has no effect, because its agent asks: say in the role of the agent how to ask"))
 	}
 	switch g.People.Access {
 	case AccessMember, AccessAnyone:

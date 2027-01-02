@@ -163,6 +163,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 	now := s.now()
 	out := TasksInfo{Stages: []StageGroup{}, Errors: []string{}}
 	taskCost := map[string]float64{}
+	active, knowsRuns := s.activeRuns(ctx)
 	if s.opts.Journal != nil {
 		if recs, err := s.opts.Journal.ListRuns(ctx, 500); err == nil {
 			for _, r := range recs {
@@ -196,7 +197,7 @@ func (s *Server) tasks(ctx context.Context) (TasksInfo, error) {
 		if _, ok := cw.Stages[results[i].facts.Task.Stage]; !ok {
 			continue
 		}
-		card := card(results[i].facts, w.env, cw, now)
+		card := card(results[i].facts, w.env, cw, now, waitsOf(cw, results[i].facts, active[w.key], knowsRuns))
 		card.CostUSD = taskCost[w.key]
 		g := groups[card.Stage]
 		if g == nil {
@@ -277,28 +278,6 @@ func (s *Server) readFacts(ctx context.Context, env string, ref core.TaskRef) (c
 	return core.Facts{Task: tf}, nil
 }
 
-func card(f core.Facts, env string, cw *core.CompiledWorkflow, now time.Time) TaskCard {
-	t := f.Task
-	c := TaskCard{
-		Tracker: t.Tracker, ID: t.ID, Environment: env, Title: t.Title, Stage: t.Stage,
-		Labels: nonNil(trackerkit.Labels(t)), Assignee: trackerkit.Assignee(t), URL: t.URL,
-		NeedsReply: TaskNeedsReply(t, cw),
-	}
-	if !t.StageSince.IsZero() {
-		since := t.StageSince
-		c.StageSince = &since
-		c.StageAgeMinutes = now.Sub(since).Minutes()
-	}
-	if st, ok := cw.Stages[t.Stage]; ok && st.Kind == core.StageWorking {
-		c.TimeoutMinutes = st.Timeout.Minutes()
-		c.Overdue = c.StageSince != nil && now.Sub(*c.StageSince) > st.Timeout
-	}
-	if pr := vcs.PRFromFacts(f); pr != nil {
-		c.PR = &PRSummary{Number: pr.Number, CI: pr.CI, Head: pr.Head, URL: pr.URL}
-	}
-	return c
-}
-
 func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail, error) {
 	if s.opts.Engine == nil {
 		return TaskDetail{}, errors.New("no engine configured")
@@ -321,6 +300,8 @@ func (s *Server) taskDetail(ctx context.Context, tracker, id string) (TaskDetail
 		Comments: nonNil(trackerkit.Comments(facts.Task)),
 		Runs:     []RunView{},
 	}
+	active, knowsRuns := s.activeRuns(ctx)
+	d.WaitingOn = waitsOf(s.opts.Engine.Workflow(), facts, active[tracker+"/"+id], knowsRuns)
 	runs, err := s.runs(ctx)
 	if err != nil {
 		return d, err

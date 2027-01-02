@@ -4,8 +4,9 @@ import (
 	"fmt"
 )
 
-func (a *App) printUsage() {
-	fmt.Fprintln(a.Stdout, `factory - pluggable event-driven software factory
+func (a *App) printUsage() { fmt.Fprintln(a.Stdout, usageText) }
+
+const usageText = `factory - pluggable event-driven software factory
 
 Usage:
   factory [-C dir | -F name] [--surface name] [--json] <command> [args]
@@ -23,6 +24,10 @@ Lifecycle commands:
   resume                          Clear kill switch and allow outbound mutations
   status                          Show deployed/running state
   overview [--only N[,N]]        Show status and tasks across registered factories (-F N / --only narrow it)
+  watch [--only N[,N]] [--once] [--attention] [--interval 15s] [--timeout D] [--cursor NAME]
+                                  Print a line for each change in the registered factories: a task needs a person,
+                                  moved, finished, or a factory fails or stopped. It stops after --timeout (10m;
+                                  0 never stops). The next watch with the same cursor goes on where this one ended
   registry <list|add|remove>      Manage the local factory registry
   task <submit|attach|stage|list|show|open|handback|reply|reset-limits|followup|exec> [args]
                                   Submit, attach, change stage, inspect, open locally, reply to, reset limits,
@@ -52,6 +57,9 @@ Agent & automation commands:
   do <action> [flags]             Apply an action of the node at once while its agent goes on working
   relay <socket>                  Carry the socket of a run into its pod over stdin and stdout (the pod executor runs it)
   mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_do_<action>, factory_status)
+  mcp --operator [--only N[,N]] [--cursor NAME]
+                                  Serve MCP tools for the agent a person talks to: submit, list, show, answer, move and
+                                  watch the tasks of the registered factories. The person confirms each decision
   setup --env E --root D [--role R] [--agent A] [--skills-dir S] [--offline] [--json]
                                   Install the environment's tools under D (or one agent's), and the skills
                                   with --skills-dir (every role of the environment when --role is omitted);
@@ -77,5 +85,4 @@ Setup & observability commands:
   replay [--db path] [--since 168h] [--limit N]
                                   Replay recorded decisions against the current workflow and show diffs
   plugins [<kind> [name] | core [topic]]
-                                  List plugins; show a provider's config guide or a core config guide`)
-}
+                                  List plugins; show a provider's config guide or a core config guide`
