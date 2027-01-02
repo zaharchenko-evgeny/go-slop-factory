@@ -40,6 +40,8 @@ Agent & automation commands:
   begin --node N [--task ID] [--env E] [--tracker T]
                                   (--task may be omitted for schedule, webhook and after: nodes)
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
+  script --node N [--task ID] [--env E] [--tracker T]
+                                  Run the command of a node with harness: shell here, and report failed when it fails
   describe [--node N | N]         Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes and CLI flags
   outcome <name> [flags]          Validate and apply a node outcome (in a run, or with --task and --node)
   ask [channels] "<question>" [--wait 30m] [--interval 5m]

@@ -41,6 +41,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **WorkflowFormat.** A way to describe a process, `core.WorkflowFormat`: a plugin that turns files listed under `workflow:` in `factory.yaml` into a `WorkflowConfig`, the only thing the kernel runs. YAML is built in, `bpmn` is a plugin.
 
+**DMN decision.** A table of business rules in a `.dmn` file listed under `workflow:`. The effect `decision.make` evaluates it on the process values of a task and stores the result there.
+
 **BPMN process.** A `.bpmn` file listed under `workflow:`. The format translates it into stages, nodes and rules when the definition is loaded, so the kernel, the surfaces and the UI see an ordinary workflow. The position in the process is the stage of the task. An entry of `workflow.yaml` with the ID of an element says how that step works.
 
 **Subtask.** A task that `subtask.start` of `plugins/processkit` opens for work beside its parent: an instance of a step, a called process, a sub-process in a branch. One task is in one stage, so a second token is always a second task. The parent keeps the list as a `state` value and reads the subtasks as the fact `subtasks.<step>`. A subtask whose parent no longer waits for it ends in the stage `cancelled`.

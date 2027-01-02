@@ -34,6 +34,7 @@ groups:
   public: { people: { access: anyone } }
   by-service: { people: { logins: { t: [tracker-name], code: [code-name] } } }
   bots: { agents: [checker] }
+  owner: { people: { state: owner } }
 `
 
 func load(t *testing.T, groups, when string) (*core.CompiledWorkflow, error) {
@@ -134,7 +135,7 @@ func TestValidateNamesTheMistake(t *testing.T) {
 		"empty group":        {"groups: { g: {} }", `true`, `group "g": it has neither agents nor people`},
 		"unknown agent":      {"groups: { g: { agents: [x] } }", `true`, `group "g": unknown agent "x"`},
 		"person as agent":    {"groups: { g: { agents: [boss] } }", `true`, `agent "boss" is a person`},
-		"misspelled people":  {"groups: { g: { people: { login: [a] } } }", `true`, `people needs access or logins`},
+		"misspelled people":  {"groups: { g: { people: { login: [a] } } }", `true`, `people needs access, logins or state`},
 		"unknown access":     {"groups: { g: { people: { access: write } } }", `true`, `people.access is "write"`},
 		"unknown service":    {"groups: { g: { people: { logins: { x: [a] } } } }", `true`, `unknown tracker or vcs "x"`},
 		"name of an agent":   {"groups: { checker: { people: { access: member } } }", `true`, `an agent has the same name`},
@@ -158,8 +159,45 @@ func TestHeardDropsStrangersThatNoGroupTakes(t *testing.T) {
 		return cw.Definition
 	}
 	for g, want := range map[string]int{"": 1, "groups: { g: { people: { logins: [alice] } } }": 2, groups: 3} {
-		if got := groupkit.Heard(def(g), "t", comments); len(got) != want {
+		task := core.TaskFacts{Tracker: "t"}
+		trackerkit.SetTaskData(&task, trackerkit.TaskInfo{Comments: comments})
+		if got := groupkit.Heard(def(g), task); len(got) != want {
 			t.Errorf("%q: heard %+v", g, got)
 		}
+	}
+}
+
+func TestPeopleOfAProcessValue(t *testing.T) {
+	since := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		owner   any
+		trusted bool
+		want    bool
+	}{
+		"login":                     {"alice", true, true},
+		"text with logins":          {"@bob, @Alice", true, true},
+		"list":                      {[]any{"bob", "alice"}, true, true},
+		"someone else":              {"bob", true, false},
+		"nobody":                    {"", true, false},
+		"a comment that anyone put": {"alice", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cw, err := load(t, groups, `answeredBy("owner")`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			note, err := trackerkit.StateComment(core.Ref{}, "owner", c.owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts := core.Facts{Task: core.TaskFacts{ID: "1", Tracker: "t", Stage: "review", StageSince: since}, Env: core.EnvFacts{Name: "main"}}
+			trackerkit.SetTaskData(&facts.Task, trackerkit.TaskInfo{Comments: []trackerkit.Comment{
+				{Slot: trackerkit.Str(note.Args["slot"]), Body: trackerkit.Str(note.Args["body"]), Trusted: c.trusted, IsBot: c.trusted},
+				{Author: "alice", CreatedAt: since.Add(time.Minute)}}})
+			effs, _ := core.Decide(cw, facts, core.Event{Kind: core.EventStageChanged, Environment: "main", Task: core.TaskRef{Tracker: "t", ID: "1"}})
+			if got := len(effs) == 1; got != c.want {
+				t.Fatalf("%v: %+v", got, effs)
+			}
+		})
 	}
 }

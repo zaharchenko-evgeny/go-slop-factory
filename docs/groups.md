@@ -21,9 +21,27 @@ groups:
 |-----|-------------|
 | `agents` | Names from `agents:`. |
 | `people.access` | `member`: everyone with access to the repository or the project. `anyone`: also strangers. |
+| `people.state` | A process value with logins, such as `owner` for `state.owner`. |
 | `people.logins` | People by login. When a person has several, list them for each tracker and VCS: `logins: { issues: [alice], gh: [alice-dev] }`. |
 
-A person belongs to the group when either `access` or `logins` takes them.
+A person belongs to the group when `access`, `logins` or `state` takes them.
+
+The factory does not read teams from GitHub, LDAP or another directory. A step can: it stores the logins, and the
+group reads them from the task.
+
+```yaml
+# workflow.yaml: members of a team decide
+nodes:
+  find-owners:
+    agent: script
+    settings: { command: 'factory outcome done --owners "$(gh api orgs/acme/teams/platform/members --jq "[.[].login]")"' }
+    outcomes: { done: { do: [{ state.set: { key: owners, value: $run.owners } }] } }
+# factory.yaml
+groups:
+  owners: { people: { state: owners } }
+```
+
+Who sets the value decides who may answer, so let a script set it where that matters, not an agent.
 
 ## Conditions
 

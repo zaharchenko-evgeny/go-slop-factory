@@ -61,6 +61,10 @@ func (s *Surface) serve(cw *core.CompiledWorkflow, env string, t core.CompiledTr
 		switch kind {
 		case core.EventRunFinished, core.EventRunAction, core.EventRunLost, core.EventManual:
 			return native("applied by the run's own report"), nil
+		case triggerkit.EventWebhook:
+			if hooks, err := ruleWebhooks(cw); err != nil || len(hooks) > 0 && len(cw.Definition.Factory.Environments) > 0 {
+				return native("WEBHOOK trigger of an automation that runs factory trigger"), err
+			}
 		}
 		return s.bridgedOrNot(cw, kind), nil
 	}

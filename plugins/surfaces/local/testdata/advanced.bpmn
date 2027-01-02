@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:c="http://camunda.org/schema/1.0/bpmn" targetNamespace="t">
+<process id="advanced">
+<startEvent id="s"/>
+<serviceTask id="estimate"/>
+<businessRuleTask id="level" c:decisionRef="level"/>
+<exclusiveGateway id="g" default="small"/>
+<endEvent id="cheap"/>
+<parallelGateway id="fork"/>
+<serviceTask id="slow"/>
+<intermediateCatchEvent id="w1">
+<timerEventDefinition><timeDate>state.until</timeDate></timerEventDefinition>
+</intermediateCatchEvent>
+<scriptTask id="quick2"><script>echo 2</script></scriptTask>
+<scriptTask id="quick1" ><script>echo 1</script></scriptTask>
+<scriptTask id="choose" ><script>true</script></scriptTask>
+<exclusiveGateway id="c" default="skip"/>
+<scriptTask id="after" scriptFormat="bash"><script>[[ abc == a* ]] &amp;&amp; echo "it's $((1+1))"</script></scriptTask>
+<exclusiveGateway id="m"/>
+<complexGateway id="enough"><activationCondition>activationCount &gt;= 2</activationCondition></complexGateway>
+<intermediateCatchEvent id="wait">
+<timerEventDefinition><timeDate>state.until</timeDate></timerEventDefinition>
+</intermediateCatchEvent>
+<userTask id="approve" name="Approve">
+<potentialOwner>
+<resourceAssignmentExpression><formalExpression>user(state.owner)</formalExpression></resourceAssignmentExpression>
+</potentialOwner>
+</userTask>
+<boundaryEvent id="nag" name="Nag" attachedToRef="approve" cancelActivity="false">
+<timerEventDefinition><timeDate>state.until</timeDate></timerEventDefinition>
+</boundaryEvent>
+<scriptTask id="side" ><script>echo side</script></scriptTask>
+<endEvent id="sided"/>
+<exclusiveGateway id="d"/>
+<endEvent id="no"/>
+<transaction id="tx">
+<startEvent id="ts"/>
+<scriptTask id="book" ><script>echo booked</script></scriptTask>
+<boundaryEvent id="ub" attachedToRef="book">
+<compensateEventDefinition/>
+</boundaryEvent>
+<scriptTask id="unbook" isForCompensation="true"><script>echo unbooked</script></scriptTask>
+<association id="as" sourceRef="ub" targetRef="unbook"/>
+<serviceTask id="pay"/>
+<exclusiveGateway id="p2"/>
+<endEvent id="te"/>
+<endEvent id="tc">
+<cancelEventDefinition/>
+</endEvent>
+<sequenceFlow id="f21" sourceRef="ts" targetRef="book">
+</sequenceFlow>
+<sequenceFlow id="f22" sourceRef="book" targetRef="pay">
+</sequenceFlow>
+<sequenceFlow id="f23" sourceRef="pay" targetRef="p2">
+</sequenceFlow>
+<sequenceFlow id="f24" sourceRef="p2" targetRef="te"><conditionExpression>outcome == "done"</conditionExpression></sequenceFlow>
+<sequenceFlow id="f25" sourceRef="p2" targetRef="tc"><conditionExpression>outcome == "rejected"</conditionExpression></sequenceFlow>
+</transaction>
+<boundaryEvent id="bc" attachedToRef="tx">
+<cancelEventDefinition/>
+</boundaryEvent>
+<endEvent id="paid"/>
+<endEvent id="refunded"/>
+<sequenceFlow id="f1" sourceRef="s" targetRef="estimate">
+</sequenceFlow>
+<sequenceFlow id="f2" sourceRef="estimate" targetRef="level">
+</sequenceFlow>
+<sequenceFlow id="f3" sourceRef="level" targetRef="g">
+</sequenceFlow>
+<sequenceFlow id="f4" sourceRef="g" targetRef="fork"><conditionExpression>state.level.who == "person"</conditionExpression></sequenceFlow>
+<sequenceFlow id="small" sourceRef="g" targetRef="cheap"/>
+<sequenceFlow id="f5" sourceRef="fork" targetRef="slow">
+</sequenceFlow>
+<sequenceFlow id="f6" sourceRef="fork" targetRef="quick1">
+</sequenceFlow>
+<sequenceFlow id="f7" sourceRef="fork" targetRef="choose">
+</sequenceFlow>
+<sequenceFlow id="f8" sourceRef="choose" targetRef="c">
+</sequenceFlow>
+<sequenceFlow id="f9" sourceRef="c" targetRef="after"><conditionExpression>outcome == "done"</conditionExpression></sequenceFlow>
+<sequenceFlow id="skip" sourceRef="c" targetRef="m"/>
+<sequenceFlow id="f10" sourceRef="after" targetRef="m">
+</sequenceFlow>
+<sequenceFlow id="f11" sourceRef="m" targetRef="enough">
+</sequenceFlow>
+<sequenceFlow id="f12" sourceRef="slow" targetRef="enough">
+</sequenceFlow>
+<sequenceFlow id="z1" sourceRef="quick1" targetRef="w1"/>
+<sequenceFlow id="z2" sourceRef="w1" targetRef="quick2"/>
+<sequenceFlow id="z3" sourceRef="quick2" targetRef="enough"/>
+<sequenceFlow id="f14" sourceRef="enough" targetRef="wait">
+</sequenceFlow>
+<sequenceFlow id="f15" sourceRef="wait" targetRef="approve">
+</sequenceFlow>
+<sequenceFlow id="f16" sourceRef="nag" targetRef="side">
+</sequenceFlow>
+<sequenceFlow id="f17" sourceRef="side" targetRef="sided">
+</sequenceFlow>
+<sequenceFlow id="f18" sourceRef="approve" targetRef="d">
+</sequenceFlow>
+<sequenceFlow id="f19" sourceRef="d" targetRef="no"><conditionExpression>outcome == "reject"</conditionExpression></sequenceFlow>
+<sequenceFlow id="f20" sourceRef="d" targetRef="tx"><conditionExpression>outcome == "merge"</conditionExpression></sequenceFlow>
+<sequenceFlow id="f26" sourceRef="tx" targetRef="paid">
+</sequenceFlow>
+<sequenceFlow id="f27" sourceRef="bc" targetRef="refunded">
+</sequenceFlow>
+</process>
+</definitions>

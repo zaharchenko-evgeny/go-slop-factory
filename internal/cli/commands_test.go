@@ -46,7 +46,7 @@ func TestCommandPlacements(t *testing.T) {
 		{"trigger", []string{"h", "--url=http://x", "--local"}, PlaceLaptop},
 		{"outcome", []string{"done"}, PlaceState},
 		{"tui", nil, PlaceLaptop}, // no terminal in a test
-		{"begin", nil, PlaceAgent}, {"ask", nil, PlaceAgent}, {"mcp", nil, PlaceAgent},
+		{"begin", nil, PlaceAgent}, {"script", nil, PlaceAgent}, {"ask", nil, PlaceAgent}, {"mcp", nil, PlaceAgent},
 		{"setup", nil, PlaceAgent},
 	} {
 		c, ok := commands()[tc.name]

@@ -72,7 +72,7 @@ key fails Compile.
 - owner: person or team that owns the factory.
 - surface: default surface instance name (a key of surfaces); "local" when empty.
 - workflow: list of files that describe the process, [workflow.yaml] by default. The suffix picks the
-  format: .yaml, .bpmn, or one that a plugin adds.
+  format: .yaml, .bpmn, .dmn, or one that a plugin adds.
 - trackers: map name -> {adapter, <adapter config>}. adapter picks the tracker plugin; see
   factory plugins tracker <type> for each adapter's config keys.
 - environments: map name -> {tracker, vcs, scope, repos: [{name, url, branch, write}], roles,

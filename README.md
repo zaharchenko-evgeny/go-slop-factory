@@ -146,6 +146,7 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/execplugin` | External stdio JSON-RPC 2.0 `exec` adapter for trackers, VCS, effect handlers, notification channels, and event sources. |
 | `plugins/agents` | Agent harnesses `claude`, `codex`, `pi`, `junie`, `shell`, and config-only `command`. |
 | `plugins/executors` | Executors `worktree` (host), `docker` (container), and `docker-sandbox` (microVM via `sbx`). |
+| `plugins/dmn` | [DMN decision tables](docs/dmn.md): the effect `decision.make` stores what a table says as a process value. |
 | `plugins/processkit` | Subtasks, messages, signals and the step log: the effects of every way to describe a process. |
 | `plugins/groupkit` | Groups of agents and people (`groups:`), the conditions about them, and steps that a group performs. |
 | `plugins/orchestratorkit` | The orchestrator runtime a hosting surface embeds: driver, loop, deliveries, recovery, `Submit`, `RunTask`. |
@@ -264,6 +265,7 @@ Agent and automation:
 | Command | Action |
 | --- | --- |
 | `begin --node <N>` | Verify node eligibility, branch, and valid outcomes (exits `10` if ineligible). |
+| `script --node <N>` | Run the command of a `harness: shell` node here and report `failed` when it fails. Air uses it. |
 | `describe [--node <N>]` | Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes, effects, guards, and CLI flags. |
 | `outcome <name>` | Validate inputs and apply the node outcome transition synchronously (or via `Surface.Submit` outside a run). |
 | `do <action>` | Apply an action of the node at once while its agent goes on working. |
@@ -301,8 +303,8 @@ the factory. See [docs/observability.md](docs/observability.md).
 
 `workflow: [workflow.yaml, process.bpmn]` in `factory.yaml` takes the order of the steps from a BPMN 2.0 diagram: the plugin turns it
 into stages, nodes and rules when the definition loads. Agents, outputs and effects stay in `workflow.yaml` under
-the IDs of the diagram. Sub-processes, called processes, several instances, messages, signals, compensation and steps
-that an agent picks are supported. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
+the IDs of the diagram. Sub-processes, called processes, several instances, messages, signals, timers, compensation,
+[DMN decisions](docs/dmn.md) and steps that an agent picks are supported. See [docs/bpmn.md](docs/bpmn.md) and the example in [docs/bpmn](docs/bpmn).
 
 ## Extend behavior and add a plugin
 

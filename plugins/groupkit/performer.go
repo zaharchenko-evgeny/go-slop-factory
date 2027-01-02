@@ -90,12 +90,12 @@ func expandNode(def *core.Definition, name, group string, g Group, waits map[str
 			def.Workflow.Stages.Working[s] = w
 		}
 		if len(g.Agents) == 1 {
-			if err := addHandOver(&spec, name, group); err != nil {
+			if err := addHandOver(&spec, name, group, g); err != nil {
 				return err
 			}
 			spec.When = scope + " && !" + asked
 		}
-		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, scope, asked, len(g.Agents) == 0, shared)...)
+		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, g, scope, asked, shared)...)
 	}
 	def.Workflow.Nodes[name] = spec
 	return nil
@@ -150,7 +150,7 @@ func scopeOf(w core.WorkflowConfig, name string) (string, []string, error) {
 
 // addHandOver gives the agent the outcome that asks people. What workflow.yaml says under the same name,
 // such as a notification, goes first.
-func addHandOver(spec *core.NodeSpec, name, group string) error {
+func addHandOver(spec *core.NodeSpec, name, group string, g Group) error {
 	spec.Outcomes = maps.Clone(spec.Outcomes)
 	if len(spec.Outcomes) == 0 {
 		return errors.New("declare its outcomes: they are the answers people can give")
@@ -164,9 +164,21 @@ func addHandOver(spec *core.NodeSpec, name, group string) error {
 	if o.Description == "" {
 		o.Description = fmt.Sprintf("You cannot decide this: a person of the group %s decides. Write in the summary what to decide and what you found.", group)
 	}
-	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary"}})
+	o.Do = append(slices.Clone(o.Do), ask(name, group, g, "$run.summary"))
 	spec.Outcomes[OutcomeHandOver] = o
 	return nil
+}
+
+// ask is the effect that asks the people of g to finish a step.
+func ask(node, group string, g Group, text string) map[string]any {
+	args := map[string]any{"node": node, "group": group}
+	if text != "" {
+		args["text"] = text
+	}
+	if g.People.State != "" {
+		args["people"] = "$state." + g.People.State
+	}
+	return map[string]any{EffectAsk: args}
 }
 
 // stays reports whether the step is still under way after the effects: they set neither the stage nor a
@@ -184,7 +196,7 @@ func stays(spec core.NodeSpec, do []map[string]any) bool {
 // peopleRules take an answer, also while the agent works, and ask the people of a group without an agent
 // as soon as the step is under way. shared is for a stage with several such steps, where an answer names
 // its step.
-func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeople, shared bool) []core.RawRule {
+func peopleRules(spec core.NodeSpec, name, group string, g Group, scope, asked string, shared bool) []core.RawRule {
 	envs := spec.Environments
 	if spec.Environment != "" {
 		envs = []string{spec.Environment}
@@ -203,10 +215,10 @@ func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeopl
 				Do:   []map[string]any{{EffectUsed: map[string]any{"node": name, "outcome": o, "by": "$event.person", "comment": "$event.comment"}}}})
 		}
 	}
-	if onlyPeople {
-		ask := core.RawRule{ID: "people:" + name + ":ask", Environments: envs, On: on, When: fmt.Sprintf("%s && !%s && !%s", scope, asked, answered),
-			Do: []map[string]any{{EffectAsk: map[string]any{"node": name, "group": group}}}}
-		return append(rules, ask, take)
+	if len(g.Agents) == 0 {
+		question := core.RawRule{ID: "people:" + name + ":ask", Environments: envs, On: on, When: fmt.Sprintf("%s && !%s && !%s", scope, asked, answered),
+			Do: []map[string]any{ask(name, group, g, "")}}
+		return append(rules, question, take)
 	}
 	take.On = append(slices.Clone(on), core.EventRunActive)
 	take.Do = []map[string]any{{core.EffectRunCancel: map[string]any{"node": name}}, answer}

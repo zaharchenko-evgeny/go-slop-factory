@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -14,10 +13,22 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
-// cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
-// Exits with ExitIneligible (10) if the gate rejects the node.
-func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
-	fs := flag.NewFlagSet("begin", flag.ContinueOnError)
+// nodeGate is a node opened on fresh facts, and whether it may start now.
+type nodeGate struct {
+	f        *openedFactory
+	cw       *core.CompiledWorkflow
+	surface  string // the surface the caller or the run names, "" for the one of the definition
+	env      string
+	node     string
+	ref      core.TaskRef
+	facts    core.Facts
+	eligible bool
+}
+
+// openGate parses the flags that bind command to a node and a task, and reads the facts of the task. The
+// caller closes the factory.
+func (a *App) openGate(ctx context.Context, command, dir, surfaceOverride string, args []string) (*nodeGate, error) {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	run := runtimekit.ReadRunEnv(os.Getenv)
 	envName := fs.String("env", run.Env, "environment name")
@@ -25,56 +36,74 @@ func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []
 	trackerName := fs.String("tracker", run.Tracker, "tracker name")
 	nodeName := fs.String("node", run.Node, "workflow node name")
 	if err := fs.Parse(args); err != nil {
-		return &ExitError{Code: 2, Err: err}
+		return nil, &ExitError{Code: 2, Err: err}
 	}
-	surfaceOverride = firstNonEmpty(surfaceOverride, run.Surface)
 	if *nodeName == "" {
-		return &ExitError{Code: 2, Err: errors.New("usage: factory begin --node NODE [--task ID] [--env ENV] [--tracker T]")}
+		return nil, &ExitError{Code: 2, Err: fmt.Errorf("usage: factory %s --node NODE [--task ID] [--env ENV] [--tracker T]", command)}
 	}
 	def, err := plugins.LoadDefinition(a.Reg, dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cw, err := core.Compile(def, a.Reg)
-	if err != nil {
-		return err
+	g := &nodeGate{surface: firstNonEmpty(surfaceOverride, run.Surface), node: *nodeName}
+	if g.cw, err = core.Compile(def, a.Reg); err != nil {
+		return nil, err
 	}
-	if _, ok := def.Workflow.Nodes[*nodeName]; !ok {
-		return fmt.Errorf("unknown node %q", *nodeName)
+	if _, ok := def.Workflow.Nodes[g.node]; !ok {
+		return nil, fmt.Errorf("unknown node %q", g.node)
 	}
-	if *taskArg == "" && !cw.NodeTaskless(*nodeName) {
-		return &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", *nodeName)}
+	if *taskArg == "" && !g.cw.NodeTaskless(g.node) {
+		return nil, &ExitError{Code: 2, Err: fmt.Errorf("node %q starts only on task events: --task is required", g.node)}
 	}
-	f, err := a.openCompiledFactory(ctx, cw, surfaceOverride)
-	if err != nil {
-		return err
+	if g.f, err = a.openCompiledFactory(ctx, g.cw, g.surface); err != nil {
+		return nil, err
 	}
-	defer f.Close(ctx)
-	eng := f.Engine
-	var envResolved string
-	var ref core.TaskRef
-	if *taskArg == "" {
-		envResolved, _, _, err = eng.ResolveEnvironment(ctx, *envName, *trackerName, "")
+	if err := g.read(ctx, *envName, *trackerName, *taskArg); err != nil {
+		g.f.Close(ctx)
+		return nil, err
+	}
+	return g, nil
+}
+
+func (g *nodeGate) read(ctx context.Context, envName, tracker, task string) (err error) {
+	eng := g.f.Engine
+	if task == "" {
+		g.env, _, _, err = eng.ResolveEnvironment(ctx, envName, tracker, "")
 	} else {
-		envResolved, ref, err = bindTask(ctx, eng, *envName, parseTaskRef(*taskArg, *trackerName))
+		g.env, g.ref, err = bindTask(ctx, eng, envName, parseTaskRef(task, tracker))
 	}
 	if err != nil {
 		return err
 	}
-	facts, err := eng.ReadFacts(ctx, envResolved, ref, nil)
+	if g.facts, err = eng.ReadFacts(ctx, g.env, g.ref, nil); err != nil {
+		return err
+	}
+	g.eligible = nodeEligible(g.cw, g.env, g.ref, g.facts, g.node)
+	return nil
+}
+
+// refusal is the error of a node that may not start now.
+func (g *nodeGate) refusal() error {
+	return &ExitError{Code: ExitIneligible, Err: fmt.Errorf("node %q is not eligible for %s in stage %q", g.node, g.ref, g.facts.Task.Stage)}
+}
+
+// cmdBegin checks fresh facts and confirms whether a node is eligible to start right now.
+// Exits with ExitIneligible (10) if the gate rejects the node.
+func (a *App) cmdBegin(ctx context.Context, dir, surfaceOverride string, args []string) error {
+	g, err := a.openGate(ctx, "begin", dir, surfaceOverride, args)
 	if err != nil {
 		return err
 	}
-	eligible := nodeEligible(cw, envResolved, ref, facts, *nodeName)
-	out, err := a.beginReport(eng, cw, def, surfaceOverride, envResolved, *nodeName, facts, eligible)
+	defer g.f.Close(ctx)
+	out, err := a.beginReport(g)
 	if err != nil {
 		return err
 	}
 	if err := writeJSON(a.Stdout, out); err != nil {
 		return err
 	}
-	if !eligible {
-		return &ExitError{Code: ExitIneligible, Err: fmt.Errorf("node %q is not eligible for %s in stage %q", *nodeName, ref, facts.Task.Stage)}
+	if !g.eligible {
+		return g.refusal()
 	}
 	return nil
 }
@@ -93,14 +122,15 @@ func nodeEligible(cw *core.CompiledWorkflow, envResolved string, ref core.TaskRe
 }
 
 // beginReport builds the JSON answer of `factory begin` for the node.
-func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.Definition, surfaceOverride, envResolved, nodeName string, facts core.Facts, eligible bool) (map[string]any, error) {
+func (a *App) beginReport(g *nodeGate) (map[string]any, error) {
+	cw, def, envResolved, nodeName, facts := g.cw, g.cw.Definition, g.env, g.node, g.facts
 	desc, err := core.DescribeNode(cw, nodeName)
 	if err != nil {
 		return nil, err
 	}
 	cliDesc := formatNodeDescription(cw, desc, facts.Task.Stage, askkit.NodeAsk(def, envResolved, nodeName))
 	out := map[string]any{
-		"eligible":     eligible,
+		"eligible":     g.eligible,
 		"node":         nodeName,
 		"environment":  envResolved,
 		"branch":       vcs.RunBranchForRun(def, envResolved, nodeName, facts.Task, ""),
@@ -115,7 +145,7 @@ func (a *App) beginReport(eng *core.Engine, cw *core.CompiledWorkflow, def core.
 	if len(cliDesc.Actions) > 0 {
 		out["actions"] = cliDesc.Actions
 	}
-	ask := askkit.PromptEntry(def, envResolved, nodeName, surfaceOverride)
+	ask := askkit.PromptEntry(def, envResolved, nodeName, g.surface)
 	for _, ns := range cw.FactNamespaces {
 		switch {
 		case ns != "ask":

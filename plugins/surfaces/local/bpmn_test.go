@@ -47,7 +47,8 @@ func TestBPMNProcessRunsToItsEnd(t *testing.T) {
 	}
 	f.def.Factory.Config["webhooks"] = map[string]any{"mail": map[string]any{}}
 	f.def.Workflow = core.WorkflowConfig{
-		Stages: core.StagesConfig{Waiting: map[string]core.WaitingStageSpec{"approval": {Wait: `hasLabel("approved")`}}},
+		Settings: core.WorkflowSettings{Limits: core.LimitsConfig{AgentRunsPerTicket: 20}},
+		Stages:   core.StagesConfig{Waiting: map[string]core.WaitingStageSpec{"approval": {Wait: `hasLabel("approved")`}}},
 		Nodes: map[string]core.NodeSpec{
 			"triage": node("triage", map[string]any{"state.set": map[string]any{"key": "estimate", "value": "$run.estimate"}}),
 			"build":  node("work"), "tests": node("script"), "lint": node("script"), "security": node("work"), "licenses": node("work"),

@@ -364,7 +364,7 @@ func checkHumanReplies(ctx context.Context, def core.Definition, tr core.Tracker
 	if err != nil {
 		return nil, false, err
 	}
-	replies := askkit.HumanRepliesAfter(groupkit.Heard(def, tf.Tracker, trackerkit.Comments(tf)), questionID, askedAt)
+	replies := askkit.HumanRepliesAfter(groupkit.Heard(def, tf), questionID, askedAt)
 	return replies, len(replies) > 0, nil
 }
 

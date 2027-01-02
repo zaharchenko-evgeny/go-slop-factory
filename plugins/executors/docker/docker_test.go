@@ -152,6 +152,7 @@ func TestStartBuildsExactDockerRunArgs(t *testing.T) {
 		"-v", ws.ConfigDir + ":" + ws.ConfigDir + ":ro",
 		"-v", sp.DefinitionDir + ":" + sp.DefinitionDir + ":ro",
 		"-v", common.ToolsDir(sp, e.cfg.Config) + ":/opt/factory/tools:rw",
+		"-v", filepath.Join(ws.ConfigDir, "reports.jsonl") + ":" + filepath.Join(ws.ConfigDir, "reports.jsonl") + ":rw",
 		"-v", mirrors + ":" + mirrors + ":rw",
 		"-w", ws.RepoDirs["app"],
 		"--env-file", filepath.Join(ws.ConfigDir, "secrets.env"),

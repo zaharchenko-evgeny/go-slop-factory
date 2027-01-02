@@ -126,7 +126,7 @@ func TestHeartbeatNodeIsNativeOnlyWithHeartbeat(t *testing.T) {
 }
 
 func TestValidateRejectsLocalOnlyHarnessesAndHighIsolation(t *testing.T) {
-	for _, h := range []string{"shell", "command"} {
+	for _, h := range []string{"command"} {
 		t.Run("harness_"+h, func(t *testing.T) {
 			e := newEnv(t)
 			rk := runtimekit.Config(e.def)

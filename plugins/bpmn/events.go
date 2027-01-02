@@ -82,6 +82,11 @@ func (t *translator) finishSignals() error {
 // eventKind matches the kinds of kernel events, which a catching message event does not wait for.
 var eventKind = regexp.MustCompile(`^[a-z_]+\.[a-z_]+$`)
 
+// waits is the same for all events of e.
+func (e *element) waits() bool {
+	return !slices.ContainsFunc(e.events(), func(p *element) bool { return !waits(p.event) })
+}
+
 // waits reports whether a task can wait for the event, unlike for an error, which a step reports.
 func waits(event string) bool {
 	return event == evTimer || event == evCondition || event == evMessage || event == evSignal
@@ -91,16 +96,22 @@ func waits(event string) bool {
 // lists the stages of a surrounding sub-process or process when a timer runs since the task entered it.
 func (t *translator) condition(e *element, stage string, scope []string) (cond string, clear effects, err error) {
 	switch e.event {
+	case evMultiple:
+		var conds []string
+		for _, p := range e.parts {
+			c, trace, err := t.condition(p, stage, scope)
+			if err != nil {
+				return "", nil, err
+			}
+			conds, clear = append(conds, fmt.Sprintf("holds(%s)", c)), append(clear, trace...)
+		}
+		if e.all {
+			return strings.Join(conds, " && "), clear, nil
+		}
+		return strings.Join(conds, " || "), clear, nil
 	case evTimer:
-		minutes, err := duration(e)
-		if err != nil || scope == nil {
-			return olderThan(minutes), nil, err
-		}
-		quoted := make([]string, len(scope))
-		for i, s := range scope {
-			quoted[i] = fmt.Sprintf("%q", s)
-		}
-		return fmt.Sprintf("minutesIn([%s]) >= %d.0", strings.Join(quoted, ", "), minutes), nil, nil
+		cond, err := timeUp(e, scope)
+		return cond, nil, err
 	case evCondition:
 		return e.condition, nil, nil
 	case evMessage, evSignal:
@@ -125,11 +136,20 @@ func unset(label string) effects { return effects{{trackerkit.EffectLabelUnset: 
 func (e *element) cleanup() effects {
 	var out effects
 	for _, b := range e.boundary {
-		if b.passing && waits(b.event) {
+		if b.passing && b.waits() && !comesAgain(b) {
 			out = append(out, unset(doneLabel(b))...)
 		}
-		if b.event == evSignal {
-			out = append(out, unset(processkit.SignalLabel(b.ref))...)
+		out = append(out, b.signals()...)
+	}
+	return out
+}
+
+// signals removes the signals that e waited for.
+func (e *element) signals() effects {
+	var out effects
+	for _, p := range e.events() {
+		if p.event == evSignal {
+			out = append(out, unset(processkit.SignalLabel(p.ref))...)
 		}
 	}
 	return out
@@ -194,7 +214,7 @@ func (t *translator) handlers(p *process, match func(*element) bool) []handler {
 
 // catcher is the event around p that catches an error or an escalation, nil without one.
 func (t *translator) catcher(p *process, event, code string) *element {
-	if event != evError && event != evEscalation {
+	if event != evError && event != evEscalation && event != evCancel {
 		return nil
 	}
 	hs := t.handlers(p, func(h *element) bool { return h.event == event && (h.ref == "" || h.ref == code) })
@@ -211,30 +231,35 @@ func (t *translator) stages(p *process) []string {
 		if t.inside[e] || t.timed[e] {
 			continue
 		}
-		switch e.kind {
-		case kindNode, kindUser, kindWait, kindCall, kindEventBased:
-			out = append(out, e.stageID())
-		case kindExclusive:
-			if isSplit(e) && !isOutcomeGateway(e) {
-				out = append(out, e.id)
-			}
-		case kindParallel:
-			if isSplit(e) {
-				out = append(out, e.id)
-			}
-		case kindInclusive:
-			if isSplit(e) {
-				out = append(out, choiceStage(e), e.id)
-			}
-		case kindSub, kindEventSub:
-			if t.subtask(e) {
-				out = append(out, e.stageID())
-			} else {
-				out = append(out, t.stages(e.body)...)
-			}
-		}
+		out = append(out, t.stagesOf(e)...)
 	}
 	return out
+}
+
+// stagesOf are the stages a task can have in e.
+func (t *translator) stagesOf(e *element) []string {
+	switch e.kind {
+	case kindNode, kindUser, kindWait, kindCall, kindEventBased:
+		return []string{e.stageID()}
+	case kindExclusive:
+		if isSplit(e) && !isOutcomeGateway(e) {
+			return []string{e.id}
+		}
+	case kindParallel:
+		if isSplit(e) {
+			return []string{e.id}
+		}
+	case kindInclusive:
+		if isSplit(e) {
+			return []string{choiceStage(e), e.id}
+		}
+	case kindSub, kindEventSub:
+		if t.subtask(e) {
+			return []string{e.stageID()}
+		}
+		return t.stages(e.body)
+	}
+	return nil
 }
 
 // watch adds the rules for the events that may come while a task is in the stage of e. leave are the
@@ -245,18 +270,18 @@ func (t *translator) watch(e *element, leave effects, agent bool) (guard string,
 }
 
 func (t *translator) watchStage(e *element, stage string, leave effects, agent bool) (guard string, err error) {
-	on := waitKinds()
+	on := t.waitKinds()
 	if agent {
 		on = append(on, core.EventRunActive)
 		leave = append(effects{{core.EffectRunCancel: map[string]any{}}}, leave...)
 	}
 	var hs []handler
 	for _, b := range e.boundary {
-		if waits(b.event) {
+		if b.waits() {
 			hs = append(hs, handler{b, nil})
 		}
 	}
-	hs = append(hs, t.handlers(e.home, func(h *element) bool { return waits(h.event) })...)
+	hs = append(hs, t.handlers(e.home, func(h *element) bool { return h.waits() })...)
 	for _, h := range hs {
 		cond, clear, err := t.condition(h.element, stage, h.scope)
 		if err != nil {
@@ -267,15 +292,9 @@ func (t *translator) watchStage(e *element, stage string, leave effects, agent b
 			id += ":" + stage
 		}
 		if h.passing {
-			if h.scope != nil {
-				return "", fmt.Errorf("%s: an event that does not interrupt works on one step: make the sub-process a call activity", h)
-			}
-			do, err := t.sideEffects(h.element)
-			if err != nil {
+			if err := t.beside(h, id, when, cond, clear, on); err != nil {
 				return "", err
 			}
-			t.rule(id, fmt.Sprintf("%s && !%s && holds(%s)", when, hasDone(h.element), cond),
-				slices.Concat(do, clear, logStep(h.element, "done", ""), effects{{trackerkit.EffectLabelSet: doneLabel(h.element)}}), on...)
 			continue
 		}
 		r, err := t.routeAfter(h.element)
@@ -286,29 +305,4 @@ func (t *translator) watchStage(e *element, stage string, leave effects, agent b
 		guard += fmt.Sprintf(" && !holds(%s)", cond)
 	}
 	return guard, nil
-}
-
-// sideEffects are the effects behind an event that does not interrupt. The task has one stage, so there
-// is nothing to wait in: another process for the same case is a task of its own.
-func (t *translator) sideEffects(h *element) (effects, error) {
-	var out effects
-	e, err := h.next()
-	for range len(t.taken) + 1 {
-		if err != nil {
-			return nil, err
-		}
-		if e.kind != kindStep && e.kind != kindEnd || e.event == evError || e.event == evEscalation || e.event == evTerminate {
-			return nil, fmt.Errorf("%s does not interrupt, so only steps that send something may follow, not %s: open a task there with task.create", h, e)
-		}
-		do, err2 := t.stepEffects(e)
-		if err2 != nil {
-			return nil, err2
-		}
-		out = append(out, do...)
-		if e.kind == kindEnd {
-			return out, nil
-		}
-		e, err = e.next()
-	}
-	return nil, fmt.Errorf("%s: the flow behind it is a loop", h)
 }
