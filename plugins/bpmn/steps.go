@@ -137,12 +137,13 @@ func wakeOn(spec *core.NodeSpec, kinds ...string) {
 	}
 }
 
-// command reports `done` when the script succeeds, unless the script reports its outcome itself.
+// command reports `done` when the script succeeds, unless the script reports its outcome itself. The log of
+// a named step needs a summary; --field gives it, because --summary is a flag only where the node needs one.
 func command(script string) string {
 	if strings.Contains(script, "factory outcome") {
 		return script
 	}
-	return "set -e\n(\n" + script + "\n)\nfactory outcome " + outcomeDone + "\n"
+	return "set -e\n(\n" + script + "\n)\nfactory outcome " + outcomeDone + " --field summary='The script succeeded.'\n"
 }
 
 func (t *translator) working(stage string, owner *element, timeout string) error {

@@ -7,11 +7,11 @@
     <exclusiveGateway id="cost-check" default="cheap" />
     <userTask id="approval" />
     <serviceTask id="build" />
-    <scriptTask id="tests"><script>echo run >> "$FACTORY_TEST_LOG"
+    <scriptTask id="tests" name="Run the tests"><script>echo run >> "$FACTORY_TEST_LOG"
 test "$(wc -l &lt; "$FACTORY_TEST_LOG")" -ge 2</script></scriptTask>
     <exclusiveGateway id="passed" default="ok" />
     <parallelGateway id="reviews" />
-    <serviceTask id="lint" />
+    <scriptTask id="lint"><script>true</script></scriptTask>
     <serviceTask id="security" />
     <serviceTask id="licenses" />
     <parallelGateway id="reviewed" />
