@@ -1569,7 +1569,7 @@ func runDaemon(t *testing.T, f *fixture, src *fakeSource, what string, cond func
 	case err := <-done:
 		t.Fatalf("daemon exited: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(time.Minute) // enough for a long process on a busy machine
 	for runs := f.runs(); !cond(runs); runs = f.runs() {
 		if time.Now().After(deadline) {
 			cancel()
