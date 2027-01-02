@@ -20,6 +20,7 @@ type RunRecord struct {
 	Model       string
 	Harness     string
 	Executor    string
+	Version     string // version of the definition the run worked by
 	StartKey    string // key of the run.start effect that launched the run
 	State       core.RunState
 	ExternalID  string

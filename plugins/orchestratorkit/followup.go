@@ -260,7 +260,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 	meta := runtimekit.RunMeta{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: tw.envName, Task: tw.ref,
 		Stage: tw.facts.Task.Stage, Node: ag.nodeName, Agent: ag.resolved.Agent, Model: ag.resolved.Model,
-		Harness: ag.resolved.Harness, Executor: d.exName,
+		Harness: ag.resolved.Harness, Executor: d.exName, Version: d.def.Version,
 		StartKey: core.EffectKey("followup", tw.ref.Tracker, tw.ref.ID, string(runID)), StartedAt: time.Now(),
 	}
 	if _, err := d.j.ClaimRun(ctx, meta.Record()); err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -24,6 +25,10 @@ const maxIterations = 20
 const failedOutcome = "failed"
 
 var errTaskLeased = errors.New("task is leased locally")
+
+// errRetired reports a run that did not start because a newer version of the definition took over. Its
+// delivery stays pending, and the newer version launches it.
+var errRetired = errors.New("a newer version of the definition took over")
 
 // errStarted reports a run.start whose key a run already holds in the journal: it is not run again.
 var errStarted = errors.New("run.start key already ran")
@@ -57,13 +62,30 @@ type driver struct {
 	wm       *workspacekit.Manager
 	embedded map[string][]byte
 	rests    rests
+	shared   bool          // j and dl belong to the serve loop, which closes them
+	retired  atomic.Bool   // a newer version took over: finish the running agents and start nothing
 	sem      chan struct{} // bounds concurrent agent executions across tasks and parallel nodes
 
 	pollInterval time.Duration // how often a running task gets run.active
 }
 
-func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (_ *driver, err error) {
-	d := &driver{s: s, def: def, cw: cw, sd: sd}
+func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir) (*driver, error) {
+	j, err := s.OpenJournal(sd)
+	if err != nil {
+		return nil, err
+	}
+	d, err := s.newDriverOn(ctx, def, cw, sd, j, core.NewDeliveries(j))
+	if err != nil {
+		return nil, errors.Join(err, j.Close())
+	}
+	d.shared = false
+	return d, nil
+}
+
+// newDriverOn is newDriver on a journal and deliveries that the caller owns. Two versions of one
+// definition share them, so neither takes a delivery that the other one works on.
+func (s *Runtime) newDriverOn(ctx context.Context, def core.Definition, cw *core.CompiledWorkflow, sd *statekit.StateDir, j Journal, dl *core.Deliveries) (_ *driver, err error) {
+	d := &driver{s: s, def: def, cw: cw, sd: sd, j: j, dl: dl, shared: true}
 	defer func() {
 		if err != nil {
 			d.close(ctx)
@@ -76,11 +98,6 @@ func (s *Runtime) newDriver(ctx context.Context, def core.Definition, cw *core.C
 	if err != nil {
 		return nil, err
 	}
-	d.j, err = s.OpenJournal(sd)
-	if err != nil {
-		return nil, err
-	}
-	d.dl = core.NewDeliveries(d.j)
 	var stats core.RunStatsProvider
 	stats, d.rsCloser, err = s.OpenRunStats(ctx, cw, d.j)
 	if err != nil {
@@ -116,7 +133,7 @@ func (d *driver) close(ctx context.Context) {
 	if d.rsCloser != nil {
 		errs = append(errs, d.rsCloser.Close())
 	}
-	if d.j != nil {
+	if d.j != nil && !d.shared {
 		errs = append(errs, d.j.Close())
 	}
 	if d.obs != nil {

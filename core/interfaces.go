@@ -64,6 +64,9 @@ type Plan struct {
 // StartOpts configures Surface.Start.
 type StartOpts struct {
 	Foreground bool
+	// Update, when set, returns the version of the definition that should run now; a foreground loop
+	// asks on every poll and changes over when its Dir differs from the one that runs. It may be slow.
+	Update func(ctx context.Context, running Definition) (Definition, error)
 }
 
 // RunOpts configures Surface.RunTask.
@@ -80,6 +83,7 @@ type SurfaceStatus struct {
 	Running    bool   `json:"running"`
 	PID        int    `json:"pid,omitempty"`
 	ActiveRuns int    `json:"active_runs"`
+	Version    string `json:"version,omitempty"` // of the definition that runs, or ran last
 	Detail     string `json:"detail,omitempty"`
 }
 

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
@@ -36,7 +35,7 @@ func (a *App) cmdTrigger(ctx context.Context, dir, surfaceOverride string, args 
 		return &ExitError{Code: 2, Err: errors.New("usage: factory trigger <webhook> [--payload JSON] [--url U] [--local] [--token-env V] [--env E] [--dry-run]")}
 	}
 	name := fs.Arg(0)
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}

@@ -399,3 +399,33 @@ func TestFromDataAndFormatTextAggregateUsage(t *testing.T) {
 		t.Fatalf("FormatText missing usage summary:\n%s", out)
 	}
 }
+
+func TestNodesAreComparedByTheVersionOfTheDefinition(t *testing.T) {
+	var runs []runtimekit.RunRecord
+	add := func(id, task, node, version string, day int, st core.RunState) {
+		r := jrun(id, task, node, st, "", time.Minute)
+		r.Version = version
+		r.StartedAt, r.FinishedAt = r.StartedAt.AddDate(0, 0, day), r.FinishedAt.AddDate(0, 0, day)
+		runs = append(runs, r)
+	}
+	add("5", "2", "dev", "new", 2, core.RunStateSucceeded)
+	add("1", "1", "dev", "old", 0, core.RunStateFailed)
+	add("2", "1", "dev", "old", 1, core.RunStateSucceeded)
+	add("3", "1", "review", "old", 1, core.RunStateSucceeded)
+	add("4", "9", "dev", "", 0, core.RunStateSucceeded) // from before versions were recorded
+	rep := FromData(runs, nil, Options{Now: t0})
+	got := make([]string, 0, len(rep.Versions))
+	for _, v := range rep.Versions {
+		got = append(got, fmt.Sprintf("%s %s runs=%d failed=%d repeats=%d ok=%.1f", v.Node, v.Version, v.Runs, v.Failed, v.Repeats, v.SuccessRate))
+	}
+	want := []string{"dev old runs=2 failed=1 repeats=1 ok=0.5", "dev new runs=1 failed=0 repeats=0 ok=1.0", "review old runs=1 failed=0 repeats=0 ok=1.0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("versions = %q, want %q", got, want)
+	}
+	text := FormatText(rep)
+	_, table, _ := strings.Cut(text, "by version")
+	table, _, _ = strings.Cut(table, "\n\n")
+	if !strings.Contains(table, "old") || !strings.Contains(table, "new") || strings.Contains(table, "review") {
+		t.Fatalf("report compares the wrong nodes:\n%s", text)
+	}
+}

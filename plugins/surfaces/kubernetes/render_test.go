@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 )
 
@@ -167,6 +168,11 @@ func TestRenderIsPureAndHashFollowsDefinition(t *testing.T) {
 	in.Files["roles/dev.md"] = []byte("# changed\n")
 	if h2 := hash(in); h1 == h2 {
 		t.Fatal("a changed definition must change the pod template annotation")
+	}
+	in = base()
+	in.Files[core.VersionFile] = []byte(`{"version":"abc"}`)
+	if hash(in) != h1 {
+		t.Fatal("another commit with the same files must not roll the pod")
 	}
 	in = base()
 	in.Replicas = 0

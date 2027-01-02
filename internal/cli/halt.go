@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
 func (a *App) resolveHaltSurface(def core.Definition, surfaceOverride, cmd string) (core.HaltSurface, string, error) {
@@ -30,7 +29,7 @@ func (a *App) cmdHalt(ctx context.Context, dir, surfaceOverride string, args []s
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}
@@ -50,7 +49,7 @@ func (a *App) cmdHalt(ctx context.Context, dir, surfaceOverride string, args []s
 }
 
 func (a *App) cmdResume(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}

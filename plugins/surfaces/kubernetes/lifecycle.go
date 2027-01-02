@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
 const (
@@ -67,6 +68,9 @@ func (s *Surface) manifests(ctx context.Context, def core.Definition, images map
 	}
 	files, err := kubekit.CollectFiles(def.Dir)
 	if err != nil {
+		return nil, nil, cur, err
+	}
+	if files[core.VersionFile], err = runtimekit.VersionMark(ctx, def, DefinitionDigest(files)); err != nil {
 		return nil, nil, cur, err
 	}
 	img, err := s.orchestratorImage(def)
@@ -178,7 +182,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 		if err := s.ensureStages(ctx, cw); err != nil {
 			return err
 		}
-		return s.Serve(ctx, def)
+		return s.Serve(ctx, def, opts)
 	}
 	if err := s.refuseInPod(def, "start"); err != nil {
 		return err

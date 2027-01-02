@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -158,15 +157,6 @@ func (s *Surface) ReadHalt(ctx context.Context, def core.Definition) (core.HaltS
 	return s.Runtime.ReadHalt(ctx, def)
 }
 
-func stageNames(cw *core.CompiledWorkflow) []string {
-	names := make([]string, 0, len(cw.Stages))
-	for n := range cw.Stages {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
-
 // ensureStages creates the stage labels on every tracker. It runs in the pod, where tracker paths
 // and tokens are the ones the loop uses.
 func (s *Surface) ensureStages(ctx context.Context, cw *core.CompiledWorkflow) error {
@@ -175,13 +165,7 @@ func (s *Surface) ensureStages(ctx context.Context, cw *core.CompiledWorkflow) e
 		return err
 	}
 	defer eng.Close()
-	for _, n := range eng.TrackerNames() {
-		tr, _ := eng.Tracker(n)
-		if err := tr.EnsureStages(ctx, stageNames(cw)); err != nil {
-			return fmt.Errorf("ensure stages on tracker %q: %w", n, err)
-		}
-	}
-	return nil
+	return orchestratorkit.EnsureStages(ctx, eng)
 }
 
 // kubeScope is the kubectl context and namespace flags, with a leading space, for messages.

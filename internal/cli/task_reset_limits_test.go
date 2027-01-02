@@ -105,6 +105,7 @@ func addFinishedTaskRun(t *testing.T, factoryName, runID string) {
 	rec := runtimekit.RunRecord{
 		RunID:       core.RunID(runID),
 		Factory:     factoryName,
+		Version:     "abc123",
 		Environment: "main",
 		Tracker:     "local",
 		TaskID:      "T-1",

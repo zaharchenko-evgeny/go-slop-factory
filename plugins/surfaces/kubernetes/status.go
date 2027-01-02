@@ -74,7 +74,7 @@ func (s *Surface) Status(ctx context.Context, def core.Definition) (core.Surface
 		if err != nil {
 			detail = append(detail, "pod status unavailable: "+err.Error())
 		} else {
-			st.PID, st.ActiveRuns = inner.PID, inner.ActiveRuns
+			st.PID, st.ActiveRuns, st.Version = inner.PID, inner.ActiveRuns, inner.Version
 			st.Running = st.Running && inner.Running
 			if inner.Detail != "" {
 				detail = append(detail, inner.Detail)

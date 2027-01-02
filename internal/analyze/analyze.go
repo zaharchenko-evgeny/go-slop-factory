@@ -31,6 +31,7 @@ const (
 // run is one execution merged from the journal and telemetry.
 type run struct {
 	node, agent, model, harness string
+	version                     string // of the definition
 	task                        string
 	state                       core.RunState
 	outcome                     string
@@ -53,6 +54,7 @@ func mergeJournalRuns(runs []runtimekit.RunRecord, sameFactory func(string) bool
 		}
 		r := get(rr.RunID)
 		r.node, r.agent, r.model, r.harness = rr.Node, rr.Agent, rr.Model, rr.Harness
+		r.version = rr.Version
 		r.task = core.TaskRef{Tracker: rr.Tracker, ID: rr.TaskID}.String()
 		r.state, r.outcome, r.usage = rr.State, rr.Outcome, rr.Usage
 		r.at = rr.StartedAt
@@ -70,6 +72,19 @@ func (r run) active() bool {
 }
 
 func (r run) failed() bool { return r.state == core.RunStateFailed || r.state == core.RunStateLost }
+
+func (ns *NodeStats) count(state core.RunState) {
+	switch state {
+	case core.RunStateSucceeded:
+		ns.Succeeded++
+	case core.RunStateFailed:
+		ns.Failed++
+	case core.RunStateCancelled:
+		ns.Cancelled++
+	case core.RunStateLost:
+		ns.Lost++
+	}
+}
 
 func setIf(dst *string, v string) {
 	if v != "" {
@@ -209,11 +224,13 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 		byNode map[string]int
 	}
 	tasks := map[string]*taskAcc{}
+	var finished []run
 	for _, id := range order {
 		r := merged[id]
 		if r.active() || !inWindow(r.at) {
 			continue
 		}
+		finished = append(finished, *r)
 		rep.TotalRuns++
 		addUsage(&rep.Usage, r.usage)
 		k := routeKey{r.node, r.agent, r.model, r.harness}
@@ -224,16 +241,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 		}
 		ns.Runs++
 		addUsage(&ns.Usage, r.usage)
-		switch r.state {
-		case core.RunStateSucceeded:
-			ns.Succeeded++
-		case core.RunStateFailed:
-			ns.Failed++
-		case core.RunStateCancelled:
-			ns.Cancelled++
-		case core.RunStateLost:
-			ns.Lost++
-		}
+		ns.count(r.state)
 		if r.outcome != "" {
 			ns.Outcomes[r.outcome]++
 		}
@@ -256,6 +264,7 @@ func FromData(runs []runtimekit.RunRecord, telemetry []observerkit.TelemetryReco
 		}
 	}
 
+	rep.Versions = versionStats(finished)
 	for k, ns := range nodes {
 		ns.SuccessRate = float64(ns.Succeeded) / float64(ns.Runs)
 		ns.P50DurationMs = int64(Percentile(durations[k], 50))

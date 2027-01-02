@@ -53,7 +53,8 @@ definition, and every part of it is yours to change:
    So it needs no journal and works on every surface, `air` too. Where there is a journal, `factory trace` adds how
    each step came to its result.
 3. **It opens one pull request** to the definition: lessons, roles, skills, the workflow, knowledge of the project. A
-   person merges it.
+   person merges it, and [the factory takes the new version](versions.md). `factory analyze` then compares each changed
+   node before and after.
 
 Put it where your process needs it:
 

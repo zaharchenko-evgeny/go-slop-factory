@@ -37,9 +37,9 @@ type ResolveInput struct {
 // workspace preparation so no step rereads the working tree.
 type Resolved struct {
 	Repository       string           `json:"repository,omitempty"`        // team repository the definition comes from
-	Revision         string           `json:"revision"`                    // trusted revision: the checkout's commit, else the content hash
+	Revision         string           `json:"revision"`                    // trusted revision: the version of a copy, the checkout's commit, else the content hash
 	Root             string           `json:"root"`                        // team checkout root holding the definition
-	DefinitionDir    string           `json:"definition_dir"`              // trusted definition directory, beside the project
+	DefinitionDir    string           `json:"definition_dir"`              // trusted definition directory, or the copy of its version the run works from
 	DefinitionSubdir string           `json:"definition_subdir,omitempty"` // "" for a root definition, "factory" for a nested one
 	Hash             string           `json:"hash"`                        // identity of everything the run resolved
 	Environment      string           `json:"environment"`
@@ -59,7 +59,7 @@ type Resolved struct {
 // agent, role or harness, and on a definition with no trusted revision, so a run fails before an
 // executor prepares a workspace or a harness builds a command.
 func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in ResolveInput) (Resolved, error) {
-	defDir, root, subdir, contentHash, revision, err := resolveTrustedDefinition(ctx, def.Dir, in.ProjectRoot, def.Factory.WorkflowFiles())
+	defDir, root, subdir, contentHash, revision, err := resolveTrustedDefinition(ctx, def, in.ProjectRoot)
 	if err != nil {
 		return Resolved{}, err
 	}
@@ -128,7 +128,8 @@ func Resolve(ctx context.Context, def core.Definition, reg *core.Registry, in Re
 	return r, nil
 }
 
-func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string, workflow []string) (defDir, root, subdir, contentHash, revision string, err error) {
+func resolveTrustedDefinition(ctx context.Context, def core.Definition, projectRoot string) (defDir, root, subdir, contentHash, revision string, err error) {
+	dir := def.Dir
 	defDir, err = filepath.Abs(dir)
 	if err != nil || dir == "" {
 		return "", "", "", "", "", fmt.Errorf("resolve definition %q: no trusted revision", dir)
@@ -137,16 +138,18 @@ func resolveTrustedDefinition(ctx context.Context, dir, projectRoot string, work
 		return "", "", "", "", "", fmt.Errorf("resolve definition %q: no trusted revision: %w", dir, err)
 	}
 	root, subdir = definitionRoot(defDir)
+	if def.Home != "" {
+		root, subdir = definitionRoot(def.Home)
+	}
 	if err := refuseProjectCopy(root, projectRoot); err != nil {
 		return "", "", "", "", "", err
 	}
-	contentHash, err = definitionContentHash(defDir, workflow)
+	contentHash, err = definitionContentHash(defDir, def.Factory.WorkflowFiles())
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("hash definition %q: %w", dir, err)
 	}
-	revision = gitOut(ctx, root, "rev-parse", "HEAD")
-	if revision == "" {
-		revision = contentHash
+	if revision = def.Version; revision == "" {
+		revision = firstNonEmpty(gitOut(ctx, root, "rev-parse", "HEAD"), contentHash)
 	}
 	return defDir, root, subdir, contentHash, revision, nil
 }

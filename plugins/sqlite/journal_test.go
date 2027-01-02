@@ -228,7 +228,7 @@ func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
 	ctx := context.Background()
 	want := runtimekit.RunRecord{
 		RunID: "r-meta", Factory: "f", Environment: "e", Tracker: "t", TaskID: "7",
-		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude", Executor: "worktree",
+		Stage: "in-dev", Node: "implement", Agent: "dev", Model: "sonnet", Harness: "claude", Executor: "worktree", Version: "abc",
 	}
 	if ok, err := j.ClaimRun(ctx, want); !ok || err != nil {
 		t.Fatalf("ClaimRun: %v %v", ok, err)
@@ -237,7 +237,7 @@ func TestJournalPersistsMetadataAndMigratesLegacySchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRun: %v", err)
 	}
-	if got.Stage != want.Stage || got.Agent != want.Agent || got.Model != want.Model || got.Harness != want.Harness {
+	if got.Stage != want.Stage || got.Agent != want.Agent || got.Model != want.Model || got.Harness != want.Harness || got.Version != want.Version {
 		t.Fatalf("metadata mismatch: got %+v, want %+v", got, want)
 	}
 }

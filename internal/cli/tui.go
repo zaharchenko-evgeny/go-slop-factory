@@ -11,7 +11,6 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/tui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 )
 
 func isInteractiveTTY(stdin io.Reader, stdout io.Writer) bool {
@@ -39,7 +38,7 @@ func (a *App) cmdTUI(ctx context.Context, dir, surfaceOverride string, args []st
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}
@@ -51,6 +50,13 @@ func (a *App) cmdTUI(ctx context.Context, dir, surfaceOverride string, args []st
 }
 
 func (a *App) runFactoryTUI(ctx context.Context, def core.Definition, surf core.Surface, surfName string, withDaemon bool) error {
+	var start core.StartOpts
+	if withDaemon {
+		var err error
+		if def, start, err = a.startVersion(ctx, def, surf, surfName); err != nil {
+			return err
+		}
+	}
 	cw, err := core.Compile(def, a.Reg)
 	if err != nil {
 		return err
@@ -93,7 +99,7 @@ func (a *App) runFactoryTUI(ctx context.Context, def core.Definition, surf core.
 		defer daemonCancel()
 		daemonDone = make(chan error, 1)
 		go func() {
-			daemonDone <- surf.Start(daemonCtx, def, core.StartOpts{Foreground: true})
+			daemonDone <- surf.Start(daemonCtx, def, start)
 		}()
 
 		opts.Logs = logs

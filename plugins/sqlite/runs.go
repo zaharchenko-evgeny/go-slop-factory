@@ -28,9 +28,9 @@ func (j *Journal) ClaimRun(ctx context.Context, rec runtimekit.RunRecord) (bool,
 		rec.StartedAt = time.Now()
 	}
 	res, err := j.db.ExecContext(ctx, `INSERT INTO runs
-		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, session_id, branch, started_at, outcome, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor, rec.StartKey,
+		(run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, version, start_key, state, external_id, session_id, branch, started_at, outcome, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		string(rec.RunID), rec.Factory, rec.Environment, rec.Tracker, rec.TaskID, rec.Stage, rec.Node, rec.Agent, rec.Model, rec.Harness, rec.Executor, rec.Version, rec.StartKey,
 		string(rec.State), rec.ExternalID, rec.SessionID, rec.Branch, ts(rec.StartedAt), rec.Outcome, rec.Note)
 	if err != nil {
 		return false, err
@@ -156,7 +156,7 @@ func (j *Journal) TaskUsage(ctx context.Context, env string, task core.TaskRef, 
 	return out, rows.Err()
 }
 
-const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, start_key, state, external_id, session_id, branch, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
+const runCols = `run_id, factory, environment, tracker, task_id, stage, node, agent, model, harness, executor, version, start_key, state, external_id, session_id, branch, started_at, finished_at, outcome, note, input_tokens, output_tokens, cache_tokens, cost_usd`
 
 type scanner interface{ Scan(...any) error }
 
@@ -164,7 +164,7 @@ func scanRun(s scanner) (runtimekit.RunRecord, error) {
 	var r runtimekit.RunRecord
 	var id, st, started string
 	var fin sql.NullString
-	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.StartKey,
+	err := s.Scan(&id, &r.Factory, &r.Environment, &r.Tracker, &r.TaskID, &r.Stage, &r.Node, &r.Agent, &r.Model, &r.Harness, &r.Executor, &r.Version, &r.StartKey,
 		&st, &r.ExternalID, &r.SessionID, &r.Branch, &started, &fin, &r.Outcome, &r.Note,
 		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheTokens, &r.Usage.CostUSD)
 	if err != nil {

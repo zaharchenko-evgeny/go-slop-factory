@@ -26,6 +26,7 @@ type RunMeta struct {
 	Model       string
 	Harness     string
 	Executor    string
+	Version     string
 	StartKey    string
 	StartedAt   time.Time
 	StartedBy   map[string]any // run without a task: kind, at and data of the event that started its chain
@@ -56,6 +57,7 @@ func (m RunMeta) Record() RunRecord {
 		Model:       m.Model,
 		Harness:     m.Harness,
 		Executor:    m.Executor,
+		Version:     m.Version,
 		StartKey:    m.StartKey,
 		State:       core.RunStatePending,
 		StartedAt:   m.StartedAt,

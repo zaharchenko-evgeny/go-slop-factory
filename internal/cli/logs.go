@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
@@ -34,7 +33,7 @@ func (a *App) cmdLogs(ctx context.Context, dir string, args []string) error {
 	if *runID != "" && (strings.ContainsAny(*runID, `/\`) || *runID == "." || *runID == "..") {
 		return &ExitError{Code: 2, Err: fmt.Errorf("invalid run id %q", *runID)}
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}

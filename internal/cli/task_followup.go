@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
@@ -55,7 +54,7 @@ func (a *App) cmdTaskFollowup(ctx context.Context, dir, surfaceOverride string, 
 	if strings.TrimSpace(prompt) == "" {
 		return &ExitError{Code: 2, Err: errors.New("task followup requires --prompt <text|@file> or prompt text")}
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}
@@ -104,7 +103,7 @@ func (a *App) cmdTaskExec(ctx context.Context, dir, surfaceOverride string, args
 	if fs.NArg() < 2 {
 		return &ExitError{Code: 2, Err: errors.New("usage: factory task exec <ref> [--branch B] [--push] [--env E] [--tracker TR] -- <cmd> [args...]")}
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}
