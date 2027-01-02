@@ -109,12 +109,12 @@ func (s *Surface) Plan(ctx context.Context, def core.Definition) (core.Plan, err
 		plan.Items = append(plan.Items, core.PlanItem{Action: action, Kind: kind, Name: name, Detail: detail})
 	}
 	if owner, err := sd.ReadOwner(); err == nil {
-		if want := statekit.OwnerID(def.Dir); owner != want {
+		if want := statekit.OwnerID(def.HomeDir()); owner != want {
 			return core.Plan{}, fmt.Errorf("state directory %s is owned by %q, not %q", sd.Root(), owner, want)
 		}
 		add("noop", "state-dir", sd.Root(), "owner "+owner)
 	} else {
-		add("create", "state-dir", sd.Root(), "owner "+statekit.OwnerID(def.Dir))
+		add("create", "state-dir", sd.Root(), "owner "+statekit.OwnerID(def.HomeDir()))
 	}
 	journalPath := sd.File(statekit.DefaultJournalFile)
 	if fileExists(journalPath) {
@@ -150,7 +150,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 	if err != nil {
 		return err
 	}
-	if err := sd.Init(statekit.OwnerID(def.Dir)); err != nil {
+	if err := sd.Init(statekit.OwnerID(def.HomeDir())); err != nil {
 		return err
 	}
 	j, err := s.OpenJournal(sd)
@@ -165,13 +165,7 @@ func (s *Surface) Apply(ctx context.Context, def core.Definition, plan core.Plan
 		return err
 	}
 	defer eng.Close()
-	for _, n := range eng.TrackerNames() {
-		tr, _ := eng.Tracker(n)
-		if err := tr.EnsureStages(ctx, stageNames(cw)); err != nil {
-			return fmt.Errorf("ensure stages on tracker %q: %w", n, err)
-		}
-	}
-	return nil
+	return orchestratorkit.EnsureStages(ctx, eng)
 }
 
 // Remove stops a running loop, deletes workspaces and containers, and keeps the journal and

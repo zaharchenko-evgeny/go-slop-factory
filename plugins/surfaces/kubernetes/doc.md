@@ -18,7 +18,7 @@ All objects carry `app.kubernetes.io/part-of=<factory>` and `app.kubernetes.io/m
 | your `manifests` | | Applied as they are, plus the two labels. |
 
 The namespace is created when it is missing and is never deleted.
-The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs stop on SIGTERM first, and the new pod marks them lost and starts them again.
+The pod template carries a hash of the definition as an annotation, so `deploy` after a definition change rolls the pod; active runs stop on SIGTERM first, and the new pod marks them lost and starts them again. The ConfigMap also names the commit, so run records, `trace` and `status` show the version. `deploy` fails while a stage that the new definition lacks still has tasks. To deploy after every merge, see [docs/versions.md](../../../docs/versions.md).
 `deploy` never changes the replica count: a new factory is deployed with 0 replicas, `start` scales it to 1.
 
 ## Tool images

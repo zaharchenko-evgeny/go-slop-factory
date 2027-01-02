@@ -29,6 +29,8 @@ type loop struct {
 	pollInterval      time.Duration
 	reconcileInterval time.Duration
 	wg                sync.WaitGroup
+	stopSources       context.CancelFunc
+	sources           sync.WaitGroup
 
 	mu            sync.Mutex
 	inflight      map[string]bool
@@ -45,9 +47,30 @@ type loop struct {
 	graphBusy     map[string]bool            // per environment: a background graph check is running
 }
 
-// startSources runs every registered EventSource in its own goroutine until ctx ends. A source that
-// fails to build or run is logged and does not stop the others.
+func newLoop(d *driver, poll, reconcile time.Duration) *loop {
+	return &loop{
+		d:                 d,
+		pollInterval:      poll,
+		reconcileInterval: reconcile,
+		inflight:          map[string]bool{},
+		queued:            map[string][]*core.Delivery{},
+		since:             map[string]time.Time{},
+		lastReconcile:     map[string]time.Time{},
+		backoff:           map[string]taskBackoff{},
+		active:            map[string][]core.TaskRef{},
+		polled:            map[core.TaskRef]bool{},
+		changedAt:         map[core.TaskRef]time.Time{},
+		logged:            map[string]string{},
+		graphBusy:         map[string]bool{},
+	}
+}
+
+// startSources runs every registered EventSource in its own goroutine until ctx ends or stopSources is
+// called; the drives of their events go on until ctx ends. A source that fails to build or run is
+// logged and does not stop the others.
 func (l *loop) startSources(ctx context.Context) {
+	srcCtx, stop := context.WithCancel(ctx)
+	l.stopSources = stop
 	s := l.d.s
 	for _, name := range core.ListEventSources(s.reg) {
 		fn, ok := core.LookupEventSource(s.reg, name)
@@ -64,10 +87,10 @@ func (l *loop) startSources(ctx context.Context) {
 		if src == nil {
 			continue
 		}
-		l.wg.Add(1)
+		l.sources.Add(1)
 		go func() {
-			defer l.wg.Done()
-			if err := src.Run(ctx, func(ev core.Event) error { return l.emit(ctx, ev) }); err != nil && ctx.Err() == nil {
+			defer l.sources.Done()
+			if err := src.Run(srcCtx, func(ev core.Event) error { return l.emit(ctx, ev) }); err != nil && srcCtx.Err() == nil {
 				s.logf("event source %s: %v", name, err)
 			}
 		}()
@@ -122,7 +145,7 @@ func (l *loop) recover(ctx context.Context) {
 func (l *loop) dispatch(ctx context.Context, dl core.Delivery) {
 	d := l.d
 	ev := dl.Event
-	if err := d.checkHalt(ctx, ""); err != nil {
+	if d.retired.Load() || d.checkHalt(ctx, "") != nil {
 		d.dl.Release(ev.Key)
 		return
 	}
@@ -240,7 +263,7 @@ func (l *loop) pruneBackoff(envName string, refs []core.TaskRef) {
 // reconciles active tasks per environment when forceReconcile is set or reconcileInterval elapsed.
 func (l *loop) pass(ctx context.Context, forceReconcile bool) {
 	d := l.d
-	if err := d.checkHalt(ctx, ""); err != nil {
+	if d.retired.Load() || d.checkHalt(ctx, "") != nil {
 		return
 	}
 	now := time.Now()
@@ -343,7 +366,7 @@ func (l *loop) noteDrive(ctx context.Context, key string, ref core.TaskRef, hasD
 // stays pending for a later pass.
 // Concurrency across agent executions is bounded per-run by driver.sem.
 func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, first *core.Delivery) {
-	if l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
+	if l.d.retired.Load() || l.d.sd.IsTaskLeased(ref.Tracker, ref.ID) {
 		if first != nil {
 			l.d.dl.Release(first.Event.Key)
 		}
@@ -399,7 +422,7 @@ func (l *loop) spawn(ctx context.Context, envName string, ref core.TaskRef, firs
 			}
 			l.mu.Lock()
 			q := l.queued[key]
-			if len(q) == 0 || ctx.Err() != nil {
+			if len(q) == 0 || ctx.Err() != nil || l.d.retired.Load() {
 				lock.Release() // before inflight clears, so the next spawn of this task can take it
 				for _, left := range q {
 					l.d.dl.Release(left.Event.Key)

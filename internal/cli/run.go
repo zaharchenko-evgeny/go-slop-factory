@@ -34,6 +34,11 @@ func (a *App) cmdRun(ctx context.Context, dir, surfaceOverride string, args []st
 	if err != nil {
 		return err
 	}
+	if !*dryRun && hostsLoop(surf) { // the run and the commands of its agent use one version
+		if def, err = plugins.PinDefinition(ctx, a.Reg, def); err != nil {
+			return err
+		}
+	}
 	// The environment stays as given: the surface binds it by scope when --env is omitted.
 	res, err := surf.RunTask(ctx, def, ref, core.RunOpts{Step: *step, DryRun: *dryRun, Environment: *envName})
 	if err != nil {

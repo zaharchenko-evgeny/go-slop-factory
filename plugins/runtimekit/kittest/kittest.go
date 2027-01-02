@@ -235,8 +235,8 @@ func (s *surface) Plan(context.Context, core.Definition) (core.Plan, error) {
 }
 func (s *surface) Apply(context.Context, core.Definition, core.Plan) error { return nil }
 func (s *surface) Remove(context.Context, core.Definition, bool) error     { return nil }
-func (s *surface) Start(ctx context.Context, def core.Definition, _ core.StartOpts) error {
-	return s.Serve(ctx, def)
+func (s *surface) Start(ctx context.Context, def core.Definition, opts core.StartOpts) error {
+	return s.Serve(ctx, def, opts)
 }
 func (s *surface) Stop(context.Context, core.Definition, bool) error { return nil }
 func (s *surface) Status(ctx context.Context, def core.Definition) (core.SurfaceStatus, error) {

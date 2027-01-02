@@ -6,6 +6,7 @@ Three agents, each in its own pod: one works on a model in the cluster, one with
 | --- | --- | --- |
 | [`factory/`](factory) | Roles, process, agents | `factory deploy` |
 | [`cluster/`](cluster) | The model server | you, with `kubectl` or your GitOps tool |
+| [`deploy.yml`](deploy.yml) | The GitHub workflow that deploys after a merge | you copy it to your repository |
 
 The factory knows two things about the cluster: the name of a Secret and the address of a model.
 
@@ -44,6 +45,14 @@ The factory knows two things about the cluster: the name of a Secret and the add
    factory -C factory start
    factory -C factory task submit --stage scope --title "..." --body "..."
    ```
+
+## Change it
+
+Change the definition in a pull request. After the merge, [`deploy.yml`](deploy.yml) runs `factory deploy`, which replaces the
+orchestrator when the definition changed. It needs a kubeconfig of an account with rights in this namespace only, in the
+secret `KUBECONFIG` of the GitHub environment `factory`. Allow that environment only for `main`, so no pull request can read it.
+For Air, use the same file with the secret `AIR_API_TOKEN` in place of the kubeconfig. How the work in
+progress is treated: [docs/versions.md](../versions.md).
 
 ## Keys and subscriptions
 

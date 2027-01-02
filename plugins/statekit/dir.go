@@ -87,6 +87,7 @@ func (s *StateDir) MirrorsDir() string     { return filepath.Join(s.root, "mirro
 func (s *StateDir) SkillsCacheDir() string { return filepath.Join(s.root, "skills-cache") }
 func (s *StateDir) ToolsDir() string       { return filepath.Join(s.root, "tools") }
 func (s *StateDir) LogsDir() string        { return filepath.Join(s.root, "logs") }
+func (s *StateDir) DefinitionsDir() string { return filepath.Join(s.root, "definitions") }
 func (s *StateDir) HaltPath() string       { return filepath.Join(s.root, "halt.json") }
 
 // WriteHalt atomically persists the kill-switch marker via temp file and rename.

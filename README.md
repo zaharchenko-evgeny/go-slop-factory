@@ -236,13 +236,20 @@ A factory runs in one of two modes. Both use the same compiled rules from `workf
    or hosted sessions. `factory begin --node <N>` checks eligibility and opens a run record (exits `10`
    when ineligible); `factory outcome <name>` applies the outcome's effects: synchronously inside an agent run, through the surface outside one. While it works, `factory do <action>` applies an effect the node declares under `actions`.
 
+## Change a running process
+
+The factory runs one version of its definition, a commit, and a merge to `main` applies the next one: with
+`follow: main` the local daemon takes it by itself, for Kubernetes and Air a CI job runs `factory deploy`. A started run
+finishes on its version, a broken version is refused, and a stage that still has tasks cannot be removed. See
+[docs/versions.md](docs/versions.md).
+
 ## Commands
 
 Lifecycle:
 
 | Command | Action |
 | --- | --- |
-| `deploy [--plan]` | Plan (`Surface.Plan`) and apply (`Surface.Apply`) surface setup and tracker stages. `--plan` prints the diff without writing. |
+| `deploy [--plan]` | Plan (`Surface.Plan`) and apply (`Surface.Apply`) surface setup and tracker stages. `--plan` prints the diff without writing. A running local daemon changes over to the new version without a restart. |
 | `undeploy [--purge]` | Remove surface automations and workspaces (`Surface.Remove`). Keeps logs unless `--purge`. |
 | `start [--foreground]` | Start the daemon loop (`local`) or enable automations (`air`). |
 | `stop [--now]` | Stop the daemon loop (`local`) or pause automations (`air`). |

@@ -17,7 +17,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
@@ -117,7 +116,7 @@ func (o *operator) factory(name string) (string, core.Definition, error) {
 	names := make([]string, 0, len(records))
 	for _, r := range records {
 		if r.Name == name || name == "" && len(records) == 1 {
-			def, err := plugins.LoadDefinition(o.app.Reg, r.Dir)
+			def, err := o.app.loadRunning(r.Dir)
 			return r.Name, def, err
 		}
 		names = append(names, r.Name)

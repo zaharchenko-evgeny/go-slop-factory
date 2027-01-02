@@ -18,7 +18,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
@@ -187,7 +186,7 @@ func (a *App) watchOnce(ctx context.Context, c invocation, only []string, pos ui
 
 // loadTaskDetail reads one task where the state of its factory lives, and the final stages of the factory.
 func (a *App) loadTaskDetail(ctx context.Context, dir, surfaceOverride, tracker, id string) (detail ui.TaskDetail, final []string, err error) {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return detail, nil, err
 	}

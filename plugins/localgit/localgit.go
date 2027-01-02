@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -72,11 +71,6 @@ type prRecord struct {
 	CreatedAt  time.Time   `json:"created_at"`
 }
 
-type prFile struct {
-	Next int         `json:"next"`
-	PRs  []*prRecord `json:"prs"`
-}
-
 // VCS implements vcs.VCS over local bare repositories.
 type VCS struct {
 	name    string
@@ -122,70 +116,6 @@ func (v *VCS) gitDir(repo string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("vcs %s: no bare repo for %q at %s", v.name, repo, p)
-}
-
-func (v *VCS) prPath(repo string) string { return filepath.Join(v.baseDir, repo+".prs.json") }
-
-func (v *VCS) load(repo string) (*prFile, error) {
-	if err := validateRepoName(repo); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(v.prPath(repo))
-	if errors.Is(err, os.ErrNotExist) {
-		return &prFile{Next: 1}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var f prFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("%s: %w", v.prPath(repo), err)
-	}
-	if f.Next < 1 {
-		f.Next = len(f.PRs) + 1
-	}
-	return &f, nil
-}
-
-func (v *VCS) save(repo string, f *prFile) error {
-	p := v.prPath(repo)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".prs-*.tmp")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(append(data, '\n'))
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
-}
-
-// find returns the PR for branch: the open one, else the most recent.
-func (f *prFile) find(branch string) *prRecord {
-	var last *prRecord
-	for _, p := range f.PRs {
-		if p.Branch != branch {
-			continue
-		}
-		if p.State == "open" {
-			return p
-		}
-		last = p
-	}
-	return last
 }
 
 func (v *VCS) PushBranch(ctx context.Context, worktree, branch string) (string, error) {
@@ -293,6 +223,11 @@ func (v *VCS) Apply(ctx context.Context, eff core.Effect) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	repo := vcs.TargetRepo(eff)
+	unlock, err := v.lockFile(repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := v.load(repo)
 	if err != nil {
 		return err

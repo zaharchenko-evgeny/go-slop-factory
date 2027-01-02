@@ -38,6 +38,7 @@ type runTrace struct {
 	Agent      string                 `json:"agent,omitempty"`
 	Model      string                 `json:"model,omitempty"`
 	Harness    string                 `json:"harness,omitempty"`
+	Version    string                 `json:"version,omitempty"` // of the definition
 	State      string                 `json:"state"`
 	Outcome    string                 `json:"outcome,omitempty"`
 	Note       string                 `json:"note,omitempty"`
@@ -145,7 +146,7 @@ func readTraces(logsDir string, runs []runtimekit.RunRecord) ([]taskTrace, error
 // readRunTrace reads the record of r in dir. A run that never started its agent has none.
 func readRunTrace(dir string, r runtimekit.RunRecord) (runTrace, error) {
 	rt := runTrace{
-		Run: string(r.RunID), Node: r.Node, Stage: r.Stage, Agent: r.Agent, Model: r.Model, Harness: r.Harness,
+		Run: string(r.RunID), Node: r.Node, Stage: r.Stage, Agent: r.Agent, Model: r.Model, Harness: r.Harness, Version: r.Version,
 		State: string(r.State), Outcome: r.Outcome, Note: r.Note, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Usage: r.Usage,
 	}
 	prompt, err := os.ReadFile(filepath.Join(dir, runtimekit.RunPromptFile))
@@ -251,6 +252,9 @@ func formatRun(b *strings.Builder, n int, r runTrace, steps bool) {
 	}
 	fmt.Fprintf(b, "%s\n   %s at %s by %s (%s)%s\n", formatUsage(r.Usage), r.Run, r.StartedAt.UTC().Format(time.RFC3339),
 		r.Agent, strings.TrimSpace(r.Harness+" "+r.Model), toolCounts(r.Trajectory))
+	if r.Version != "" {
+		fmt.Fprintf(b, "   definition %s\n", r.Version)
+	}
 	if steps {
 		for _, s := range r.Trajectory.Steps {
 			formatStep(b, s)

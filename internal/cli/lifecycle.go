@@ -46,6 +46,9 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 	if err := a.checkSurface(cw, surfName).errorOf(); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
+	if err := a.refuseRemovedStages(ctx, cw, surf); err != nil {
+		return err
+	}
 	plan, err := surf.Plan(ctx, def)
 	if err != nil {
 		return err
@@ -61,11 +64,18 @@ func (a *App) cmdDeploy(ctx context.Context, dir, surfaceOverride string, args [
 		return err
 	}
 	_ = a.registerDefinition(def)
+	next, err := a.handOver(ctx, def, surf, surfName)
+	if err != nil {
+		return err
+	}
 	if jsonOut {
 		return writeJSON(a.Stdout, plan)
 	}
 	printPlan(a.Stdout, plan)
 	fmt.Fprintf(a.Stdout, "deployed %s on surface %s\n", def.Factory.Name, surfName)
+	if next != "" {
+		fmt.Fprintln(a.Stdout, next)
+	}
 	return nil
 }
 
@@ -128,7 +138,7 @@ func (a *App) cmdStart(ctx context.Context, dir, surfaceOverride string, args []
 	sigCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	if foreground && !*plain && !jsonOut && len(dirs) == 1 && isInteractiveTTY(a.Stdin, a.Stdout) {
-		def, err := plugins.LoadDefinition(a.Reg, dirs[0])
+		def, err := a.loadForStart(dirs[0], surfaceOverride)
 		if err != nil {
 			return err
 		}
@@ -162,7 +172,7 @@ func isRemote(surf core.Surface) bool {
 }
 
 func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surfaceOverride string, foreground, explicitFg, jsonOut bool) (lifecycleResult, error) {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadForStart(dir, surfaceOverride)
 	if err != nil {
 		return lifecycleResult{}, err
 	}
@@ -179,7 +189,13 @@ func (a *App) startOne(ctx context.Context, cancel context.CancelFunc, dir, surf
 		restore := watchForegroundStop(ctx, cancel, a.Stdin)
 		defer restore()
 	}
-	if err := surf.Start(ctx, def, core.StartOpts{Foreground: blocking}); err != nil {
+	opts := core.StartOpts{}
+	if blocking {
+		if def, opts, err = a.startVersion(ctx, def, surf, surfName); err != nil {
+			return lifecycleResult{}, err
+		}
+	}
+	if err := surf.Start(ctx, def, opts); err != nil {
 		return lifecycleResult{}, err
 	}
 	action := "started"
@@ -206,7 +222,7 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 	}
 	results := make([]lifecycleResult, 0, len(dirs))
 	for _, d := range dirs {
-		def, err := plugins.LoadDefinition(a.Reg, d)
+		def, err := a.loadRunning(d)
 		if err != nil {
 			return err
 		}
@@ -226,11 +242,11 @@ func (a *App) cmdStop(ctx context.Context, dir, surfaceOverride string, args []s
 }
 
 func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOut bool) error {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}
-	surf, _, err := a.resolveSurface(def, surfaceOverride)
+	surf, surfName, err := a.resolveSurface(def, surfaceOverride)
 	if err != nil {
 		return err
 	}
@@ -248,10 +264,15 @@ func (a *App) cmdStatus(ctx context.Context, dir, surfaceOverride string, jsonOu
 			}
 		}
 	}
+	st.Detail += a.unapplied(ctx, dir, def, surfName)
 	if jsonOut {
 		return writeJSON(a.Stdout, st)
 	}
-	fmt.Fprintf(a.Stdout, "factory=%s surface=%s deployed=%t running=%t pid=%d active_runs=%d %s\n",
-		def.Factory.Name, st.Surface, st.Deployed, st.Running, st.PID, st.ActiveRuns, st.Detail)
+	version := ""
+	if st.Version != "" {
+		version = " version=" + st.Version
+	}
+	fmt.Fprintf(a.Stdout, "factory=%s surface=%s deployed=%t running=%t pid=%d active_runs=%d%s %s\n",
+		def.Factory.Name, st.Surface, st.Deployed, st.Running, st.PID, st.ActiveRuns, version, st.Detail)
 	return nil
 }

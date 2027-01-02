@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -99,7 +98,7 @@ func (o *reportOpts) delivery(envName string, ref core.TaskRef, rep core.Outcome
 
 // applyReport applies o in the run or submits it to the surface, or previews it with --dry-run.
 func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *reportOpts, rep core.OutcomeReport, runID string, jsonOut bool) (string, error) {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return "", err
 	}

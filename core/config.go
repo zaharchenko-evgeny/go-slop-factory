@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,10 +13,17 @@ import (
 
 // Definition is a loaded factory definition directory (factory.yaml + workflow.yaml).
 type Definition struct {
-	Dir      string         `json:"dir"`
+	Dir string `json:"dir"`
+	// Home and Version are set when Dir is a copy of one version (VersionFile). Home is the directory
+	// the copy was made from: relative paths to data, and whoever owns the state, are resolved there.
+	Home     string         `json:"home,omitempty"`
+	Version  string         `json:"version,omitempty"`
 	Factory  FactoryConfig  `json:"factory"`
 	Workflow WorkflowConfig `json:"workflow"`
 }
+
+// HomeDir is the directory that the definition is kept in, also when Dir is a copy of one version.
+func (d Definition) HomeDir() string { return cmp.Or(d.Home, d.Dir) }
 
 // ProviderConfig is a generic adapter + opaque plugin-decoded config block in factory.yaml.
 // Tracker and VCS plugins decode Config into their own typed structs.

@@ -34,7 +34,7 @@ func factoryRecordFromDef(def core.Definition) state.FactoryRecord {
 	return state.FactoryRecord{
 		Name:           def.Factory.Name,
 		Description:    def.Factory.Description,
-		Dir:            def.Dir,
+		Dir:            def.HomeDir(),
 		DefaultSurface: defSurf,
 		Surfaces:       surfaces,
 	}

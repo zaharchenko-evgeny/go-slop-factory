@@ -21,6 +21,7 @@ type Report struct {
 	TotalRuns   int                           `json:"total_runs"`
 	Usage       core.RunUsage                 `json:"usage,omitempty"`
 	Nodes       []NodeStats                   `json:"nodes"`
+	Versions    []VersionStats                `json:"versions"`
 	Stages      []StageStats                  `json:"stages"`
 	Tasks       []TaskStats                   `json:"tasks"`
 	Effects     EffectStats                   `json:"effects"`

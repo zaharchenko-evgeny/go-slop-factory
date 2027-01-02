@@ -14,6 +14,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/embedded"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/notifications"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -64,6 +65,7 @@ func (a *App) cmdDoctor(ctx context.Context, dir, surfaceOverride string, args [
 	a.doctorCredentials(&report, def, name)
 	doctorDefinitionTree(&report, def)
 	a.doctorGraph(ctx, &report, cw)
+	a.doctorStages(ctx, &report, cw, name)
 	return a.emitDoctor(report, jsonOut)
 }
 
@@ -127,8 +129,27 @@ func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.Co
 	}
 }
 
-// doctorDefinitionTree warns when the definition checkout has uncommitted changes: a run reads the
-// definition from disk, but its workspace and its checks use the committed tree.
+// doctorStages reports tasks in a stage that the running version has and this definition lacks.
+func (a *App) doctorStages(ctx context.Context, report *DoctorReport, cw *core.CompiledWorkflow, surfName string) {
+	surf, _, err := a.resolveSurface(cw.Definition, surfName)
+	if err != nil || !hostsLoop(surf) {
+		return
+	}
+	err = a.checkRemovedStages(ctx, cw, surf)
+	if err == nil {
+		return
+	}
+	finding := DoctorFinding{Level: "warn", Check: "stages", Message: err.Error(), Fix: "check the tracker credentials and network, then rerun doctor"}
+	var held *orchestratorkit.StagesInUseError
+	if errors.As(err, &held) {
+		report.OK = false
+		finding.Level, finding.Fix = "error", "move the tasks with `factory task stage`, or return the stage to the workflow"
+	}
+	report.Findings = append(report.Findings, finding)
+}
+
+// doctorDefinitionTree warns when the definition checkout has uncommitted changes: they are in no
+// commit that a run record could name.
 func doctorDefinitionTree(report *DoctorReport, def core.Definition) {
 	out, err := exec.Command("git", "-C", def.Dir, "status", "--porcelain").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
