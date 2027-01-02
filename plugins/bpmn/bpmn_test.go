@@ -198,7 +198,7 @@ func TestLaneNamesTheAgentAndScriptIsTheCommand(t *testing.T) {
 	if a.Agent != "sh" || b.Agent != "bot" || b.Config["output"] != "read-only" {
 		t.Errorf("a = %+v, b = %+v", a, b)
 	}
-	if cmd := trackerkit.Str(a.Settings["command"]); !strings.Contains(cmd, "make test") || !strings.HasSuffix(cmd, "\nfactory outcome done") {
+	if cmd := trackerkit.Str(a.Settings["command"]); !strings.Contains(cmd, "make test") || !strings.HasSuffix(cmd, "\nfactory outcome done --field summary='The script succeeded.'") {
 		t.Errorf("command = %q", cmd)
 	}
 }
