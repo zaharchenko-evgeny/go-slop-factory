@@ -181,6 +181,54 @@ func LastHumanAfterBot(comments []Comment) bool {
 	return false
 }
 
+// ChildSpecs extracts child issue specs from issue.create args: either
+// args.children (list of maps) or a single issue in args itself.
+func ChildSpecs(args map[string]any) []ChildIssueSpec {
+	one := func(m map[string]any) (ChildIssueSpec, bool) {
+		title := Str(m["title"])
+		if title == "" {
+			return ChildIssueSpec{}, false
+		}
+		spec := ChildIssueSpec{
+			Title:  title,
+			Body:   Str(m["body"]),
+			Repo:   Str(m["repo"]),
+			Labels: StrList(m["labels"]),
+		}
+		if f, ok := m["fields"].(map[string]any); ok {
+			spec.Fields = map[string]string{}
+			for k, v := range f {
+				spec.Fields[k] = Str(v)
+			}
+		} else if f, ok := m["fields"].(map[string]string); ok {
+			spec.Fields = core.CloneMap(f)
+		}
+		return spec, true
+	}
+	var out []ChildIssueSpec
+	switch t := args["children"].(type) {
+	case []ChildIssueSpec:
+		return t
+	case []any:
+		for _, x := range t {
+			switch m := x.(type) {
+			case map[string]any:
+				if s, ok := one(m); ok {
+					out = append(out, s)
+				}
+			case ChildIssueSpec:
+				out = append(out, m)
+			}
+		}
+	}
+	if len(out) == 0 {
+		if s, ok := one(args); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // LessonFromArgs extracts a lesson from lesson.record args (flat or under "lesson").
 func LessonFromArgs(args map[string]any) (Lesson, error) {
 	m := args

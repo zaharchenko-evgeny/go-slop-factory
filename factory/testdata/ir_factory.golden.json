@@ -88,7 +88,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"split\" \u0026\u0026 task.children_closed",
+      "When": "task.stage == \"split\" \u0026\u0026 holds(subtasks.parts.open.size() == 0)",
       "Do": [
         {
           "Kind": "stage.set",
@@ -740,10 +740,10 @@
       "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"split\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
       "Do": [
         {
-          "Kind": "issue.create",
+          "Kind": "subtask.start",
           "Target": "",
           "Args": {
-            "children": "$run.children",
+            "parts": "$run.parts",
             "stage": "triage"
           },
           "Expect": {}
@@ -1389,7 +1389,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"ready\" \u0026\u0026 task.blockers_closed \u0026\u0026 !task.closed",
+      "When": "task.stage == \"ready\" \u0026\u0026 task.blockers_closed \u0026\u0026 !holds(subtasks.earlier.open.size() \u003e 0) \u0026\u0026 !task.closed",
       "Do": [
         {
           "Kind": "stage.set",
@@ -1655,7 +1655,7 @@
       "Kind": "waiting",
       "OwnerNode": "",
       "Timeout": "0s",
-      "Wait": "task.blockers_closed",
+      "Wait": "task.blockers_closed \u0026\u0026 !holds(subtasks.earlier.open.size() \u003e 0)",
       "Evidence": "",
       "NextOnEvidence": ""
     },
@@ -1664,7 +1664,7 @@
       "Kind": "waiting",
       "OwnerNode": "",
       "Timeout": "0s",
-      "Wait": "task.children_closed",
+      "Wait": "holds(subtasks.parts.open.size() == 0)",
       "Evidence": "",
       "NextOnEvidence": ""
     },

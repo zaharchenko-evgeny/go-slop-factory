@@ -22,6 +22,8 @@ const (
 	recordTask    = "task"  // the only subtask
 	recordTasks   = "tasks" // one for each item
 	recordOf      = "of"    // how many there will be
+
+	argBlockers = "blocked_by" // refs on the tracker of the subtask
 )
 
 // partOf is the line of the text of a subtask that names the task which opened it.
@@ -29,6 +31,9 @@ var partOf = regexp.MustCompile(`(?m)^Part of (\S+)\.\s*$`)
 
 func (h handler) startSubtasks(ctx context.Context, disp core.EffectDispatcher, eff core.Effect) error {
 	step, since := text(eff, "step"), text(eff, "since")
+	if eff.Args["parts"] != nil {
+		return h.startParts(ctx, disp, eff)
+	}
 	if step == "" { // nobody waits for it
 		_, err := h.openSubtask(ctx, disp, eff, nil, 1, 1, false)
 		return err
@@ -121,7 +126,7 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 	} else if multiple {
 		title += fmt.Sprintf(" (%d/%d)", n, total)
 	}
-	body := strings.TrimSpace(trackerkit.NoMarkers(text(eff, "body")) + "\n\nPart of " + trackerkit.RefText(core.TaskRef{Tracker: eff.Target.Tracker, ID: eff.Target.ID}, trackerName) + ".")
+	body := strings.TrimSpace(trackerkit.NoMarkers(text(eff, "body")) + "\n\nPart of " + link(ctx, disp, core.TaskRef{Tracker: eff.Target.Tracker, ID: eff.Target.ID}, trackerName) + ".")
 	fields, _ := eff.Args["fields"].(map[string]any)
 	given := make(map[string]string, len(fields))
 	for k, v := range fields {
@@ -132,8 +137,8 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 		key = eff.Key
 	}
 	ref, err := creator.CreateTask(ctx, core.NewTaskSpec{Title: title, Body: body, Labels: trackerkit.StrList(eff.Args["labels"]),
-		Fields: trackerkit.ScopedFields(given, h.cw.Definition.Factory.Environments[env].Scope),
-		Key:    key})
+		Fields:    trackerkit.ScopedFields(given, h.cw.Definition.Factory.Environments[env].Scope),
+		BlockedBy: trackerkit.StrList(eff.Args[argBlockers]), Key: key})
 	if err != nil {
 		return ref, err
 	}
@@ -165,6 +170,9 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 // validateSubtasks refuses a subtask.start that would fail on its first task.
 func validateSubtasks(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []error {
 	var errs []error
+	split := slices.ContainsFunc(cw.Rules, func(r core.CompiledRule) bool {
+		return slices.ContainsFunc(r.Do, func(eff core.CompiledEffect) bool { return eff.Kind == EffectSubtaskStart && eff.Args["parts"] != nil })
+	})
 	for _, rule := range cw.Rules {
 		for _, eff := range rule.Do {
 			if eff.Kind != EffectSubtaskStart {
@@ -174,7 +182,10 @@ func validateSubtasks(cw *core.CompiledWorkflow, _ *core.Registry, _ string) []e
 			if _, ok := cw.Stages[arg("stage")]; !ok {
 				errs = append(errs, fmt.Errorf("rule %q: %s needs the stage its tasks start in, %q is none", rule.ID, eff.Kind, arg("stage")))
 			}
-			if arg("title") == "" {
+			if step := arg("step"); split && (step == FactParts || step == FactEarlier) {
+				errs = append(errs, fmt.Errorf("rule %q: rename the step %s: where an agent splits a task, subtasks.%s has a meaning of its own", rule.ID, step, step))
+			}
+			if arg("title") == "" && eff.Args["parts"] == nil {
 				errs = append(errs, fmt.Errorf("rule %q: %s needs a title", rule.ID, eff.Kind))
 			}
 			if eff.Args["each"] != nil && arg("step") == "" {
@@ -199,7 +210,7 @@ func (h handler) reportToParent(ctx context.Context, disp core.EffectDispatcher,
 	if len(named) == 0 || body == "" {
 		return nil
 	}
-	parent := trackerkit.ParseRef(named[len(named)-1][1], eff.Target.Tracker) // the text before it may quote another
+	parent := parseLink(named[len(named)-1][1], eff.Target.Tracker) // the text before it may quote another
 	if tr, ok = disp.Tracker(parent.Tracker); !ok {
 		return fmt.Errorf("%s: no tracker %q", eff.Kind, parent.Tracker)
 	}
@@ -247,15 +258,20 @@ func (h handler) cancelSubtasks(ctx context.Context, disp core.EffectDispatcher,
 	if err != nil {
 		return err
 	}
-	for _, key := range slices.Sorted(maps.Keys(values)) {
-		refs, ok := recordRefs(values[key])
-		if !ok || step != "" && key != step {
-			continue
+	var all []string
+	if step == "" {
+		if all, err = partRefs(tf); err != nil {
+			return err
 		}
-		for _, text := range refs {
-			if err := h.cancelTask(ctx, disp, trackerkit.ParseRef(text, parent.Tracker)); err != nil {
-				return err
-			}
+	}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if refs, ok := recordRefs(values[key]); ok && (step == "" || key == step) {
+			all = append(all, refs...)
+		}
+	}
+	for _, text := range all {
+		if err := h.cancelTask(ctx, disp, trackerkit.ParseRef(text, parent.Tracker)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -284,16 +300,25 @@ func (subtaskFacts) Namespace() string { return FactSubtasks }
 
 func (s subtaskFacts) Read(ctx context.Context, _ string, _ core.EnvironmentSpec, _ core.TaskRef, current core.Facts) (any, error) {
 	out := map[string]any{}
-	if current.Task.StageSince.IsZero() {
-		return out, nil
-	}
 	values, err := trackerkit.StateValues(current.Task)
 	if err != nil {
 		return nil, err
 	}
+	parts, err := partRefs(current.Task)
+	if err != nil {
+		return nil, err
+	}
+	for key, refs := range map[string][]string{FactParts: parts, FactEarlier: earlierRefs(ctx, current.Task)} {
+		if len(refs) == 0 {
+			continue
+		}
+		if out[key], err = s.subtasks(ctx, current.Task.Tracker, refs); err != nil {
+			return nil, err
+		}
+	}
 	for key, v := range values {
 		refs, ok := recordRefs(v)
-		if !ok || v.(map[string]any)[recordStarted] != core.StageSinceText(current.Task) {
+		if !ok || current.Task.StageSince.IsZero() || v.(map[string]any)[recordStarted] != core.StageSinceText(current.Task) {
 			continue
 		}
 		step, err := s.subtasks(ctx, current.Task.Tracker, refs)

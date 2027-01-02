@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,37 +42,42 @@ func (t *Tracker) appendBody(ctx context.Context, id, line string) error {
 }
 
 func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Effect) error {
-	specs, err := trackerkit.ChildSpecs(eff.Args)
-	if err != nil {
-		return err
+	specs := trackerkit.ChildSpecs(eff.Args)
+	if len(specs) == 0 {
+		return errors.New("issue.create requires a title or children")
 	}
 	pi, err := t.issue(ctx, parent)
 	if err != nil {
 		return err
 	}
-	ids := map[string]string{}
+	existingTitles := map[string]bool{}
 	for _, m := range childRe.FindAllStringSubmatch(pi.Body, -1) {
 		if ch, err := t.issue(ctx, m[2]); err == nil && ch.Title != "" {
-			ids[ch.Title] = m[2]
+			existingTitles[ch.Title] = true
 		}
 	}
 	for _, s := range specs {
-		if ids[s.Title] != "" {
+		if s.Title != "" && existingTitles[s.Title] {
 			continue
 		}
-		spec := s.Task(ids)
-		spec.Body = strings.TrimLeft(strings.TrimRight(s.Body, "\n")+"\n\nParent: #"+parent, "\n")
+		labels := append([]string(nil), s.Labels...)
+		for k, v := range s.Fields {
+			labels = append(labels, k+":"+v)
+		}
 		for k, v := range t.fieldsFromLabels(pi.labelNames()) { // inherit scope
 			if _, ok := s.Fields[k]; !ok {
-				spec.Fields[k] = v
+				labels = append(labels, k+":"+v)
 			}
 		}
-		ref, err := t.CreateTask(ctx, spec)
+		body := strings.TrimRight(s.Body, "\n") + "\n\nParent: #" + parent
+		n, err := t.createIssue(ctx, s.Title, strings.TrimLeft(body, "\n"), labels)
 		if err != nil {
 			return err
 		}
-		ids[s.Title] = ref.ID
-		if err := t.appendBody(ctx, parent, "- [ ] #"+ref.ID); err != nil {
+		if s.Title != "" {
+			existingTitles[s.Title] = true
+		}
+		if err := t.appendBody(ctx, parent, fmt.Sprintf("- [ ] #%d", n)); err != nil {
 			return err
 		}
 	}

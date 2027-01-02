@@ -64,7 +64,7 @@ A [BPMN diagram](bpmn.md) writes these effects by itself. In YAML they work too:
 | `message.send` | Gives `name` to the task with the ID `task`, or with the `key` of its `task.create`. `payload` becomes `state.<name>`. |
 | `signal.send` | Gives `name` to every open task in one of `stages`. |
 | `process.log` | Writes how the step ended as a comment: `text` as it is, or a sentence such as “Build” is done. when there is none. A step that failed or was stopped always says so first. |
-| `subtask.start` | Opens a subtask with `title` and `body` in `stage`, also in another `environment`. In a BPMN diagram it opens the [subtasks of a step](bpmn.md#subtasks), which waits for them. |
+| `subtask.start` | Opens a subtask with `title` and `body` in `stage`, also in another `environment`, or [the parts](#let-an-agent-split-a-task) of the task. In a BPMN diagram it opens the [subtasks of a step](bpmn.md#subtasks), which waits for them. |
 | `subtask.report` | Writes a comment on the task that this one is a part of. Does nothing when there is none. |
 | `subtask.cancel` | Moves the open subtasks of `step`, or of all steps, to the stage `cancelled`. |
 
@@ -105,30 +105,42 @@ the nodes of its steps in `workflow.yaml`. To wait for the result, draw a [call 
 ## Let an agent split a task
 
 Whether and how a task is split is up to the agent, so the rules for it belong in its role. The workflow only
-says where the parts start and that the task waits for them:
+says where the parts start, and that the task waits for them and the parts for each other:
 
 ```yaml
 stages:
   waiting:
-    split: { wait: task.children_closed }
+    ready: { wait: "task.blockers_closed && !holds(subtasks.earlier.open.size() > 0)" }
+    split: { wait: holds(subtasks.parts.open.size() == 0) }
 rules:
+  - id: start-ready
+    on: [stage.changed, schedule.tick]
+    when: task.stage == "ready" && task.blockers_closed && !holds(subtasks.earlier.open.size() > 0)
+    do: [{ stage.set: in-dev }]
   - id: finish-split
     on: [stage.changed, schedule.tick]
-    when: task.stage == "split" && task.children_closed
+    when: task.stage == "split" && holds(subtasks.parts.open.size() == 0)
     do: [{ stage.set: done }]
 nodes:
   intake:
     outcomes:
       split:
         do:
-          - issue.create: { children: $run.children, stage: triage }
+          - subtask.start: { parts: $run.parts, stage: triage }
           - comment.put: $run.summary
           - stage.set: split
 ```
 
-The agent reports the parts in delivery order, as `{title, body, after}`. `after` names earlier parts by their title, and
-becomes a link that `task.blockers_closed` reads. A list with an unknown or a repeated title is refused as a whole, and
-the agent can correct it. The parts stay in the tracker of the task. For another environment, use `subtask.start`.
+The agent reports the parts in delivery order, as `{title, body, environment, after}`:
+
+- `environment` opens the part in another project, with its own tracker and repositories. The factory tells the agent
+  which ones there are. Without it, the part stays in the project of the task.
+- `after` names earlier parts by their title. They become blockers of the part, which `task.blockers_closed` reads. A
+  tracker cannot link to a task of another one, so those are named in the text of the part, as `Starts after web:12.`, and
+  `subtasks.earlier` reads them.
+- A list with an unknown project or title is refused as a whole, and the agent can correct it.
+
+The task lists its parts in a comment, and each part names the task it is a part of.
 
 ## Keep the task readable
 

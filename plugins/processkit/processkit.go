@@ -124,6 +124,7 @@ func effectSpecs() []core.EffectSpec {
 			"stage": str("stage the subtasks start in"), "step": str("step that waits for them, none by default"),
 			"title": str("title; $item is the item of this subtask"), "body": str("text"),
 			"each":        {Type: core.ArgJSON, Description: "list: one subtask for each item, which finds it in state.item"},
+			"parts":       {Type: core.ArgJSON, Description: "JSON array of the parts of the task in delivery order ({title, body, environment, after, labels}): a task for each one. after lists the titles of earlier parts that must be done first"},
 			"max":         {Type: core.ArgInt, Description: "how many items are allowed, 20 by default"},
 			"environment": str("environment of the subtasks, the one of the task by default"),
 			"labels":      {Type: core.ArgStringList, Description: "labels"}, "fields": {Type: core.ArgJSON, Description: "fields"},

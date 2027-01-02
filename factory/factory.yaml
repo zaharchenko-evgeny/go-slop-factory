@@ -81,7 +81,7 @@ skills:
   resolve-merge-conflicts: { path: skills/resolve-merge-conflicts, sha256: c6fea67c7ecc469a16a840306115cfb77c4c81f72af34054c9d5807fd55c59b1 }
   review-plan: { path: skills/review-plan, sha256: 2de68ccbeeff60bbba929095e27f17930e2e2c251c4e5ccc8f1b87ba285d7440 }
   simplified-technical-english: { path: skills/simplified-technical-english, sha256: f744e1a2bbf40ddd35fb017c8e37420b37569b3ace481604accacfa9b380f9ee }
-  to-tickets: { path: skills/to-tickets, sha256: 2952820382aa65c356740b0e97340a6c6123bab08197b1edbe3ce2d1d285fc6b }
+  to-tickets: { path: skills/to-tickets, sha256: 977c31fd34dcedd6f54798b4842d021b84155ea57dcdeb6b5b5a402bec9a88d4 }
   walkthrough: { path: skills/walkthrough, sha256: a24025e07f0b0c647bd34d30443856dde74f45e9bfcd941a81fe3cc6b79246c8 }
 
 tools:

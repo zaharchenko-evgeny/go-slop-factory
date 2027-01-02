@@ -7,9 +7,9 @@ stages:
     draft:
       wait: 'hasLabel("factory:ready")'
     ready:
-      wait: 'task.blockers_closed'
+      wait: 'task.blockers_closed && !holds(subtasks.earlier.open.size() > 0)'
     split:
-      wait: 'task.children_closed'
+      wait: 'holds(subtasks.parts.open.size() == 0)'
     needs-answers:
       wait: 'task.last_human_comment_after_bot'
     blocked:
@@ -82,13 +82,13 @@ rules:
 
   - id: start-ready
     on: [stage.changed, schedule.tick]
-    when: 'task.stage == "ready" && task.blockers_closed && !task.closed'
+    when: 'task.stage == "ready" && task.blockers_closed && !holds(subtasks.earlier.open.size() > 0) && !task.closed'
     do:
       - stage.set: in-dev
 
   - id: finish-split
     on: [stage.changed, schedule.tick]
-    when: 'task.stage == "split" && task.children_closed'
+    when: 'task.stage == "split" && holds(subtasks.parts.open.size() == 0)'
     do:
       - stage.set: done
 
@@ -193,10 +193,10 @@ nodes:
           - label.set: "risk:high"
           - comment.upsert: { slot: intake, body: "$run.summary" }
           - stage.set: ready
-      # The router writes the parts. Each is a linked task with an intake of its own.
+      # The router writes the parts. Each is a linked task with an intake of its own, also in another project.
       split:
         do:
-          - issue.create: { children: "$run.children", stage: triage }
+          - subtask.start: { parts: "$run.parts", stage: triage }
           - comment.upsert: { slot: intake, body: "$run.summary" }
           - stage.set: split
       investigate:

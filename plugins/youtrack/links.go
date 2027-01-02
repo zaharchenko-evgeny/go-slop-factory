@@ -2,6 +2,7 @@ package youtrack
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -37,13 +38,12 @@ func (t *Tracker) command(ctx context.Context, issueID, query string) error {
 	return err
 }
 
-// linkedTitles returns the IDs of the linked issues by title.
-func linkedTitles(is ytIssue, linkType, direction string) map[string]string {
-	out := map[string]string{}
+func linkedTitles(is ytIssue, linkType, direction string) map[string]bool {
+	out := map[string]bool{}
 	for _, l := range is.Links {
 		if l.LinkType.Name == linkType && l.Direction == direction {
 			for _, o := range l.Issues {
-				out[o.Summary] = o.ID
+				out[o.Summary] = true
 			}
 		}
 	}
@@ -51,31 +51,33 @@ func linkedTitles(is ytIssue, linkType, direction string) map[string]string {
 }
 
 func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Effect) error {
-	specs, err := trackerkit.ChildSpecs(eff.Args)
-	if err != nil {
-		return err
+	specs := trackerkit.ChildSpecs(eff.Args)
+	if len(specs) == 0 {
+		return errors.New("issue.create requires a title or children")
 	}
 	pi, err := t.issue(ctx, parent)
 	if err != nil {
 		return err
 	}
-	ids := linkedTitles(pi, "Subtask", "OUTWARD")
+	existing := linkedTitles(pi, "Subtask", "OUTWARD")
 	for _, s := range specs {
-		if ids[s.Title] != "" {
+		if existing[s.Title] {
 			continue
 		}
-		spec := s.Task(ids)
+		fields := core.CloneMap(s.Fields)
+		if fields == nil {
+			fields = map[string]string{}
+		}
 		for _, name := range t.inherit {
-			if v := pi.field(name); v != "" && spec.Fields[name] == "" {
-				spec.Fields[name] = v
+			if v := pi.field(name); v != "" && fields[name] == "" {
+				fields[name] = v
 			}
 		}
-		ref, err := t.CreateTask(ctx, spec)
+		cid, err := t.createIssue(ctx, s.Title, s.Body, fields, s.Labels)
 		if err != nil {
 			return err
 		}
-		ids[s.Title] = ref.ID
-		if err := t.command(ctx, ref.ID, "subtask of "+parent); err != nil {
+		if err := t.command(ctx, cid, "subtask of "+parent); err != nil {
 			return err
 		}
 	}
@@ -95,7 +97,7 @@ func (t *Tracker) parkBlocker(ctx context.Context, parent string, eff core.Effec
 	if err != nil {
 		return err
 	}
-	if linkedTitles(pi, "Depend", "INWARD")[title] == "" {
+	if !linkedTitles(pi, "Depend", "INWARD")[title] {
 		bid, err := t.createIssue(ctx, title, body, nil, nil)
 		if err != nil {
 			return err

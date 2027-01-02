@@ -166,8 +166,7 @@ func taskActionEffectSpecs() []core.EffectSpec {
 		DefaultTarget: "task",
 		Description:   "create one or more child issues linked to the task",
 		Args: map[string]core.ArgSpec{
-			"children": {Type: core.ArgJSON, Description: "JSON array of child issues in delivery order ({title, body, labels, fields, after}); after lists the titles of earlier ones that must be done first"},
-			"stage":    {Type: core.ArgString, Description: "stage the child issues start in; without one they wait for a person"},
+			"children": {Type: core.ArgJSON, Description: "JSON array of child issues ({title, body, repo, labels, fields})"},
 			"title":    {Type: core.ArgString, Description: "child issue title"},
 			"body":     {Type: core.ArgString, Description: "child issue body"},
 			"repo":     {Type: core.ArgString, Description: "target repository"},

@@ -49,18 +49,19 @@ Nobody approves the breakdown, so check it yourself before you report it:
 
 ### 5. Hand the slices to the factory
 
-You write no ticket. When your node has an outcome that takes `children`, report the slices there in delivery order. The factory creates them, links them to this task and starts each one when those before it are done:
+You write no ticket. When your node has an outcome that takes `parts`, report the slices there in delivery order. The factory creates them, links them to this task and starts each one when those before it are done:
 
 ```json
 [
   {"title": "Store the address of a customer", "body": "..."},
-  {"title": "Show the address in the order", "body": "...", "after": ["Store the address of a customer"]}
+  {"title": "Show the address in the order", "body": "...", "environment": "shop", "after": ["Store the address of a customer"]}
 ]
 ```
 
 - `title`: names the result. Every title is different.
 - `body`: passes intake by itself, for a reader who sees only this ticket: what to build, acceptance checks, and what is left to the other tickets.
-- `after`: the titles of earlier tickets that must be merged first. Leave it out when there are none.
+- `after`: the titles of earlier tickets that must be merged first, also those of other projects. Leave it out when there are none.
+- `environment`: the project whose repository the ticket changes, when it is not the one of this task. The outcome lists the projects. One ticket changes one project.
 
 The summary tells the owner in a few sentences how you cut the task and why in this order.
 

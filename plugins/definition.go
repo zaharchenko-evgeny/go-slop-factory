@@ -9,6 +9,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
@@ -29,6 +30,7 @@ func LoadDefinition(reg *core.Registry, dir string) (core.Definition, error) {
 	if err := groupkit.Expand(&def); err != nil {
 		return def, err
 	}
+	processkit.Expand(&def)
 	normalizeFixNodes(&def.Workflow)
 	if len(def.Factory.Trackers) == 0 {
 		p, err := defaultSQLiteTrackerPath(def.Factory.Name, "")
