@@ -98,3 +98,18 @@ func TestAwaitedBy(t *testing.T) {
 		t.Errorf("after the review: %q", got)
 	}
 }
+
+func TestTakesAnswers(t *testing.T) {
+	for group, want := range map[string]bool{"approvers": true, "owners": true, "robots": false} {
+		cw, _, err := loadFiles(t, approval(group))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := groupkit.TakesAnswers(cw, "approval"); got != want {
+			t.Errorf("%s: %v", group, got)
+		}
+		if groupkit.TakesAnswers(cw, "later") {
+			t.Errorf("%s: no step is in this stage", group)
+		}
+	}
+}

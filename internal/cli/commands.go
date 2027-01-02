@@ -250,9 +250,8 @@ func agentCommands() map[string]command {
 			}
 			return runtimekit.RunRelay(ctx, c.args[0], a.Stdin, a.Stdout)
 		}),
-		"mcp": agentCmd(func(a *App, ctx context.Context, c invocation) error {
-			return a.cmdMCP(ctx, c.dir, c.args)
-		}),
+		// With --operator it is the agent a person talks to, which also runs here.
+		"mcp": agentCmd((*App).cmdMCP),
 		"setup": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdSetup(ctx, c.dir, c.args, c.json)
 		}),

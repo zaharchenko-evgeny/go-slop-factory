@@ -6,13 +6,13 @@ Use this reference when Pi's `factory_*` extension watch is unavailable, for exa
 factory --json watch --once --attention --only <name>[,<name>]
 ```
 
-It looks at the factories every 15 seconds, prints one JSON object a line for each change, and with `--once` exits after the first look that has something to report. Run it as a background job, so that its exit wakes you. When your runtime can react to each line of a running job, leave out `--once` and keep one job.
+It looks at the factories every 15 seconds, prints one JSON object a line for each change, and with `--once` exits after the first look that has something to report. Run it as a background job, so that its exit wakes you. When it exits without a line, the time was over: start the next one. When your runtime can react to each line of a running job, leave out `--once`, set `--timeout 0` and keep one job.
 
 | Flag | Meaning |
 | --- | --- |
 | `--only <name>`, `-F <name>` | Watch only these registered factories. Without it, all of them. Narrow the watch instead of running `factory registry remove`, which would silence the factory for every other session too. |
 | `--attention` | Report only `needs_person`, `task_overdue`, `task_finished`, `task_left`, `factory_error` and `factory_stopped`. The rest is skipped for good, not kept for later. |
-| `--timeout <duration>` | Stop after this time, also without an event. Set it below the limit of your runtime for background jobs. |
+| `--timeout <duration>` | Stop after this time, also without an event: `10m` by default, `0` never stops. A look that is under way is finished first, which takes at most about two minutes more. Keep it below the limit of your runtime for background jobs. |
 | `--interval <duration>` | Time between two looks, at least `1s`. |
 | `--cursor <name>` | The saved position. Give each watcher its own: a second watch on the same cursor fails while the first one runs. |
 

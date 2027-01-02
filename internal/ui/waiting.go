@@ -50,7 +50,8 @@ type WaitReply struct {
 
 var factoryMarker = regexp.MustCompile(`(?s)<!-- factory:.*?-->`)
 
-func plainText(body string) string {
+// PlainText is a comment without the markers of the factory.
+func PlainText(body string) string {
 	return strings.TrimSpace(factoryMarker.ReplaceAllString(body, ""))
 }
 
@@ -122,7 +123,7 @@ func personWaits(cw *core.CompiledWorkflow, st core.CompiledStage, f core.Facts)
 	questions, _ := groupkit.Questions(cw, f.Task) // validation reports the error
 	for _, q := range questions {
 		at := q.AskedAt
-		w := Wait{Who: WaitPerson, How: HowComment, Node: q.Node, Group: q.Group, Question: plainText(q.Body), Since: &at}
+		w := Wait{Who: WaitPerson, How: HowComment, Node: q.Node, Group: q.Group, Question: PlainText(q.Body), Since: &at}
 		for _, a := range q.Answers {
 			w.Replies = append(w.Replies, WaitReply{Text: a.Reply, Description: a.Description})
 		}
@@ -170,7 +171,7 @@ func factoryAsked(t core.TaskFacts, comments []trackerkit.Comment) (string, *tim
 	if !last.CreatedAt.IsZero() && (since == nil || last.CreatedAt.After(*since)) {
 		since = &last.CreatedAt
 	}
-	return plainText(last.Body), since
+	return PlainText(last.Body), since
 }
 
 // needsReply reports whether a comment of a person ends one of the waits.
@@ -198,7 +199,7 @@ func openQuestion(comments []trackerkit.Comment) (*askkit.AskMarker, string, boo
 	}
 	for i := len(comments) - 1; i >= 0; i-- {
 		if cm, ok := askkit.ParseAskMarker(comments[i].Body); ok && cm.ID == m.ID {
-			return &m, plainText(comments[i].Body), true
+			return &m, PlainText(comments[i].Body), true
 		}
 	}
 	return &m, "", true

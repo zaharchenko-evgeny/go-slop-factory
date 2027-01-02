@@ -16,7 +16,9 @@ Always put global flags before the subcommand:
 factory [-F <name> | -C <dir>] [--surface <S>] --json <command> [args]
 ```
 
-If Pi's `factory_*` extension tools are loaded, they are optional shortcuts for the same CLI commands.
+If Pi's `factory_*` extension tools are loaded, they are optional shortcuts for the same CLI commands. If the tools of `factory mcp --operator` are loaded (`submit_tasks`, `reply_to_task`, `watch`), use them for what they cover, because they ask the user to confirm a decision, and the CLI for the rest.
+
+Section 7 lists every command. Find the command for a request there when the sections before it do not name one.
 
 ## 1. Discover and choose a factory
 
@@ -120,6 +122,82 @@ Check `capabilities` from `describe --json` before calling runtime-specific comm
 ## 6. Report finished tasks
 
 When a tracked task reaches a `final` stage (`task list` omits finished tasks, so confirm with `factory -F <name> [--surface <S>] --json task show <ref>`), report `ref`, `title`, final `stage`, `task.url` and `pr.url` (if any), and run count. Mention `factory -F <name> tui` or `factory -F <name> ui` (read-only) for manual inspection, and never start them inside the agent shell. On `remote`, `ui` blocks and prints a local URL: the user runs `factory -F <name> --surface <S> ui [--addr host:port]` in their own terminal (it needs a running pod). `ui --export` writes inside the pod.
+
+## 7. Every command
+
+Flags that only choose a task are left out of the table: `--env <env>` and `--tracker <trName>` work on every `task` command except `list`, and on `run`. `factory <command> -h` prints the flags of a command. **Ask** marks what needs the explicit approval of the user first.
+
+### Factories
+
+| The user wants | Command |
+| --- | --- |
+| to know which factories there are | `registry list` |
+| to make a definition known, or forget it | `registry add <dir>`; `registry remove <name>` (**Ask**: it takes the factory from every session) |
+| health and tasks of all factories | `overview [--only <name>]` |
+| stages, environments and capabilities, or one step in full | `describe [--node <N>]` |
+| to know whether it runs | `status` |
+| to check the definition | `validate [--all-surfaces]` offline; `doctor` also checks skills, prompts, variables and blockers |
+| to put a changed definition in place | `deploy --plan`, then `deploy` (**Ask**) |
+| to start or stop it | `start [--background]`; `stop`; `stop --now` cancels active runs (**Ask**) |
+| to freeze it in an emergency | `halt [--reason "<why>"] [--by <who>]` keeps the loop alive and blocks every change outside |
+| to lift the freeze | `resume` (**Ask**) |
+| to remove it | `undeploy [--purge]` (**Ask**; `--purge` also deletes journal and logs) |
+| to be told about changes | `watch [--once] [--attention] [--only <name>] [--timeout <D>] [--cursor <name>]` |
+
+### Tasks
+
+| The user wants | Command |
+| --- | --- |
+| new work done | `task submit --title "<t>" --body "<b>" [--stage <S>] [--labels a,b] [--blocked-by <ref>,<ref>]` |
+| several tasks, some after others | `task submit --batch <file>`: a JSON array with `title`, `body`, `stage`, `labels`, `fields`, and `key` and `blocked_by` to order them |
+| an existing ticket taken up | `task attach <ref> [--stage <S>]` |
+| a task in another stage | `task stage <ref> <stage>` |
+| the open tasks | `task list [--env <E>] [--stage <S>]` |
+| everything about one task | `task show <ref>` |
+| to answer a question | `task reply <ref> "<answer>" [--reset-limits]` |
+| a task to go on that hit its run, fix-round or cost limit | `task reset-limits <ref> [--reason "<why>"]` (**Ask**: it allows new cost) |
+| more work on what a run made | `task followup <ref> --prompt "<p>"` |
+| a command run where the task is | `task exec <ref> -- <cmd...>` |
+| to work on it by hand | `task open <ref>`, then `task handback <ref> [--push] [--outcome <O>]` |
+| one task driven now, without the loop | `run <ref> --dry-run`, then `run <ref> [--step]` |
+| to hand in the outcome of a step for somebody | `outcome <name> --task <ref> --node <N> [--dry-run]` (**Ask**) |
+| to apply an action of a step | `do <action> --task <ref> --node <N> [--dry-run]` (**Ask**) |
+
+### Why something happened
+
+| The user wants | Command |
+| --- | --- |
+| how each step came to its result | `trace [<ref>] [--steps] [--run <id>] [--since 7d] [--out <dir>]` |
+| the output of a run or of the loop | `logs --run <id>`; `logs --daemon` (never `--follow` in the foreground) |
+| statistics and advice | `analyze [--window 7d] [--telemetry <file>] [--prometheus <url>]` |
+| to know what a changed workflow would have decided | `replay [--since 168h] [--limit <N>]` |
+| to compare models or prompts | `eval export`, `eval run [--dry-run]`, `eval compare --baseline <f> --candidate <f>` (`run` costs tokens: **Ask**) |
+| a decision repeated by hand | `tick --task <ref> --env <E> --dry-run`; `reconcile` (the same as `tick --all`) goes over all tasks |
+| a webhook tried | `trigger <webhook> --dry-run`, then `trigger <webhook> [--payload <json>]` (**Ask**) |
+
+### Setup
+
+| The user wants | Command |
+| --- | --- |
+| a new factory | `init <name> [--tracker <T>] [--surface <S>] [--template minimal\|multi-repo]`, better with the `factory-setup` skill |
+| these skills in an agent | `skills install --agent claude\|codex\|pi\|junie [--dir <dir>]` |
+| the plugins and their config | `plugins [<kind> [<name>] \| core [<topic>]]` |
+| the version | `version` |
+| a screen of their own | `tui`; `ui [--addr <host:port>] [--all] [--export <dir>]`. They start it in their own terminal. |
+| one agent as the entry point for all tasks | `mcp --operator [--only <name>]`, run by an MCP client |
+| a list of commands | `help` |
+
+### Not for you
+
+These belong to an agent inside a run or to a surface. Do not run them for a user.
+
+| Command | Who runs it |
+| --- | --- |
+| `begin --node <N>` | The agent of a step, to check that it may start. The `factory-step` skill covers it. |
+| `ask "<question>" [--wait 30m]` | The agent of a step, to ask a person. |
+| `mcp [--node <N>]` | The harness of a run, for the outcomes and actions of its step. |
+| `setup --env <E> --root <dir>` | The image or the session of a surface, to install tools and skills. |
+| `relay <socket>` | The pod executor. |
 
 ## Rules
 

@@ -83,3 +83,25 @@ func AwaitedBy(cw *core.CompiledWorkflow, src string, facts core.Facts) ([]Await
 	env.Parse(src) // Compile has accepted it already
 	return out, nil
 }
+
+// TakesAnswers reports whether a comment of a person can finish a step in the stage, also before people are
+// asked. A step that does not name its stage counts for every one.
+func TakesAnswers(cw *core.CompiledWorkflow, stage string) bool {
+	names := func(src, stage string) bool {
+		return strings.Contains(src, `"`+stage+`"`) || strings.Contains(src, `'`+stage+`'`)
+	}
+	return slices.ContainsFunc(cw.Rules, func(r core.CompiledRule) bool {
+		if !slices.ContainsFunc(r.Do, func(e core.CompiledEffect) bool { return e.Kind == EffectAnswer }) {
+			return false
+		}
+		if names(r.WhenSource, stage) {
+			return true
+		}
+		for other := range cw.Stages {
+			if names(r.WhenSource, other) {
+				return false
+			}
+		}
+		return true
+	})
+}

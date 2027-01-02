@@ -23,8 +23,14 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
 
-// watchPollTimeout bounds one look at all factories, so that one that hangs shows up as an error.
-const watchPollTimeout = 2 * time.Minute
+const (
+	// watchTimeout is how long a watch runs unless --timeout says otherwise.
+	watchTimeout = 10 * time.Minute
+	// watchLookTimeout bounds one look at all factories, so that one that hangs shows up as an error.
+	watchLookTimeout = 2 * time.Minute
+	// watchLookGrace is for a factory that does not stop when its time is over.
+	watchLookGrace = 10 * time.Second
+)
 
 var cursorName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -36,7 +42,7 @@ func (a *App) cmdWatch(ctx context.Context, c invocation) error {
 	var only stringSliceFlag
 	fs.Var(&only, "only", "watch only these registered factories (repeatable or comma-separated)")
 	interval := fs.Duration("interval", 15*time.Second, "time between two looks")
-	timeout := fs.Duration("timeout", 0, "stop after this time (0 never stops)")
+	timeout := fs.Duration("timeout", watchTimeout, "stop after this time, once the look under way is done (0 never stops)")
 	once := fs.Bool("once", false, "stop after the first look that has something to report")
 	attention := fs.Bool("attention", false, "report only what a person should hear about at once")
 	cursor := fs.String("cursor", "default", "name of the saved position; give each watcher its own")
@@ -48,6 +54,8 @@ func (a *App) cmdWatch(ctx context.Context, c invocation) error {
 		return &ExitError{Code: 2, Err: fmt.Errorf("unexpected watch argument %q", fs.Arg(0))}
 	case *interval < time.Second:
 		return &ExitError{Code: 2, Err: errors.New("--interval must be at least 1s")}
+	case *timeout < 0:
+		return &ExitError{Code: 2, Err: errors.New("--timeout must not be negative")}
 	case !cursorName.MatchString(*cursor):
 		return &ExitError{Code: 2, Err: errors.New("--cursor takes letters, digits, - and _")}
 	}
@@ -76,22 +84,16 @@ func (a *App) cmdWatch(ctx context.Context, c invocation) error {
 	}
 	for {
 		var events []ui.WatchEvent
-		events, pos, err = a.watchOnce(ctx, c, only, pos)
+		events, pos, err = a.watchLook(ctx, c, only, pos)
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		printed := 0
-		for _, e := range events {
-			if *attention && !e.NeedsAttention() {
-				continue
-			}
-			if err := writeWatchEvent(a.Stdout, e, c.json); err != nil {
-				return err
-			}
-			printed++
+		printed, err := a.printWatchEvents(events, *attention, c.json)
+		if err != nil {
+			return err
 		}
 		// Saved after the output: a crash in between repeats events and loses none.
 		if err := state.WriteJSON(path, pos); err != nil {
@@ -104,10 +106,26 @@ func (a *App) cmdWatch(ctx context.Context, c invocation) error {
 		case <-ctx.Done():
 			return nil
 		case <-deadline:
+			fmt.Fprintf(a.Stderr, "watch stopped after %s; the next one with the same cursor goes on from here\n", *timeout)
 			return nil
 		case <-time.After(*interval):
 		}
 	}
+}
+
+// printWatchEvents writes the events and returns how many it wrote.
+func (a *App) printWatchEvents(events []ui.WatchEvent, attention, jsonOut bool) (int, error) {
+	printed := 0
+	for _, e := range events {
+		if attention && !e.NeedsAttention() {
+			continue
+		}
+		if err := writeWatchEvent(a.Stdout, e, jsonOut); err != nil {
+			return printed, err
+		}
+		printed++
+	}
+	return printed, nil
 }
 
 func loadWatchCursor(path string) (ui.WatchCursor, error) {
@@ -125,13 +143,36 @@ func loadWatchCursor(path string) (ui.WatchCursor, error) {
 	return pos, nil
 }
 
+// watchLook is watchOnce that returns also when a factory hangs and does not stop when it is told to.
+func (a *App) watchLook(ctx context.Context, c invocation, only []string, pos ui.WatchCursor) ([]ui.WatchEvent, ui.WatchCursor, error) {
+	type look struct {
+		events []ui.WatchEvent
+		pos    ui.WatchCursor
+		err    error
+	}
+	done := make(chan look, 1)
+	go func() {
+		var l look
+		l.events, l.pos, l.err = a.watchOnce(ctx, c, only, pos)
+		done <- l
+	}()
+	select {
+	case l := <-done:
+		return l.events, l.pos, l.err
+	case <-ctx.Done():
+		return nil, pos, ctx.Err()
+	case <-time.After(watchLookTimeout + watchLookGrace):
+		return nil, pos, fmt.Errorf("a factory did not answer for %s; find it with `factory overview --only <name>`", watchLookTimeout+watchLookGrace)
+	}
+}
+
 // watchOnce looks at the chosen factories and returns what changed since pos.
 func (a *App) watchOnce(ctx context.Context, c invocation, only []string, pos ui.WatchCursor) ([]ui.WatchEvent, ui.WatchCursor, error) {
 	records, err := a.overviewRecords(c.dir, c.factory, only)
 	if err != nil {
 		return nil, pos, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, watchPollTimeout)
+	ctx, cancel := context.WithTimeout(ctx, watchLookTimeout)
 	defer cancel()
 	ov := ui.CollectOverview(ctx, func() time.Time { return time.Now().UTC() }, a.overviewInputs(records, c.surface))
 	events, next := ui.DiffOverview(pos, ov)
