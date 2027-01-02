@@ -14,7 +14,11 @@ func watched(running bool, cards ...TaskCard) FactorySummary {
 	f := FactorySummary{Name: "f", Dir: "/f", Status: core.SurfaceStatus{Running: running}}
 	for _, c := range cards {
 		c.Tracker = "t"
-		f.Tasks.Stages = append(f.Tasks.Stages, StageGroup{Stage: c.Stage, Tasks: []TaskCard{c}})
+		kind := string(core.StageWorking)
+		if c.Stage == "shipped" {
+			kind = string(core.StageFinal)
+		}
+		f.Tasks.Stages = append(f.Tasks.Stages, StageGroup{Stage: c.Stage, Kind: kind, Tasks: []TaskCard{c}})
 		f.Tasks.Total++
 	}
 	return f
@@ -29,6 +33,7 @@ func TestDiffOverview(t *testing.T) {
 	partial := func(f FactorySummary) FactorySummary { f.Tasks.Errors = []string{"t/2: 502"}; return f }
 	dev := TaskCard{ID: "1", Stage: "dev"}
 	late := TaskCard{ID: "1", Stage: "dev", Overdue: true}
+	shipped := TaskCard{ID: "1", Stage: "shipped"}
 	later := now.Add(time.Minute)
 	for _, tc := range []struct {
 		name string
@@ -45,6 +50,14 @@ func TestDiffOverview(t *testing.T) {
 			[]string{"", "task_added:1", "task_stage_changed:1<dev", "task_left:1<review"}},
 		{"one event for a move that ends in a question", []FactorySummary{watched(true, dev), watched(true, asking("1", "ask", now))},
 			[]string{"", "needs_person:1<dev"}},
+		{"a final stage that leaves the task open", []FactorySummary{watched(true, dev), watched(true, shipped), watched(true, shipped)},
+			[]string{"", "task_finished:1<dev", ""}},
+		{"a task that appears and finishes between two looks", []FactorySummary{watched(true), watched(true, shipped)},
+			[]string{"", "task_finished:1"}},
+		{"the first look leaves out what finished before", []FactorySummary{watched(true, shipped), watched(true, shipped)},
+			[]string{"", ""}},
+		{"a finished task that is taken up again", []FactorySummary{watched(true, shipped), watched(true, dev)},
+			[]string{"", "task_stage_changed:1<shipped"}},
 		{"a failing factory loses no task", []FactorySummary{watched(true, dev), broken(watched(false)), broken(watched(false)), watched(true, dev)},
 			[]string{"", "factory_error", "", "factory_recovered"}},
 		{"a partial list loses no task", []FactorySummary{watched(true, dev, TaskCard{ID: "2", Stage: "dev"}), partial(watched(true, dev)), watched(true, dev)},
@@ -103,11 +116,17 @@ func TestDiffOverviewKeepsFactoriesOutsideTheSelection(t *testing.T) {
 
 func TestResolveLeft(t *testing.T) {
 	left := WatchEvent{Kind: EventTaskLeft, From: "merge", Task: &TaskCard{ID: "1", Stage: "merge", NeedsReply: true}}
-	done := ResolveLeft(left, TaskDetail{Task: core.TaskFacts{Stage: "done"}}, []string{"done"}, nil)
-	if done.Kind != EventTaskFinished || done.Task.Stage != "done" || done.Task.NeedsReply || left.Task.Stage != "merge" {
+	done, news := ResolveLeft(left, TaskDetail{Task: core.TaskFacts{Stage: "done"}}, []string{"done"}, nil)
+	if !news || done.Kind != EventTaskFinished || done.Task.Stage != "done" || done.Task.NeedsReply || left.Task.Stage != "merge" {
 		t.Errorf("finished: %+v %+v", done, done.Task)
 	}
-	if e := ResolveLeft(left, TaskDetail{}, []string{"done"}, errors.New("gone")); e.Kind != EventTaskLeft || e.Error != "gone" || e.Task.Stage != "merge" {
+	if e, news := ResolveLeft(left, TaskDetail{}, []string{"done"}, errors.New("gone")); !news || e.Kind != EventTaskLeft || e.Error != "gone" || e.Task.Stage != "merge" {
 		t.Errorf("unreadable: %+v", e)
+	}
+	closed := WatchEvent{Kind: EventTaskLeft, From: "done", Task: &TaskCard{ID: "1", Stage: "done"}}
+	for _, err := range []error{nil, errors.New("gone")} {
+		if e, news := ResolveLeft(closed, TaskDetail{Task: core.TaskFacts{Stage: "done"}}, []string{"done"}, err); news {
+			t.Errorf("a task that had finished is reported again: %+v", e)
+		}
 	}
 }

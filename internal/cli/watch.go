@@ -174,11 +174,16 @@ func (a *App) watchOnce(ctx context.Context, c invocation, only []string, pos ui
 	ctx, cancel := context.WithTimeout(ctx, watchLookTimeout)
 	defer cancel()
 	ov := ui.CollectOverview(ctx, func() time.Time { return time.Now().UTC() }, a.overviewInputs(records, c.surface))
-	events, next := ui.DiffOverview(pos, ov)
-	for i, e := range events {
+	changes, next := ui.DiffOverview(pos, ov)
+	events := make([]ui.WatchEvent, 0, len(changes))
+	for _, e := range changes {
+		news := true
 		if e.Kind == ui.EventTaskLeft {
 			detail, final, err := a.loadTaskDetail(ctx, e.Dir, c.surface, e.Task.Tracker, e.Task.ID)
-			events[i] = ui.ResolveLeft(e, detail, final, err)
+			e, news = ui.ResolveLeft(e, detail, final, err)
+		}
+		if news {
+			events = append(events, e)
 		}
 	}
 	return events, next, nil

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 )
 
 // Kinds of WatchEvent.
@@ -105,7 +107,7 @@ func diffFactory(old WatchedFactory, f FactorySummary) ([]WatchEvent, WatchedFac
 		for _, t := range g.Tasks {
 			key := t.Tracker + "/" + t.ID
 			before, seen := old.Tasks[key]
-			events = append(events, diffTask(before, seen, old.Listed, t)...)
+			events = append(events, diffTask(before, seen, old.Listed, g.Kind == string(core.StageFinal), t)...)
 			now.Tasks[key] = t
 		}
 	}
@@ -123,7 +125,9 @@ func diffFactory(old WatchedFactory, f FactorySummary) ([]WatchEvent, WatchedFac
 	return events, now
 }
 
-func diffTask(before TaskCard, seen, listed bool, t TaskCard) []WatchEvent {
+// diffTask compares a task with its last known state. final says that its stage is a final one: not every
+// tracker closes a task there, so a finished task can stay in the list.
+func diffTask(before TaskCard, seen, listed, final bool, t TaskCard) []WatchEvent {
 	from := ""
 	if seen && before.Stage != t.Stage {
 		from = before.Stage
@@ -142,6 +146,8 @@ func diffTask(before TaskCard, seen, listed bool, t TaskCard) []WatchEvent {
 	}
 	switch {
 	case len(events) > 0:
+	case final && (from != "" || !seen && listed):
+		add(EventTaskFinished)
 	case from != "":
 		add(EventStageChanged)
 	case !seen && listed:
@@ -159,11 +165,15 @@ func (w Wait) key() string {
 	return strings.Join([]string{w.Who, w.How, w.Node, w.Group, since}, "\x00")
 }
 
-// ResolveLeft turns a task that left the list into a finished one when it is on a final stage now.
-func ResolveLeft(e WatchEvent, d TaskDetail, final []string, err error) WatchEvent {
+// ResolveLeft turns a task that left the list into a finished one when it is on a final stage now. It
+// reports false for a task that left from a final stage: that it finished is known already.
+func ResolveLeft(e WatchEvent, d TaskDetail, final []string, err error) (WatchEvent, bool) {
+	if slices.Contains(final, e.From) {
+		return e, false
+	}
 	if err != nil {
 		e.Error = err.Error()
-		return e
+		return e, true
 	}
 	t := *e.Task
 	t.Stage = cmp.Or(d.Task.Stage, t.Stage)
@@ -175,5 +185,5 @@ func ResolveLeft(e WatchEvent, d TaskDetail, final []string, err error) WatchEve
 	if slices.Contains(final, d.Task.Stage) {
 		e.Kind = EventTaskFinished
 	}
-	return e
+	return e, true
 }

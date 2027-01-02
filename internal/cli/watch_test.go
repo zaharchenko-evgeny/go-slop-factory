@@ -19,6 +19,15 @@ func TestWatchGoesOnFromItsCursor(t *testing.T) {
 	t.Setenv("FACTORY_STATE", stateRoot)
 	dir := filepath.Join(t.TempDir(), "demo")
 	writeLocalDBFactory(t, dir, makeBareRepo(t))
+	// The tracker closes a task on "done" and leaves it open on any other final stage.
+	wf := filepath.Join(dir, "workflow.yaml")
+	b, err := os.ReadFile(wf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wf, []byte(strings.Replace(string(b), "final: [done]", "final: [done, shipped]", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	run := func(args ...string) string {
 		t.Helper()
 		out, errOut, err := execCLI(t, args...)
@@ -87,6 +96,12 @@ func TestWatchGoesOnFromItsCursor(t *testing.T) {
 	}
 	run("-C", dir, "task", "stage", asks, "done")
 	expect("task_finished Asks [blocked>done]", look())
+	ships := submit("Ships", "in-dev")
+	expect("task_added Ships [>in-dev]", look())
+	run("-C", dir, "task", "stage", ships, "shipped")
+	expect("task_finished Ships [in-dev>shipped]", look("--attention"))
+	run("-C", dir, "task", "stage", ships, "done") // closes it
+	expect("", look())
 	if out := run("watch", "--timeout", "1ms", "--cursor", "text"); !strings.Contains(out, "needs_person local:"+works+" [blocked] Works | person how=comment") {
 		t.Fatalf("text output:\n%s", out)
 	}
