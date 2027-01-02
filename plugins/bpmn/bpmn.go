@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 )
 
 const name = "bpmn"
@@ -60,9 +61,18 @@ func (Format) Load(def *core.Definition, files []string) error {
 			}
 		}
 	}
+	procs := make([]*process, len(all))
+	for i, s := range all {
+		procs[i] = s.p
+	}
+	entry, err := tr.entryStage(procs)
+	if err != nil {
+		return err
+	}
 	if err := tr.finishSignals(); err != nil {
 		return err
 	}
 	def.Workflow = tr.workflow()
+	processkit.SetEntryStage(&def.Workflow, entry)
 	return nil
 }

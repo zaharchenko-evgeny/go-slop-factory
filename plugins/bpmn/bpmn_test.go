@@ -187,6 +187,35 @@ rules: [{ id: inbox, when: 'event.payload.id != ""', do: [{ task.create: { title
 	want(t, "nothing", decide(cw, "", 0, nil, finished("look", "nothing")))
 }
 
+// A task submitted without a stage starts where the diagram does, not at the first stage by name.
+func TestEntryStage(t *testing.T) {
+	const nodes = `nodes: { a: { agent: bot }, z: { agent: bot }, b: { agent: bot }, c: { agent: bot }, d: { agent: bot } }
+`
+	const mail = `rules: [{ id: inbox, do: [{ task.create: { title: Mail } }] }]
+`
+	plain := `<startEvent id="s"/><task id="z"/><task id="a"/><endEvent id="done"/>` + flow("1", "s", "z") + flow("2", "z", "a") + flow("3", "a", "done")
+	message := `<startEvent id="inbox"><messageEventDefinition messageRef="m"/></startEvent><task id="b"/><endEvent id="read"/>` + flow("4", "inbox", "b") + flow("5", "b", "read")
+	calls := `<startEvent id="s2"/><task id="d"/><callActivity id="call" calledElement="p"/><endEvent id="called"/>` + flow("6", "s2", "d") + flow("7", "d", "call") + flow("8", "call", "called")
+	const another = `</process><process id="q">`
+	for name, c := range map[string]struct{ workflow, process, want string }{
+		"behind the start":               {nodes, plain, "z"},
+		"a plain start before a message": {nodes + mail, message + another + plain, "z"},
+		"a message when nothing else":    {nodes + mail, message, "b"},
+		"not a process that is called":   {nodes, plain + another + calls, "d"},
+		"what workflow.yaml says":        {nodes + "settings: { extra: { entry_stage: a } }\n", plain, "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			def, err := load(t, c.workflow, c.process)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := processkit.EntryStage(def.Workflow); got != c.want {
+				t.Errorf("a new task starts in %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestLaneNamesTheAgentAndScriptIsTheCommand(t *testing.T) {
 	def, err := load(t, `nodes: { b: { agent: bot, output: read-only } }`, `<startEvent id="s"/><endEvent id="done"/>
 <laneSet><lane name="sh"><flowNodeRef>a</flowNodeRef><flowNodeRef>b</flowNodeRef></lane></laneSet>

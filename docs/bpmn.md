@@ -113,7 +113,7 @@ Anything that is not in this table fails `factory validate` with the name of the
 | Event with several definitions | Any of them, or all of them with `parallelMultiple`. |
 | Event sub-process | The same for the whole process or sub-process around it. |
 | Compensation | A compensation throw or end event runs the steps attached to the finished steps, against the order of the diagram. A label `undo:<id>` marks a step that has something to undo. |
-| Start event | The process starts when something puts a task in the first stage. |
+| Start event | The process starts when something puts a task in the first stage. `factory task submit` without `--stage` does: see [Where a new task starts](#where-a-new-task-starts). |
 | Message start event | The message name is a webhook of `factory.yaml` or an event kind. The rule with the same ID opens the task with `task.create`. |
 | Timer start event | The `schedule` of the first step (five cron fields or `interval: ...`). That step runs without a task, so a check that finds nothing leaves no trace. An outcome that goes on needs `task.create`. |
 | End event | A final stage, with the effects of the rule with the same ID. A terminate end event is the same. |
@@ -126,6 +126,17 @@ decisions and the collection of several instances are read. Forms, listeners and
 
 When an agent works in a step that the diagram leads back to, `settings.limits.agent_runs_per_ticket` is required,
 so a process that never ends stops. A loop with `loopMaximum` needs no limit.
+
+## Where a new task starts
+
+A task that you submit without a stage starts at the first step behind the start event. With several processes it is the
+first one in `workflow:` that no call activity runs. A process that a message starts counts only when none has a plain
+start event, and one that a timer starts never does. To name another stage, set it in `workflow.yaml`:
+
+```yaml
+settings:
+  extra: { entry_stage: intake }
+```
 
 ## Who performs a step
 
