@@ -12,10 +12,14 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 func defaultEntryStage(wf core.WorkflowConfig) string {
+	if stage := processkit.EntryStage(wf); stage != "" {
+		return stage
+	}
 	if _, ok := wf.Stages.Working["triage"]; ok {
 		return "triage"
 	}

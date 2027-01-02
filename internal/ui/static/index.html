@@ -127,7 +127,7 @@ async function showDetail(tracker, id, el) {
     <h2>History</h2>${table(["Stage", "When", "By"], d.history.map(h => [h.stage, fmt(h.at), h.by || ""]))}
     <h2>Comments</h2>${d.comments.length ? d.comments.map(c => `<div class="comment"><b>${esc(c.author)}</b>${c.is_bot ? " (bot)" : ""} <span class="muted">${esc(fmt(c.created_at))}</span><br>${esc(c.body)}</div>`).join("") : '<p class="muted">none</p>'}
     <h2>Runs</h2>${table(["Run", "Node", "State", "Started", "Outcome", "Note", ""], d.runs.map(r => [r.run_id, r.node, r.state, fmt(r.started_at), r.outcome, r.note,
-      snap ? "" : `<button class="link" data-run="${esc(r.run_id)}">logs</button>`]), true)}
+      snap ? "" : html(`<button class="link" data-run="${esc(r.run_id)}">logs</button>`)]))}
     <pre id="log" style="display:none"></pre>`;
   document.querySelectorAll("[data-run]").forEach(b => b.onclick = async () => {
     const r = await fetch(`/api/runs/${encodeURIComponent(b.dataset.run)}/logs`);
@@ -136,17 +136,20 @@ async function showDetail(tracker, id, el) {
   $("detail").scrollIntoView({ behavior: "smooth" });
 }
 
-function table(head, rows, raw) {
+// html marks a cell as markup; table escapes every other one.
+const html = s => ({ html: s });
+
+function table(head, rows) {
   if (!rows.length) return '<p class="muted">none</p>';
-  return `<table><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map((c, i) => `<td>${raw && i === r.length - 1 ? c : esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+  return `<table><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c?.html ?? esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
 }
 
 function renderWorkflow(f) {
-  const w = f.workflow, edge = n => w.edges.filter(e => e.from === n).map(e => `${e.kind === "owns" ? "→ runs" : "→ " + (e.label || "sets")} <b>${esc(e.to)}</b>`).join("; ");
+  const w = f.workflow, edge = n => w.edges.filter(e => e.from === n).map(e => `${e.kind === "owns" ? "→ runs" : "→ " + esc(e.label || "sets")} <b>${esc(e.to)}</b>`).join("; ");
   $("workflow").innerHTML = `<h2>Stages</h2>${table(["Stage", "Kind", "Owner", "Timeout", "Flow"],
-      f.stages.map(s => [s.name, s.kind, s.owner || "", s.timeout_minutes ? mins(s.timeout_minutes) : "", ""]).map((r, i) => { r[4] = edge(f.stages[i].name); return r; }), true)}
-    <h2>Nodes</h2>${table(["Node", "Agent", "On", "Outcomes → stage", "Actions"], w.nodes.map(n => [n.name, n.agent, n.on.join(", "), edge(n.name) || n.outcomes.join(", "), (n.actions || []).join(", ")]), true)}
-    <h2>Rules</h2>${table(["Rule", "On", "When", "Sets stage"], w.rules.map(r => [r.id, r.on.join(", "), r.when || "", edge(r.id).replace(/<[^>]+>/g, "")]))}
+      f.stages.map(s => [s.name, s.kind, s.owner || "", s.timeout_minutes ? mins(s.timeout_minutes) : "", html(edge(s.name))]))}
+    <h2>Nodes</h2>${table(["Node", "Agent", "On", "Outcomes → stage", "Actions"], w.nodes.map(n => [n.name, n.agent, n.on.join(", "), edge(n.name) ? html(edge(n.name)) : n.outcomes.join(", "), (n.actions || []).join(", ")]))}
+    <h2>Rules</h2>${table(["Rule", "On", "When", "Sets stage"], w.rules.map(r => [r.id, r.on.join(", "), r.when || "", html(edge(r.id))]))}
     <h2>Environments</h2>${table(["Environment", "Tracker", "VCS", "Repos"], f.environments.map(e => [e.name, e.tracker, e.vcs || "", e.repos.join(", ")]))}`;
 }
 

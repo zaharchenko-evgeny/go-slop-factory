@@ -9,6 +9,40 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/triggerkit"
 )
 
+// entryStage is the first stage of the process that a new task goes through: the first one in the order of
+// the files with a plain start event that no call activity runs, else the first that a message starts.
+func (t *translator) entryStage(all []*process) (string, error) {
+	called := map[string]bool{}
+	for _, p := range all {
+		p.calledIn(called)
+	}
+	for _, event := range []string{"", evMessage} {
+		for _, p := range all {
+			for _, e := range p.order {
+				if e.kind != kindStart || e.event != event || called[p.id] {
+					continue
+				}
+				if r, err := t.routeAfter(e); err != nil || !r.end {
+					return r.stage, err
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// calledIn adds the IDs of the processes that p calls, at any depth.
+func (p *process) calledIn(ids map[string]bool) {
+	for _, e := range p.order {
+		if e.calls != "" {
+			ids[e.calls] = true
+		}
+		if e.body != nil && e.body.owner == e {
+			e.body.calledIn(ids)
+		}
+	}
+}
+
 func (t *translator) messageStart(e *element) error {
 	next, err := t.routeAfter(e)
 	if err != nil {

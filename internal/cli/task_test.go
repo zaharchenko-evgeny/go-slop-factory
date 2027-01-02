@@ -555,6 +555,34 @@ nodes:
 	}
 }
 
+// The diagram says where a task starts. By name the first stage would be approve.
+func TestTaskSubmitStartsWhereTheDiagramDoes(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"factory.yaml": `name: diagram
+workflow: [workflow.yaml, p.bpmn]
+trackers: { tasks: { adapter: markdown, path: tasks } }
+environments: { main: { tracker: tasks } }
+agents: { bot: { harness: shell, settings: { command: "true" } } }
+surfaces: { local: { type: local } }
+`,
+		"workflow.yaml": "nodes: { plan: { agent: bot }, approve: { agent: bot } }\n",
+		"p.bpmn": `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"><process id="p">
+<startEvent id="s"/><task id="plan"/><task id="approve"/><endEvent id="done"/>
+<sequenceFlow id="f1" sourceRef="s" targetRef="plan"/><sequenceFlow id="f2" sourceRef="plan" targetRef="approve"/><sequenceFlow id="f3" sourceRef="approve" targetRef="done"/>
+</process></definitions>`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, errOut, err := execCLI(t, "-C", dir, "task", "submit", "--title", "T")
+	if err != nil || !strings.Contains(out, "(plan) T") {
+		t.Fatalf("submit: %v (%s)\n%s", err, errOut, out)
+	}
+}
+
 func TestTaskSubmitDefaultsToIntakeEnvironment(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	bare := makeBareRepo(t)
