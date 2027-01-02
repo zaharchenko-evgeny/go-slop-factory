@@ -58,7 +58,7 @@ func (o *operator) tools() []mcpTool {
 			}}, []string{"tasks"}, o.submitTasks),
 		operatorTool("reply_to_task", "Send the answer of the person to a task that waits for them. Send only what they said. When it decides something, such as a merge, they confirm it in a dialog first.",
 			map[string]any{"factory": factory, "ref": ref, "decision": str("when waiting_on has replies: the one they chose"),
-				"text": str("the comment that others read under their name: their answer as they would write it to a colleague, in their words and language, such as \"Checked the invoices, go ahead.\" No label, no step name, no \"the user says\"")},
+				"text": str("the comment that others read under their name: what they answered, in their language, worded by the operator_role of the factory if it has one")},
 			[]string{"ref", "text"}, o.replyToTask),
 		operatorTool("move_task", "Move a task to another stage when the person asks for it. They confirm it in a dialog first.",
 			map[string]any{"factory": factory, "ref": ref, "stage": str("stage from list_factories")}, []string{"ref", "stage"}, o.moveTask),

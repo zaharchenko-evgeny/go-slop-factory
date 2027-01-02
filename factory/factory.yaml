@@ -108,6 +108,9 @@ roles:
     description: Decides whether a reviewed PR with green checks merges automatically or asks the owner to review
     prompt: roles/approver/role.md
     skills: [merge-risk, walkthrough, review-plan]
+  operator:
+    description: Words the tasks and answers that the owner gives through their own agent
+    prompt: roles/operator/role.md
 
 agents:
   router:

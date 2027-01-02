@@ -128,17 +128,18 @@ func TestConditions(t *testing.T) {
 
 func TestValidateNamesTheMistake(t *testing.T) {
 	for name, tc := range map[string]struct{ groups, when, want string }{
-		"unknown group":      {groups, `approvedBy("nobody")`, `rule r: approvedBy names the unknown group "nobody"`},
-		"no people":          {groups, `answeredBy("bots")`, `rule r: answeredBy needs people in the group "bots"`},
-		"not a literal":      {groups, `approvedBy(task.stage)`, `approvedBy needs the name of a group`},
-		"empty group":        {"groups: { g: {} }", `true`, `group "g": it has neither agents nor people`},
-		"unknown agent":      {"groups: { g: { agents: [x] } }", `true`, `group "g": unknown agent "x"`},
-		"person as agent":    {"groups: { g: { agents: [boss] } }", `true`, `agent "boss" is a person`},
-		"misspelled people":  {"groups: { g: { people: { login: [a] } } }", `true`, `people needs access or logins`},
-		"unknown access":     {"groups: { g: { people: { access: write } } }", `true`, `people.access is "write"`},
-		"unknown service":    {"groups: { g: { people: { logins: { x: [a] } } } }", `true`, `unknown tracker or vcs "x"`},
-		"name of an agent":   {"groups: { checker: { people: { access: member } } }", `true`, `an agent has the same name`},
-		"section of a shape": {"groups: [a]", `true`, `factory.yaml groups`},
+		"unknown group":        {groups, `approvedBy("nobody")`, `rule r: approvedBy names the unknown group "nobody"`},
+		"no people":            {groups, `answeredBy("bots")`, `rule r: answeredBy needs people in the group "bots"`},
+		"not a literal":        {groups, `approvedBy(task.stage)`, `approvedBy needs the name of a group`},
+		"empty group":          {"groups: { g: {} }", `true`, `group "g": it has neither agents nor people`},
+		"unknown agent":        {"groups: { g: { agents: [x] } }", `true`, `group "g": unknown agent "x"`},
+		"person as agent":      {"groups: { g: { agents: [boss] } }", `true`, `agent "boss" is a person`},
+		"question of an agent": {"groups: { g: { agents: [checker], people: { logins: [a], question: q } } }", `true`, `its agent asks`},
+		"misspelled people":    {"groups: { g: { people: { login: [a] } } }", `true`, `people needs access or logins`},
+		"unknown access":       {"groups: { g: { people: { access: write } } }", `true`, `people.access is "write"`},
+		"unknown service":      {"groups: { g: { people: { logins: { x: [a] } } } }", `true`, `unknown tracker or vcs "x"`},
+		"name of an agent":     {"groups: { checker: { people: { access: member } } }", `true`, `an agent has the same name`},
+		"section of a shape":   {"groups: [a]", `true`, `factory.yaml groups`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := load(t, tc.groups, tc.when); err == nil || !strings.Contains(err.Error(), tc.want) {

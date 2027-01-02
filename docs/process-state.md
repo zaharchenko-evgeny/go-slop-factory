@@ -63,7 +63,7 @@ A [BPMN diagram](bpmn.md) writes these effects by itself. In YAML they work too:
 |--------|--------------|
 | `message.send` | Gives `name` to the task with the ID `task`, or with the `key` of its `task.create`. `payload` becomes `state.<name>`. |
 | `signal.send` | Gives `name` to every open task in one of `stages`. |
-| `process.log` | Writes how the step ended as a comment: `text`, with a sentence such as “Build” failed. above it when the step did not end with `done`. |
+| `process.log` | Writes how the step ended as a comment: `text` as it is, or a sentence such as “Build” is done. when there is none. A step that failed or was stopped always says so first. |
 | `subtask.start` | Opens the subtasks of a step. The BPMN plugin fills in what it needs beside `title`, `each` and the other arguments of [its rule](bpmn.md#subtasks). |
 | `subtask.cancel` | Moves the open subtasks of `step`, or of all steps, to the stage `cancelled`. |
 

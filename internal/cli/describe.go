@@ -74,6 +74,7 @@ type cliFactoryDescription struct {
 	DefaultEntryStage string                 `json:"default_entry_stage,omitempty"`
 	Capabilities      cliSurfaceCapabilities `json:"capabilities"`
 	Trackers          []cliTrackerCapability `json:"trackers"`
+	OperatorRole      string                 `json:"operator_role,omitempty"` // the prompt of the role runtimekit.RoleOperator
 	Environments      []ui.EnvInfo           `json:"environments"`
 	Stages            []ui.StageInfo         `json:"stages"`
 	Workflow          ui.WorkflowInfo        `json:"workflow"`
@@ -88,6 +89,12 @@ func (a *App) buildFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride
 	}
 	info := ui.BuildFactoryInfo(cw)
 	rec := factoryRecordFromDef(def)
+	var operatorRole string
+	if _, ok := runtimekit.Config(def).Roles[runtimekit.RoleOperator]; ok {
+		if operatorRole, err = runtimekit.LoadRolePrompt(def, runtimekit.RoleOperator); err != nil {
+			return cliFactoryDescription{}, err
+		}
+	}
 	return cliFactoryDescription{
 		Name:              info.Name,
 		Description:       info.Description,
@@ -99,6 +106,7 @@ func (a *App) buildFactoryDescription(cw *core.CompiledWorkflow, surfaceOverride
 		DefaultEntryStage: defaultEntryStage(def.Workflow),
 		Capabilities:      surfaceCapabilities(surf, surfCfg),
 		Trackers:          a.trackerCapabilities(def),
+		OperatorRole:      strings.TrimSpace(operatorRole),
 		Environments:      info.Environments,
 		Stages:            info.Stages,
 		Workflow:          info.Workflow,

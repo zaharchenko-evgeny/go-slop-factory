@@ -27,6 +27,7 @@ agents:
 groups:
   approvers: { agents: [checker], people: { logins: [alice] } }
   owners: { people: { logins: [alice, bob] } }
+  bosses: { people: { logins: [alice], question: "{people}, please look at {step}:\n{answers}" } }
   robots: { agents: [checker] }
   crowd: { agents: [checker, other], people: { access: member } }
 `
@@ -202,7 +203,7 @@ func TestAgentDecidesAndPeopleAreNotAsked(t *testing.T) {
 	}
 	b.outcome("approval", "merge", "fine")
 	b.inStage("merged")
-	if strings.Contains(b.comments(), "how should I go on") {
+	if strings.Contains(b.comments(), "please decide") {
 		t.Fatal(b.comments())
 	}
 }
@@ -211,13 +212,12 @@ func TestAgentHandsOverToPeople(t *testing.T) {
 	b := newBoard(t, "approval", approval("approvers"))
 	b.outcome("approval", "hand-over", "It touches billing.")
 	b.inStage("approval")
-	for _, want := range []string{"@alice, how should I go on?", "It touches billing.", "- **merge**: The change is safe.", "- **reject**"} {
-		if !strings.Contains(b.comments(), want) {
-			t.Fatalf("no %q in:\n%s", want, b.comments())
-		}
+	if got := b.comments(); got != "factory: It touches billing." {
+		t.Fatalf("the agent asks in its own words, got:\n%s", got)
 	}
-	if strings.Contains(b.comments(), "estimate") || strings.Contains(b.comments(), "hand-over") {
-		t.Fatalf("it offers what a person cannot answer:\n%s", b.comments())
+	rules := b.cw.Definition.Workflow.Nodes["approval"].Outcomes["hand-over"].Description
+	if !strings.Contains(rules, "@alice.") || !strings.HasSuffix(rules, ": `merge`, `reject`.") {
+		t.Fatalf("the agent does not know whom to ask or what they can answer: %s", rules)
 	}
 	// Neither another event nor the timeout of the stage starts the agent again.
 	b.send(core.EventStageChanged, nil, nil)
@@ -233,7 +233,7 @@ func TestAgentHandsOverToPeople(t *testing.T) {
 	b.inStage("approval")
 	b.say("alice", "/Merge\n\nI checked the invoices.")
 	b.inStage("merged")
-	if !strings.Contains(b.comments(), "factory: Decided by alice.\n\nI checked the invoices.") {
+	if !strings.Contains(b.comments(), "factory: Decided by alice: merge.\n\nI checked the invoices.") {
 		t.Fatalf("the reason is lost:\n%s", b.comments())
 	}
 }
@@ -256,7 +256,7 @@ func TestGroupWithoutAgentAsksAtOnce(t *testing.T) {
 	b := newBoard(t, "approval", approval("owners"))
 	b.send(core.EventStageChanged, nil, nil)
 	b.send(core.EventScheduleTick, nil, nil)
-	if n := strings.Count(b.comments(), "@alice, @bob, how should I go on?"); n != 1 || len(b.runs.started) != 0 {
+	if n := strings.Count(b.comments(), "@alice, @bob: please decide on “approval”."); n != 1 || len(b.runs.started) != 0 {
 		t.Fatalf("asked %d times, started %v:\n%s", n, b.runs.started, b.comments())
 	}
 	b.say("bob", "merge.")
@@ -289,6 +289,15 @@ func TestAnswerInAStageWithoutATime(t *testing.T) {
 	b.inStage("merged")
 }
 
+// Where no agent asks, the factory can word the question.
+func TestQuestionOfTheFactory(t *testing.T) {
+	b := newBoard(t, "approval", approval("bosses"))
+	b.send(core.EventStageChanged, nil, nil)
+	if got := b.comments(); got != "factory: @alice, please look at approval:\n- **merge**: The change is safe.\n- **reject**" {
+		t.Fatalf("got\n%s", got)
+	}
+}
+
 // An answer whose outcome leaves the task where it is counts once, and the next one can finish the step.
 func TestAnswerThatLeavesTheStepCountsOnce(t *testing.T) {
 	files := approval("owners")
@@ -298,7 +307,7 @@ func TestAnswerThatLeavesTheStepCountsOnce(t *testing.T) {
 	for range 3 {
 		b.send(core.EventScheduleTick, nil, nil)
 	}
-	if n := strings.Count(b.comments(), "factory: noted"); n != 1 || !strings.Contains(b.comments(), `Thanks, alice. I noted "later"`) {
+	if n := strings.Count(b.comments(), "factory: noted"); n != 1 || !strings.Contains(b.comments(), "Noted from alice: later.") {
 		t.Fatalf("applied %d times:\n%s", n, b.comments())
 	}
 	b.say("bob", "merge")
@@ -316,7 +325,7 @@ func TestAnswerToOneOfTwoParallelSteps(t *testing.T) {
 	if labels := strings.Join(trackerkit.Labels(b.task()), " "); !strings.Contains(labels, "sign") || strings.Contains(labels, "tell") {
 		t.Fatalf("labels %s", labels)
 	}
-	if !strings.Contains(b.comments(), "- **done tell**") || strings.Contains(b.comments(), "I noted") {
+	if !strings.Contains(b.comments(), "- **done tell**") || strings.Contains(b.comments(), "Noted from") {
 		t.Fatal(b.comments())
 	}
 	b.say("alice", "done tell")
@@ -407,7 +416,7 @@ rules: [{ id: tell, do: [{ label.set: told }] }]
 	b.say("alice", "approve")
 	b.inStage("both") // a parallel gateway: people sign, and something is sent
 	b.send(core.EventScheduleTick, nil, nil)
-	if !strings.Contains(b.comments(), "@alice, @bob, how should I go on?") {
+	if !strings.Contains(b.comments(), "@alice, @bob: please decide on “sign”.") {
 		t.Fatal(b.comments())
 	}
 	b.say("bob", "done")

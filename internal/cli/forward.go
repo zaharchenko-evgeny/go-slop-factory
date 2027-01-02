@@ -181,7 +181,7 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 	switch kind {
 	case kindField:
 		k, v, ok := strings.Cut(val, "=")
-		if !ok || !strings.HasPrefix(v, "@") {
+		if _, isFile := textFile(v); !ok || !isFile {
 			return val, nil
 		}
 		text, err := readForwardText(flagName, v)
@@ -194,7 +194,7 @@ func expandValue(kind flagKind, flagName, val string) (string, error) {
 		}
 		return val, nil
 	default:
-		if !strings.HasPrefix(val, "@") {
+		if _, ok := textFile(val); !ok {
 			return val, nil
 		}
 		return readForwardText(flagName, val)
@@ -207,7 +207,7 @@ func readForwardText(flagName, val string) (string, error) {
 		return "", fmt.Errorf("read --%s %s: %w", flagName, val, err)
 	}
 	// The remote side would read a text that starts with @ as another file name.
-	if strings.HasPrefix(string(b), "@") {
+	if _, ok := textFile(string(b)); ok {
 		return "", fmt.Errorf("cannot forward --%s %s: the file text starts with @", flagName, val)
 	}
 	return string(b), nil

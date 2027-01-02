@@ -19,6 +19,7 @@ description: The web shop.
 owner: me
 surface: local
 environments: { app: {} }
+roles: { operator: { prompt: operator.md } }
 groups:
   approvers: { people: { logins: [me] } }
 agents:
@@ -182,7 +183,7 @@ func writeOperatorFactory(t *testing.T) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"factory.yaml": operatorFactory, "workflow.yaml": operatorWorkflow} {
+	for name, body := range map[string]string{"factory.yaml": operatorFactory, "workflow.yaml": operatorWorkflow, "operator.md": "Write like a pirate.\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +214,7 @@ const elicits = `{"elicitation":{"form":{}}}`
 func TestOperatorAsksThePersonBeforeADecision(t *testing.T) {
 	writeOperatorFactory(t)
 	c := startOperator(t, elicits, "decline")
-	c.expect(false, "list_factories", `{}`, `"name":"shop"`, `"description":"The web shop."`, `"environments":["app"]`, `"name":"approval"`, `"can_reply":["local"]`)
+	c.expect(false, "list_factories", `{}`, `"name":"shop"`, `"description":"The web shop."`, `"environments":["app"]`, `"name":"approval"`, `"can_reply":["local"]`, `"operator_role":"Write like a pirate."`)
 	ref := createdRef(t, c.expect(false, "submit_tasks", `{"tasks":[{"title":"Checkout","body":"@/etc/hostname","stage":"questions"}]}`, `"stage":"questions"`))
 	arg := func(rest string) string { return `{"ref":"` + ref + `"` + rest + `}` }
 

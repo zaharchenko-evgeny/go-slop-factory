@@ -56,7 +56,7 @@ func effectSpecs() []core.EffectSpec {
 			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, arg(eff, "node"), arg(eff, "comment"))
 		},
 		Derived: func(eff core.Effect) []core.DerivedEventSpec {
-			text := strings.TrimSpace("Decided by " + arg(eff, "by") + ".\n\n" + arg(eff, "text"))
+			text := strings.TrimSpace(fmt.Sprintf("Decided by %s: %s.\n\n%s", arg(eff, "by"), arg(eff, "outcome"), arg(eff, "text")))
 			rep := core.OutcomeReport{Node: arg(eff, "node"), Outcome: arg(eff, "outcome"), Note: text, Data: map[string]any{"summary": text}}
 			return []core.DerivedEventSpec{{Kind: core.EventRunFinished, Run: rep.ToRunFacts(), Data: map[string]any{
 				"node": rep.Node, "outcome": rep.Outcome, "launch_stage": arg(eff, "stage"), vcs.DataPerson: arg(eff, "by"), "comment": arg(eff, "comment")}}}
@@ -196,42 +196,39 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	}
 	slot, body := askSlot+node+"."+eff.Target.Attr(attrSince), ""
 	if eff.Kind == EffectUsed {
-		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("Thanks, %s. I noted %q, and the question is still open.", arg(eff, "by"), s.reply(node, arg(eff, "outcome")))
+		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("Noted from %s: %s.", arg(eff, "by"), s.reply(node, arg(eff, "outcome")))
 	} else {
-		body = s.question(node, eff.Target.Tracker, arg(eff, "text"))
+		body = arg(eff, "text") // of the agent: its role says how to write
+		if strings.TrimSpace(body) == "" {
+			body = s.question(node, eff.Target.Tracker)
+		}
 	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentUpsert, Target: eff.Target,
 		Args: map[string]any{"slot": slot, "body": trackerkit.NoMarkers(body)}})
 }
 
-// question reads like a message of a colleague. It names the step only where there are several to answer.
-func (s step) question(node, tracker, text string) string {
-	var b strings.Builder
-	about := ""
-	if s.shared {
-		about = " with " + node
-	}
-	var logins []string
+// question asks for a step that no agent works on, in the words of the factory if it has some.
+func (s step) question(node, tracker string) string {
+	var people, answers string
 	if p := s.group.People; p != nil {
-		logins = slices.Concat(p.Logins.All, p.Logins.By[tracker])
-	}
-	if len(logins) > 0 {
-		fmt.Fprintf(&b, "@%s, how should I go on%s?\n", strings.Join(logins, ", @"), about)
-	} else {
-		fmt.Fprintf(&b, "How should I go on%s? I need one of the %s to decide.\n", about, s.name)
-	}
-	if text = strings.TrimSpace(text); text != "" {
-		b.WriteString("\n" + text + "\n")
-	}
-	b.WriteString(answerHint + " on the first line, and add a reason below it if you like:\n\n")
-	for _, o := range s.answers {
-		b.WriteString("- **" + s.reply(node, o.Name) + "**")
-		if o.Description != "" {
-			b.WriteString(": " + o.Description)
+		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker]); len(logins) > 0 {
+			people = "@" + strings.Join(logins, ", @")
 		}
-		b.WriteString("\n")
+		for _, o := range s.answers {
+			answers += "- **" + s.reply(node, o.Name) + "**"
+			if o.Description != "" {
+				answers += ": " + o.Description
+			}
+			answers += "\n"
+		}
+		if p.Question != "" {
+			return strings.NewReplacer("{people}", people, "{step}", node, "{answers}", strings.TrimSpace(answers)).Replace(p.Question)
+		}
 	}
-	return b.String()
+	if people == "" {
+		people = s.name
+	}
+	return fmt.Sprintf("%s: please decide on “%s”.\n%s on the first line. A reason can follow below it.\n\n%s", people, node, answerHint, answers)
 }
 
 // checkSteps reports a step that people are asked to finish but cannot.

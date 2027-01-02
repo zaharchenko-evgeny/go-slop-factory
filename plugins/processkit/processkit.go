@@ -176,14 +176,11 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 		Args: map[string]any{"body": trackerkit.NoMarkers(logText(text(eff, "step"), text(eff, "result"), text(eff, "text")))}})
 }
 
-// logText tells how a step ended. The words of who did it need no heading when the step went well.
+// logText tells how a step ended. What the agent of the step wrote stands as it is.
 func logText(step, result, details string) string {
-	var said string
+	said := ""
 	switch result {
 	case "done":
-		if details != "" {
-			return details
-		}
 		said = fmt.Sprintf("“%s” is done.", step)
 	case "failed":
 		said = fmt.Sprintf("“%s” failed.", step)
@@ -192,10 +189,13 @@ func logText(step, result, details string) string {
 	default:
 		said = fmt.Sprintf("“%s” ended with “%s”.", step, result)
 	}
-	if details != "" {
-		said += "\n\n" + details
+	switch {
+	case details == "":
+		return said
+	case result == "failed" || result == "stopped":
+		return said + "\n\n" + details
 	}
-	return said
+	return details
 }
 
 func taskTarget(ref core.TaskRef) core.Ref {

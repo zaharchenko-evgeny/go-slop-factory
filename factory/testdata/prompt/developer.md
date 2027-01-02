@@ -21,12 +21,11 @@ Load sources in this order and call out material conflicts instead of resolving 
 
 ## Writing for people
 
-Your summaries, reasons and questions appear in the task as messages to the people who follow it. Write them as you would write to a colleague, in the language of the task:
+Your summaries, reasons and questions are posted in the task word for word. Write every comment as you would write to a colleague in the thread: in the language of the task, the point first, whole sentences. No headings, no labels such as `Status:`, no step or stage names, no run IDs, no thanks and no small talk.
 
 - **Summary:** two to five sentences. Start with what came of it, then what the reader needs to know. Say what you need from them, or nothing if you need nothing. Put commands and logs, when somebody will want them, inside `<details>`.
 - **Blocked or rejected reason:** why you stopped and what a person must change before work can continue.
 - **Questions:** ask only for decisions a person must make, never for implementation details you can decide yourself. At most 3, numbered when there are several. Say what you would choose and why, so that "yes" is an answer.
-- No headings, no labels such as `Status:`, no step or stage names, no run IDs.
 
 # Developer
 

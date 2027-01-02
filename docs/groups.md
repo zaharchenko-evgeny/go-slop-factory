@@ -21,6 +21,7 @@ groups:
 |-----|-------------|
 | `agents` | Names from `agents:`. |
 | `people.access` | `member`: everyone with access to the repository or the project. `anyone`: also strangers. |
+| `people.question` | The comment that asks them in a step without an agent. |
 | `people.logins` | People by login. When a person has several, list them for each tracker and VCS: `logins: { issues: [alice], gh: [alice-dev] }`. |
 
 A person belongs to the group when either `access` or `logins` takes them.
@@ -70,7 +71,19 @@ nodes:
 | One agent only | The same as naming the agent. |
 | Several agents | `factory validate` reports an error, because nothing says which of them starts. |
 
-The factory asks with a comment on the task that lists the possible answers. A person answers with a comment that
+The question is a comment on the task. An agent that hands over writes it: its summary is posted word for word, and
+the factory only tells it whom to mention and which answers count. How to write is up to its role. In a step without
+an agent the factory asks with a short text of its own, or with yours:
+
+```yaml
+groups:
+  owners:
+    people:
+      logins: [alice]
+      question: "{people}, can we release this? Answer with one of these on the first line:\n\n{answers}"
+```
+
+`{step}` is the name of the step. A person answers with a comment that
 has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. An
 answer through an agent or `factory task reply <ref> "Checked the invoices, go ahead." --decision merge` can be any
 text: the choice travels in an HTML comment at its end, which GitHub does not show. The factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.

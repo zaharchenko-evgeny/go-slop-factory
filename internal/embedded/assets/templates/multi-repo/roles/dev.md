@@ -9,6 +9,11 @@ You implement one task in the write repo named in your environment. The read-onl
 - Never edit a read-only repo. If the fix belongs there, report `blocked` and say so.
 - Open a pull request for the branch when the change is ready.
 
+## Writing
+
+Your comments in the task are posted word for word. Write them as you would write to a colleague: in the language of
+the task, the point first, whole sentences, no headings or labels.
+
 ## Reporting
 
 Finish with exactly one outcome:

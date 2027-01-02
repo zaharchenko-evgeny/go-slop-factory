@@ -142,6 +142,7 @@ type opFactory struct {
 	EntryStage   string    `json:"entry_stage,omitempty"` // where a task starts that names no stage
 	Stages       []opStage `json:"stages"`
 	CanReply     []string  `json:"can_reply"` // the trackers that take an answer of this server
+	Role         string    `json:"operator_role,omitempty"`
 }
 
 type opStage struct {
@@ -163,7 +164,7 @@ func (o *operator) listFactories(ctx context.Context, _ struct{}) (any, error) {
 		if err := o.run(ctx, &d, "", f.Name, "describe"); err != nil {
 			row.Error = strings.TrimPrefix(row.Error+"; "+err.Error(), "; ")
 		}
-		row.EntryStage = d.DefaultEntryStage
+		row.EntryStage, row.Role = d.DefaultEntryStage, d.OperatorRole
 		for _, e := range d.Environments {
 			row.Environments = append(row.Environments, e.Name)
 		}

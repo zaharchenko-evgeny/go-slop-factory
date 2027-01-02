@@ -27,7 +27,7 @@ func TestAnswerInFreeWords(t *testing.T) {
 	b.inStage("approval")
 	b.say("alice", body)
 	b.inStage("merged")
-	if !strings.Contains(b.comments(), "factory: Decided by alice.\n\nChecked the invoices, go ahead.") {
+	if !strings.Contains(b.comments(), "factory: Decided by alice: merge.\n\nChecked the invoices, go ahead.") {
 		t.Fatalf("the reason is lost:\n%s", b.comments())
 	}
 	if _, err := groupkit.WithChoice(b.cw, "x", "ship"); err == nil || !strings.Contains(err.Error(), "possible: merge, reject") {

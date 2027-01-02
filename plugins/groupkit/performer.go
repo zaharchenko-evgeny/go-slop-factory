@@ -1,6 +1,7 @@
 package groupkit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -90,7 +91,7 @@ func expandNode(def *core.Definition, name, group string, g Group, waits map[str
 			def.Workflow.Stages.Working[s] = w
 		}
 		if len(g.Agents) == 1 {
-			if err := addHandOver(&spec, name, group); err != nil {
+			if err := addHandOver(&spec, name, group, g, shared); err != nil {
 				return err
 			}
 			spec.When = scope + " && !" + asked
@@ -150,7 +151,7 @@ func scopeOf(w core.WorkflowConfig, name string) (string, []string, error) {
 
 // addHandOver gives the agent the outcome that asks people. What workflow.yaml says under the same name,
 // such as a notification, goes first.
-func addHandOver(spec *core.NodeSpec, name, group string) error {
+func addHandOver(spec *core.NodeSpec, name, group string, g Group, shared bool) error {
 	spec.Outcomes = maps.Clone(spec.Outcomes)
 	if len(spec.Outcomes) == 0 {
 		return errors.New("declare its outcomes: they are the answers people can give")
@@ -161,12 +162,32 @@ func addHandOver(spec *core.NodeSpec, name, group string) error {
 			return fmt.Errorf("remove stage.set from the outcome %s: the step stays where it is until a person answers", OutcomeHandOver)
 		}
 	}
-	if o.Description == "" {
-		o.Description = fmt.Sprintf("You cannot decide this: a person of the group %s decides. Write in the summary what to decide and what you found.", group)
-	}
+	o.Description = strings.TrimSpace(cmp.Or(o.Description, fmt.Sprintf("You cannot decide this: a person of the group %s decides.", group)) + " " + handOverRules(spec, name, g, shared))
 	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary"}})
 	spec.Outcomes[OutcomeHandOver] = o
 	return nil
+}
+
+var readsRun = regexp.MustCompile(`\$run\.(\w+)`)
+
+// handOverRules tells the agent what its question needs to work. How to word it is up to its role.
+func handOverRules(spec *core.NodeSpec, name string, g Group, shared bool) string {
+	var answers []string
+	for _, o := range slices.Sorted(maps.Keys(spec.Outcomes)) {
+		if o == OutcomeHandOver || slices.ContainsFunc(readsRun.FindAllStringSubmatch(fmt.Sprint(spec.Outcomes[o].Do), -1), func(m []string) bool { return m[1] != "summary" && m[1] != "note" }) {
+			continue
+		}
+		answers = append(answers, "`"+step{shared: shared}.reply(name, o)+"`")
+	}
+	rules := "Your summary is posted on the task word for word as the question to them, and nothing is added to it."
+	logins := slices.Clone(g.People.Logins.All)
+	for _, p := range slices.Sorted(maps.Keys(g.People.Logins.By)) {
+		logins = append(logins, g.People.Logins.By[p]...)
+	}
+	if len(logins) > 0 {
+		rules += " Mention them, so that they hear of it: @" + strings.Join(slices.Compact(logins), ", @") + "."
+	}
+	return rules + " Tell them what to answer: a comment with one of these alone on its first line, a reason may follow below it: " + strings.Join(answers, ", ") + "."
 }
 
 // stays reports whether the step is still under way after the effects: they set neither the stage nor a

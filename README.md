@@ -309,7 +309,7 @@ claude --model haiku --tools "" --strict-mcp-config --mcp-config operator.json -
 | --- | --- |
 | `list_factories`, `list_tasks`, `show_task` | What there is, where each task stands and what it waits for. |
 | `submit_tasks` | Create one or more tasks, which can block each other. |
-| `reply_to_task` | Send your answer to a question, worded as you would write it yourself. |
+| `reply_to_task` | Send your answer to a question. |
 | `move_task`, `control_factory` | Change the stage of a task. Start, stop, halt or resume a factory. |
 | `watch` | Wait, up to 25 minutes, until something needs you. |
 
@@ -325,7 +325,14 @@ trackers:
   gh: { adapter: github-issues, repo: acme/app, token_env: GITHUB_TOKEN, reply_token_env: MY_GITHUB_TOKEN }
 ```
 
-Export it only where you start the agent, never in the cluster. Without `reply_token_env` the token of the
+How the agent words your tasks and answers is a setting of the factory, the role with the name `operator`:
+
+```yaml
+roles:
+  operator: { prompt: roles/operator.md } # such as "In Russian, one or two sentences, as in a chat."
+```
+
+Export the token only where you start the agent, never in the cluster. Without `reply_token_env` the token of the
 factory is used, or your `gh` login. A review of a pull request is still yours to give on the site.
 
 `--only` limits the server to some factories, and two agents at a time need a `--cursor` each.

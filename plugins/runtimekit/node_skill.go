@@ -31,7 +31,6 @@ func RenderNodeInstructions(desc core.NodeDescription, launchStage string, ask *
 	b.WriteString(" The run's `FACTORY_*` environment variables bind the task, node, environment and tracker, so never pass `--task`, `--node`, `--env` or `--tracker`.\n\n")
 	b.WriteString("- `factory describe` lists these outcomes, their effects and flags again (`factory --json describe` includes these instructions).\n")
 	b.WriteString("- `factory outcome <name> [flags]` reports exactly one outcome below and applies it at once. A missing or invalid flag fails with exit 2 and leaves the task unchanged. Exit 10 means that the task has left this stage: stop, nothing was applied.\n")
-	b.WriteString("- People read your texts (a summary, a question, a reason) as messages in the task. Write them like a colleague in a chat: whole sentences, in the language of the task, the point first, without headings, labels, step names or run IDs.\n")
 	if len(desc.Actions) > 0 {
 		b.WriteString("- `factory do <name> [flags]` applies an action below at once, as often as you need, and you go on working. It neither ends the run nor pushes your commits: still report an outcome at the end.\n")
 	}
