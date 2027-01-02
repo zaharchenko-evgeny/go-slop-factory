@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="definitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="hello" isExecutable="true">
+    <bpmn:startEvent id="asked" name="Task submitted">
+      <bpmn:outgoing>h1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="triage" name="Plan the work">
+      <bpmn:incoming>h1</bpmn:incoming>
+      <bpmn:outgoing>h2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="build" name="Build it">
+      <bpmn:incoming>h2</bpmn:incoming>
+      <bpmn:incoming>changes</bpmn:incoming>
+      <bpmn:outgoing>h3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="approve" name="Approve">
+      <bpmn:incoming>h3</bpmn:incoming>
+      <bpmn:outgoing>h4</bpmn:outgoing>
+      <bpmn:potentialOwner id="approve_owner">
+        <bpmn:resourceAssignmentExpression id="approve_owner_expr">
+          <bpmn:formalExpression id="approve_owner_group">group(owner)</bpmn:formalExpression>
+        </bpmn:resourceAssignmentExpression>
+      </bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="answer" name="Good?" default="ship">
+      <bpmn:incoming>h4</bpmn:incoming>
+      <bpmn:outgoing>ship</bpmn:outgoing>
+      <bpmn:outgoing>changes</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="shipped" name="Shipped">
+      <bpmn:incoming>ship</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="h1" sourceRef="asked" targetRef="triage" />
+    <bpmn:sequenceFlow id="h2" sourceRef="triage" targetRef="build" />
+    <bpmn:sequenceFlow id="h3" sourceRef="build" targetRef="approve" />
+    <bpmn:sequenceFlow id="h4" sourceRef="approve" targetRef="answer" />
+    <bpmn:sequenceFlow id="ship" name="yes" sourceRef="answer" targetRef="shipped" />
+    <bpmn:sequenceFlow id="changes" name="no" sourceRef="answer" targetRef="build">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">outcome == "changes"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="hello">
+      <bpmndi:BPMNShape id="asked_di" bpmnElement="asked">
+        <dc:Bounds x="160" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="133" y="183" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="triage_di" bpmnElement="triage">
+        <dc:Bounds x="250" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="build_di" bpmnElement="build">
+        <dc:Bounds x="410" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approve_di" bpmnElement="approve">
+        <dc:Bounds x="570" y="120" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="answer_di" bpmnElement="answer" isMarkerVisible="true">
+        <dc:Bounds x="735" y="135" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="715" y="115" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="shipped_di" bpmnElement="shipped">
+        <dc:Bounds x="862" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="835" y="183" width="90" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="h1_di" bpmnElement="h1">
+        <di:waypoint x="196" y="160" />
+        <di:waypoint x="250" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="h2_di" bpmnElement="h2">
+        <di:waypoint x="350" y="160" />
+        <di:waypoint x="410" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="h3_di" bpmnElement="h3">
+        <di:waypoint x="510" y="160" />
+        <di:waypoint x="570" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="h4_di" bpmnElement="h4">
+        <di:waypoint x="670" y="160" />
+        <di:waypoint x="735" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ship_di" bpmnElement="ship">
+        <di:waypoint x="785" y="160" />
+        <di:waypoint x="862" y="160" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="815" y="138" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="changes_di" bpmnElement="changes">
+        <di:waypoint x="760" y="185" />
+        <di:waypoint x="760" y="250" />
+        <di:waypoint x="460" y="250" />
+        <di:waypoint x="460" y="200" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="604" y="228" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

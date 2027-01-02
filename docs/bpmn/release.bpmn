@@ -79,13 +79,13 @@
       <bpmndi:BPMNShape id="forbidden_di" bpmnElement="forbidden">
         <dc:Bounds x="552" y="222" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="525" y="264" width="90" height="14" />
+          <dc:Bounds x="474" y="264" width="90" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="answer_di" bpmnElement="answer">
         <dc:Bounds x="675" y="175" width="50" height="50" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="655" y="231" width="90" height="14" />
+          <dc:Bounds x="660" y="142" width="80" height="27" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="customer-agreed_di" bpmnElement="customer-agreed">
@@ -109,7 +109,7 @@
       <bpmndi:BPMNShape id="stopped_di" bpmnElement="stopped">
         <dc:Bounds x="902" y="312" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="875" y="354" width="90" height="14" />
+          <dc:Bounds x="925" y="323" width="70" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="r1_di" bpmnElement="r1">

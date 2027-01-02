@@ -123,7 +123,7 @@
       <bpmndi:BPMNShape id="no-answer_di" bpmnElement="no-answer">
         <dc:Bounds x="512" y="342" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="485" y="384" width="90" height="14" />
+          <dc:Bounds x="478" y="384" width="44" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="decision_di" bpmnElement="decision" isMarkerVisible="true">
@@ -147,7 +147,7 @@
       <bpmndi:BPMNShape id="tests-result_di" bpmnElement="tests-result" isMarkerVisible="true">
         <dc:Bounds x="1015" y="175" width="50" height="50" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="995" y="153" width="90" height="14" />
+          <dc:Bounds x="1046" y="153" width="50" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="reviews_di" bpmnElement="reviews">
@@ -238,14 +238,14 @@
         <di:waypoint x="780" y="90" />
         <di:waypoint x="780" y="160" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1046" y="183" width="50" height="14" />
+          <dc:Bounds x="1008" y="120" width="24" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="passed_di" bpmnElement="passed">
         <di:waypoint x="1065" y="200" />
         <di:waypoint x="1105" y="200" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1071" y="182" width="50" height="14" />
+          <dc:Bounds x="1071" y="178" width="24" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f7_di" bpmnElement="f7">

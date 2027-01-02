@@ -1,0 +1,10 @@
+# hello.bpmn decides the order of the steps. This file says how each step works, under its ID.
+settings:
+  limits: { agent_runs_per_ticket: 10 }  # the owner can send the work back
+nodes:
+  triage: { agent: planner, output: read-only }
+  build: { agent: developer, output: read-only }
+  approve:
+    outcomes:
+      ship: { description: The work is good. }
+      changes: { description: The developer works on it again. }

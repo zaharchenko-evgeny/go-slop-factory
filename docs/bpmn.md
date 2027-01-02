@@ -12,10 +12,33 @@ There is no second engine. When the factory loads the definition, the `bpmn` plu
 ordinary stages, nodes and rules. So `validate`, `describe`, the UI, delivery retries and state in the
 tracker work the same way, on every surface that can run the resulting triggers.
 
-[docs/bpmn](bpmn) is a complete example: a request from mail with an estimate, a budget approval, tests that
-send the work back, two parallel reviews, an hourly check for news, and a release that builds each component in
-its own subtask, calls another process and waits for an answer of the customer. `retro.bpmn` is an optional
-process beside them: see [docs/observability.md](observability.md#improve-the-factory-from-it).
+[docs/bpmn](bpmn) is a complete example with five diagrams:
+
+**[`request.bpmn`](bpmn/request.bpmn)**: a request from mail with an estimate, a budget approval, tests that send the work
+back, and two parallel reviews.
+
+![A request from mail](bpmn/request.svg)
+
+**[`release.bpmn`](bpmn/release.bpmn)**: a release that builds each component in its own subtask, calls another process
+and waits for an answer of the customer.
+
+![A release](bpmn/release.svg)
+
+**[`license-check.bpmn`](bpmn/license-check.bpmn)**: the process that the release calls.
+
+![A check of licenses](bpmn/license-check.svg)
+
+**[`watch.bpmn`](bpmn/watch.bpmn)**: an hourly check for news.
+
+![An hourly check](bpmn/watch.svg)
+
+**[`retro.bpmn`](bpmn/retro.bpmn)**: an optional process beside them, see
+[docs/observability.md](observability.md#improve-the-factory-from-it).
+
+![A nightly retro](bpmn/retro.svg)
+
+[docs/hello](hello) is a smaller one that you can run [without an API key](getting-started.md). The pictures come from the
+diagrams: run `scripts/render-bpmn.sh` after you change one.
 
 `workflow` lists the files that describe the process, each in the format its suffix says. YAML and BPMN are two
 formats of the same thing, and another plugin can add one with `RegisterWorkflowFormat`. Without the key the
