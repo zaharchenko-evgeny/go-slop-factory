@@ -24,6 +24,14 @@ gofmt -l .
 | Bundle | `plugins` (`register.go`) | Everything under `plugins/` (except `kittest`). It is the only package that names every built-in plugin. |
 | Hosts | `internal/cli`, `internal/ui`, `internal/embedded`, `internal/state`, `internal/analyze`, `internal/archtest`, `factorycmd`, `cmd/factory` | Core, kits, the bundle, `internal/*`. Never a concrete plugin. |
 
+## Where a new feature goes
+
+Take the first place that fits:
+
+1. **The definition.** What agents can do through the setup of a factory is done there: roles, skills, MCP servers, tools, `workflow.yaml` or BPMN, node `actions`, scripts. Write no Go for it; when it helps others, add an example under `docs/`. The retro in `docs/retro` is such a case: a role, a skill and a step of the process, not a part of the engine.
+2. **A plugin.** All other functionality stays in `plugins/`, in an existing plugin or kit where one fits.
+3. **Core.** Do not extend it without need. Change it only for what neither the definition nor a plugin can do, and say why in the pull request.
+
 ## Core holds no plugin details
 
 1. Core owns the decision kernel: `Compile`, `Decide`, `Engine`, `Deliveries`, `EffectDispatcher`, and the interfaces that plugins implement.
