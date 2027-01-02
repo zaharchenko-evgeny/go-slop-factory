@@ -248,29 +248,11 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err != nil {
 		return out, err
 	}
-	if askPol.Enabled && meta.Task.ID != "" {
-		sockPath, stopAsk, err := askkit.StartAskServer(ctx, configDir, func(reqCtx context.Context, ev core.Event) (int, error) {
-			if ev.Environment == "" {
-				ev.Environment = envName
-			}
-			if ev.Task.ID == "" {
-				ev.Task = meta.Task
-			}
-			pr, err := d.eng.ProcessEvent(reqCtx, ev, nil, core.ProcessOpts{})
-			if err != nil {
-				return 0, err
-			}
-			if pr.Tick == nil {
-				return 0, nil
-			}
-			return pr.Tick.Applied, nil
-		})
-		if err != nil {
-			return out, fmt.Errorf("start ask server: %w", err)
-		}
-		defer stopAsk()
-		env[runtimekit.EnvAskSocket] = sockPath
+	stopServing, err := d.serveRun(ctx, meta, ws, askPol.Enabled, env)
+	if err != nil {
+		return out, err
 	}
+	defer stopServing()
 	maps.Copy(env, obsEnv)
 	trackSession := meta.Task.ID != "" && d.ex.Caps().RestoreWorkspace
 	cmd, err := harness.BuildCommand(runtimekit.AgentRunSpec{

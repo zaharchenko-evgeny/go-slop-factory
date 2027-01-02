@@ -1,0 +1,51 @@
+# A model server next to the factory. The factory does not deploy it and knows only its address.
+apiVersion: v1
+kind: Service
+metadata: { name: qwen, namespace: models }
+spec:
+  selector: { app: qwen }
+  ports: [{ port: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: qwen, namespace: models }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }       # a second copy would need a second GPU
+  selector: { matchLabels: { app: qwen } }
+  template:
+    metadata: { labels: { app: qwen } }
+    spec:
+      enableServiceLinks: false      # vLLM reads VLLM_* variables
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.36.0
+          args:
+            - --model=Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8   # 31 GB of weights
+            - --max-model-len=65536
+            - --served-model-name=qwen
+            - --enable-auto-tool-choice   # agents work through tool calls
+            - --tool-call-parser=qwen3_xml
+          env:
+            - name: VLLM_API_KEY
+              valueFrom: { secretKeyRef: { name: model-key, key: LLM_KEY } }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+          resources:
+            limits: { nvidia.com/gpu: 1 }
+          volumeMounts:
+            - { name: cache, mountPath: /root/.cache/huggingface }
+            - { name: shm, mountPath: /dev/shm }
+      volumes:
+        - name: cache                # the downloaded weights survive a restart
+          persistentVolumeClaim: { claimName: qwen-cache }
+        - name: shm
+          emptyDir: { medium: Memory }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: qwen-cache, namespace: models }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 100Gi } }

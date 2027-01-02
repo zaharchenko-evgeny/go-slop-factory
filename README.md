@@ -149,7 +149,7 @@ Key architectural rules (enforced by `internal/archtest`):
 | `plugins/processkit` | Subtasks, messages, signals and the step log: the effects of every way to describe a process. |
 | `plugins/groupkit` | Groups of agents and people (`groups:`), the conditions about them, and steps that a group performs. |
 | `plugins/orchestratorkit` | The orchestrator runtime a hosting surface embeds: driver, loop, deliveries, recovery, `Submit`, `RunTask`. |
-| `plugins/surfaces/local`, `plugins/surfaces/kubernetes`, `plugins/surfaces/air` | Surfaces `local` (hosts the orchestratorkit runtime as a daemon; one-shot runs), `kubernetes` (hosts the same runtime in a one-replica StatefulSet with its state on a PVC and agent runs as pods; image from the `Dockerfile`, smoke test `scripts/k8s-smoke.sh`) and `air` (JetBrains Air env-configs and automations). |
+| `plugins/surfaces/local`, `plugins/surfaces/kubernetes`, `plugins/surfaces/air` | Surfaces `local` (hosts the orchestratorkit runtime as a daemon; one-shot runs), `kubernetes` (hosts the same runtime in a one-replica StatefulSet with its state on a PVC and agent runs as pods; image from the `Dockerfile`, example in [docs/kubernetes](docs/kubernetes), smoke test `scripts/k8s-smoke.sh`) and `air` (JetBrains Air env-configs and automations). |
 | `factorycmd/`, `cmd/factory` | Embeddable CLI entrypoint (`factorycmd.Main(extra...)`) and default binary. |
 | `internal/cli`, `internal/ui`, `internal/state`, `internal/analyze`, `internal/embedded`, `internal/archtest` | CLI commands, read-only progress UI, host registry, static/replay analysis, embedded templates/skills, and AST import boundary tests. |
 

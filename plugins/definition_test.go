@@ -1,6 +1,7 @@
 package plugins_test
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -115,8 +116,9 @@ func TestExamplesAreValid(t *testing.T) {
 	t.Setenv("FACTORY_STATE", t.TempDir())
 	t.Setenv("GH_TOKEN", "test")
 	for dir, taskless := range map[string][]string{
-		"../docs/bpmn":  {"look-around", "retro"},
-		"../docs/retro": {"retro"},
+		"../docs/bpmn":               {"look-around", "retro"},
+		"../docs/retro":              {"retro"},
+		"../docs/kubernetes/factory": nil,
 	} {
 		def, err := load(t, dir)
 		if err != nil {
@@ -130,7 +132,7 @@ func TestExamplesAreValid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
-		if err := errors.Join(core.ValidateAgainstRegistry(cw, reg, "local")...); err != nil {
+		if err := errors.Join(core.ValidateAgainstRegistry(cw, reg, cmp.Or(def.Factory.Surface, "local"))...); err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
 		if _, ok := cw.Stages["approval"]; dir == "../docs/bpmn" && !ok {

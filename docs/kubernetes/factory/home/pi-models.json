@@ -1,0 +1,10 @@
+{
+  "providers": {
+    "cluster": {
+      "baseUrl": "http://qwen.models.svc:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "$LLM_KEY",
+      "models": [{ "id": "qwen" }]
+    }
+  }
+}

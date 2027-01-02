@@ -1,0 +1,57 @@
+# A factory that runs in Kubernetes. It knows the cluster only by names: a Secret with keys and the address of a model.
+name: cluster-example
+
+trackers:
+  issues: { adapter: github-issues, repo: acme/app, token_env: GH_TOKEN }
+vcs:
+  gh: { adapter: github, token_env: GH_TOKEN }
+environments:
+  app:
+    tracker: issues
+    vcs: gh
+    setup: setup-env.sh
+    repos:
+      - { name: app, url: https://github.com/acme/app, branch: main, write: true }
+
+surface: cluster
+surfaces:
+  cluster:
+    type: kubernetes
+    namespace: factory
+    image: ghcr.io/zaharchenko-evgeny/factory:0.2.0
+    executor: agents
+    env_from: [factory-keys]         # the Secret of step 1 in ../README.md
+    max_parallel: 4
+executors:
+  agents:
+    type: pod
+    image: node:24-bookworm          # has git and npm; the run installs the CLI of its agent
+
+roles:
+  scout: { prompt: roles/scout.md }
+  developer: { prompt: roles/developer.md }
+  reviewer: { prompt: roles/reviewer.md }
+
+# Each agent names the variables it needs. Its pod gets these and no other key of the Secret.
+# git in a pod takes GH_TOKEN or GITHUB_TOKEN: here the first may push and the second only reads.
+agents:
+  scout:                             # a model in the cluster, see home/pi-models.json
+    role: scout
+    harness: pi
+    model: cluster/qwen
+    env:
+      LLM_KEY: { secret: true, required: true }
+      GITHUB_TOKEN: { secret: true, required: true }
+  developer:                         # an API key
+    role: developer
+    harness: claude
+    model: sonnet
+    env:
+      ANTHROPIC_API_KEY: { secret: true, required: true }
+      GH_TOKEN: { secret: true, required: true }
+  reviewer:                          # a ChatGPT workspace instead of a key
+    role: reviewer
+    harness: codex
+    env:
+      CODEX_ACCESS_TOKEN: { secret: true, required: true }
+      GITHUB_TOKEN: { secret: true, required: true }

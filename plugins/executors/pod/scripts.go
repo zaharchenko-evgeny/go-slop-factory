@@ -111,16 +111,20 @@ func launcher(ws runtimekit.Workspace, workDir string, argv []string, withFactor
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(sourceEnv(ws))
-	b.WriteString(common.ToolsPathPrologue())
-	b.WriteString(sourceSetupPath(ws))
-	if withFactoryBin {
-		fmt.Fprintf(&b, "PATH=%s:\"$PATH\"; ", common.ShQuote(factoryBinDir))
-	}
-	b.WriteString(common.ExportPath + "\n")
+	b.WriteString(pathScript(ws, withFactoryBin))
 	fmt.Fprintf(&b, "( cd %s && exec %s ) > %s 2>&1 < /dev/null\n", common.ShQuote(workDir), shJoin(argv), common.ShQuote(logPath(ws)))
 	fmt.Fprintf(&b, "code=$?; rm -f %s\n", common.ShQuote(agentRecord(ws)))
 	fmt.Fprintf(&b, "echo $code > %[1]s && mv %[1]s %[2]s\n", common.ShQuote(exitPath(ws)+".tmp"), common.ShQuote(exitPath(ws)))
 	return []byte(b.String())
+}
+
+// pathScript sets the PATH of the agent: the installed tools, and the factory binary of the run.
+func pathScript(ws runtimekit.Workspace, withFactoryBin bool) string {
+	s := common.ToolsPathPrologue() + sourceSetupPath(ws)
+	if withFactoryBin {
+		s += fmt.Sprintf("PATH=%s:\"$PATH\"; ", common.ShQuote(factoryBinDir))
+	}
+	return s + common.ExportPath + "\n"
 }
 
 // launchScript starts the launcher detached, in its own session when setsid exists, so the

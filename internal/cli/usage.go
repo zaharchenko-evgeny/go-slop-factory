@@ -48,6 +48,7 @@ Agent & automation commands:
                                   Run one read -> decide -> apply tick, node sweep or reconcile sweep
   reconcile [--dry-run]           Alias for tick --all
   do <action> [flags]             Apply an action of the node at once while its agent goes on working
+  relay <socket>                  Carry the socket of a run into its pod over stdin and stdout (the pod executor runs it)
   mcp [--node N]                  Serve stdio JSON-RPC MCP tools (factory_outcome, factory_do_<action>, factory_status)
   setup --env E --root D [--role R] [--agent A] [--skills-dir S] [--offline] [--json]
                                   Install the environment's tools under D (or one agent's), and the skills

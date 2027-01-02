@@ -15,7 +15,8 @@ import (
 )
 
 // pushRunBranch pushes the commits of the running agent, if its node publishes them. The driver
-// pushes again after the run, which covers later commits, and it opens the PR.
+// pushes again after the run, which covers later commits, and it opens the PR. A container checkout
+// needs no eng.
 func pushRunBranch(ctx context.Context, eng *core.Engine, def core.Definition, run runtimekit.RunEnv) error {
 	node, ok := def.Workflow.Nodes[run.Node]
 	if !ok || !vcs.NodeOutput(node).Pushes() || run.Branch == "" || run.WorkDir == "" {
