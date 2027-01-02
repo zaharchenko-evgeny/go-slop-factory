@@ -47,8 +47,8 @@ factory trace T-1     # the version of every step
 factory analyze       # nodes by version: success, repeats and time before and after a change
 ```
 
-`factory analyze` compares a node once it ran on two versions. So the retro that proposed a change, or the person who
-merged it, can see whether it helped.
+`factory analyze` compares a node once it ran on two versions, so the retro that proposed a change, or the person who
+merged it, can see whether it helped. A run that a deploy interrupted is `lost` and counts for neither version.
 
 ## Let agents propose, not apply
 

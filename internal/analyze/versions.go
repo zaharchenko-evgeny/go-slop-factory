@@ -14,7 +14,10 @@ type VersionStats struct {
 	Version string    `json:"version"`
 	Since   time.Time `json:"since"` // its first run in the window
 	Runs    int       `json:"runs"`
-	Failed  int       `json:"failed"` // failed or lost
+	Failed  int       `json:"failed"`
+	// Lost counts the runs that ended with their daemon, as when a deploy replaces it. They say nothing
+	// about the version, so no other count or rate but Runs and Usage includes them.
+	Lost int `json:"lost"`
 	// Repeats counts the runs for a task that the node had already worked on.
 	Repeats       int           `json:"repeats"`
 	SuccessRate   float64       `json:"success_rate"`
@@ -32,9 +35,10 @@ func versionStats(runs []run) []VersionStats {
 	seen := map[[2]string]bool{}
 	order := []key{}
 	for _, r := range runs {
+		lost := r.state == core.RunStateLost
 		visit := [2]string{r.node, r.task}
 		repeat := r.task != "" && seen[visit]
-		seen[visit] = true
+		seen[visit] = seen[visit] || !lost
 		if r.version == "" {
 			continue
 		}
@@ -47,6 +51,10 @@ func versionStats(runs []run) []VersionStats {
 		}
 		vs.Runs++
 		addUsage(&vs.Usage, r.usage)
+		if lost {
+			vs.Lost++
+			continue
+		}
 		if repeat {
 			vs.Repeats++
 		}
@@ -64,7 +72,9 @@ func versionStats(runs []run) []VersionStats {
 	out := make([]VersionStats, 0, len(order))
 	for _, k := range order {
 		vs := stats[k]
-		vs.SuccessRate = float64(succeeded[k]) / float64(vs.Runs)
+		if ended := vs.Runs - vs.Lost; ended > 0 {
+			vs.SuccessRate = float64(succeeded[k]) / float64(ended)
+		}
 		vs.P50DurationMs = int64(Percentile(durations[k], 50))
 		out = append(out, *vs)
 	}

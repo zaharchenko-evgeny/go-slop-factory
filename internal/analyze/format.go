@@ -45,8 +45,12 @@ func FormatText(r Report) string {
 	if versions := comparableVersions(r.Versions); len(versions) > 0 {
 		w("\nNodes by version of the definition, oldest first:")
 		for _, v := range versions {
-			w("  %-20s %-22s since %s  runs %3d  ok %3.0f%%  fail %d  repeats %d  p50 %s%s", v.Node, v.Version,
-				v.Since.UTC().Format(time.DateOnly), v.Runs, v.SuccessRate*100, v.Failed, v.Repeats, ms(v.P50DurationMs), formatUsageTag(v.Usage))
+			ok := "  -"
+			if v.Runs > v.Lost {
+				ok = fmt.Sprintf("%3.0f%%", v.SuccessRate*100)
+			}
+			w("  %-20s %-22s since %s  runs %3d  ok %-4s  fail %d  lost %d  repeats %d  p50 %s%s", v.Node, v.Version,
+				v.Since.UTC().Format(time.DateOnly), v.Runs, ok, v.Failed, v.Lost, v.Repeats, ms(v.P50DurationMs), formatUsageTag(v.Usage))
 		}
 	}
 	if len(r.Stages) > 0 {
