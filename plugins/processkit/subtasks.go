@@ -145,6 +145,13 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 	if tf, err := tr.ReadTask(ctx, ref); err != nil || tf.Stage != "" || tf.Closed {
 		return ref, err
 	}
+	if linker, ok := tr.(trackerkit.SubtaskLinker); ok {
+		if parents, ok := disp.Tracker(eff.Target.Tracker); ok {
+			if err := linker.LinkSubtask(ctx, ref.ID, parents, eff.Target.ID); err != nil {
+				return ref, err
+			}
+		}
+	}
 	values, _ := eff.Args["state"].(map[string]any)
 	copies := map[string]any{}
 	for k, v := range values {

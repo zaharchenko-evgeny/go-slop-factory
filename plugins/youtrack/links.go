@@ -84,6 +84,18 @@ func (t *Tracker) createChildren(ctx context.Context, parent string, eff core.Ef
 	return nil
 }
 
+// LinkSubtask implements trackerkit.SubtaskLinker, also between the projects of one YouTrack.
+func (t *Tracker) LinkSubtask(ctx context.Context, child string, on core.Tracker, parent string) error {
+	p, ok := on.(*Tracker)
+	if !ok || p.c.BaseURL != t.c.BaseURL {
+		return nil
+	}
+	if err := t.command(ctx, child, "subtask of "+parent); !trackerkit.Refused(err) {
+		return err
+	}
+	return nil
+}
+
 func (t *Tracker) parkBlocker(ctx context.Context, parent string, eff core.Effect) error {
 	title := trackerkit.Str(eff.Args["title"])
 	if title == "" {

@@ -286,14 +286,17 @@ type AgentSpec struct {
 	Settings  map[string]any        `yaml:"settings,omitempty" json:"settings,omitempty"`
 }
 
-// EnvRuntimeConfig holds the runtimekit-owned keys of an EnvironmentSpec (`mcps`, `env`, `resources`).
+// EnvRuntimeConfig holds the runtimekit-owned keys of an EnvironmentSpec (`description`, `mcps`, `env`, `resources`).
 type EnvRuntimeConfig struct {
+	// Description says what the project is, for whoever chooses where a task goes.
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+
 	MCPs      []string              `yaml:"mcps,omitempty" json:"mcps,omitempty"`
 	Env       map[string]EnvVarSpec `yaml:"env,omitempty" json:"env,omitempty"`
 	Resources string                `yaml:"resources,omitempty" json:"resources,omitempty"`
 }
 
-// EnvironmentRuntime decodes the runtimekit keys (`mcps`, `env`) of an EnvironmentSpec.
+// EnvironmentRuntime decodes the runtimekit keys of an EnvironmentSpec.
 func EnvironmentRuntime(env core.EnvironmentSpec) (EnvRuntimeConfig, error) {
 	var cfg EnvRuntimeConfig
 	if err := env.Decode(&cfg); err != nil {

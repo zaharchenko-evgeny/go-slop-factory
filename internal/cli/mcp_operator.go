@@ -130,19 +130,26 @@ func (o *operator) factory(name string) (string, core.Definition, error) {
 
 // opFactory is a factory as the agent needs it to choose one and to fill in a task.
 type opFactory struct {
-	Name         string    `json:"name"`
-	Description  string    `json:"description,omitempty"`
-	Surface      string    `json:"surface"`
-	Running      bool      `json:"running"`
-	Detail       string    `json:"detail,omitempty"`
-	Tasks        int       `json:"tasks"`
-	Overdue      int       `json:"overdue"`
-	Error        string    `json:"error,omitempty"`
-	Environments []string  `json:"environments"`
-	EntryStage   string    `json:"entry_stage,omitempty"` // where a task starts that names no stage
-	Stages       []opStage `json:"stages"`
-	CanReply     []string  `json:"can_reply"` // the trackers that take an answer of this server
-	Role         string    `json:"operator_role,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	Surface      string          `json:"surface"`
+	Running      bool            `json:"running"`
+	Detail       string          `json:"detail,omitempty"`
+	Tasks        int             `json:"tasks"`
+	Overdue      int             `json:"overdue"`
+	Error        string          `json:"error,omitempty"`
+	Environments []opEnvironment `json:"environments"`
+	EntryStage   string          `json:"entry_stage,omitempty"` // where a task starts that names no stage
+	Stages       []opStage       `json:"stages"`
+	CanReply     []string        `json:"can_reply"` // the trackers that take an answer of this server
+	Role         string          `json:"operator_role,omitempty"`
+}
+
+// opEnvironment is a project of a factory.
+type opEnvironment struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Repos       []string `json:"repos,omitempty"`
 }
 
 type opStage struct {
@@ -159,14 +166,14 @@ func (o *operator) listFactories(ctx context.Context, _ struct{}) (any, error) {
 	out := make([]opFactory, 0, len(ov.Factories))
 	for _, f := range ov.Factories {
 		row := opFactory{Name: f.Name, Description: f.Description, Surface: f.Surface, Running: f.Status.Running, Detail: f.Status.Detail,
-			Tasks: f.Tasks.Total, Overdue: f.Tasks.Overdue, Error: failureOf(f), Environments: []string{}, Stages: []opStage{}, CanReply: []string{}}
+			Tasks: f.Tasks.Total, Overdue: f.Tasks.Overdue, Error: failureOf(f), Environments: []opEnvironment{}, Stages: []opStage{}, CanReply: []string{}}
 		var d cliFactoryDescription
 		if err := o.run(ctx, &d, "", f.Name, "describe"); err != nil {
 			row.Error = strings.TrimPrefix(row.Error+"; "+err.Error(), "; ")
 		}
 		row.EntryStage, row.Role = d.DefaultEntryStage, d.OperatorRole
 		for _, e := range d.Environments {
-			row.Environments = append(row.Environments, e.Name)
+			row.Environments = append(row.Environments, opEnvironment{Name: e.Name, Description: e.Description, Repos: e.Repos})
 		}
 		for _, s := range d.Stages {
 			row.Stages = append(row.Stages, opStage{Name: s.Name, Kind: s.Kind, Step: s.Owner})

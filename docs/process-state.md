@@ -119,11 +119,20 @@ rules:
     do: [{ stage.set: in-dev }]
   - id: finish-split
     on: [stage.changed, schedule.tick]
-    when: task.stage == "split" && holds(subtasks.parts.open.size() == 0)
+    when: task.stage == "split" && holds(subtasks.parts.open.size() == 0) && !holds(subtasks.parts.results.exists(r, r.end == "rejected"))
     do: [{ stage.set: done }]
+  - id: part-rejected
+    on: [stage.changed, schedule.tick]
+    when: task.stage == "split" && holds(subtasks.parts.open.size() == 0) && holds(subtasks.parts.results.exists(r, r.end == "rejected"))
+    do: [{ stage.set: triage }]
 nodes:
   intake:
     outcomes:
+      reject:
+        do:
+          - comment.put: $run.reason
+          - subtask.report: $run.reason
+          - stage.set: rejected
       split:
         do:
           - subtask.start: { parts: $run.parts, stage: triage }
@@ -134,13 +143,19 @@ nodes:
 The agent reports the parts in delivery order, as `{title, body, environment, after}`:
 
 - `environment` opens the part in another project, with its own tracker and repositories. The factory tells the agent
-  which ones there are. Without it, the part stays in the project of the task.
+  which ones there are, with the `description` that `factory.yaml` gives the environment. Without it, the part stays in the project of the task.
 - `after` names earlier parts by their title. They become blockers of the part, which `task.blockers_closed` reads. A
   tracker cannot link to a task of another one, so those are named in the text of the part, as `Starts after web:12.`, and
   `subtasks.earlier` reads them.
 - A list with an unknown project or title is refused as a whole, and the agent can correct it.
 
-The task lists its parts in a comment, and each part names the task it is a part of.
+The task lists its parts in a comment, and each part names the task it is a part of. Where the tracker can, the part is
+also a real subtask: a sub-issue between GitHub repositories of one owner, a "subtask of" link within one YouTrack.
+
+A part that ends as rejected is over, but the task may now miss something. In the process above the reason goes to the
+task with `subtask.report`, and the task goes back to the agent, which splits what is missing again or ends the task.
+A new split replaces the list that the task waits for, and a part that is over cannot be in it. A part that came after the
+rejected one starts all the same, so its agent has to check that what it builds on is there.
 
 ## Keep the task readable
 

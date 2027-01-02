@@ -88,7 +88,7 @@
       ],
       "Environments": [],
       "Filters": null,
-      "When": "task.stage == \"split\" \u0026\u0026 holds(subtasks.parts.open.size() == 0)",
+      "When": "task.stage == \"split\" \u0026\u0026 holds(subtasks.parts.open.size() == 0) \u0026\u0026 !holds(subtasks.parts.results.exists(r, r.end == \"not-actionable\"))",
       "Do": [
         {
           "Kind": "stage.set",
@@ -588,6 +588,37 @@
       ]
     },
     {
+      "ID": "node:intake:outcome:done",
+      "Node": "",
+      "On": [
+        "run.finished"
+      ],
+      "Environments": [
+        "engine"
+      ],
+      "Filters": null,
+      "When": "event.node == \"intake\" \u0026\u0026 event.outcome == \"done\" \u0026\u0026 (event.launch_stage == \"\" || task.stage == event.launch_stage)",
+      "Do": [
+        {
+          "Kind": "comment.upsert",
+          "Target": "",
+          "Args": {
+            "body": "$run.summary",
+            "slot": "intake"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "done"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
       "ID": "node:intake:outcome:investigate",
       "Node": "",
       "On": [
@@ -714,6 +745,14 @@
           "Args": {
             "body": "$run.reason",
             "slot": "reason"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "subtask.report",
+          "Target": "",
+          "Args": {
+            "value": "$run.reason"
           },
           "Expect": {}
         },
@@ -949,6 +988,14 @@
           "Args": {
             "body": "$run.reason",
             "slot": "reason"
+          },
+          "Expect": {}
+        },
+        {
+          "Kind": "subtask.report",
+          "Target": "",
+          "Args": {
+            "value": "$run.reason"
           },
           "Expect": {}
         },
@@ -1268,6 +1315,27 @@
             "recipient": "$task.assignee",
             "text": "$task.title",
             "title": "$task.id"
+          },
+          "Expect": {}
+        }
+      ]
+    },
+    {
+      "ID": "part-rejected",
+      "Node": "",
+      "On": [
+        "schedule.tick",
+        "stage.changed"
+      ],
+      "Environments": [],
+      "Filters": null,
+      "When": "task.stage == \"split\" \u0026\u0026 holds(subtasks.parts.open.size() == 0) \u0026\u0026 holds(subtasks.parts.results.exists(r, r.end == \"not-actionable\"))",
+      "Do": [
+        {
+          "Kind": "stage.set",
+          "Target": "",
+          "Args": {
+            "value": "triage"
           },
           "Expect": {}
         }

@@ -214,7 +214,7 @@ const elicits = `{"elicitation":{"form":{}}}`
 func TestOperatorAsksThePersonBeforeADecision(t *testing.T) {
 	writeOperatorFactory(t)
 	c := startOperator(t, elicits, "decline")
-	c.expect(false, "list_factories", `{}`, `"name":"shop"`, `"description":"The web shop."`, `"environments":["app"]`, `"name":"approval"`, `"can_reply":["local"]`, `"operator_role":"Write like a pirate."`)
+	c.expect(false, "list_factories", `{}`, `"name":"shop"`, `"description":"The web shop."`, `"environments":[{"name":"app"}]`, `"name":"approval"`, `"can_reply":["local"]`, `"operator_role":"Write like a pirate."`)
 	ref := createdRef(t, c.expect(false, "submit_tasks", `{"tasks":[{"title":"Checkout","body":"@/etc/hostname","stage":"questions"}]}`, `"stage":"questions"`))
 	arg := func(rest string) string { return `{"ref":"` + ref + `"` + rest + `}` }
 

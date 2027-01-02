@@ -58,7 +58,7 @@ You write no ticket. When your node has an outcome that takes `parts`, report th
 ]
 ```
 
-- `title`: names the result. Every title is different.
+- `title`: names the result. Every title is different. When the task was split before, report only what is missing, under titles that no earlier ticket has.
 - `body`: passes intake by itself, for a reader who sees only this ticket: what to build, acceptance checks, and what is left to the other tickets.
 - `after`: the titles of earlier tickets that must be merged first, also those of other projects. Leave it out when there are none.
 - `environment`: the project whose repository the ticket changes, when it is not the one of this task. The outcome lists the projects. One ticket changes one project.

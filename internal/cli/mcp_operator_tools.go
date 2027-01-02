@@ -39,7 +39,7 @@ func (o *operator) tools() []mcpTool {
 	factory := str("name from list_factories; may be left out when there is only one")
 	ref := str("ref of the task, such as local:T-1")
 	return []mcpTool{
-		operatorTool("list_factories", "List the factories: what each is for, whether it runs, its environments and stages. Use it to choose where a task goes.",
+		operatorTool("list_factories", "List the factories: what each is for, whether it runs, its environments, which are the projects, and its stages. Use it to choose where a task goes.",
 			map[string]any{}, nil, o.listFactories),
 		operatorTool("list_tasks", "List the open tasks with their stage and what each waits for. waiting_on.who is person, agent, factory or condition.",
 			map[string]any{"factory": str("only this factory")}, nil, o.listTasks),

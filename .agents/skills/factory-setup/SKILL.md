@@ -58,7 +58,7 @@ Then apply the interview answers:
 - Give every outcome an agent can report an entry under its node's `outcomes`. Put an effect that it needs on the way, such as a progress comment, a memory entry or a new task, under `actions`: the agent applies it with `factory do <action>` and goes on working.
 - To let an agent ask another process, such as an update of the documentation, give its node an action with `subtask.start`, and end that process with `subtask.report`. See `docs/process-state.md`.
 - To let an agent split a big task, give its node an outcome with `subtask.start: { parts: $run.parts, stage: <first stage> }`, and say in its role when and how to split. See `docs/process-state.md`.
-- For several projects with one process, declare one environment for each, with its own tracker and repositories, under the same `workflow.yaml`. A part of a split task may go to any of them.
+- For several projects with one process, declare one environment for each, with its own tracker and repositories, under the same `workflow.yaml`. Give each a `description` of one sentence: the agents and the operator choose by it where a task goes. A part of a split task may go to any of them.
 - Do not build a way to call agents: in a step of a group, `/dev <what to do>` already takes the outcome that leads to `dev`, and the agent of the step reads every other reply. See `docs/groups.md`.
 - Pass single dotted `$path` expressions in effect arguments (for example `"$task.title"` or `"$run.summary"`). Mixed strings such as `"$task.id: $task.title"` are not interpolated and resolve to empty.
 - Pair each `stages.waiting.<name>.wait` condition with a `rules:` entry on its wake event (for example `comment.by_person` or `label.added`) to transition the task to its next stage.

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -97,6 +98,9 @@ func (h handler) startParts(ctx context.Context, disp core.EffectDispatcher, eff
 		if err != nil {
 			return fmt.Errorf("part %q: %w", p.title, err)
 		}
+		if err := h.refuseFinished(ctx, disp, ref); err != nil {
+			return fmt.Errorf("part %q: %w", p.title, err)
+		}
 		refs[p.title] = ref
 		lines = append(lines, address(ctx, disp, ref, trackerkit.RefText(ref, eff.Target.Tracker))+" "+p.title)
 	}
@@ -105,6 +109,17 @@ func (h handler) startParts(ctx context.Context, disp core.EffectDispatcher, eff
 		return err
 	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|parts", Kind: trackerkit.EffectCommentUpsert, Target: eff.Target, Args: map[string]any{"slot": slotParts, "body": list}})
+}
+
+// refuseFinished refuses a part that an earlier split opened and that is over. To list it again would end
+// the wait at once, and with a rejected part the task would go back to the agent for ever.
+func (h handler) refuseFinished(ctx context.Context, disp core.EffectDispatcher, ref core.TaskRef) error {
+	tr, _ := disp.Tracker(ref.Tracker)
+	tf, err := tr.ReadTask(ctx, ref)
+	if err == nil && (tf.Closed || h.cw.IsFinalStage(tf.Stage)) {
+		err = fmt.Errorf("%s has this title and is over: leave it out, or give what is still missing a title of its own", ref)
+	}
+	return err
 }
 
 // link writes a reference to ref for people who read it on tracker home. Trackers make a link of their own
@@ -180,13 +195,16 @@ func Expand(def *core.Definition) {
 	}
 	var projects []string
 	for _, name := range slices.Sorted(maps.Keys(envs)) {
-		text := "`" + name + "`"
+		text := "\n  - `" + name + "`"
 		var repos []string
 		for _, r := range envs[name].Repos {
 			repos = append(repos, r.Name)
 		}
 		if len(repos) > 0 {
 			text += " (" + strings.Join(repos, ", ") + ")"
+		}
+		if rt, err := runtimekit.EnvironmentRuntime(envs[name]); err == nil && rt.Description != "" {
+			text += ": " + rt.Description
 		}
 		projects = append(projects, text)
 	}
@@ -195,7 +213,7 @@ func Expand(def *core.Definition) {
 		spec.Outcomes = maps.Clone(spec.Outcomes)
 		for key, o := range spec.Outcomes {
 			if slices.ContainsFunc(o.Do, splits) {
-				o.Description = strings.TrimSpace(o.Description + " A part goes to this project, or to another one with `environment`: " + strings.Join(projects, ", ") + ".")
+				o.Description = strings.TrimSpace(o.Description + " A part goes to this project, or to another one with `environment`:" + strings.Join(projects, ""))
 				spec.Outcomes[key] = o
 			}
 		}

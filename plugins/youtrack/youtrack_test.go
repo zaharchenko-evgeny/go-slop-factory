@@ -3,6 +3,7 @@ package youtrack
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -584,6 +585,26 @@ func TestIssueCreateAndBlockerPark(t *testing.T) {
 		t.Fatal("blocker resolved")
 	}
 	_ = p
+}
+
+func TestLinkSubtaskUsesTheLinkOfYouTrack(t *testing.T) {
+	f, tr := newFake(t, nil)
+	f.add("parent", nil)
+	f.add("part", nil)
+	web, err := New("web", trackerkit.Config{Adapter: adapter, URL: tr.c.BaseURL, Project: "WEB", TokenEnv: "YT_TEST_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := New("other", trackerkit.Config{Adapter: adapter, URL: "http://127.0.0.1:1", Project: "X", TokenEnv: "YT_TEST_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(elsewhere.LinkSubtask(t.Context(), "PRJ-2", tr, "PRJ-1"), web.LinkSubtask(t.Context(), "PRJ-2", tr, "PRJ-1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := trackerkit.ReadTaskData(read(t, tr, "PRJ-1")).Children; !reflect.DeepEqual(got, []string{"PRJ-2"}) {
+		t.Fatalf("children = %v, want the one link within the same YouTrack", got)
+	}
 }
 
 func TestPollEmitsStageAndHumanCommentEvents(t *testing.T) {

@@ -27,6 +27,9 @@ func BuildFactoryInfo(cw *core.CompiledWorkflow) FactoryInfo {
 			VCS:     e.VCS,
 			Repos:   []string{},
 		}
+		if rt, err := runtimekit.EnvironmentRuntime(e); err == nil {
+			env.Description = rt.Description
+		}
 		if len(e.Scope) > 0 {
 			env.Scope = maps.Clone(e.Scope)
 		}

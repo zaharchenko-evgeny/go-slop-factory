@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,4 +70,22 @@ func (t *Tracker) findTask(ctx context.Context, marker string) (core.TaskRef, bo
 		}
 	}
 	return core.TaskRef{Tracker: t.name, ID: strconv.Itoa(first)}, first != 0, nil
+}
+
+// LinkSubtask implements trackerkit.SubtaskLinker with a sub-issue. GitHub allows that between the
+// repositories of one owner, and refuses an issue that has a parent already.
+func (t *Tracker) LinkSubtask(ctx context.Context, child string, on core.Tracker, parent string) error {
+	p, ok := on.(*Tracker)
+	if !ok || p.c.BaseURL != t.c.BaseURL {
+		return nil
+	}
+	is, err := t.issue(ctx, child)
+	if err != nil {
+		return err
+	}
+	_, err = p.c.Do(ctx, http.MethodPost, p.path("/issues/%s/sub_issues", url.PathEscape(parent)), map[string]any{"sub_issue_id": is.ID}, nil)
+	if trackerkit.Refused(err) {
+		return nil
+	}
+	return err
 }

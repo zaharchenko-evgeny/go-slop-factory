@@ -88,9 +88,16 @@ rules:
 
   - id: finish-split
     on: [stage.changed, schedule.tick]
-    when: 'task.stage == "split" && holds(subtasks.parts.open.size() == 0)'
+    when: 'task.stage == "split" && holds(subtasks.parts.open.size() == 0) && !holds(subtasks.parts.results.exists(r, r.end == "not-actionable"))'
     do:
       - stage.set: done
+
+  # A part that was rejected leaves a gap, and its reason is on the task: the router decides what follows.
+  - id: part-rejected
+    on: [stage.changed, schedule.tick]
+    when: 'task.stage == "split" && holds(subtasks.parts.open.size() == 0) && holds(subtasks.parts.results.exists(r, r.end == "not-actionable"))'
+    do:
+      - stage.set: triage
 
   - id: run-failed-to-blocked
     on: [run.finished]
@@ -199,6 +206,11 @@ nodes:
           - subtask.start: { parts: "$run.parts", stage: triage }
           - comment.upsert: { slot: intake, body: "$run.summary" }
           - stage.set: split
+      done:
+        description: The task was split before, and its parts deliver what it asks for.
+        do:
+          - comment.upsert: { slot: intake, body: "$run.summary" }
+          - stage.set: done
       investigate:
         do:
           - comment.upsert: { slot: intake, body: "$run.summary" }
@@ -210,6 +222,7 @@ nodes:
       reject:
         do:
           - comment.put: { slot: reason, body: "$run.reason" }
+          - subtask.report: "$run.reason"
           - stage.set: not-actionable
 
   investigate:
@@ -240,6 +253,7 @@ nodes:
       reject:
         do:
           - comment.put: { slot: reason, body: "$run.reason" }
+          - subtask.report: "$run.reason"
           - stage.set: not-actionable
 
   # Implements and pushes the task branch (no PR yet until local Opus review approves).

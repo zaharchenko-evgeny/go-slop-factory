@@ -16,7 +16,7 @@ const twoProjects = `
 name: f
 surface: local
 trackers: { a: { adapter: markdown, path: a }, w: { adapter: markdown, path: w } }
-environments: { api: { tracker: a }, web: { tracker: w } }
+environments: { api: { tracker: a, description: The server. }, web: { tracker: w } }
 agents: { dev: { harness: claude } }
 `
 
@@ -58,7 +58,7 @@ func TestPartsGoToOtherProjectsAndKeepTheirOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := def.Workflow.Nodes["intake"].Outcomes["split"].Description; !strings.Contains(text, "`api`, `web`") {
+	if text := def.Workflow.Nodes["intake"].Outcomes["split"].Description; !strings.Contains(text, "`api`: The server.\n  - `web`") {
 		t.Errorf("the agent does not learn the projects: %q", text)
 	}
 	cw, err := core.Compile(def, reg)
@@ -138,5 +138,17 @@ func TestPartsGoToOtherProjectsAndKeepTheirOrder(t *testing.T) {
 	}
 	if got := strings.Trim(strings.Join(order, ","), ","); !strings.HasPrefix(got, "Store") || strings.Index(got, "Show") > strings.Index(got, "Clean") || !strings.HasSuffix(got, "Big") || len(open()) != 0 {
 		t.Errorf("order %q, still open %v", got, open())
+	}
+
+	// Split again, a part that is over does not count as new work, and the task waits for the new part only.
+	tr, _ := eng.Tracker("a")
+	if err := tr.Apply(t.Context(), core.Effect{Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", Tracker: "a", ID: "1"}, Args: map[string]any{"value": "triage"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := report(store); err == nil || !strings.Contains(err.Error(), "is over") || read(big).Stage != "triage" {
+		t.Errorf("a finished part was taken again: %v", err)
+	}
+	if err := report(map[string]any{"title": "Rest"}); err != nil || read(big).Stage != "split" || len(open()) != 1 {
+		t.Errorf("second split: %v, open %v", err, open())
 	}
 }
