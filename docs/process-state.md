@@ -102,6 +102,34 @@ The agent calls `factory do update-docs --summary "..."`. The subtask is a task 
 and limits. In BPMN, draw the other process beside the first one and put `actions` and `subtask.report` under
 the nodes of its steps in `workflow.yaml`. To wait for the result, draw a [call activity](bpmn.md#subtasks) instead.
 
+## Let an agent split a task
+
+Whether and how a task is split is up to the agent, so the rules for it belong in its role. The workflow only
+says where the parts start and that the task waits for them:
+
+```yaml
+stages:
+  waiting:
+    split: { wait: task.children_closed }
+rules:
+  - id: finish-split
+    on: [stage.changed, schedule.tick]
+    when: task.stage == "split" && task.children_closed
+    do: [{ stage.set: done }]
+nodes:
+  intake:
+    outcomes:
+      split:
+        do:
+          - issue.create: { children: $run.children, stage: triage }
+          - comment.put: $run.summary
+          - stage.set: split
+```
+
+The agent reports the parts in delivery order, as `{title, body, after}`. `after` names earlier parts by their title, and
+becomes a link that `task.blockers_closed` reads. A list with an unknown or a repeated title is refused as a whole, and
+the agent can correct it. The parts stay in the tracker of the task. For another environment, use `subtask.start`.
+
 ## Keep the task readable
 
 - `state.set` replaces the old value. For a log that people follow, add a `comment.put` with a sentence,

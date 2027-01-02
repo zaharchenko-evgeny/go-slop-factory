@@ -135,11 +135,16 @@ func checkStage(cw *core.CompiledWorkflow, stage string) error {
 	return nil
 }
 
-// validateTaskCreate refuses a task.create whose title or stage is missing or wrong before an event meets it.
+// validateTaskCreate refuses a task.create or issue.create whose title or stage is missing or wrong before an event meets it.
 func validateTaskCreate(cw *core.CompiledWorkflow) []error {
 	var errs []error
 	for _, rule := range cw.Rules {
 		for _, eff := range rule.Do {
+			if stage := Str(eff.Args["stage"]); eff.Kind == EffectIssueCreate && stage != "" {
+				if _, ok := cw.Stages[stage]; !ok {
+					errs = append(errs, fmt.Errorf("rule %q: issue.create: unknown stage %q", rule.ID, stage))
+				}
+			}
 			if eff.Kind != EffectTaskCreate {
 				continue
 			}

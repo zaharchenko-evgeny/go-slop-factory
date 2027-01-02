@@ -12,10 +12,8 @@ import (
 
 // createCases runs the CreateTask conformance cases, each on a fresh harness.
 func createCases(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
+	splitCase(t, newOne, opts)
 	ctx := context.Background()
-	eff := func(kind, id string, args map[string]any) core.Effect {
-		return core.Effect{Key: kind + id, Kind: kind, Target: core.Ref{Kind: "task", Tracker: opts.TrackerName, ID: id}, Args: args}
-	}
 	t.Run("create task picks unused id and stores stage, labels, fields", func(t *testing.T) {
 		h := newOne(t)
 		c, ok := h.Tracker.(core.TaskCreator)
@@ -69,6 +67,11 @@ func createCases(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
 	})
 
 	keyCase(t, newOne)
+	blockedCase(t, newOne, opts)
+}
+
+func blockedCase(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
+	ctx := context.Background()
 	t.Run("create task with blocked_by keeps the edge open until the blocker closes", func(t *testing.T) {
 		h := newOne(t)
 		c, ok := h.Tracker.(core.TaskCreator)
@@ -85,9 +88,37 @@ func createCases(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
 		if got := ti(readFacts(t, h, ref.ID)).Blockers; !slices.Equal(got, []string{opts.TaskID}) {
 			t.Fatalf("blockers = %v, want [%s]", got, opts.TaskID)
 		}
-		applyEffect(t, h, eff(core.EffectStageSet, opts.TaskID, map[string]any{"value": "done"}))
+		applyEffect(t, h, core.Effect{Key: "done", Kind: core.EffectStageSet, Target: core.Ref{Kind: "task", Tracker: opts.TrackerName, ID: opts.TaskID}, Args: map[string]any{"value": "done"}})
 		if !ti(readFacts(t, h, ref.ID)).BlockersClosed {
 			t.Fatal("blockers_closed must become true once the blocker closes")
+		}
+	})
+}
+
+func splitCase(t *testing.T, newOne func(*testing.T) Harness, opts Options) {
+	ctx := context.Background()
+	t.Run("issue.create starts the children in a stage and keeps their order", func(t *testing.T) {
+		h := newOne(t)
+		split := func(children ...any) core.Effect {
+			return core.Effect{Key: "split", Kind: trackerkit.EffectIssueCreate, Target: core.Ref{Kind: "task", Tracker: opts.TrackerName, ID: opts.TaskID},
+				Args: map[string]any{"stage": "in-progress", "children": children}}
+		}
+		first := map[string]any{"title": "First part", "body": "a"}
+		second := map[string]any{"title": "Second part", "after": []any{"First part"}}
+		for name, children := range map[string][]any{"unknown": {second}, "later": {second, first}, "no title": {first, map[string]any{"body": "b"}}, "same title": {first, first}, "none": {}} {
+			if err := h.Tracker.Apply(ctx, split(children...)); err == nil {
+				t.Errorf("%s: a wrong list was accepted", name)
+			}
+		}
+		applyEffect(t, h, split(first, second))
+		applyEffect(t, h, split(first, second))
+		kids := ti(readFacts(t, h, opts.TaskID)).Children
+		if len(kids) != 2 {
+			t.Fatalf("children = %v, want the two of the right list, once", kids)
+		}
+		a, b := readFacts(t, h, kids[0]), readFacts(t, h, kids[1])
+		if a.Title != "First part" || a.Stage != "in-progress" || !ti(a).BlockersClosed || b.Stage != "in-progress" || !slices.Equal(ti(b).Blockers, kids[:1]) || ti(b).BlockersClosed {
+			t.Fatalf("children: %+v\n%+v", a, b)
 		}
 	})
 }

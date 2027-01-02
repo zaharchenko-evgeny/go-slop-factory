@@ -120,7 +120,13 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 			return core.TaskRef{}, fmt.Errorf("tracker %s task %q: %w", b.name, id, err)
 		}
 	}
-	now := b.Now()
+	if err := b.store.Save(ctx, b.newTask(id, spec, b.Now())); err != nil {
+		return core.TaskRef{}, err
+	}
+	return core.TaskRef{Tracker: b.name, ID: id}, nil
+}
+
+func (b *Base) newTask(id string, spec core.NewTaskSpec, now time.Time) *Task {
 	t := &Task{
 		ID: id, Title: spec.Title, Body: spec.Body, Key: spec.Key,
 		Labels:    append([]string(nil), spec.Labels...),
@@ -138,10 +144,7 @@ func (b *Base) CreateTask(ctx context.Context, spec core.NewTaskSpec) (core.Task
 			t.State = st
 		}
 	}
-	if err := b.store.Save(ctx, t); err != nil {
-		return core.TaskRef{}, err
-	}
-	return core.TaskRef{Tracker: b.name, ID: t.ID}, nil
+	return t
 }
 
 func (b *Base) get(ctx context.Context, id string) (*Task, error) {
@@ -367,37 +370,31 @@ func (b *Base) newChildID(ctx context.Context, parent, kind string) (string, err
 	}
 }
 
-// findChild returns an existing linked task with title, making creation idempotent.
-func (b *Base) findChild(ctx context.Context, ids []string, title string) bool {
+// findChild returns the ID of the linked task with title, which makes creation idempotent.
+func (b *Base) findChild(ctx context.Context, ids []string, title string) string {
 	for _, id := range ids {
 		if c, err := b.store.Load(ctx, id); err == nil && c.Title == title {
-			return true
+			return id
 		}
 	}
-	return false
+	return ""
 }
 
 func (b *Base) createChildren(ctx context.Context, parent *Task, eff core.Effect, now time.Time) error {
-	specs := ChildSpecs(eff.Args)
-	if len(specs) == 0 {
-		return fmt.Errorf("issue.create requires a title or children")
+	specs, err := ChildSpecs(eff.Args)
+	if err != nil {
+		return err
 	}
+	ids := map[string]string{}
 	for _, s := range specs {
-		if b.findChild(ctx, parent.Children, s.Title) {
+		if ids[s.Title] = b.findChild(ctx, parent.Children, s.Title); ids[s.Title] != "" {
 			continue
 		}
 		id, err := b.newChildID(ctx, parent.ID, "c")
 		if err != nil {
 			return err
 		}
-		c := &Task{
-			ID: id, Title: s.Title, Body: s.Body,
-			Labels: append([]string(nil), s.Labels...), Fields: core.CloneMap(s.Fields),
-			UpdatedAt: now,
-		}
-		if c.Fields == nil {
-			c.Fields = map[string]string{}
-		}
+		c := b.newTask(id, s.Task(ids), now)
 		// Children inherit the parent's scope fields so they stay in the same environment.
 		for k, v := range parent.Fields {
 			if _, ok := c.Fields[k]; !ok {
@@ -407,7 +404,8 @@ func (b *Base) createChildren(ctx context.Context, parent *Task, eff core.Effect
 		if err := b.store.Save(ctx, c); err != nil {
 			return err
 		}
-		parent.Children = append(parent.Children, c.ID)
+		ids[s.Title] = id
+		parent.Children = append(parent.Children, id)
 	}
 	return nil
 }
@@ -417,7 +415,7 @@ func (b *Base) parkBlocker(ctx context.Context, t *Task, eff core.Effect, now ti
 	if title == "" {
 		title = "Blocker for " + t.ID
 	}
-	if !b.findChild(ctx, t.Blockers, title) {
+	if b.findChild(ctx, t.Blockers, title) == "" {
 		body := Str(eff.Args["body"])
 		if body == "" {
 			body = Str(eff.Args["reason"])

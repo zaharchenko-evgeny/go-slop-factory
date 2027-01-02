@@ -88,15 +88,6 @@ type Lesson struct {
 	Evidence string `json:"evidence,omitempty" yaml:"evidence,omitempty"`
 }
 
-// ChildIssueSpec describes a split child or follow-up ticket to create.
-type ChildIssueSpec struct {
-	Title  string            `json:"title" yaml:"title"`
-	Body   string            `json:"body" yaml:"body"`
-	Repo   string            `json:"repo,omitempty" yaml:"repo,omitempty"`
-	Labels []string          `json:"labels,omitempty" yaml:"labels,omitempty"`
-	Fields map[string]string `json:"fields,omitempty" yaml:"fields,omitempty"`
-}
-
 // Plugin registers the issue-tracker domain kit: tracker EffectSpecs and EventSpecs, hasLabel/hasPrefix CEL
 // macros, labels CEL var, label.added probe kind, comment.by_person wait-wake event, state_rules reconcile hook.
 func Plugin() core.Plugin { return plugin{} }
