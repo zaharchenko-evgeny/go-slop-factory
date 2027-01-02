@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -330,5 +331,33 @@ func TestMergeCommitUsesLocalGitConfig(t *testing.T) {
 	got := sh(t, filepath.Join(e.base, "proj.git"), "log", "-1", "--format=%an|%ae|%cn|%ce", "main")
 	if want := "Local Dev|local@example.com|Local Dev|local@example.com"; got != want {
 		t.Fatalf("merge commit identity = %q, want %q", got, want)
+	}
+}
+
+// Two versions of a running factory, or the daemon and a command, each have an adapter of their own.
+func TestAdaptersOfOneRepositoryKeepEachOthersPullRequests(t *testing.T) {
+	e := newEnv(t)
+	branches := []string{"b1", "b2", "b3", "b4", "b5", "b6"}
+	var wg sync.WaitGroup
+	for _, b := range branches {
+		e.commitOn(b, b+".txt", b)
+	}
+	for _, b := range branches {
+		v, err := New("local", vcs.Config{Adapter: adapter, BaseDir: e.base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eff := e.eff(vcs.EffectPROpen, b, map[string]any{"title": b, "base": "main"}, nil)
+		wg.Go(func() {
+			if err := v.Apply(context.Background(), eff); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for _, b := range branches {
+		if pr, err := e.v.ReadPR(context.Background(), e.repo, b); err != nil || pr == nil {
+			t.Errorf("pull request of %s = %v, %v", b, pr, err)
+		}
 	}
 }

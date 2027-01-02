@@ -8,7 +8,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
@@ -112,10 +111,10 @@ func resolveSurfaceConfig(def core.Definition, override string) (string, core.Su
 	return name, sc
 }
 
-// openFactory loads def, compiles workflow, constructs the Engine, resolves effective surface
+// openFactory loads the running version of the definition, compiles workflow, constructs the Engine, resolves effective surface
 // config (honoring --surface), and opens the journal if it already exists.
 func (a *App) openFactory(ctx context.Context, dir, surfaceOverride string) (*openedFactory, error) {
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit/kittest"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/sqlite"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/surfaces/kubernetes"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -674,5 +675,24 @@ func TestValidateChecksThePodContract(t *testing.T) {
 				t.Fatalf("Plan = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestApplyShipsTheVersionOfTheDefinition(t *testing.T) {
+	kube := &fakeKube{reply: cluster("")}
+	s, def := newSurface(t, kube, nil)
+	kittest.Git(t, def.Dir, "init", "-q")
+	kittest.Git(t, def.Dir, "add", "-A")
+	kittest.Git(t, def.Dir, "commit", "-q", "-m", "one")
+	head := strings.TrimSpace(kittest.Git(t, def.Dir, "rev-parse", "--short=12", "HEAD"))
+	plan, err := s.Plan(context.Background(), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(context.Background(), def, plan); err != nil {
+		t.Fatal(err)
+	}
+	if applied := strings.Join(kube.stdin, "\n"); !strings.Contains(applied, core.VersionFile) || !strings.Contains(applied, head) {
+		t.Fatalf("the applied manifests do not name version %s", head)
 	}
 }

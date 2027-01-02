@@ -20,8 +20,9 @@ var active sync.Map
 
 // Serve runs the poll + reconcile loop in this process until ctx ends, SIGINT/SIGTERM/SIGHUP arrives
 // or StopLoop is called. It holds the state lock for the whole loop, so a second Serve on the
-// same state directory fails.
-func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
+// same state directory fails. With opts.Update it changes over to a newer version of the definition
+// while it runs; see upgrade.
+func (s *Runtime) Serve(ctx context.Context, def core.Definition, opts core.StartOpts) error {
 	cw, err := s.Validate(def)
 	if err != nil {
 		return err
@@ -44,11 +45,15 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 	defer lock.Release()
 	touchHeartbeat(sd.File(HeartbeatFile))
 
-	d, err := s.newDriver(ctx, def, cw, sd)
+	j, err := s.OpenJournal(sd)
 	if err != nil {
 		return err
 	}
-	defer d.close(ctx)
+	defer j.Close()
+	d, err := s.newDriverOn(ctx, def, cw, sd, j, core.NewDeliveries(j))
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -57,41 +62,32 @@ func (s *Runtime) Serve(ctx context.Context, def core.Definition) error {
 	active.Store(sd.Root(), cancel)
 	defer active.Delete(sd.Root())
 
-	s.logf("started %s (surface=%s poll=%s reconcile=%s) — press Esc or Ctrl-C to stop", def.Factory.Name, s.name, interval, reconcileInterval)
+	s.logf("started %s (surface=%s poll=%s reconcile=%s%s) — press Esc or Ctrl-C to stop", def.Factory.Name, s.name, interval, reconcileInterval, versionTag(def))
 	d.recoverStale(ctx, nil)
-	l := &loop{
-		d:                 d,
-		pollInterval:      interval,
-		reconcileInterval: reconcileInterval,
-		inflight:          map[string]bool{},
-		queued:            map[string][]*core.Delivery{},
-		since:             map[string]time.Time{},
-		lastReconcile:     map[string]time.Time{},
-		backoff:           map[string]taskBackoff{},
-		active:            map[string][]core.TaskRef{},
-		polled:            map[core.TaskRef]bool{},
-		changedAt:         map[core.TaskRef]time.Time{},
-		logged:            map[string]string{},
-		graphBusy:         map[string]bool{},
-	}
-	l.startSources(ctx)
-	l.pass(ctx, true)
+	u := &upgrade{update: opts.Update, sd: sd, done: make(chan candidate, 1), loop: newLoop(d, interval, reconcileInterval)}
+	u.record(nil)
+	u.loop.startSources(ctx)
+	u.loop.pass(ctx, true)
 	touchHeartbeat(sd.File(HeartbeatFile))
-	t := time.NewTicker(interval)
+	t := time.NewTimer(interval)
 	defer t.Stop()
 loop:
 	for {
 		select {
 		case <-ctx.Done():
 			break loop
+		case c := <-u.done:
+			u.finish(ctx, c)
 		case <-t.C:
 			touchHeartbeat(sd.File(HeartbeatFile))
-			l.pass(ctx, false)
+			u.loop.pass(ctx, false)
+			u.look(ctx)
 			touchHeartbeat(sd.File(HeartbeatFile))
+			t.Reset(u.loop.pollInterval)
 		}
 	}
 	s.logf("stopping %s...", def.Factory.Name)
-	l.wg.Wait()
+	u.close(ctx)
 	return nil
 }
 

@@ -12,7 +12,6 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/statekit"
 )
@@ -26,7 +25,7 @@ func (a *App) cmdUI(ctx context.Context, dir, surfaceOverride string, args []str
 	if err := fs.Parse(args); err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	def, err := plugins.LoadDefinition(a.Reg, dir)
+	def, err := a.loadRunning(dir)
 	if err != nil {
 		return err
 	}

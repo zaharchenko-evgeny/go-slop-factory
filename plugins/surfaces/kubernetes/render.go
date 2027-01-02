@@ -12,6 +12,7 @@ import (
 	"slices"
 	"text/template"
 
+	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/kubekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 )
@@ -105,10 +106,14 @@ func Selector(factory string) string {
 }
 
 // DefinitionDigest is a stable digest of the definition files. A changed definition changes the pod
-// template annotation, which rolls the pod.
+// template annotation, which rolls the pod. Its version file does not count: it names the commit, and
+// the same files under another commit are the same definition.
 func DefinitionDigest(files map[string][]byte) string {
 	h := sha256.New()
 	for _, p := range slices.Sorted(maps.Keys(files)) {
+		if p == core.VersionFile {
+			continue
+		}
 		fmt.Fprintf(h, "%d:%s\n%d:", len(p), p, len(files[p]))
 		h.Write(files[p])
 		h.Write([]byte{'\n'})

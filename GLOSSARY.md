@@ -6,6 +6,8 @@ Terms as they appear in `core/` and in `factory.yaml` / `workflow.yaml`. Code na
 
 **Definition.** The loaded pair of `factory.yaml` and `workflow.yaml` in one directory (`core.Definition`). Hosts load definitions with `plugins.LoadDefinition(dir)` (which defaults the `local` tracker), while `core.LoadDefinition(dir)` performs pure loading with no plugin defaults.
 
+**Version.** One state of the definition, named by the last commit that changed it (`Definition.Version`). A local daemon runs a copy of it (`Definition.Dir`) while the tracker files and the git identity come from the checkout (`Definition.Home`). Each run record names its version. See [docs/versions.md](docs/versions.md).
+
 **Environment.** A named set of repository checkouts where agents run. `EnvironmentSpec` lists `repos`; at most one repo may have `write: true`. It also names a `tracker`, a `vcs`, a `scope`, and a `network` policy. Other keys belong to the plugin that reads them and are decoded with `EnvironmentSpec.Decode`: `ci` (`plugins/vcs`, exposed as `pr.ci_mode`) and `vm` (the `air` surface).
 
 **Workspace.** A prepared multi-repo directory for one run: a root, an agent working directory, and one path per repo. `runtimekit.Workspace` is made by a `runtimekit.Executor` from a `runtimekit.WorkspaceSpec`.

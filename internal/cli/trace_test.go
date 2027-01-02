@@ -48,7 +48,7 @@ func TestTraceShowsHowAStepCameToItsOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trace: %v\n%s", err, errOut)
 	}
-	for _, want := range []string{"1. implement (stage in-dev): succeeded, outcome done", "Bash x1", "outcome done: stage.set review", "tests pass"} {
+	for _, want := range []string{"1. implement (stage in-dev): succeeded, outcome done", "Bash x1", "outcome done: stage.set review", "tests pass", "definition abc123"} {
 		if !strings.Contains(short, want) {
 			t.Errorf("trace lacks %q:\n%s", want, short)
 		}

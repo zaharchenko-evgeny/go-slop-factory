@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	model       TEXT NOT NULL DEFAULT '',
 	harness     TEXT NOT NULL DEFAULT '',
 	executor    TEXT NOT NULL DEFAULT '',
+	version     TEXT NOT NULL DEFAULT '',
 	start_key   TEXT NOT NULL DEFAULT '',
 	state       TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
@@ -140,7 +141,7 @@ const schemaCurrent = `SELECT
 	AND (SELECT COUNT(*) FROM sqlite_master WHERE
 		type = 'table' AND name IN ('runs', 'events', 'applied_effects', 'decisions', 'task_limit_resets', 'stage_entries') OR
 		type = 'index' AND name IN ('runs_one_active_per_task_node', 'runs_task', 'runs_one_run_per_start_key', 'events_pending', 'task_limit_resets_task')) = 11
-	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'session_id', 'branch')) = 11
+	AND (SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name IN ('start_key', 'stage', 'agent', 'model', 'harness', 'input_tokens', 'output_tokens', 'cache_tokens', 'cost_usd', 'session_id', 'branch', 'version')) = 12
 	AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('runs_one_active_per_task', 'runs_pending_completion', 'inbox', 'outbox'))`
 
 // initSchema creates or migrates the schema and switches to WAL unless both are current. It runs
@@ -227,6 +228,7 @@ func migrate(ctx context.Context, conn *sql.Conn) error {
 			{"harness", "TEXT NOT NULL DEFAULT ''"},
 			{"session_id", "TEXT NOT NULL DEFAULT ''"},
 			{"branch", "TEXT NOT NULL DEFAULT ''"},
+			{"version", "TEXT NOT NULL DEFAULT ''"},
 			{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 			{"cache_tokens", "INTEGER NOT NULL DEFAULT 0"},

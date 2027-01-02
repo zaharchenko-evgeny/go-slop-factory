@@ -42,6 +42,13 @@ func FormatText(r Report) string {
 				ms(n.P50DurationMs), ms(n.P90DurationMs), formatUsageTag(n.Usage), outcomes(n.Outcomes))
 		}
 	}
+	if versions := comparableVersions(r.Versions); len(versions) > 0 {
+		w("\nNodes by version of the definition, oldest first:")
+		for _, v := range versions {
+			w("  %-20s %-22s since %s  runs %3d  ok %3.0f%%  fail %d  repeats %d  p50 %s%s", v.Node, v.Version,
+				v.Since.UTC().Format(time.DateOnly), v.Runs, v.SuccessRate*100, v.Failed, v.Repeats, ms(v.P50DurationMs), formatUsageTag(v.Usage))
+		}
+	}
 	if len(r.Stages) > 0 {
 		w("\nStages (time before leaving):")
 		for _, s := range r.Stages {

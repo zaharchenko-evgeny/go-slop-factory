@@ -22,13 +22,15 @@ const defaultPollInterval = 30 * time.Second
 // Config is the runtime keys of a hosting surface's surfaces.<name> block.
 type Config struct {
 	core.SurfaceConfig `yaml:"-"`
-	Executor           string         `yaml:"executor,omitempty"`
-	Harness            string         `yaml:"harness,omitempty"`
-	MaxParallel        int            `yaml:"max_parallel,omitempty"`
-	PollInterval       string         `yaml:"poll_interval,omitempty"`
-	ReconcileInterval  string         `yaml:"reconcile_interval,omitempty"`
-	WorktreeRoot       string         `yaml:"worktree_root,omitempty"`
-	Extra              map[string]any `yaml:"extra,omitempty"`
+	Executor           string `yaml:"executor,omitempty"`
+	Harness            string `yaml:"harness,omitempty"`
+	MaxParallel        int    `yaml:"max_parallel,omitempty"`
+	PollInterval       string `yaml:"poll_interval,omitempty"`
+	ReconcileInterval  string `yaml:"reconcile_interval,omitempty"`
+	WorktreeRoot       string `yaml:"worktree_root,omitempty"`
+	// Follow is the branch of the definition's origin that the factory runs; the host reads it.
+	Follow string         `yaml:"follow,omitempty"`
+	Extra  map[string]any `yaml:"extra,omitempty"`
 }
 
 // Options is what a hosting surface chooses when it builds a Runtime.
@@ -145,7 +147,7 @@ func (s *Runtime) StateDir(def core.Definition) (*statekit.StateDir, error) {
 
 // ownerID identifies who may use the state directory via statekit.OwnerID.
 func ownerID(def core.Definition) string {
-	return statekit.OwnerID(def.Dir)
+	return statekit.OwnerID(def.HomeDir())
 }
 
 // CleanExecutor tears down every run the executor still knows about (containers, sandboxes).
@@ -209,6 +211,14 @@ func (s *Runtime) LoopStatus(ctx context.Context, def core.Definition) (core.Sur
 		return st, err
 	}
 	st.ActiveRuns = len(runs)
+	v, err := sd.ReadVersion()
+	if err != nil {
+		return st, err
+	}
+	st.Version = v.Version
+	if v.Refused != nil {
+		st.Detail += fmt.Sprintf(" update=failed (%s)", v.Refused.Error)
+	}
 	return st, nil
 }
 

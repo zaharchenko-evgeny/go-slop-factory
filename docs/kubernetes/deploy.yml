@@ -1,0 +1,49 @@
+# Copy to .github/workflows/ of the repository that holds your definition.
+name: factory
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  VERSION: v0.2.0 # the release of the factory, the same as engine.version
+  DEFINITION: factory # the directory of factory.yaml
+
+jobs:
+  # A pull request can change this file, so this job gets no keys.
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - &install
+        name: Install the factory
+        run: |
+          url="https://github.com/zaharchenko-evgeny/go-slop-factory/releases/download/$VERSION"
+          curl -fsSLO "$url/factory-linux-amd64" -O "$url/factory-linux-amd64.sha256"
+          sha256sum -c factory-linux-amd64.sha256
+          install -D factory-linux-amd64 "$HOME/.local/bin/factory"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: factory -C "$DEFINITION" validate --all-surfaces
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: validate
+    runs-on: ubuntu-latest
+    # Allow only the branch main in the settings of this environment, and keep KUBECONFIG there.
+    environment: factory
+    concurrency: factory-deploy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # a version is named by the last commit that changed the definition
+      - *install
+      - name: Deploy
+        env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG }}
+        run: |
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          (umask 077 && printf '%s' "$KUBECONFIG_DATA" > "$KUBECONFIG")
+          factory -C "$DEFINITION" deploy

@@ -25,7 +25,7 @@ const daemonStartTimeout = 5 * time.Second
 // the state lock; a running daemon makes Start a no-op.
 func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.StartOpts) error {
 	if opts.Foreground {
-		return s.Serve(ctx, def)
+		return s.Serve(ctx, def, opts)
 	}
 	if _, err := s.Validate(def); err != nil {
 		return err
@@ -34,7 +34,7 @@ func (s *Surface) Start(ctx context.Context, def core.Definition, opts core.Star
 	if err != nil {
 		return err
 	}
-	if err := sd.Init(statekit.OwnerID(def.Dir)); err != nil {
+	if err := sd.Init(statekit.OwnerID(def.HomeDir())); err != nil {
 		return err
 	}
 	return s.startDaemon(ctx, def, sd)
@@ -61,7 +61,7 @@ func (s *Surface) startDaemon(ctx context.Context, def core.Definition, sd *stat
 		return err
 	}
 	defer logFile.Close()
-	cmd := exec.Command(exe, "-C", def.Dir, "--surface", s.name, "start", "--foreground")
+	cmd := exec.Command(exe, "-C", def.HomeDir(), "--surface", s.name, "start", "--foreground")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

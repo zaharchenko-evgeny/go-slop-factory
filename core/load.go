@@ -1,7 +1,10 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +44,30 @@ func checkEnvironmentSetup(dir string, fc FactoryConfig) error {
 	return nil
 }
 
+// VersionFile marks a directory as a copy of one version of a definition.
+const VersionFile = ".factory-version.json"
+
+// DefinitionOrigin is the content of VersionFile.
+type DefinitionOrigin struct {
+	Home    string `json:"home,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+func readVersionFile(dir string) (DefinitionOrigin, error) {
+	var o DefinitionOrigin
+	raw, err := os.ReadFile(filepath.Join(dir, VersionFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return o, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &o)
+	}
+	if err != nil {
+		return o, fmt.Errorf("read %s: %w", VersionFile, err)
+	}
+	return o, nil
+}
+
 // LoadDefinition reads factory.yaml and the files of the process from dir, YAML ones and those of
 // formats (see Registry.WorkflowFormats). It records BaseDir on provider configs so plugins can resolve their own relative paths. It adds no tracker:
 // the host supplies the default for a definition without one.
@@ -63,11 +90,15 @@ func LoadDefinition(dir string, formats ...WorkflowFormat) (Definition, error) {
 	if err := checkEnvironmentSetup(abs, fc); err != nil {
 		return Definition{}, err
 	}
+	origin, err := readVersionFile(abs)
+	if err != nil {
+		return Definition{}, err
+	}
+	def := Definition{Dir: abs, Home: origin.Home, Version: origin.Version, Factory: fc}
 	for name, tc := range fc.Trackers {
-		tc.BaseDir = abs
+		tc.BaseDir = def.HomeDir()
 		fc.Trackers[name] = tc
 	}
-	def := Definition{Dir: abs, Factory: fc}
 	if err := loadWorkflow(&def, append([]WorkflowFormat{yamlWorkflow{}}, formats...)); err != nil {
 		return Definition{}, err
 	}

@@ -31,6 +31,7 @@ func effectSig(effs []core.Effect) string {
 // resolveWaveBranches disambiguates colliding writable run branches within the same parallel wave
 // so concurrent worktree runs on one task do not race over the same branch ref.
 func (d *driver) resolveWaveBranches(envName string, starts []core.Effect, facts core.Facts) []core.Effect {
+	starts = d.knownNodes(starts)
 	if len(starts) <= 1 {
 		return starts
 	}
@@ -134,7 +135,7 @@ func (w *waveTracker) completeRun(ctx context.Context, id core.RunID, runErr err
 		return
 	}
 	delete(w.byRun, id)
-	if errors.Is(runErr, errTaskLeased) {
+	if errors.Is(runErr, errTaskLeased) || errors.Is(runErr, errRetired) {
 		pw.deferred = true
 	} else if runErr != nil && !errors.Is(runErr, errStarted) {
 		pw.err = cmp.Or(pw.err, runErr)
@@ -195,6 +196,9 @@ func (w *waveTracker) settleAll(ctx context.Context) {
 // runs: the drive returns its error once no run is left.
 func (d *driver) launchStarts(rs *runSet, envName string, ref core.TaskRef, pr *core.ProcessResult) ([]core.RunID, bool) {
 	starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
+	if d.retired.Load() {
+		return nil, len(starts) > 0
+	}
 	var launched []core.RunID
 	for _, eff := range starts {
 		if d.doneBefore(rs.parent, ref, eff, pr.Tick) {
@@ -257,7 +261,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 			pending = pending[1:]
 			wt.completeRun(ctx, done.runID, done.err)
 			switch {
-			case errors.Is(done.err, errStarted):
+			case errors.Is(done.err, errStarted), errors.Is(done.err, errRetired):
 				continue
 			case errors.Is(done.err, errTaskLeased):
 				wt.deferAll()
@@ -303,7 +307,7 @@ func (d *driver) drive(ctx context.Context, envName string, ref core.TaskRef, st
 		}
 
 		// 3. Quiescent: stop on --step after wave 1, else probe for schedule/poll rules.
-		if failed != nil || (step && waveLaunched) {
+		if failed != nil || (step && waveLaunched) || d.retired.Load() {
 			return last, failed
 		}
 		noAgentProbes++
@@ -390,6 +394,9 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		if pr != nil && pr.Tick != nil {
 			starts := d.resolveWaveBranches(envName, pr.Starts, pr.Tick.Facts)
 			for _, eff := range starts {
+				if d.retired.Load() {
+					break
+				}
 				if id, ok := rs.launchRun(envName, core.TaskRef{}, eff, pr.Tick.Facts); ok {
 					launched = append(launched, id)
 				}
@@ -411,6 +418,9 @@ func (d *driver) driveTaskless(ctx context.Context, envName string, root core.De
 		pr = nil
 		switch {
 		case errors.Is(done.err, errStarted):
+			continue
+		case errors.Is(done.err, errRetired):
+			deferred = true
 			continue
 		case done.err != nil:
 			failed = cmp.Or(failed, done.err)

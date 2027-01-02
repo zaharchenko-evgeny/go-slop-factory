@@ -37,7 +37,7 @@ func (d *driver) startRun(runCtx context.Context, runID core.RunID, envName stri
 	meta := runtimekit.RunMeta{
 		RunID: runID, Factory: d.def.Factory.Name, Environment: envName, Task: ref,
 		Stage: facts.Task.Stage, Node: nodeName, Agent: id.Agent, Model: id.Model, Harness: id.Harness,
-		Executor: d.exName, StartKey: eff.Key, StartedBy: startedBy,
+		Executor: d.exName, Version: d.def.Version, StartKey: eff.Key, StartedBy: startedBy,
 	}
 	return d.runAgent(runCtx, meta, facts, branchOverride)
 }
@@ -51,6 +51,9 @@ func (d *driver) runAgent(runCtx context.Context, meta runtimekit.RunMeta, facts
 	}
 	if err := runCtx.Err(); err != nil {
 		return nil, err
+	}
+	if d.retired.Load() {
+		return nil, errRetired
 	}
 	if err := d.checkHalt(runCtx, meta.StartKey); err != nil {
 		return nil, err
@@ -340,7 +343,7 @@ func tail(s string, n int) string {
 // else factory), so commits work under the filtered environment of the executors.
 func agentEnv(ctx context.Context, def core.Definition, envName, agentName string) (map[string]string, error) {
 	rk := runtimekit.Config(def)
-	env := runtimekit.GitIdentityEnv(ctx, def.Dir, rk.Defaults.Git)
+	env := runtimekit.GitIdentityEnv(ctx, def.HomeDir(), rk.Defaults.Git)
 	env["GIT_TERMINAL_PROMPT"] = "0"
 	if fs := os.Getenv("FACTORY_STATE"); fs != "" {
 		env["FACTORY_STATE"] = fs
