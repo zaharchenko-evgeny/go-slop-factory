@@ -232,8 +232,9 @@ func TestOperatorAsksThePersonBeforeADecision(t *testing.T) {
 	c.expect(true, "reply_to_task", arg(`,"text":"merge"`), "did not confirm")
 	c.expect(false, "show_task", arg(""), `"stage":"approval"`)
 	c.answer = "accept"
-	c.expect(false, "reply_to_task", arg(`,"text":"merge"`), `"done":"sent"`)
-	if len(c.asked) != 4 || !strings.Contains(c.asked[3], "in your name:\n\nmerge") || !strings.Contains(c.asked[3], `"Checkout" is in the stage "approval"`) {
+	c.expect(true, "reply_to_task", arg(`,"text":"Go ahead.","decision":"ship"`), `does not take the decision "ship", only: merge`)
+	c.expect(false, "reply_to_task", arg(`,"text":"Checked it, go ahead.","decision":"merge"`), `"done":"sent"`)
+	if len(c.asked) != 4 || !strings.Contains(c.asked[3], "Decide: merge\n\nPost this comment in your name:\n\nChecked it, go ahead.") || !strings.Contains(c.asked[3], `"Checkout" is in the stage "approval"`) {
 		t.Fatalf("dialogs %q", c.asked)
 	}
 	c.expect(true, "move_task", arg(`,"stage":"nope"`), "unknown stage")

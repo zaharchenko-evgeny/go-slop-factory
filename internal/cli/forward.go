@@ -15,6 +15,15 @@ import (
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 )
 
+// forwardCommand forwards a command and turns its exit code into an error.
+func (a *App) forwardCommand(ctx context.Context, c invocation, name string) (bool, error) {
+	exit, forwarded, err := a.forward(ctx, c, name)
+	if err == nil && forwarded && exit != 0 {
+		err = &ExitError{Code: exit}
+	}
+	return forwarded, err
+}
+
 // forward runs a state command through the surface's RemoteSurface, when it has one. It reports false
 // when the command must run in this process: the surface is not remote, forwards nothing from here, or
 // the definition or surface cannot be resolved (the command then reports that error itself).

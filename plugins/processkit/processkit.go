@@ -172,12 +172,30 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	case EffectSignalSend:
 		return h.sendSignal(ctx, disp, eff)
 	}
-	body := fmt.Sprintf("**%s:** %s", text(eff, "step"), text(eff, "result"))
-	if details := text(eff, "text"); details != "" {
-		body += "\n\n" + details
-	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentPut, Target: eff.Target,
-		Args: map[string]any{"body": trackerkit.NoMarkers(body)}})
+		Args: map[string]any{"body": trackerkit.NoMarkers(logText(text(eff, "step"), text(eff, "result"), text(eff, "text")))}})
+}
+
+// logText tells how a step ended. The words of who did it need no heading when the step went well.
+func logText(step, result, details string) string {
+	var said string
+	switch result {
+	case "done":
+		if details != "" {
+			return details
+		}
+		said = fmt.Sprintf("“%s” is done.", step)
+	case "failed":
+		said = fmt.Sprintf("“%s” failed.", step)
+	case "stopped":
+		said = fmt.Sprintf("“%s” was stopped.", step)
+	default:
+		said = fmt.Sprintf("“%s” ended with “%s”.", step, result)
+	}
+	if details != "" {
+		said += "\n\n" + details
+	}
+	return said
 }
 
 func taskTarget(ref core.TaskRef) core.Ref {

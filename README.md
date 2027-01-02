@@ -309,7 +309,7 @@ claude --model haiku --tools "" --strict-mcp-config --mcp-config operator.json -
 | --- | --- |
 | `list_factories`, `list_tasks`, `show_task` | What there is, where each task stands and what it waits for. |
 | `submit_tasks` | Create one or more tasks, which can block each other. |
-| `reply_to_task` | Send your answer to a question. Works where `factory task reply` does: `sqlite` and `markdown` trackers. For others it gives the link to the task. |
+| `reply_to_task` | Send your answer to a question, worded as you would write it yourself. |
 | `move_task`, `control_factory` | Change the stage of a task. Start, stop, halt or resume a factory. |
 | `watch` | Wait, up to 25 minutes, until something needs you. |
 
@@ -317,6 +317,17 @@ An answer that decides something (a merge, any comment that can choose an outcom
 factory open a dialog that only you can accept. The server asks for it through MCP elicitation, not through the
 model. A client without elicitation gets a refusal with the command to run by hand, and so does `claude -p`, where
 nobody can answer. This holds only while the agent has no shell: with one it can run `factory task reply` itself.
+On GitHub and YouTrack the answer is a comment from your own account, so a group sees your login. When the factory
+works with an account of its own, name the variable with your token in the tracker:
+
+```yaml
+trackers:
+  gh: { adapter: github-issues, repo: acme/app, token_env: GITHUB_TOKEN, reply_token_env: MY_GITHUB_TOKEN }
+```
+
+Export it only where you start the agent, never in the cluster. Without `reply_token_env` the token of the
+factory is used, or your `gh` login. A review of a pull request is still yours to give on the site.
+
 `--only` limits the server to some factories, and two agents at a time need a `--cursor` each.
 
 ## Keep process state in the tracker

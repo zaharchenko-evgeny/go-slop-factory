@@ -15,6 +15,31 @@ type HumanCommenter interface {
 	AddHumanComment(ctx context.Context, ref core.TaskRef, author, body string) (Comment, error)
 }
 
+// PersonCommenter is implemented by a hosted tracker, which knows by the account who wrote a comment. So
+// an answer has to come from the account of the person, and runs where their token is. The factory hears
+// it like any other comment there.
+type PersonCommenter interface {
+	CommentAsPerson(ctx context.Context, ref core.TaskRef, body string) (Comment, error)
+}
+
+// CheckPersonComment refuses a text that the factory would not take for the words of a person.
+func CheckPersonComment(body string) error {
+	if strings.TrimSpace(body) == "" {
+		return errors.New("comment body is required")
+	}
+	if strings.Contains(body, "<!-- factory:") {
+		return errors.New("the text holds a marker of the factory, so it would not count as an answer")
+	}
+	return nil
+}
+
+// CanReply reports whether a person can answer on tr through the factory.
+func CanReply(tr core.Tracker) bool {
+	_, local := tr.(HumanCommenter)
+	_, hosted := tr.(PersonCommenter)
+	return local || hosted
+}
+
 // AddHumanComment appends a non-bot comment to the task so waiting stages and `factory ask --wait` see a human reply.
 func (b *Base) AddHumanComment(ctx context.Context, ref core.TaskRef, author, body string) (Comment, error) {
 	body = strings.TrimSpace(body)

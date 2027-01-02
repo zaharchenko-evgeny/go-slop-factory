@@ -51,15 +51,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	}
 	inv := invocation{dir: resolvedDir, surface: *surfaceOverride, factory: *factoryName, args: rest[1:], json: *jsonOut}
 	if cmd.place(a, inv.args) == PlaceState {
-		exit, forwarded, err := a.forward(ctx, inv, name)
-		if err != nil {
+		if forwarded, err := a.forwardCommand(ctx, inv, name); forwarded || err != nil {
 			return err
-		}
-		if forwarded {
-			if exit != 0 {
-				return &ExitError{Code: exit}
-			}
-			return nil
 		}
 	}
 	return cmd.run(a, ctx, inv)

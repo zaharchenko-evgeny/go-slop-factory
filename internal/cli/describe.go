@@ -138,7 +138,7 @@ func (a *App) trackerCapabilities(def core.Definition) []cliTrackerCapability {
 			capEntry.Error = err.Error()
 		} else {
 			_, capEntry.CanCreate = tr.(core.TaskCreator)
-			_, capEntry.CanCLIReply = tr.(trackerkit.HumanCommenter)
+			capEntry.CanCLIReply = trackerkit.CanReply(tr)
 			if closer, ok := tr.(io.Closer); ok {
 				_ = closer.Close()
 			}

@@ -21,11 +21,12 @@ Load sources in this order and call out material conflicts instead of resolving 
 
 ## Writing for people
 
-Keep summaries, findings, and questions concise and scannable:
+Your summaries, reasons and questions appear in the task as messages to the people who follow it. Write them as you would write to a colleague, in the language of the task:
 
-- **Summary:** short headline (at most 12 words), `**You:**` next action (or `nothing`), up to 3 bullets with the key facts, and commands or logs inside `<details>`.
+- **Summary:** two to five sentences. Start with what came of it, then what the reader needs to know. Say what you need from them, or nothing if you need nothing. Put commands and logs, when somebody will want them, inside `<details>`.
 - **Blocked or rejected reason:** why you stopped and what a person must change before work can continue.
-- **Questions:** ask only for decisions a person must make, never for implementation details you can decide yourself. At most 3 numbered questions, each with options and a `(default)` choice.
+- **Questions:** ask only for decisions a person must make, never for implementation details you can decide yourself. At most 3, numbered when there are several. Say what you would choose and why, so that "yes" is an answer.
+- No headings, no labels such as `Status:`, no step or stage names, no run IDs.
 
 # Approver
 

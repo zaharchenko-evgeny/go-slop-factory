@@ -12,6 +12,7 @@ Keys sit under `trackers.<name>`.
 | repo | string | yes | | Repository as `owner/name`. |
 | url | string | no | `https://api.github.com` | REST API base URL. Set it for GitHub Enterprise. |
 | token_env | string | no | | Name of the env var that holds the API token. |
+| reply_token_env | string | no | | Name of the env var with the token of the person who answers through `factory task reply`, the TUI or the agent of `factory mcp --operator`. Without it these use the token of `token_env`, or the `gh` login. |
 | label_prefix | string | no | `stage:` | Prefix of the stage label. |
 | done_state | string | no | | A stage whose `state_mirror` value equals this closes the issue. |
 | state_mirror | map | no | | Stage to state map. Used with `done_state` to decide when to close. |
@@ -31,6 +32,7 @@ Keys sit under `trackers.<name>`.
 - `environments.<env>.scope` filters issues by `<key>:<value>` labels.
 - Only open issues carrying a label that starts with `label_prefix` count as active tasks, so a shared repository's other issues are not read or reconciled. Labels such as `factory:lesson` are never a stage.
 - Comments from Bot users or with a factory marker count as bot comments.
+- An answer given with `factory task reply` is a comment from the account of the person. It is written from their machine, also when the factory runs in a cluster, and the factory hears it at its next look at the issue. Set `reply_token_env` when the factory has an account of its own, and keep that variable out of the cluster and of the agents: whoever has the token can approve in the name of the person. The token of an app is refused.
 - Only comments of people with access to the repository wake a task and reach an agent: owners, members, collaborators, and whoever else has at least the triage role. Everyone else is an outsider, because on a public repository anyone can comment. A group can let them in, see [groups](../../docs/groups.md). Labels need the triage role on GitHub anyway. The title and the body of an issue reach the agent whoever wrote it, so start work on a label, not on a new issue.
 - Label changes use add and delete calls, never a full replace.
 - Polling always asks for the same page of recently changed issues, so it costs no quota while nothing changes. It pauses when less than 10% of the hourly limit is left, as `doc_vcs.md` describes.

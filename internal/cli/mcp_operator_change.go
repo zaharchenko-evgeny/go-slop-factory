@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/internal/ui"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
 // opNewTask has no labels: a label can approve a merge.
@@ -68,7 +70,8 @@ func (o *operator) submitTasks(ctx context.Context, in struct {
 
 func (o *operator) replyToTask(ctx context.Context, in struct {
 	opTaskRef
-	Text string `json:"text"`
+	Text     string `json:"text"`
+	Decision string `json:"decision"`
 }) (any, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
@@ -78,18 +81,57 @@ func (o *operator) replyToTask(ctx context.Context, in struct {
 	if err != nil {
 		return nil, err
 	}
-	if o.decides(def, before) {
-		if err := o.ask(ctx, name, before, "Post this comment in your name:\n\n"+text, "task", "reply", before.Task.Tracker+":"+before.Task.ID, text); err != nil {
+	what, command := "Post this comment in your name:\n\n"+text, []string{"task", "reply", before.Task.Tracker + ":" + before.Task.ID, text}
+	args := []string{"task", "reply", "--tracker=" + before.Task.Tracker}
+	if in.Decision != "" {
+		if err := offered(before, in.Decision); err != nil {
+			return nil, err
+		}
+		what = "Decide: " + in.Decision + "\n\n" + what
+		command = append(command, "--decision", in.Decision)
+		args = append(args, "--decision="+in.Decision)
+	}
+	if in.Decision != "" || o.decides(def, before) {
+		if err := o.ask(ctx, name, before, what, command...); err != nil {
 			return nil, err
 		}
 	}
-	if err := o.run(ctx, nil, "", name, "task", "reply", "--tracker="+before.Task.Tracker, "--", before.Task.ID, text); err != nil {
+	var res struct {
+		Comment trackerkit.Comment `json:"comment"`
+		Queued  bool               `json:"queued"`
+	}
+	if err := o.run(ctx, &res, "", name, append(args, "--", before.Task.ID, text)...); err != nil {
 		if link := before.Task.URL; strings.HasPrefix(link, "http") {
 			err = fmt.Errorf("%w. The person can answer at %s", err, link)
 		}
 		return nil, o.failed(ctx, name, before, err)
 	}
-	return o.after(ctx, name, before, "sent")
+	out, err := o.after(ctx, name, before, "sent")
+	if err != nil {
+		return nil, err
+	}
+	out["author"] = res.Comment.Author
+	if res.Queued {
+		out["note"] = "the answer is in the tracker, and the factory goes on at its next look at it"
+	}
+	return out, nil
+}
+
+// offered checks a decision against the answers that the task waits for.
+func offered(v TaskShowView, decision string) error {
+	var replies []string
+	for _, w := range v.WaitingOn {
+		for _, r := range w.Replies {
+			replies = append(replies, r.Text)
+		}
+	}
+	switch {
+	case len(replies) == 0:
+		return errors.New("the task waits for no decision now: leave out decision, or look at the task again")
+	case !slices.Contains(replies, decision):
+		return fmt.Errorf("the task does not take the decision %q, only: %s", decision, strings.Join(replies, ", "))
+	}
+	return nil
 }
 
 // decides reports whether a comment on the task can do more than answer an open question: choose the
@@ -190,7 +232,7 @@ func (o *operator) failed(ctx context.Context, factory string, before TaskShowVi
 }
 
 // after returns what a task waits for now. The change is made, so a failure to read it is no error.
-func (o *operator) after(ctx context.Context, factory string, before TaskShowView, done string) (any, error) {
+func (o *operator) after(ctx context.Context, factory string, before TaskShowView, done string) (map[string]any, error) {
 	out := map[string]any{"done": done}
 	_, _, now, err := o.show(ctx, opTaskRef{Factory: factory, Ref: before.Task.Tracker + ":" + before.Task.ID})
 	if err != nil {

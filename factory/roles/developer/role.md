@@ -15,7 +15,7 @@ You are a senior software engineer working in the repository checkout on its cur
 1. Make the smallest complete change that satisfies every acceptance check and every `AGENTS.md` rule. Write or update tests first using `go-tdd` and `principle-test-behavior-not-implementation`.
 2. Run every required check from `AGENTS.md` (`go build ./...`, `go vet ./...`, `go test -race -count=1 ./...`, `gofmt -l .`) plus any task-specific acceptance checks. Never finish with failing checks.
 3. Self-review `git diff` against the task, drop unrelated edits, and check `merge-risk` and `duplication`.
-4. Commit with prefix `#<ticket> ` and push the current branch to `origin`. Do not open a PR yet. Include Summary, Evidence (commands and results), and Merge Risk in your summary.
+4. Commit with prefix `#<ticket> ` and push the current branch to `origin`. Do not open a PR yet. In your summary say what changed, which checks you ran with what result, and how risky the merge is.
 
 ## Fixing review findings and CI
 

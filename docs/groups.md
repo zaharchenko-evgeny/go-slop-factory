@@ -71,8 +71,9 @@ nodes:
 | Several agents | `factory validate` reports an error, because nothing says which of them starts. |
 
 The factory asks with a comment on the task that lists the possible answers. A person answers with a comment that
-has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. The
-factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.
+has one outcome alone on its first line, for example `merge` or `/merge`, and may add the reason below it. An
+answer through an agent or `factory task reply <ref> "Checked the invoices, go ahead." --decision merge` can be any
+text: the choice travels in an HTML comment at its end, which GitHub does not show. The factory then applies that outcome of the node, as if the agent had reported it with the reason as its summary.
 
 - A person may answer before the agent is done. The factory then stops the agent.
 - Where several steps of one stage wait for people, as in parallel branches, the answer also names the step:

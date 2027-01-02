@@ -28,7 +28,7 @@ const (
 	usedSlot  = "people.used."
 	attrSince = "since"
 
-	answerHint = "\nTo answer, write a comment"
+	answerHint = "\nReply with one of these"
 )
 
 func effectSpecs() []core.EffectSpec {
@@ -154,14 +154,13 @@ func (s step) answer(node, tracker string, comments []trackerkit.Comment, since 
 		if c.IsBot || !c.CreatedAt.After(since) || !s.group.HasPerson(tracker, c.Author, c.Outsider) {
 			continue
 		}
-		first, rest, _ := strings.Cut(strings.TrimSpace(c.Body), "\n")
-		first = strings.Trim(strings.TrimSpace(first), "/`*.!:")
+		choice, rest := chosen(c.Body)
 		for _, o := range s.answers {
-			if strings.EqualFold(strings.Join(strings.Fields(first), " "), s.reply(node, o.Name)) {
+			if strings.EqualFold(choice, s.reply(node, o.Name)) {
 				if slices.ContainsFunc(comments, func(u trackerkit.Comment) bool { return u.Trusted && u.Slot == usedSlot+node+"."+c.ID }) {
 					return found, "", ""
 				}
-				return c, o.Name, strings.TrimSpace(rest)
+				return c, o.Name, rest
 			}
 		}
 	}
@@ -197,7 +196,7 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	}
 	slot, body := askSlot+node+"."+eff.Target.Attr(attrSince), ""
 	if eff.Kind == EffectUsed {
-		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("**%s**: %s chose `%s`. The step goes on.", node, arg(eff, "by"), arg(eff, "outcome"))
+		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("Thanks, %s. I noted %q, and the question is still open.", arg(eff, "by"), s.reply(node, arg(eff, "outcome")))
 	} else {
 		body = s.question(node, eff.Target.Tracker, arg(eff, "text"))
 	}
@@ -205,21 +204,28 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 		Args: map[string]any{"slot": slot, "body": trackerkit.NoMarkers(body)}})
 }
 
+// question reads like a message of a colleague. It names the step only where there are several to answer.
 func (s step) question(node, tracker, text string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s** needs a person of the group %s", node, s.name)
-	if p := s.group.People; p != nil {
-		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker]); len(logins) > 0 {
-			b.WriteString(": @" + strings.Join(logins, ", @"))
-		}
+	about := ""
+	if s.shared {
+		about = " with " + node
 	}
-	b.WriteString("\n")
+	var logins []string
+	if p := s.group.People; p != nil {
+		logins = slices.Concat(p.Logins.All, p.Logins.By[tracker])
+	}
+	if len(logins) > 0 {
+		fmt.Fprintf(&b, "@%s, how should I go on%s?\n", strings.Join(logins, ", @"), about)
+	} else {
+		fmt.Fprintf(&b, "How should I go on%s? I need one of the %s to decide.\n", about, s.name)
+	}
 	if text = strings.TrimSpace(text); text != "" {
 		b.WriteString("\n" + text + "\n")
 	}
-	b.WriteString(answerHint + " with one of these alone on the first line. A reason can follow below it.\n\n")
+	b.WriteString(answerHint + " on the first line, and add a reason below it if you like:\n\n")
 	for _, o := range s.answers {
-		b.WriteString("- `" + s.reply(node, o.Name) + "`")
+		b.WriteString("- **" + s.reply(node, o.Name) + "**")
 		if o.Description != "" {
 			b.WriteString(": " + o.Description)
 		}

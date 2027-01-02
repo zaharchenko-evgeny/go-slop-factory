@@ -12,6 +12,7 @@ Keys sit under `trackers.<name>`.
 | url | string | yes | | YouTrack base URL. |
 | project | string | yes | | Project short name. |
 | token_env | string | no | | Name of the env var that holds the permanent token. |
+| reply_token_env | string | no | | Name of the env var with the token of the person who answers through `factory task reply`, the TUI or the agent of `factory mcp --operator`. Without it these use the token of `token_env`. |
 | label_prefix | string | no | `stage:` | Prefix of the stage tag. |
 | done_state | string | no | | State set for stage `done` when `state_mirror` has no entry for it. |
 | state_mirror | map | no | | Stage to `State` field value, written on each stage change. |
@@ -32,6 +33,7 @@ Keys sit under `trackers.<name>`.
 - Only unresolved issues carrying a tag that starts with `label_prefix` count as active tasks, so a shared project's other issues are not read or reconciled. Tags such as `factory:lesson` are never a stage.
 - `State` is written as a state field and `Assignee` as a user field.
 - Comments with a factory marker always count as bot comments.
+- An answer given with `factory task reply` is a comment from the account of the person. It is written from their machine, also when the factory runs in a cluster, and the factory hears it at its next look at the issue. Set `reply_token_env` when the factory has an account of its own, and keep that variable out of the cluster and of the agents: whoever has the token can approve in the name of the person. The account of `extra.bot_login` is refused.
 - Child issues are linked as subtasks. A child with an existing title is skipped.
 - `factory task submit --blocked-by PRJ-1` adds a `Depend` INWARD link to each blocker, the link `ReadTask` counts as a blocker.
 

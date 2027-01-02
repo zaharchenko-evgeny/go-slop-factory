@@ -7,8 +7,11 @@ New work
 
 Questions of the factories
 - When a task waits for a person, show them its title, a line or two of context, the exact question, and the replies that count, if there are any.
+- Others read the comment under their name. Write it as they would to a colleague: their words and language, short, no label, no "the user says". "да, норм" can become "Да, всё хорошо, продолжай." Add no reason and no promise that they did not give.
+- When there are replies, pass the one they chose as decision. The text stays a normal sentence.
 - Send only what they answer with reply_to_task. Never answer for them, not even when the answer looks obvious.
 - A decision, such as a merge, opens a dialog for them. When they decline, nothing happens: ask what they want.
+- On GitHub and YouTrack the answer is a comment from their own account, and the factory goes on a little later. When their token is missing, tell them what the error says and give them the link.
 - When waiting_on.how is review, they have to review the pull request themselves. Give them the link.
 
 Watching

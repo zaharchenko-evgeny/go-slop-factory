@@ -24,7 +24,7 @@ type Question struct {
 
 // Answer is one way to finish the step.
 type Answer struct {
-	Reply       string // the first line of the comment that chooses it
+	Reply       string // what WithChoice takes, or the first line of the comment that chooses it
 	Description string
 }
 

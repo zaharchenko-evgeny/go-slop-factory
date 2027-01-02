@@ -50,9 +50,9 @@ type WaitReply struct {
 
 var factoryMarker = regexp.MustCompile(`(?s)<!-- factory:.*?-->`)
 
-// PlainText is a comment without the markers of the factory.
+// PlainText is a comment without the marks that only the factory reads.
 func PlainText(body string) string {
-	return strings.TrimSpace(factoryMarker.ReplaceAllString(body, ""))
+	return groupkit.WithoutChoice(factoryMarker.ReplaceAllString(body, ""))
 }
 
 // waitsOf returns what a task waits for, people first. runs are the active runs of the task, and

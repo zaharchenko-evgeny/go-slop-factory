@@ -42,12 +42,15 @@ const (
 
 // Config is the decoded tracker configuration block from factory.yaml's `trackers:` section.
 type Config struct {
-	Adapter      string            `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	URL          string            `yaml:"url,omitempty" json:"url,omitempty"`
-	Project      string            `yaml:"project,omitempty" json:"project,omitempty"`
-	Repo         string            `yaml:"repo,omitempty" json:"repo,omitempty"`
-	Path         string            `yaml:"path,omitempty" json:"path,omitempty"`
-	TokenEnv     string            `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+	Adapter  string `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	URL      string `yaml:"url,omitempty" json:"url,omitempty"`
+	Project  string `yaml:"project,omitempty" json:"project,omitempty"`
+	Repo     string `yaml:"repo,omitempty" json:"repo,omitempty"`
+	Path     string `yaml:"path,omitempty" json:"path,omitempty"`
+	TokenEnv string `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+	// ReplyTokenEnv names the env var with the token of the person who answers through the factory.
+	ReplyTokenEnv string `yaml:"reply_token_env,omitempty" json:"reply_token_env,omitempty"`
+
 	LabelPrefix  string            `yaml:"label_prefix,omitempty" json:"label_prefix,omitempty"`
 	DoneState    string            `yaml:"done_state,omitempty" json:"done_state,omitempty"`
 	StateMirror  map[string]string `yaml:"state_mirror,omitempty" json:"state_mirror,omitempty"`

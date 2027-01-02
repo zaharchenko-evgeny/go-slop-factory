@@ -172,8 +172,7 @@ func (b *LiveBackend) CanReply(tracker string) bool {
 	if !ok {
 		return false
 	}
-	_, ok = tr.(trackerkit.HumanCommenter)
-	return ok
+	return trackerkit.CanReply(tr)
 }
 
 func (b *LiveBackend) Reply(ctx context.Context, env, tracker, id, body string) (ReplyOutcome, error) {
@@ -184,6 +183,13 @@ func (b *LiveBackend) Reply(ctx context.Context, env, tracker, id, body string) 
 	tr, ok := b.eng.Tracker(tracker)
 	if !ok {
 		return ReplyOutcome{}, fmt.Errorf("tracker %q not found", tracker)
+	}
+	if hosted, ok := tr.(trackerkit.PersonCommenter); ok {
+		c, err := hosted.CommentAsPerson(ctx, core.TaskRef{Tracker: tracker, ID: id}, body)
+		if err != nil {
+			return ReplyOutcome{}, fmt.Errorf("reply to %s:%s: %w", tracker, id, err)
+		}
+		return ReplyOutcome{Tracker: tracker, ID: id, CommentID: c.ID, Author: c.Author, Queued: true}, nil
 	}
 	commenter, ok := tr.(trackerkit.HumanCommenter)
 	if !ok {

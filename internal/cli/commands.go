@@ -155,9 +155,10 @@ func stateCommands() map[string]command {
 				return a.cmdTask(ctx, c.dir, c.surface, c.args, c.json)
 			},
 			// `task open` and `handback` lease a checkout on this machine, so a surface with remote state
-			// refuses them; a missing subcommand is a usage error.
+			// refuses them; `task reply` needs the token of the person for a hosted tracker, and forwards
+			// itself for the others; a missing subcommand is a usage error.
 			place: func(_ *App, args []string) Placement {
-				if len(args) == 0 || args[0] == "open" || args[0] == "handback" {
+				if len(args) == 0 || args[0] == "open" || args[0] == "handback" || args[0] == "reply" {
 					return PlaceLaptop
 				}
 				return PlaceState

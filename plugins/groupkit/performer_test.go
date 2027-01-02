@@ -202,7 +202,7 @@ func TestAgentDecidesAndPeopleAreNotAsked(t *testing.T) {
 	}
 	b.outcome("approval", "merge", "fine")
 	b.inStage("merged")
-	if strings.Contains(b.comments(), "needs a person") {
+	if strings.Contains(b.comments(), "how should I go on") {
 		t.Fatal(b.comments())
 	}
 }
@@ -211,12 +211,12 @@ func TestAgentHandsOverToPeople(t *testing.T) {
 	b := newBoard(t, "approval", approval("approvers"))
 	b.outcome("approval", "hand-over", "It touches billing.")
 	b.inStage("approval")
-	for _, want := range []string{"needs a person of the group approvers: @alice", "It touches billing.", "- `merge`: The change is safe.", "- `reject`"} {
+	for _, want := range []string{"@alice, how should I go on?", "It touches billing.", "- **merge**: The change is safe.", "- **reject**"} {
 		if !strings.Contains(b.comments(), want) {
 			t.Fatalf("no %q in:\n%s", want, b.comments())
 		}
 	}
-	if strings.Contains(b.comments(), "`estimate`") || strings.Contains(b.comments(), "`hand-over`") {
+	if strings.Contains(b.comments(), "estimate") || strings.Contains(b.comments(), "hand-over") {
 		t.Fatalf("it offers what a person cannot answer:\n%s", b.comments())
 	}
 	// Neither another event nor the timeout of the stage starts the agent again.
@@ -256,7 +256,7 @@ func TestGroupWithoutAgentAsksAtOnce(t *testing.T) {
 	b := newBoard(t, "approval", approval("owners"))
 	b.send(core.EventStageChanged, nil, nil)
 	b.send(core.EventScheduleTick, nil, nil)
-	if n := strings.Count(b.comments(), "needs a person of the group owners: @alice, @bob"); n != 1 || len(b.runs.started) != 0 {
+	if n := strings.Count(b.comments(), "@alice, @bob, how should I go on?"); n != 1 || len(b.runs.started) != 0 {
 		t.Fatalf("asked %d times, started %v:\n%s", n, b.runs.started, b.comments())
 	}
 	b.say("bob", "merge.")
@@ -298,7 +298,7 @@ func TestAnswerThatLeavesTheStepCountsOnce(t *testing.T) {
 	for range 3 {
 		b.send(core.EventScheduleTick, nil, nil)
 	}
-	if n := strings.Count(b.comments(), "factory: noted"); n != 1 || !strings.Contains(b.comments(), "alice chose `later`") {
+	if n := strings.Count(b.comments(), "factory: noted"); n != 1 || !strings.Contains(b.comments(), `Thanks, alice. I noted "later"`) {
 		t.Fatalf("applied %d times:\n%s", n, b.comments())
 	}
 	b.say("bob", "merge")
@@ -316,7 +316,7 @@ func TestAnswerToOneOfTwoParallelSteps(t *testing.T) {
 	if labels := strings.Join(trackerkit.Labels(b.task()), " "); !strings.Contains(labels, "sign") || strings.Contains(labels, "tell") {
 		t.Fatalf("labels %s", labels)
 	}
-	if !strings.Contains(b.comments(), "- `done tell`") || strings.Contains(b.comments(), "chose") {
+	if !strings.Contains(b.comments(), "- **done tell**") || strings.Contains(b.comments(), "I noted") {
 		t.Fatal(b.comments())
 	}
 	b.say("alice", "done tell")
@@ -407,7 +407,7 @@ rules: [{ id: tell, do: [{ label.set: told }] }]
 	b.say("alice", "approve")
 	b.inStage("both") // a parallel gateway: people sign, and something is sent
 	b.send(core.EventScheduleTick, nil, nil)
-	if !strings.Contains(b.comments(), "**sign** needs a person of the group owners") {
+	if !strings.Contains(b.comments(), "@alice, @bob, how should I go on?") {
 		t.Fatal(b.comments())
 	}
 	b.say("bob", "done")

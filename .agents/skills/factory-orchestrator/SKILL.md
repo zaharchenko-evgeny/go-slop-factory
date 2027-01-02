@@ -90,7 +90,7 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
 
 | Signal | Action |
 | --- | --- |
-| `waiting_on` has `who: person`, `how: comment` (the same as `needs_reply: true`) | Present: (1) `<ref>`, title, stage, `node`, and `url` / `pr.url` if any; (2) a 2-3 line context summary of the goal and progress so far, from `factory -F <name> [--surface <S>] --json task show <ref>`; (3) the exact `question`; (4) the `replies`, when there are any, with their descriptions: the answer has to be one of these texts alone on the first line, and a reason can follow below it; (5) how the reply will be delivered. Never choose a reply yourself: it is the decision of a person of `group`. |
+| `waiting_on` has `who: person`, `how: comment` (the same as `needs_reply: true`) | Present: (1) `<ref>`, title, stage, `node`, and `url` / `pr.url` if any; (2) a 2-3 line context summary of the goal and progress so far, from `factory -F <name> [--surface <S>] --json task show <ref>`; (3) the exact `question`; (4) the `replies`, when there are any, with their descriptions: the answer has to choose one of them; (5) how the reply will be delivered. Never choose a reply yourself: it is the decision of a person of `group`. |
 | `waiting_on` has `who: person`, `how: review` | A person of `group` has to review the pull request. Give `pr.url`. Do not review it yourself. |
 | `waiting_on` has `who: person`, `how: work` | The step has no agent. See the `human: true` row. |
 | `waiting_on` has `who: condition` | Report the `condition` in plain words, such as CI or a label. If it cannot come true by itself, offer the concrete unblock command (`task stage`, `task attach`, or `task open` plus `task handback`). |
@@ -99,8 +99,10 @@ Use `stages`, `default_entry_stage`, `environments`, and `workflow.nodes` from `
 | `overdue`, `errors`, failed/lost run, or factory stopped | Inspect `factory -F <name> [--surface <S>] --json task show <ref>` and `factory -F <name> [--surface <S>] --json status`. When `capabilities.journal: true`, also run `factory -F <name> [--surface <S>] trace <ref>` (add `--steps` to see what the agents did), `factory -F <name> [--surface <S>] logs --run <run_id>` and `factory -F <name> [--surface <S>] logs --daemon`. On `remote`, `kubectl logs` only for the pod's stdout; never read state files by path. On `air`, inspect `task.url` (GitHub/YouTrack) and Air automation run details if available. Quote the exact error, propose recovery (or delegate to `factory-troubleshoot`), and ask before mutating state. |
 
 Delivering a user reply (check `trackers.<name>.can_cli_reply` from `--json describe`):
-- `can_cli_reply: true` (`sqlite`, `markdown`): run `factory -F <name> [--surface <S>] --json task reply <ref> "<answer>"` (wakes waiting stages and active `factory ask --wait`), then yield. On `remote`, the same command works unchanged through forwarding.
-- `can_cli_reply: false` (`github-issues`, `youtrack`, `exec` — standard for `air`): `factory task reply` rejects external trackers because bot-token comments do not count as human replies. Give the user `task.url` from `--json task show` to reply directly, or with approval fetch/reply using their own human-authenticated GitHub/YouTrack CLI or MCP tool after confirming that account differs from `bot_login`.
+- `can_cli_reply: true`: run `factory -F <name> [--surface <S>] --json task reply <ref> "<answer>"`, then yield. Others read the comment under the user's name: write it as they would to a colleague, in their words and language, with no label and no "the user says". When there are `replies`, add `--decision <reply>` with the one they chose, and the text stays free.
+  - `sqlite`, `markdown`: it wakes the waiting stage and an active `factory ask --wait` at once. On `remote` it is forwarded.
+  - `github-issues`, `youtrack`: it comments from the account of the user, always from this machine, and the factory hears it at its next look at the tracker (`queued: true`). Write the ref with its tracker, `<tracker>:<id>`. When it says that the token is missing or belongs to an app, tell the user to export their own token in the variable of `reply_token_env` of the tracker, or give them `task.url`. Never use another token.
+- `can_cli_reply: false` (`exec`): give the user `task.url` from `--json task show` to answer there.
 
 ## 5. Follow-up work, sandbox commands, and other CLI actions
 
@@ -154,7 +156,7 @@ Flags that only choose a task are left out of the table: `--env <env>` and `--tr
 | a task in another stage | `task stage <ref> <stage>` |
 | the open tasks | `task list [--env <E>] [--stage <S>]` |
 | everything about one task | `task show <ref>` |
-| to answer a question | `task reply <ref> "<answer>" [--reset-limits]` |
+| to answer a question | `task reply <ref> "<answer>" [--decision <reply>] [--reset-limits]` |
 | a task to go on that hit its run, fix-round or cost limit | `task reset-limits <ref> [--reason "<why>"]` (**Ask**: it allows new cost) |
 | more work on what a run made | `task followup <ref> --prompt "<p>"` |
 | a command run where the task is | `task exec <ref> -- <cmd...>` |

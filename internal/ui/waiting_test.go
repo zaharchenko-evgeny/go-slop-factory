@@ -78,7 +78,7 @@ func TestWaitsOf(t *testing.T) {
 		f.Task = core.TaskFacts{Tracker: "t", ID: "1", Stage: stage, StageSince: since, Data: map[string]any{"comments": comments}}
 		return f
 	}
-	asked := bot(now, "<!-- factory:slot:x -->\n**approve** needs a person of the group owners: @alice\n\nIs it safe?\n\nTo answer, write a comment with one of these")
+	asked := bot(now, "<!-- factory:slot:x -->\n@alice, how should I go on?\n\nIs it safe?\n\nReply with one of these on the first line")
 	asked.Slot = "people.approve." + core.StageSinceText(facts("approval").Task)
 	ask := bot(now, askkit.FormatAskComment(askkit.AskMarker{ID: "a1", At: now.Format(time.RFC3339), Node: "implement"}, "Which DB engine?"))
 	withPR := facts("merge")
@@ -100,7 +100,7 @@ func TestWaitsOf(t *testing.T) {
 		{name: "and was answered", facts: facts("in-dev", ask, person(now.Add(time.Minute), "SQLite")), runs: []runtimekit.RunRecord{run}, want: "agent node=implement run=r1"},
 		{name: "a step without an agent", facts: facts("by-hand"), want: "person how=work node=paint"},
 		{name: "the group is not asked yet", facts: facts("approval"), want: "factory node=approve"},
-		{name: "the group was asked", facts: facts("approval", asked), want: "person how=comment node=approve group=owners q=\"**approve** needs a person of the group owners: @alice\\n\\nIs it safe?\" replies=merge", reply: true},
+		{name: "the group was asked", facts: facts("approval", asked), want: "person how=comment node=approve group=owners q=\"@alice, how should I go on?\\n\\nIs it safe?\" replies=merge", reply: true},
 		{name: "a question ended the run", facts: facts("needs-answers", bot(now, "Red or blue?")), want: `person how=comment q="Red or blue?"`, reply: true},
 		{name: "answered, the factory goes on", facts: facts("needs-answers", bot(now, "Red?"), person(now.Add(time.Minute), "red")), want: "condition"},
 		{name: "ci", facts: facts("ci"), want: "condition"},

@@ -93,7 +93,7 @@ func TestBPMNProcessWithSubtasksMessagesAndSignals(t *testing.T) {
 		}
 	}
 	slices.Sort(log) // the branches of the gateway end in any order
-	want := []string{"**Build the parts:** done", "**Legal check:** done", "**Plan the work:** done Two parts: api and ui.", "**The customer answered:** done", "**Write the notes:** done Fine."}
+	want := []string{"Fine.", "Two parts: api and ui.", "“Build the parts” is done.", "“Legal check” is done.", "“The customer answered” is done."}
 	if !slices.Equal(log, want) {
 		t.Errorf("the log of the task is\n%s", strings.Join(log, "\n"))
 	}
