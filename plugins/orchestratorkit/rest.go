@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/vcs"
 )
 
@@ -91,14 +93,19 @@ func (r *rests) find(match func(rest) bool) []rest {
 	return out
 }
 
-// restOf describes the rest that the facts allow. A task in a working stage never rests, because its
-// next step depends on the journal too.
+// restOf describes the rest that the facts allow. A task in a working stage rests only while people are
+// asked and no agent is due: otherwise its next step depends on the journal too.
 func (d *driver) restOf(envName string, ref core.TaskRef, facts core.Facts, at time.Time) rest {
 	r := rest{env: envName, ref: ref, facts: facts, at: at, due: d.due(envName, ref, facts, at)}
-	if d.cw.Stages[facts.Task.Stage].Kind != core.StageWorking {
+	if d.cw.Stages[facts.Task.Stage].Kind != core.StageWorking || d.asksPeople(facts.Task) && !strings.Contains(r.due, core.EffectRunStart+"|") {
 		r.on, r.watched = d.eng.Watched(envName, facts)
 	}
 	return r
+}
+
+func (d *driver) asksPeople(task core.TaskFacts) bool {
+	open, err := groupkit.Questions(d.cw, task)
+	return err == nil && len(open) > 0
 }
 
 // due identifies everything the rules decide on facts at a moment. It changes when a timer runs out.

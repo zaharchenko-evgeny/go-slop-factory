@@ -140,7 +140,7 @@ flowchart LR
 
 - Local: the plugin's `EventSource` emits events; `emit` returns an error so a webhook can answer 503
   and a poller keeps its cursor. Accepted events are durable deliveries, replayed after a crash.
-- The daemon polls one list for each tracker scope and repository, not each task. A waiting task rests without a
+- The daemon polls one list for each tracker scope and repository, not each task. A waiting task, also one whose step asked people, rests without a
   request until something it depends on changes, so the cost follows the changes, not the number of tasks. A
   tracker or fact provider allows this by implementing `core.Watcher`; without it, each pass reads the task.
 - Air: Air runs the triggers itself. The surface asks `triggerkit` for the vendor's native mapper
