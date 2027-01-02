@@ -121,7 +121,7 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 	}
 	ref, err := creator.CreateTask(ctx, core.NewTaskSpec{Title: title, Body: body, Labels: trackerkit.StrList(eff.Args["labels"]),
 		Fields: trackerkit.ScopedFields(given, h.cw.Definition.Factory.Environments[env].Scope),
-		Key:    core.EffectKey("subtask", eff.Target.Tracker, eff.Target.ID, text(eff, "step"), text(eff, "since"), fmt.Sprint(n))})
+		Key:    core.EffectKey("subtask", eff.Target.Tracker, eff.Target.ID, text(eff, "step"), visit(eff), fmt.Sprint(n))})
 	if err != nil {
 		return ref, err
 	}
@@ -131,7 +131,7 @@ func (h handler) openSubtask(ctx context.Context, disp core.EffectDispatcher, ef
 	values, _ := eff.Args["state"].(map[string]any)
 	copies := map[string]any{}
 	for k, v := range values {
-		if _, isRecord := recordRefs(v); !isRecord {
+		if _, isRecord := recordRefs(v); !isRecord && !strings.HasPrefix(k, FiredKey("")) {
 			copies[k] = v
 		}
 	}
