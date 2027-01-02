@@ -64,7 +64,7 @@ func TestBeginReportGolden(t *testing.T) {
 	var a App
 	for _, env := range envs {
 		for _, node := range nodes {
-			out, err := a.beginReport(nil, cw, def, "local", env, node, beginFixtureFacts(env), true)
+			out, err := a.beginReport(&nodeGate{cw: cw, surface: "local", env: env, node: node, facts: beginFixtureFacts(env), eligible: true})
 			if err != nil {
 				t.Fatalf("%s/%s: %v", env, node, err)
 			}

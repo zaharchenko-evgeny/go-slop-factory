@@ -58,6 +58,7 @@ type harness struct {
 	skillDir  string
 	npmPkg    string // pinned CLI package for DefaultTool; empty when the harness installs nothing
 	stdin     bool
+	script    bool
 	localOnly bool
 	session   func(runtimekit.AgentRunSpec) (string, func([]byte) string)
 	args      func(spec runtimekit.AgentRunSpec) ([]string, error)
@@ -185,6 +186,7 @@ var (
 		name:      "shell",
 		binary:    "sh",
 		localOnly: true,
+		script:    true,
 		args: func(s runtimekit.AgentRunSpec) ([]string, error) {
 			cmd, _ := s.Settings["command"].(string)
 			if cmd == "" {
@@ -197,13 +199,19 @@ var (
 	}
 )
 
-var _ runtimekit.LocalOnlyAgent = harness{}
+var (
+	_ runtimekit.LocalOnlyAgent = harness{}
+	_ runtimekit.ScriptAgent    = harness{}
+)
 
 // Name returns the harness name used in factory.yaml agent harness fields.
 func (h harness) Name() string { return h.name }
 
 // LocalOnly reports whether this harness can only run locally.
 func (h harness) LocalOnly() bool { return h.localOnly }
+
+// RunsScript reports whether the harness runs a command instead of a model.
+func (h harness) RunsScript() bool { return h.script }
 
 // SkillDir returns the project-relative directory where embedded factory skills belong for this harness.
 func (h harness) SkillDir() string { return h.skillDir }
