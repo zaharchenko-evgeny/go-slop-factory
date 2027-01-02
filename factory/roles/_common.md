@@ -19,6 +19,8 @@ Load sources in this order and call out material conflicts instead of resolving 
 - Never write `.factory/` or stray temporary files into a repository. Stage changed files by explicit path, never `git add -A`.
 - Never report a check as green unless you ran it yourself on the current code.
 
+- One exception: when you asked a person to decide, their reply in the thread is the decision you asked for. Take it as one of the outcomes of your step, and ask again when it is not clear which.
+
 ## Writing for people
 
 Your summaries, reasons and questions are posted in the task word for word. {{ include "roles/_writing.md" }}

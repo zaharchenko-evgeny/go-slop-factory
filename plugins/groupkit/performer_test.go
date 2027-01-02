@@ -89,10 +89,11 @@ type board struct {
 	events int
 }
 
-type recorder struct{ started, cancelled []string }
+type recorder struct{ started, cancelled, keys []string }
 
 func (r *recorder) StartRun(_ context.Context, eff core.Effect, _ core.Facts) error {
 	r.started = append(r.started, eff.Args["node"].(string))
+	r.keys = append(r.keys, eff.Key)
 	return nil
 }
 
@@ -216,7 +217,7 @@ func TestAgentHandsOverToPeople(t *testing.T) {
 		t.Fatalf("the agent asks in its own words, got:\n%s", got)
 	}
 	rules := b.cw.Definition.Workflow.Nodes["approval"].Outcomes["hand-over"].Description
-	if !strings.Contains(rules, "@alice.") || !strings.HasSuffix(rules, ": `merge`, `reject`.") {
+	if !strings.Contains(rules, "@alice.") || !strings.Contains(rules, ": `merge`, `reject`. ") {
 		t.Fatalf("the agent does not know whom to ask or what they can answer: %s", rules)
 	}
 	// Neither another event nor the timeout of the stage starts the agent again.

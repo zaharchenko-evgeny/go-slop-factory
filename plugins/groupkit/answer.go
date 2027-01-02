@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +36,8 @@ func effectSpecs() []core.EffectSpec {
 	str := func(text string) core.ArgSpec { return core.ArgSpec{Type: core.ArgString, Description: text} }
 	return []core.EffectSpec{{
 		Kind: EffectAsk, DefaultTarget: "task", Description: "ask the people of a group to finish a step",
-		Args: map[string]core.ArgSpec{"node": str("step"), "group": str("group"), "text": str("what to decide, and what is known")},
+		Args: map[string]core.ArgSpec{"node": str("step"), "group": str("group"), "text": str("what to decide, and what is known"),
+			"seen": str("ID of the last comment the agent has read")},
 		ResolveTarget: func(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
 			ref.Attrs = maps.Clone(ref.Attrs)
 			if ref.Attrs == nil {
@@ -45,7 +47,7 @@ func effectSpecs() []core.EffectSpec {
 			return ref
 		},
 		NaturalKey: func(eff core.Effect, _ core.Facts, _ core.Event) string {
-			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, arg(eff, "node"), eff.Target.Attr(attrSince))
+			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, arg(eff, "node"), eff.Target.Attr(attrSince), arg(eff, "seen"))
 		},
 	}, {
 		Kind: EffectAnswer, DefaultTarget: "task", Description: "finish a step with the answer of a person",
@@ -78,6 +80,8 @@ type step struct {
 	name    string // of the group
 	shared  bool   // an answer names the step, because its stage has others
 	answers []core.OutcomeDescription
+	calls   map[string]string // agent -> the only outcome that leads to its step
+	agent   bool              // an agent works on the step, and reads what people write
 }
 
 // stepsOf finds the steps by the effects that Expand gave them.
@@ -97,12 +101,29 @@ func stepsOf(cw *core.CompiledWorkflow) (map[string]step, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", EffectAnswer, err)
 			}
-			out[node] = step{group: groups[group], name: group, shared: eff.Args["shared"] == true, answers: slices.DeleteFunc(desc.Outcomes, func(o core.OutcomeDescription) bool {
+			s := step{group: groups[group], name: group, shared: eff.Args["shared"] == true, agent: len(groups[group].Agents) > 0, answers: slices.DeleteFunc(desc.Outcomes, func(o core.OutcomeDescription) bool {
 				return o.Name == OutcomeHandOver || slices.ContainsFunc(o.Inputs, func(in core.InputSpec) bool { return in.Field != "summary" && in.Field != "note" })
 			})}
+			s.calls = callsOf(cw, s.answers)
+			out[node] = s
 		}
 	}
 	return out, nil
+}
+
+// callsOf finds who takes over after each answer: the process says it already.
+func callsOf(cw *core.CompiledWorkflow, answers []core.OutcomeDescription) map[string]string {
+	calls := map[string]string{}
+	for _, o := range answers {
+		next := cw.Definition.Workflow.Nodes[cw.Stages[o.Stage].OwnerNode].Agent
+		if _, twice := calls[next]; twice {
+			calls[next] = ""
+		} else if next != "" {
+			calls[next] = o.Name
+		}
+	}
+	maps.DeleteFunc(calls, func(_, outcome string) bool { return outcome == "" })
+	return calls
 }
 
 func extension(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, error) {
@@ -125,23 +146,62 @@ func (p peopleFacts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _
 	comments := trackerkit.Comments(facts.Task)
 	out := make(map[string]any, len(p))
 	for node, s := range p {
-		question, since := asked(node, facts.Task, comments)
+		question, since, seen := asked(node, facts.Task, comments)
 		c, outcome, text := s.answer(node, facts.Task.Tracker, comments, since)
-		out[node] = map[string]any{"asked": question >= 0, "outcome": outcome, "text": text, "by": c.Author, "comment": c.ID}
+		out[node] = map[string]any{"asked": question >= 0, "outcome": outcome, "text": text, "by": c.Author, "comment": c.ID, "heard": ""}
+		if question >= 0 && outcome == "" && s.agent {
+			out[node].(map[string]any)["heard"] = p.heard(s, facts.Task.Tracker, comments[seen+1:], since)
+		}
 	}
 	return out, nil
 }
 
-// asked finds the comment that asked people in the current stage, -1 without one, and the time after which
-// a comment can answer.
-func asked(node string, task core.TaskFacts, comments []trackerkit.Comment) (question int, since time.Time) {
+// heard returns the ID of the last comment of a person of the group that the agent of s has to read.
+func (p peopleFacts) heard(s step, tracker string, unread []trackerkit.Comment, since time.Time) string {
+	for _, c := range slices.Backward(unread) {
+		if c.IsBot || !c.CreatedAt.After(since) || !s.group.HasPerson(tracker, c.Author, c.Outsider) {
+			continue
+		}
+		for node, other := range p {
+			if outcome, _ := other.chosen(node, c.Body); outcome != "" {
+				return ""
+			}
+		}
+		return c.ID
+	}
+	return ""
+}
+
+// asked finds the comment that last asked people in the current stage, -1 without one, the time after
+// which a comment can answer, and the last comment that the agent had read when it asked.
+func asked(node string, task core.TaskFacts, comments []trackerkit.Comment) (question int, since time.Time, seen int) {
 	slot := askSlot + node + "." + core.StageSinceText(task)
-	question = slices.IndexFunc(comments, func(c trackerkit.Comment) bool { return c.Trusted && c.Slot == slot })
+	asks := func(c trackerkit.Comment) bool {
+		return c.Trusted && (c.Slot == slot || strings.HasPrefix(c.Slot, slot+"."))
+	}
+	question = lastIndex(comments, asks)
+	seen = question
+	if question >= 0 {
+		if id := strings.TrimPrefix(comments[question].Slot[len(slot):], "."); id == trackerkit.NoComment {
+			seen = -1
+		} else if i := lastIndex(comments, func(c trackerkit.Comment) bool { return c.ID == id }); id != "" && i >= 0 {
+			seen = i
+		}
+	}
 	since = task.StageSince
 	if since.IsZero() && question >= 0 { // somebody wrote the stage by hand
-		since = comments[question].CreatedAt
+		since = comments[slices.IndexFunc(comments, asks)].CreatedAt
 	}
-	return question, since
+	return question, since, seen
+}
+
+func lastIndex(comments []trackerkit.Comment, match func(trackerkit.Comment) bool) int {
+	for i, c := range slices.Backward(comments) {
+		if match(c) {
+			return i
+		}
+	}
+	return -1
 }
 
 // answer is the last comment of a person of the group that names an outcome, written after since. There is
@@ -154,18 +214,37 @@ func (s step) answer(node, tracker string, comments []trackerkit.Comment, since 
 		if c.IsBot || !c.CreatedAt.After(since) || !s.group.HasPerson(tracker, c.Author, c.Outsider) {
 			continue
 		}
-		choice, rest := chosen(c.Body)
-		for _, o := range s.answers {
-			if strings.EqualFold(choice, s.reply(node, o.Name)) {
-				if slices.ContainsFunc(comments, func(u trackerkit.Comment) bool { return u.Trusted && u.Slot == usedSlot+node+"."+c.ID }) {
-					return found, "", ""
-				}
-				return c, o.Name, rest
-			}
+		if outcome, text = s.chosen(node, c.Body); outcome == "" {
+			continue
 		}
+		if slices.ContainsFunc(comments, func(u trackerkit.Comment) bool { return u.Trusted && u.Slot == usedSlot+node+"."+c.ID }) {
+			return found, "", ""
+		}
+		return c, outcome, text
 	}
 	return found, "", ""
 }
+
+// chosen returns the outcome that a comment names, or that leads to the agent it begins with, as in
+// "/dev rename it", and the rest of the comment.
+func (s step) chosen(node, body string) (outcome, text string) {
+	choice, rest := chosen(body)
+	for _, o := range s.answers {
+		if strings.EqualFold(choice, s.reply(node, o.Name)) {
+			return o.Name, rest
+		}
+	}
+	if m := callRe.FindStringSubmatch(body); m != nil && !s.shared {
+		for agent, outcome := range s.calls {
+			if strings.EqualFold(agent, m[1]) {
+				return outcome, strings.TrimSpace(body)
+			}
+		}
+	}
+	return "", ""
+}
+
+var callRe = regexp.MustCompile(`^\s*[/@]([\w-]+)`)
 
 // reply is what a person writes to choose the outcome.
 func (s step) reply(node, outcome string) string {
@@ -195,6 +274,9 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 		return fmt.Errorf("%s: no group answers for %q", eff.Kind, node)
 	}
 	slot, body := askSlot+node+"."+eff.Target.Attr(attrSince), ""
+	if seen := arg(eff, "seen"); seen != "" {
+		slot += "." + seen
+	}
 	if eff.Kind == EffectUsed {
 		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("Noted from %s: %s.", arg(eff, "by"), s.reply(node, arg(eff, "outcome")))
 	} else {
@@ -216,6 +298,11 @@ func (s step) question(node, tracker string) string {
 		}
 		for _, o := range s.answers {
 			answers += "- **" + s.reply(node, o.Name) + "**"
+			for _, agent := range slices.Sorted(maps.Keys(s.calls)) {
+				if s.calls[agent] == o.Name && !s.shared {
+					answers += " or **/" + agent + "** and what to do"
+				}
+			}
 			if o.Description != "" {
 				answers += ": " + o.Description
 			}

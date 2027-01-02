@@ -38,11 +38,11 @@ func Questions(cw *core.CompiledWorkflow, task core.TaskFacts) ([]Question, erro
 	var out []Question
 	for _, node := range slices.Sorted(maps.Keys(steps)) {
 		s := steps[node]
-		i, since := asked(node, task, comments)
+		i, since, seen := asked(node, task, comments)
 		if i < 0 {
 			continue
 		}
-		if _, outcome, _ := s.answer(node, task.Tracker, comments, since); outcome != "" {
+		if _, outcome, _ := s.answer(node, task.Tracker, comments, since); outcome != "" || s.agent && peopleFacts(steps).heard(s, task.Tracker, comments[seen+1:], since) != "" {
 			continue
 		}
 		body, _, _ := strings.Cut(comments[i].Body, answerHint)

@@ -64,11 +64,43 @@ A [BPMN diagram](bpmn.md) writes these effects by itself. In YAML they work too:
 | `message.send` | Gives `name` to the task with the ID `task`, or with the `key` of its `task.create`. `payload` becomes `state.<name>`. |
 | `signal.send` | Gives `name` to every open task in one of `stages`. |
 | `process.log` | Writes how the step ended as a comment: `text` as it is, or a sentence such as “Build” is done. when there is none. A step that failed or was stopped always says so first. |
-| `subtask.start` | Opens the subtasks of a step. The BPMN plugin fills in what it needs beside `title`, `each` and the other arguments of [its rule](bpmn.md#subtasks). |
+| `subtask.start` | Opens a subtask with `title` and `body` in `stage`, also in another `environment`. In a BPMN diagram it opens the [subtasks of a step](bpmn.md#subtasks), which waits for them. |
+| `subtask.report` | Writes a comment on the task that this one is a part of. Does nothing when there is none. |
 | `subtask.cancel` | Moves the open subtasks of `step`, or of all steps, to the stage `cancelled`. |
 
 Two CEL functions help with conditions. `holds(x)` is false where `x` fails, for example on a value nobody set.
 `minutesIn(["a", "b"])` is how long the task has been in these stages without leaving them.
+
+## Ask another process
+
+An agent that sees work for somebody else, such as outdated documentation, can hand it to the process that does it and
+go on with its own step. The process reports back where it was asked:
+
+```yaml
+nodes:
+  implement:
+    agent: dev
+    # on, when and outcomes as before
+    actions:
+      update-docs:
+        description: The change makes the documentation wrong. Say what changed.
+        do:
+          - subtask.start: { stage: docs, title: Update the documentation, body: $run.summary }
+  docs:
+    agent: writer
+    on: [stage.changed]
+    when: task.stage == "docs"
+    output: create-pr
+    outcomes:
+      done:
+        do:
+          - subtask.report: $run.summary   # the role of the writer says: give the link to the pull request
+          - stage.set: done
+```
+
+The agent calls `factory do update-docs --summary "..."`. The subtask is a task of its own, with its own agents, retries
+and limits. In BPMN, draw the other process beside the first one and put `actions` and `subtask.report` under
+the nodes of its steps in `workflow.yaml`. To wait for the result, draw a [call activity](bpmn.md#subtasks) instead.
 
 ## Keep the task readable
 

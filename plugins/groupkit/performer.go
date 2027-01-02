@@ -84,17 +84,18 @@ func expandNode(def *core.Definition, name, group string, g Group, waits map[str
 			return err
 		}
 		asked := fmt.Sprintf("holds(people[%q].asked)", name)
+		paused := fmt.Sprintf("(%s && !%s)", asked, heard(name))
 		shared := slices.ContainsFunc(stages, func(s string) bool { return waits[s] > 1 })
 		for _, s := range stages {
 			w := def.Workflow.Stages.Working[s]
-			w.PausedWhen = orCond(w.PausedWhen, asked)
+			w.PausedWhen = orCond(w.PausedWhen, paused)
 			def.Workflow.Stages.Working[s] = w
 		}
 		if len(g.Agents) == 1 {
 			if err := addHandOver(&spec, name, group, g, shared); err != nil {
 				return err
 			}
-			spec.When = scope + " && !" + asked
+			spec.When = scope + " && !" + paused
 		}
 		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, scope, asked, len(g.Agents) == 0, shared)...)
 	}
@@ -163,7 +164,7 @@ func addHandOver(spec *core.NodeSpec, name, group string, g Group, shared bool) 
 		}
 	}
 	o.Description = strings.TrimSpace(cmp.Or(o.Description, fmt.Sprintf("You cannot decide this: a person of the group %s decides.", group)) + " " + handOverRules(spec, name, g, shared))
-	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary"}})
+	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary", "seen": "$event." + runtimekit.DataSeen}})
 	spec.Outcomes[OutcomeHandOver] = o
 	return nil
 }
@@ -187,7 +188,8 @@ func handOverRules(spec *core.NodeSpec, name string, g Group, shared bool) strin
 	if len(logins) > 0 {
 		rules += " Mention them, so that they hear of it: @" + strings.Join(slices.Compact(logins), ", @") + "."
 	}
-	return rules + " Tell them what to answer: a comment with one of these alone on its first line, a reason may follow below it: " + strings.Join(answers, ", ") + "."
+	return rules + " Tell them what to answer: a comment with one of these alone on its first line, a reason may follow below it: " + strings.Join(answers, ", ") +
+		". If they wrote something else after an earlier question, it is their reply to you: report the outcome they mean, or hand over again with your answer."
 }
 
 // stays reports whether the step is still under way after the effects: they set neither the stage nor a
@@ -202,6 +204,34 @@ func stays(spec core.NodeSpec, do []map[string]any) bool {
 	})
 }
 
+// answerKinds are the events after which a comment of a person may be new.
+func answerKinds() []string {
+	return []string{core.EventStageChanged, core.EventScheduleTick, trackerkit.EventLabelAdded, trackerkit.EventHumanComment}
+}
+
+// heard is true when a person wrote something to the agent of the step that is not an answer yet.
+func heard(node string) string { return fmt.Sprintf("holds(people[%q].heard != \"\")", node) }
+
+// hearComments starts the agent of a step that asked people again for a comment in free words.
+func hearComments(_ core.Definition, name string, spec core.NodeSpec) (core.NodePlan, error) {
+	if !slices.ContainsFunc(spec.Outcomes[OutcomeHandOver].Do, func(eff map[string]any) bool { return eff[EffectAsk] != nil }) {
+		return core.NodePlan{}, nil
+	}
+	return core.NodePlan{Triggers: []core.NodeTrigger{{Suffix: "comment", On: answerKinds(), When: heard(name)}}}, nil
+}
+
+// heardKey lets a step run again in the same stage, once for each comment it has to read.
+func heardKey(facts core.Facts) string {
+	people, _ := facts.Namespaces[FactPeople].(map[string]any)
+	var ids []string
+	for _, node := range slices.Sorted(maps.Keys(people)) {
+		if p, _ := people[node].(map[string]any); p["heard"] != "" {
+			ids = append(ids, trackerkit.Str(p["heard"]))
+		}
+	}
+	return strings.Join(ids, ",")
+}
+
 // peopleRules take an answer, also while the agent works, and ask the people of a group without an agent
 // as soon as the step is under way. shared is for a stage with several such steps, where an answer names
 // its step.
@@ -210,7 +240,7 @@ func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeopl
 	if spec.Environment != "" {
 		envs = []string{spec.Environment}
 	}
-	on := []string{core.EventStageChanged, core.EventScheduleTick, trackerkit.EventLabelAdded, trackerkit.EventHumanComment}
+	on := answerKinds()
 	fact := func(key string) string { return fmt.Sprintf("$people.%s.%s", name, key) }
 	answer := map[string]any{EffectAnswer: map[string]any{"node": name, "group": group, "outcome": fact("outcome"),
 		"by": fact("by"), "text": fact("text"), "comment": fact("comment"), "stage": "$task.stage", "shared": shared}}

@@ -162,6 +162,7 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	}
 	d := o.delivery(envResolved, ref, rep)
 	d.Run.ActiveRunID = runID
+	d.Event.Data[runtimekit.DataSeen] = run.Seen
 	// The run has no journal, so the driver, which has one, decides what follows from the report.
 	opts := core.ProcessOpts{LeaveFollowUps: true}
 	if tws, ok := f.Surface.(runtimekit.TaskWorkSurface); ok {

@@ -25,10 +25,18 @@ func StartedBy(ev core.Event) map[string]any {
 	return map[string]any{"kind": ev.Kind, "at": ev.At.UTC().Format(time.RFC3339), "data": ev.Data}
 }
 
-// FinishedData adds the event behind meta's run to the data of its run.finished event.
+// DataSeen is the event data key of what an agent reports with the last comment it has read (RunMeta.Seen):
+// a comment after it still waits for an agent.
+const DataSeen = "seen"
+
+// FinishedData adds the event behind meta's run and the last comment it read to the data of its
+// run.finished event.
 func FinishedData(meta RunMeta, data map[string]any) map[string]any {
 	if meta.StartedBy != nil {
 		data[startedByKey] = meta.StartedBy
+	}
+	if meta.Seen != "" {
+		data[DataSeen] = meta.Seen
 	}
 	return data
 }

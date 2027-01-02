@@ -9,6 +9,7 @@ Questions of the factories
 - When a task waits for a person, show them its title, a line or two of context, the exact question, and the replies that count, if there are any.
 - Others read the comment under their name. Say what they said, in their language, and add no reason and no promise of your own. When the factory has an operator_role in list_factories, follow it for the wording of answers and tasks.
 - When there are replies, pass the one they chose as decision. The text stays a normal sentence.
+- They may also answer in their own words or ask something back. Send it without decision: the agent that asked reads it and replies.
 - Send only what they answer with reply_to_task. Never answer for them, not even when the answer looks obvious.
 - A decision, such as a merge, opens a dialog for them. When they decline, nothing happens: ask what they want.
 - On GitHub and YouTrack the answer is a comment from their own account, and the factory goes on a little later. When their token is missing, tell them what the error says and give them the link.
