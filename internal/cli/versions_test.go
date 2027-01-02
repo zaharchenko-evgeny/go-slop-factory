@@ -262,6 +262,9 @@ esac
 	if err == nil || !strings.Contains(err.Error(), "gone: main:T-1") {
 		t.Fatalf("deploy = %v", err)
 	}
+	if out, _, err := runCLI(t, "-C", k8sDefinition(t), "doctor"); err == nil || !strings.Contains(out, "gone: main:T-1") {
+		t.Fatalf("doctor = %v\n%s", err, out)
+	}
 	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "apply") {
 		t.Fatalf("the cluster changed:\n%s", calls)
 	}

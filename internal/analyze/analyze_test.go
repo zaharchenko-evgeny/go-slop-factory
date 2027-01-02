@@ -411,14 +411,16 @@ func TestNodesAreComparedByTheVersionOfTheDefinition(t *testing.T) {
 	add("5", "2", "dev", "new", 2, core.RunStateSucceeded)
 	add("1", "1", "dev", "old", 0, core.RunStateFailed)
 	add("2", "1", "dev", "old", 1, core.RunStateSucceeded)
+	add("6", "3", "dev", "old", 2, core.RunStateLost) // a deploy replaced its daemon
+	add("7", "3", "dev", "new", 3, core.RunStateSucceeded)
 	add("3", "1", "review", "old", 1, core.RunStateSucceeded)
 	add("4", "9", "dev", "", 0, core.RunStateSucceeded) // from before versions were recorded
 	rep := FromData(runs, nil, Options{Now: t0})
 	got := make([]string, 0, len(rep.Versions))
 	for _, v := range rep.Versions {
-		got = append(got, fmt.Sprintf("%s %s runs=%d failed=%d repeats=%d ok=%.1f", v.Node, v.Version, v.Runs, v.Failed, v.Repeats, v.SuccessRate))
+		got = append(got, fmt.Sprintf("%s %s runs=%d failed=%d lost=%d repeats=%d ok=%.1f", v.Node, v.Version, v.Runs, v.Failed, v.Lost, v.Repeats, v.SuccessRate))
 	}
-	want := []string{"dev old runs=2 failed=1 repeats=1 ok=0.5", "dev new runs=1 failed=0 repeats=0 ok=1.0", "review old runs=1 failed=0 repeats=0 ok=1.0"}
+	want := []string{"dev old runs=3 failed=1 lost=1 repeats=1 ok=0.5", "dev new runs=2 failed=0 lost=0 repeats=0 ok=1.0", "review old runs=1 failed=0 lost=0 repeats=0 ok=1.0"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("versions = %q, want %q", got, want)
 	}

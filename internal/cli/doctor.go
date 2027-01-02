@@ -132,7 +132,7 @@ func (a *App) doctorGraph(ctx context.Context, report *DoctorReport, cw *core.Co
 // doctorStages reports tasks in a stage that the running version has and this definition lacks.
 func (a *App) doctorStages(ctx context.Context, report *DoctorReport, cw *core.CompiledWorkflow, surfName string) {
 	surf, _, err := a.resolveSurface(cw.Definition, surfName)
-	if err != nil || !hostsLoop(surf) {
+	if err != nil {
 		return
 	}
 	err = a.checkRemovedStages(ctx, cw, surf)
