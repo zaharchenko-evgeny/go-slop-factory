@@ -33,7 +33,8 @@ func effectSpecs() []core.EffectSpec {
 	str := func(text string) core.ArgSpec { return core.ArgSpec{Type: core.ArgString, Description: text} }
 	return []core.EffectSpec{{
 		Kind: EffectAsk, DefaultTarget: "task", Description: "ask the people of a group to finish a step",
-		Args: map[string]core.ArgSpec{"node": str("step"), "group": str("group"), "text": str("what to decide, and what is known")},
+		Args: map[string]core.ArgSpec{"node": str("step"), "group": str("group"), "text": str("what to decide, and what is known"),
+			"people": {Type: core.ArgJSON, Description: "the logins that a process value names"}},
 		ResolveTarget: func(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
 			ref.Attrs = maps.Clone(ref.Attrs)
 			if ref.Attrs == nil {
@@ -129,6 +130,7 @@ func (p peopleFacts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _
 		if since.IsZero() && question >= 0 { // somebody wrote the stage by hand
 			since = comments[question].CreatedAt
 		}
+		s.group = s.group.For(facts.Task)
 		c, outcome, text := s.answer(node, facts.Task.Tracker, comments, since)
 		out[node] = map[string]any{"asked": question >= 0, "outcome": outcome, "text": text, "by": c.Author, "comment": c.ID}
 	}
@@ -190,17 +192,17 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	if eff.Kind == EffectUsed {
 		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("**%s**: %s chose `%s`. The step goes on.", node, arg(eff, "by"), arg(eff, "outcome"))
 	} else {
-		body = s.question(node, eff.Target.Tracker, arg(eff, "text"))
+		body = s.question(node, eff.Target.Tracker, arg(eff, "text"), loginsOf(eff.Args["people"]))
 	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentUpsert, Target: eff.Target,
 		Args: map[string]any{"slot": slot, "body": trackerkit.NoMarkers(body)}})
 }
 
-func (s step) question(node, tracker, text string) string {
+func (s step) question(node, tracker, text string, named []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s** needs a person of the group %s", node, s.name)
 	if p := s.group.People; p != nil {
-		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker]); len(logins) > 0 {
+		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker], named); len(logins) > 0 {
 			b.WriteString(": @" + strings.Join(logins, ", @"))
 		}
 	}
