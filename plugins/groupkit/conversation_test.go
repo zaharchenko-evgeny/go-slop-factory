@@ -89,3 +89,27 @@ func TestCallAnAgentOfTheNextStep(t *testing.T) {
 		}
 	}
 }
+
+// The people whom a process value names hear of the question of an agent, and may talk to it.
+func TestAgentAsksPeopleWhomTheTaskNames(t *testing.T) {
+	b := newBoard(t, "approval", approval("named"))
+	note, err := trackerkit.StateComment(core.Ref{}, "owner", "carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.apply(note.Kind, note.Args)
+	b.send(core.EventStageChanged, nil, nil)
+	b.handOver(trackerkit.NoComment, "Can we merge?")
+	if !strings.Contains(b.comments(), "@carol\n\nCan we merge?") {
+		t.Fatalf("nobody hears of the question:\n%s", b.comments())
+	}
+	if qs := b.questions(); len(qs) != 1 {
+		t.Fatalf("questions %+v", qs)
+	}
+	b.say("carol", "Is it reversible?")
+	if len(b.runs.started) != 2 || len(b.questions()) != 0 {
+		t.Fatalf("the agent has to read the comment: %+v", b.runs)
+	}
+	b.say("carol", "merge")
+	b.inStage("merged")
+}

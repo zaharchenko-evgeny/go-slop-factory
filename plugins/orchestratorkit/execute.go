@@ -191,12 +191,17 @@ func (d *driver) execute(ctx context.Context, meta runtimekit.RunMeta, facts cor
 
 // runIdentityEnv exports the run binding `factory` commands and command-harness placeholders read inside the run.
 func (d *driver) runIdentityEnv(env map[string]string, envName string, ref core.TaskRef, stage, node string, ws runtimekit.Workspace, branch string) {
-	run := runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(ws.RunID), Branch: branch,
-		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"], Reports: filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)}
+	run := d.runBinding(envName, node, ws, branch)
 	if ref.ID != "" {
 		run.Task, run.Tracker, run.Stage = ref.ID, ref.Tracker, stage
 	}
 	run.Apply(env)
+}
+
+// runBinding is the part of the run binding that does not depend on the task.
+func (d *driver) runBinding(envName, node string, ws runtimekit.Workspace, branch string) runtimekit.RunEnv {
+	return runtimekit.RunEnv{Dir: d.def.Dir, Surface: d.s.name, Env: envName, Node: node, RunID: string(ws.RunID), Branch: branch,
+		WorkDir: ws.WorkDir, Checkout: ws.Meta["checkout"], Reports: filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)}
 }
 
 // runEnv is the declared environment of agent plus the run binding and, without a task, the start event.
@@ -255,7 +260,7 @@ func (d *driver) executeAgent(ctx context.Context, meta runtimekit.RunMeta, fact
 	if err != nil {
 		return out, err
 	}
-	stopServing, err := d.serveRun(ctx, meta, ws, askPol.Enabled, env)
+	stopServing, err := d.serveRun(ctx, meta, ws, branch, askPol.Enabled, env)
 	if err != nil {
 		return out, err
 	}

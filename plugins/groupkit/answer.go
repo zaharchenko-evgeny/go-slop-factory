@@ -37,7 +37,8 @@ func effectSpecs() []core.EffectSpec {
 	return []core.EffectSpec{{
 		Kind: EffectAsk, DefaultTarget: "task", Description: "ask the people of a group to finish a step",
 		Args: map[string]core.ArgSpec{"node": str("step"), "group": str("group"), "text": str("what to decide, and what is known"),
-			"seen": str("ID of the last comment the agent has read")},
+			"seen":   str("ID of the last comment the agent has read"),
+			"people": {Type: core.ArgJSON, Description: "the logins that a process value names"}},
 		ResolveTarget: func(ref core.Ref, facts core.Facts, _ core.Event) core.Ref {
 			ref.Attrs = maps.Clone(ref.Attrs)
 			if ref.Attrs == nil {
@@ -147,6 +148,7 @@ func (p peopleFacts) Read(_ context.Context, _ string, _ core.EnvironmentSpec, _
 	out := make(map[string]any, len(p))
 	for node, s := range p {
 		question, since, seen := asked(node, facts.Task, comments)
+		s.group = s.group.For(facts.Task)
 		c, outcome, text := s.answer(node, facts.Task.Tracker, comments, since)
 		out[node] = map[string]any{"asked": question >= 0, "outcome": outcome, "text": text, "by": c.Author, "comment": c.ID, "heard": ""}
 		if question >= 0 && outcome == "" && s.agent {
@@ -280,20 +282,35 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 	if eff.Kind == EffectUsed {
 		slot, body = usedSlot+node+"."+arg(eff, "comment"), fmt.Sprintf("Noted from %s: %s.", arg(eff, "by"), s.reply(node, arg(eff, "outcome")))
 	} else {
+		named := loginsOf(eff.Args["people"])
 		body = arg(eff, "text") // of the agent: its role says how to write
 		if strings.TrimSpace(body) == "" {
-			body = s.question(node, eff.Target.Tracker)
+			body = s.question(node, eff.Target.Tracker, named)
+		} else {
+			body = mention(named, body)
 		}
 	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentUpsert, Target: eff.Target,
 		Args: map[string]any{"slot": slot, "body": trackerkit.NoMarkers(body)}})
 }
 
-// question asks for a step that no agent works on, in the words of the factory if it has some.
-func (s step) question(node, tracker string) string {
+// mention puts the people whom only the task names, and whom text leaves out, in front of it.
+func mention(named []string, text string) string {
+	missing := slices.DeleteFunc(slices.Clone(named), func(login string) bool {
+		return regexp.MustCompile(`(?i)@` + regexp.QuoteMeta(login) + `(?:[^\w-]|$)`).MatchString(text)
+	})
+	if len(missing) == 0 {
+		return text
+	}
+	return "@" + strings.Join(missing, ", @") + "\n\n" + text
+}
+
+// question asks for a step that no agent works on, in the words of the factory if it has some. named are
+// the people whom only the task names.
+func (s step) question(node, tracker string, named []string) string {
 	var people, answers string
 	if p := s.group.People; p != nil {
-		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker]); len(logins) > 0 {
+		if logins := slices.Concat(p.Logins.All, p.Logins.By[tracker], named); len(logins) > 0 {
 			people = "@" + strings.Join(logins, ", @")
 		}
 		for _, o := range s.answers {

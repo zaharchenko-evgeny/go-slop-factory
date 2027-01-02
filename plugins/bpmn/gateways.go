@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
-	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
 
@@ -37,8 +36,12 @@ func (t *translator) choice(e *element) error {
 		}
 		when := inStage(e.id) + before
 		if f.cond != "" {
-			when += fmt.Sprintf(" && (%s)", f.cond)
-			before += fmt.Sprintf(" && !(%s)", f.cond)
+			cond := f.cond
+			if e.rounds > 0 {
+				cond = fmt.Sprintf("(%s) && visitsIn(%q, [%s]) < %d", cond, e.id, quoted(append(t.stagesOf(e.loops), e.id)), e.rounds)
+			}
+			when += fmt.Sprintf(" && (%s)", cond)
+			before += fmt.Sprintf(" && !(%s)", cond)
 		}
 		t.rule(e.id+":"+cmp.Or(f.id, f.to.id), when, r.move(), core.EventStageChanged)
 	}
@@ -114,7 +117,7 @@ func (t *translator) findBranches(e *element) error {
 		}
 		b := branch{flow: f}
 		to := f.to
-		for to.kind != e.kind && to.kind != kindEnd {
+		for to.kind != e.kind && to.kind != kindComplex && to.kind != kindEnd {
 			if err := t.checkBranchStep(e, to); err != nil {
 				return err
 			}
@@ -134,6 +137,22 @@ func (t *translator) findBranches(e *element) error {
 	}
 	t.forks[e] = out
 	return nil
+}
+
+// activationCount is what the condition of a complex gateway calls the number of branches that arrived.
+var activationCount = regexp.MustCompile(`\bactivationCount\b`)
+
+// cancelSubtasks ends the subtasks of the branches, which would go on without the task.
+func (f *fork) cancelSubtasks(t *translator) effects {
+	var out effects
+	for _, b := range f.branches {
+		for _, s := range b.steps {
+			if t.subtask(s) {
+				out = append(out, cancelSubtasks(s)...)
+			}
+		}
+	}
+	return out
 }
 
 func (t *translator) checkBranchStep(fork, e *element) error {
@@ -163,33 +182,48 @@ func (t *translator) fork(e *element) error {
 			leave = append(leave, unset(b.label())...)
 		}
 	}
-	guard, err := t.watch(e, leave, agents)
+	stop := slices.Concat(f.cancelSubtasks(t), leave)
+	guard, err := t.watch(e, stop, agents)
 	if err != nil {
 		return err
 	}
-	ready := ""
+	ready, each := "", []string{}
+	t.besideRun = agents
 	for _, b := range f.branches {
 		in, skipped := inStage(e.id)+guard, ""
 		if e.kind == kindInclusive {
 			in += fmt.Sprintf(" && hasLabel(%q)", b.label())
 			skipped = fmt.Sprintf("!hasLabel(%q) || ", b.label())
 		}
-		last, err := t.branch(e, b, in, leave)
+		last, err := t.branch(e, b, in, stop)
 		if err != nil {
 			return err
 		}
 		if last != nil {
 			ready += fmt.Sprintf(" && (%s%s)", skipped, hasDone(last))
+			each = append(each, hasDone(last))
+		} else {
+			each = append(each, fmt.Sprintf("hasLabel(%q)", b.label()))
 		}
 	}
+	t.besideRun = false
 	r, err := t.route(f.join)
-	if f.join.kind == e.kind {
+	if f.join.kind != kindEnd {
 		r, err = t.routeAfter(f.join)
 	}
 	if err != nil {
 		return err
 	}
-	t.rule(e.id, inStage(e.id)+guard+ready, append(leave, r.move()...), waitKinds()...)
+	on := t.waitKinds()
+	if f.join.condition != "" { // some branches are enough, so the others have to stop
+		count := fmt.Sprintf("[%s].filter(d, d).size()", strings.Join(each, ", "))
+		ready = fmt.Sprintf(" && (%s)", activationCount.ReplaceAllString(f.join.condition, count))
+		leave = stop
+		if agents {
+			leave, on = append(effects{{core.EffectRunCancel: map[string]any{}}}, leave...), append(on, core.EventRunActive)
+		}
+	}
+	t.rule(e.id, inStage(e.id)+guard+ready, append(leave, r.move()...), on...)
 	if e.kind == kindInclusive {
 		if err := t.chooseBranches(e, f); err != nil {
 			return err
@@ -257,17 +291,17 @@ func (t *translator) branchStep(fork, e *element, when string, first bool, finis
 	switch e.kind {
 	case kindStep:
 		do, err := t.stepEffects(e)
-		t.rule(e.id, when, append(do, finish...), waitKinds()...)
+		t.rule(e.id, when, append(do, finish...), t.waitKinds()...)
 		return err
 	case kindWait:
-		if e.event == evTimer && !first {
+		if !first && slices.ContainsFunc(e.events(), func(p *element) bool { return p.event == evTimer && !dated(p) }) {
 			return fmt.Errorf("%s: %s must be the first step of its branch, or go into a sub-process", fork, e)
 		}
 		cond, clear, err := t.condition(e, fork.id, nil)
 		if err != nil {
 			return err
 		}
-		t.rule(e.id, fmt.Sprintf("%s && holds(%s)", when, cond), slices.Concat(clear, logStep(e, outcomeDone, ""), finish), waitKinds()...)
+		t.rule(e.id, fmt.Sprintf("%s && holds(%s)", when, cond), slices.Concat(clear, logStep(e, outcomeDone, ""), finish), t.waitKinds()...)
 		return nil
 	case kindSub, kindCall:
 		return t.subtasks(e, when, append(logStep(e, outcomeDone, ""), finish...), append(unset(doneLabel(e)), leave...))
@@ -278,7 +312,7 @@ func (t *translator) branchStep(fork, e *element, when string, first bool, finis
 		}
 		if waits {
 			delete(t.wf.Stages.Waiting, e.id)
-			t.rule(e.id, fmt.Sprintf("%s && holds(%s)", when, w), append(logStep(e, outcomeDone, ""), finish...), waitKinds()...)
+			t.rule(e.id, fmt.Sprintf("%s && holds(%s)", when, w), append(logStep(e, outcomeDone, ""), finish...), t.waitKinds()...)
 			return nil
 		}
 	}
@@ -326,7 +360,7 @@ func (t *translator) hasAgent(e *element) bool {
 		return false
 	}
 	_, isNode := t.wf.Nodes[e.id]
-	return (isNode || e.lane != "") && !t.isPerson(e)
+	return (isNode || t.agentOf(e) != "") && !t.isPerson(e)
 }
 
 // chooseBranches labels every branch whose condition is true, or the default one, and starts them.
@@ -370,9 +404,7 @@ func (t *translator) firstEvent(e *element) error {
 	}
 	var clean effects
 	for _, f := range e.out {
-		if f.to.event == evSignal {
-			clean = append(clean, unset(processkit.SignalLabel(f.to.ref))...)
-		}
+		clean = append(clean, f.to.signals()...)
 	}
 	guard, err := t.watch(e, clean, false)
 	if err != nil {
@@ -392,7 +424,7 @@ func (t *translator) firstEvent(e *element) error {
 		if err != nil {
 			return err
 		}
-		t.rule(c.id, fmt.Sprintf("%s%s && holds(%s)", inStage(e.id), guard, cond), slices.Concat(clear, clean, logStep(c, outcomeDone, ""), r.move()), waitKinds()...)
+		t.rule(c.id, fmt.Sprintf("%s%s && holds(%s)", inStage(e.id), guard, cond), slices.Concat(clear, clean, logStep(c, outcomeDone, ""), r.move()), t.waitKinds()...)
 		guard += fmt.Sprintf(" && !holds(%s)", cond)
 		any = append(any, fmt.Sprintf("holds(%s)", cond))
 	}

@@ -267,7 +267,7 @@ func (tw *taskWorkContext) runFollowup(ctx context.Context, runID core.RunID, ag
 		return runtimekit.FollowupResult{}, fmt.Errorf("claim followup run: %w", err)
 	}
 	sockEnv := map[string]string{}
-	stopServing, err := d.serveRun(ctx, meta, ws, false, sockEnv)
+	stopServing, err := d.serveRun(ctx, meta, ws, tw.branch, false, sockEnv)
 	var cmd runtimekit.AgentCmd
 	if err == nil {
 		defer stopServing()

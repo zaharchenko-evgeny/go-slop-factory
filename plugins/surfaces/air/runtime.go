@@ -110,9 +110,10 @@ var _ runtimekit.RuntimeSurface = (*Surface)(nil)
 // Isolation reports the isolation tier Air enforces for agent runs: cloud containers.
 func (s *Surface) Isolation(core.Definition) (string, error) { return "container", nil }
 
-// RunsHarness reports whether Air can run agent: any harness that is not local-only.
+// RunsHarness reports whether Air can run agent: any harness that is not local-only, and a script, which
+// a session of the default agent runs.
 func (s *Surface) RunsHarness(agent runtimekit.Agent) bool {
-	return agent != nil && !runtimekit.IsLocalOnlyAgent(agent)
+	return agent != nil && (!runtimekit.IsLocalOnlyAgent(agent) || runtimekit.IsScriptAgent(agent))
 }
 
 // SuppliesEnv reports that Air supplies env values the deployer does not export: it injects
@@ -125,6 +126,7 @@ type nodeAgent struct {
 	harness    string
 	spec       runtimekit.AgentSpec
 	connectors []string
+	script     bool   // the node runs a command, which a session of the default agent starts
 	role       string // the identity of the agent's role, "" for a roleless agent
 }
 
@@ -137,6 +139,12 @@ func (s *Surface) agentOf(def core.Definition, rk runtimekit.Declared, envName s
 	}
 	if na.executor == "HUMAN" && !s.cfg.HumanAutomations {
 		return na, false, nil
+	}
+	if ag, ok := runtimekit.LookupAgent(s.reg, na.harness); ok && runtimekit.IsScriptAgent(ag) {
+		na.script, na.harness = true, rk.Defaults.Harness
+		if ag, ok := runtimekit.LookupAgent(s.reg, na.harness); ok && runtimekit.IsLocalOnlyAgent(ag) {
+			return na, false, fmt.Errorf("agent %q runs a script, and an Air session needs an agent to start it: set defaults.harness to one that Air has, not %q", node.Agent, na.harness)
+		}
 	}
 	var err error
 	if na.spec.Role != "" {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/bpmn"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/state"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -21,7 +22,7 @@ import (
 func TestBPMNProcessRunsToItsEnd(t *testing.T) {
 	f := newFixture(t, devScript)
 	f.writeTask("T-1", "Add main", "done")
-	for _, p := range []core.Plugin{state.Plugin(), bpmn.Plugin()} {
+	for _, p := range []core.Plugin{state.Plugin(), processkit.Plugin(), bpmn.Plugin()} {
 		if err := f.reg.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -46,10 +47,11 @@ func TestBPMNProcessRunsToItsEnd(t *testing.T) {
 	}
 	f.def.Factory.Config["webhooks"] = map[string]any{"mail": map[string]any{}}
 	f.def.Workflow = core.WorkflowConfig{
-		Stages: core.StagesConfig{Waiting: map[string]core.WaitingStageSpec{"approval": {Wait: `hasLabel("approved")`}}},
+		Settings: core.WorkflowSettings{Limits: core.LimitsConfig{AgentRunsPerTicket: 20}},
+		Stages:   core.StagesConfig{Waiting: map[string]core.WaitingStageSpec{"approval": {Wait: `hasLabel("approved")`}}},
 		Nodes: map[string]core.NodeSpec{
 			"triage": node("triage", map[string]any{"state.set": map[string]any{"key": "estimate", "value": "$run.estimate"}}),
-			"build":  node("work"), "tests": node("script"), "lint": node("work"), "security": node("work"), "licenses": node("work"),
+			"build":  node("work"), "tests": node("script"), "lint": node("script"), "security": node("work"), "licenses": node("work"),
 		},
 		Rules: []core.RawRule{
 			{ID: "mail", Do: effects{{"task.create": map[string]any{"key": "$event.payload.id", "title": "$event.payload.subject"}}}},

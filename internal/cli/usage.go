@@ -4,8 +4,9 @@ import (
 	"fmt"
 )
 
-func (a *App) printUsage() {
-	fmt.Fprintln(a.Stdout, `factory - pluggable event-driven software factory
+func (a *App) printUsage() { fmt.Fprintln(a.Stdout, usageText) }
+
+const usageText = `factory - pluggable event-driven software factory
 
 Usage:
   factory [-C dir | -F name] [--surface name] [--json] <command> [args]
@@ -44,6 +45,8 @@ Agent & automation commands:
   begin --node N [--task ID] [--env E] [--tracker T]
                                   (--task may be omitted for schedule, webhook and after: nodes)
                                   Verify node eligibility, branch, and valid outcomes (exits 10 if ineligible)
+  script --node N [--task ID] [--env E] [--tracker T]
+                                  Run the command of a node with harness: shell here, and report failed when it fails
   describe [--node N | N]         Print the factory summary (environments, stages, workflow, capabilities), or one node's outcomes and CLI flags
   outcome <name> [flags]          Validate and apply a node outcome (in a run, or with --task and --node)
   ask [channels] "<question>" [--wait 30m] [--interval 5m]
@@ -82,5 +85,4 @@ Setup & observability commands:
   replay [--db path] [--since 168h] [--limit N]
                                   Replay recorded decisions against the current workflow and show diffs
   plugins [<kind> [name] | core [topic]]
-                                  List plugins; show a provider's config guide or a core config guide`)
-}
+                                  List plugins; show a provider's config guide or a core config guide`

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -98,16 +99,21 @@ func RunRelay(ctx context.Context, sock string, in io.Reader, out io.Writer) err
 func ServeRelay(ctx context.Context, sock string, connect func(ctx context.Context, stdin io.Reader, stdout io.Writer) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inR, inW := io.Pipe()
+	// A file, which a command takes as its stdin: with any other reader exec.Cmd.Wait would block, after
+	// the command ended, until the next answer that will never come.
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("open relay stream: %w", err)
+	}
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
 		err := connect(ctx, inR, outW)
-		_ = inR.CloseWithError(io.ErrClosedPipe)
+		_ = inR.Close()
 		_ = outW.Close()
 		done <- err
 	}()
-	err := relayLines(outR, func(line []byte) error {
+	err = relayLines(outR, func(line []byte) error {
 		var req relayRequest
 		if err := json.Unmarshal(line, &req); err != nil {
 			return fmt.Errorf("decode relay request: %w", err)

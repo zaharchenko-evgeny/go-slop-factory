@@ -67,7 +67,7 @@ One `Register(r *core.Registry)` method. A plugin uses any of these:
 | Filters / preconditions | `Domain.Filter`, `Domain.PreconditionAliases` | vcs `review_state`, `expect: {head: ...}` |
 | Pure rules | `Domain.Rules` | trackerkit request events |
 | Validation | `Domain.Validate` | executors/common isolation vs caps |
-| Authoring formats | A translation into `WorkflowConfig` that `plugins.LoadDefinition` runs before `Compile` | bpmn `.bpmn` files, on the effects of `processkit` (subtasks, messages, signals, step log) |
+| Authoring formats | A translation into `WorkflowConfig` that `plugins.LoadDefinition` runs before `Compile` | bpmn `.bpmn` files, on the effects of `processkit` (subtasks, messages, signals, counted events, step log); dmn `.dmn` decision tables, behind the effect `decision.make` |
 | Providers | `RegisterTracker`, `RegisterSurface`, `RegisterJournal`, `RegisterObserver`, `RegisterRunStats`, slots (`runtimekit.RegisterExecutor/Agent`, `triggerkit.Register` native mapper) | sqlite journal, docker executor, github native trigger |
 | Agent commands | command slot (**not built**) | `factory ask slack "..."` |
 
@@ -188,6 +188,7 @@ The agent is told its node, task, branch and stage (`FACTORY_NODE`, `FACTORY_TAS
 | Command | Job | Status |
 |---|---|---|
 | `factory begin --node N` | eligibility, branch, launch stage, valid outcomes with effects and inputs | built |
+| `factory script --node N` | runs the command of a `shell` node where no executor can, and reports `failed` when it fails | built |
 | `factory describe --node N` | outcomes, effects, guards, inputs | built |
 | `factory outcome <name> [--field value]` | inside an agent run (`FACTORY_RUN_ID` set) applies the effects of the outcome synchronously through the engine and leaves the rules that react to them to the surface; outside one (`--task`, `--node`) submits through `Surface.Submit`; flags and MCP `factory_outcome` schema generated from `DescribeNode` + `EffectSpec.Args` | built |
 | `factory do <action> [--field value]` | applies an action of the node the same way while the agent works; nothing is pushed and the run goes on; one MCP tool `factory_do_<action>` for each action | built |
@@ -205,7 +206,7 @@ the three requirements that actually vary across `local`, `air` and `kubernetes`
 |---|---|---|---|---|---|
 | Trigger kind | `core.PlacementSurface` (`Place`) | `native` (runtime, probed, waiting-wake, registered `EventProducer`, or workflow-derived) or `unsupported` | `native` (mapped trigger, schedule, webhook, or `after:`), `bridged` (pollable workflow rule via reconcile; node starts are native-only), or `unsupported` | the same as `local` (the kit's `Place`) | any `unsupported` placement fails validation |
 | Isolation tier (`min_isolation`: `host < container < microvm`) | `runtimekit.RuntimeSurface.Isolation(def)` | delegates to its configured/default executor's `Caps().Isolation` (`worktree`=`host`, `docker`=`container`, `docker-sandbox`=`microvm`) | `container` | delegates to its executor, which is a `pod` executor: `container`, or `microvm` with a `runtimeClassName` | `min_isolation` above the surface's tier, an error, or an invalid tier fails validation |
-| Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`shell`, `command`), never by name | runs every registered harness | any node whose harness `RunsHarness` rejects fails validation |
+| Agent harness | `runtimekit.RuntimeSurface.RunsHarness(agent)` + `runtimekit.LocalOnlyAgent` | runs every registered harness | rejects harnesses where `LocalOnly() == true` (`command`), never by name; one that runs a script (`ScriptAgent`, `shell`) is a session that runs `factory script` | runs every registered harness | any node whose harness `RunsHarness` rejects fails validation |
 
 `local` and `kubernetes` host the same runtime, `plugins/orchestratorkit`; they differ only in hosting. `local` runs the
 loop in a detached process on this machine. `kubernetes` runs it in a one-replica StatefulSet whose state directory is a

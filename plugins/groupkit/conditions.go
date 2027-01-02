@@ -65,6 +65,7 @@ func celVars(cw *core.CompiledWorkflow, facts core.Facts) map[string]any {
 		groups, _ := Of(cw.Definition.Factory) // a section that does not parse fails validation and every condition
 		code := cw.Definition.Factory.Environments[facts.Env.Name].VCS
 		for name, g := range groups {
+			g = g.For(facts.Task)
 			pr := vcs.PRFromFacts(facts)
 			out[name] = map[string]bool{
 				condApproved:       g.approved(code, pr, true),

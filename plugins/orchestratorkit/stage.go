@@ -123,7 +123,7 @@ func formatTaskPromptSection(def core.Definition, facts core.Facts) string {
 		b.WriteString(body)
 		b.WriteString("\n")
 	}
-	if comments := groupkit.Heard(def, tf.Tracker, trackerkit.Comments(tf)); len(comments) > 0 {
+	if comments := groupkit.Heard(def, tf); len(comments) > 0 {
 		b.WriteString("\n### Comments\n\n")
 		for _, c := range comments {
 			kind := "human"

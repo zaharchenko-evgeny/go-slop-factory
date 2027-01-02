@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="r" name="rules" namespace="test">
+<decision id="level" name="Level"><decisionTable id="t" hitPolicy="FIRST">
+  <input id="i"><inputExpression id="ie" typeRef="number"><text>estimate.hours</text></inputExpression></input>
+  <output id="o" name="who"/>
+  <output id="o2" name="days"/>
+  <rule id="r1"><inputEntry id="a"><text>&lt; 8</text></inputEntry><outputEntry id="b"><text>"nobody"</text></outputEntry><outputEntry id="b2"><text>0</text></outputEntry></rule>
+  <rule id="r2"><inputEntry id="c"><text>-</text></inputEntry><outputEntry id="d"><text>"person"</text></outputEntry><outputEntry id="d2"><text>estimate.hours / 8</text></outputEntry></rule>
+</decisionTable></decision>
+</definitions>

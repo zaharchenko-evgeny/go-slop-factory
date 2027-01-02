@@ -196,6 +196,7 @@ These belong to an agent inside a run or to a surface. Do not run them for a use
 | Command | Who runs it |
 | --- | --- |
 | `begin --node <N>` | The agent of a step, to check that it may start. The `factory-step` skill covers it. |
+| `script --node <N>` | An Air session, for a step that is a script. |
 | `ask "<question>" [--wait 30m]` | The agent of a step, to ask a person. |
 | `mcp [--node <N>]` | The harness of a run, for the outcomes and actions of its step. |
 | `setup --env <E> --root <dir>` | The image or the session of a surface, to install tools and skills. |

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -42,6 +43,8 @@ type People struct {
 	Logins Logins `yaml:"logins,omitempty"`
 	// Question is the comment that asks them where no agent does. {people}, {step} and {answers} are filled in.
 	Question string `yaml:"question,omitempty"`
+	// State names a process value with a login or a list of logins, so that a step can pick who decides.
+	State string `yaml:"state,omitempty"`
 }
 
 // Logins is a list of logins, or one list for each tracker and VCS when a person has several logins.
@@ -72,6 +75,33 @@ func Of(fc core.FactoryConfig) (map[string]Group, error) {
 	return out, err
 }
 
+// For returns the group as it is on one task, with the people that the process value names.
+func (g Group) For(task core.TaskFacts) Group {
+	if g.People == nil || g.People.State == "" {
+		return g
+	}
+	values, _ := trackerkit.StateValues(task) // the state facts report the error
+	people := *g.People
+	people.Logins.All = slices.Concat(people.Logins.All, loginsOf(values[people.State]))
+	g.People = &people
+	return g
+}
+
+// loginsOf reads one login, a list of them, or logins with commas between.
+func loginsOf(v any) []string {
+	var out []string
+	list := trackerkit.StrList(v)
+	if s, ok := v.(string); ok {
+		list = strings.Split(s, ",")
+	}
+	for _, login := range list {
+		if login = strings.TrimPrefix(strings.TrimSpace(login), "@"); login != "" {
+			out = append(out, login)
+		}
+	}
+	return out
+}
+
 // HasPerson reports whether the person with this login on a tracker or VCS belongs to the group.
 // outsider is what that service says about them.
 func (g Group) HasPerson(provider, login string, outsider bool) bool {
@@ -83,14 +113,15 @@ func (g Group) HasPerson(provider, login string, outsider bool) bool {
 
 // Heard returns the comments that may reach an agent or count as an answer: those of outsiders only when
 // a group takes their author.
-func Heard(def core.Definition, tracker string, comments []trackerkit.Comment) []trackerkit.Comment {
+func Heard(def core.Definition, task core.TaskFacts) []trackerkit.Comment {
+	comments := trackerkit.Comments(task)
 	if !slices.ContainsFunc(comments, func(c trackerkit.Comment) bool { return c.Outsider }) {
 		return comments
 	}
 	groups, _ := Of(def.Factory) // Validate reports the error; without groups no outsider is heard
 	out := make([]trackerkit.Comment, 0, len(comments))
 	for _, c := range comments {
-		if c.Outsider && !slices.ContainsFunc(slices.Collect(maps.Values(groups)), func(g Group) bool { return g.HasPerson(tracker, c.Author, true) }) {
+		if c.Outsider && !slices.ContainsFunc(slices.Collect(maps.Values(groups)), func(g Group) bool { return g.For(task).HasPerson(task.Tracker, c.Author, true) }) {
 			continue
 		}
 		out = append(out, c)
@@ -136,8 +167,8 @@ func (g Group) check(rk runtimekit.Declared, trackers, providers map[string]core
 	switch g.People.Access {
 	case AccessMember, AccessAnyone:
 	case "":
-		if g.People.Logins.empty() {
-			errs = append(errs, errors.New("people needs access or logins"))
+		if g.People.Logins.empty() && g.People.State == "" {
+			errs = append(errs, errors.New("people needs access, logins or state"))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("people.access is %q, it can be %s or %s", g.People.Access, AccessMember, AccessAnyone))
@@ -149,4 +180,33 @@ func (g Group) check(rk runtimekit.Declared, trackers, providers map[string]core
 		}
 	}
 	return errs
+}
+
+// Declare adds a group of people that a process describes itself. The same group may be declared again.
+func Declare(fc *core.FactoryConfig, name string, people People) error {
+	all := map[string]any{}
+	if old, ok := fc.Config[Section].(map[string]any); ok {
+		all = maps.Clone(old)
+	}
+	entry := map[string]any{}
+	if people.State != "" {
+		entry["state"] = people.State
+	}
+	if len(people.Logins.All) > 0 {
+		entry["logins"] = people.Logins.All
+	}
+	group := map[string]any{"people": entry}
+	if old, clash := all[name]; clash {
+		if !reflect.DeepEqual(old, group) {
+			return fmt.Errorf("factory.yaml has another group %q", name)
+		}
+		return nil
+	}
+	all[name] = group
+	fc.Config = maps.Clone(fc.Config)
+	if fc.Config == nil {
+		fc.Config = map[string]any{}
+	}
+	fc.Config[Section] = all
+	return nil
 }

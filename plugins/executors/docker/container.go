@@ -122,7 +122,7 @@ func (e *Executor) preflightContainerRun(ctx context.Context, entry common.Entry
 	return common.WrapPrompt(cmd, append(dirs, common.EnginePathDir(entry.Spec))...), nil
 }
 
-func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd) (runtimekit.RunHandle, error) {
+func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, ws runtimekit.Workspace, cmd runtimekit.AgentCmd, hostSock, sock string) (runtimekit.RunHandle, error) {
 	image, tools, err := e.image(ctx, entry.Spec)
 	if err != nil {
 		return runtimekit.RunHandle{}, err
@@ -173,10 +173,12 @@ func (e *Executor) startContainerMode(ctx context.Context, entry common.Entry, w
 	}
 	e.execRuns[ws.RunID] = r
 	e.mu.Unlock()
+	e.startRelay(ctx, ws.RunID, hostSock, sock)
 
 	go func() {
 		defer close(r.done)
 		defer cancel()
+		defer e.stopRelay(ws.RunID)
 		execCtx := runCtx
 		if e.cfg.TimeoutSec > 0 {
 			var c context.CancelFunc

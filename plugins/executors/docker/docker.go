@@ -49,6 +49,7 @@ type Executor struct {
 	name   string
 	cfg    Config
 	run    Runner
+	stream common.StreamRunner
 	book   common.Book
 	getenv func(string) string
 	now    func() time.Time
@@ -56,6 +57,7 @@ type Executor struct {
 
 	mu       sync.Mutex
 	stopped  map[core.RunID]bool
+	relays   map[core.RunID]func()
 	execRuns map[core.RunID]*execRun
 	baseMu   sync.Mutex // serialises the Dockerfile build of the base image
 	baseTag  string
@@ -97,9 +99,9 @@ func NewWithRunner(name string, cfg Config, run Runner) (*Executor, error) {
 		return nil, fmt.Errorf("executor %q: docker needs image or dockerfile", name)
 	}
 	e := &Executor{
-		name: name, cfg: cfg, run: run, getenv: os.Getenv, now: time.Now,
+		name: name, cfg: cfg, run: run, stream: common.StreamCLI("docker"), getenv: os.Getenv, now: time.Now,
 		uid:     strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
-		stopped: map[core.RunID]bool{},
+		stopped: map[core.RunID]bool{}, relays: map[core.RunID]func(){},
 	}
 	e.tools = common.NewToolImageBuilder(e.dockerRunner)
 	e.Containers = e.newContainers()
@@ -112,7 +114,7 @@ func (e *Executor) Name() string { return e.name }
 func (e *Executor) MountsEngineBinary() bool { return true }
 
 func (e *Executor) Caps() runtimekit.Caps {
-	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse}
+	return runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, RestoreWorkspace: e.cfg.Reuse, Relay: true}
 }
 
 func (e *Executor) containerName(id core.RunID) string {
@@ -229,9 +231,11 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 		return runtimekit.RunHandle{}, err
 	}
 	releaseRunning := func() { e.End(ws.RunID) }
+	hostSock := common.RunSocket(cmd)
+	cmd, sock := common.RelocateRunSocket(cmd, ws.RunID)
 
 	if e.cfg.ContainerCheckout() {
-		h, err := e.startContainerMode(ctx, entry, ws, cmd)
+		h, err := e.startContainerMode(ctx, entry, ws, cmd, hostSock, sock)
 		if err != nil {
 			releaseRunning()
 			return runtimekit.RunHandle{}, err
@@ -257,6 +261,7 @@ func (e *Executor) Start(ctx context.Context, ws runtimekit.Workspace, cmd runti
 	e.mu.Lock()
 	delete(e.stopped, ws.RunID)
 	e.mu.Unlock()
+	e.startRelay(ctx, ws.RunID, hostSock, sock)
 	id := res.Stdout
 	if id == "" {
 		id = e.containerName(ws.RunID)
@@ -273,6 +278,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 	if e.cfg.ContainerCheckout() {
 		return e.collectContainerMode(ctx, ws)
 	}
+	defer e.stopRelay(ws.RunID)
 	out := runtimekit.RunOutput{RunID: ws.RunID}
 	name := e.containerName(ws.RunID)
 	waitCtx := ctx
@@ -342,6 +348,7 @@ func (e *Executor) Collect(ctx context.Context, ws runtimekit.Workspace) (runtim
 }
 
 func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
+	e.stopRelay(id)
 	e.mu.Lock()
 	e.stopped[id] = true
 	r := e.execRuns[id]
@@ -359,6 +366,7 @@ func (e *Executor) Stop(ctx context.Context, id core.RunID) error {
 // Teardown removes single-run containers and host worktrees (keeping reused per-task containers
 // until StopTask, ReleaseTask, or PruneIdle).
 func (e *Executor) Teardown(ctx context.Context, id core.RunID) error {
+	e.stopRelay(id)
 	var rerr error
 	e.mu.Lock()
 	r := e.execRuns[id]

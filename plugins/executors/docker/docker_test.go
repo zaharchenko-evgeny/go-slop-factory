@@ -102,7 +102,7 @@ func newExec(t *testing.T, cfg Config, fr *fakeRunner) *Executor {
 
 func TestCaps(t *testing.T) {
 	e := newExec(t, Config{Image: "img"}, &fakeRunner{})
-	want := runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true}
+	want := runtimekit.Caps{Isolation: "container", NetworkPolicy: true, ReadOnlyMount: true, Relay: true}
 	if e.Caps() != want {
 		t.Fatalf("caps = %+v", e.Caps())
 	}

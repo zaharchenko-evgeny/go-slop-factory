@@ -25,6 +25,18 @@ type LocalOnlyAgent interface {
 	LocalOnly() bool
 }
 
+// ScriptAgent is optionally implemented by a harness that runs one command and no model. A session of a
+// remote surface can do its work with `factory script`, so it is not bound to the host.
+type ScriptAgent interface {
+	RunsScript() bool
+}
+
+// IsScriptAgent reports whether a runs a command instead of a model.
+func IsScriptAgent(a Agent) bool {
+	s, ok := a.(ScriptAgent)
+	return ok && s.RunsScript()
+}
+
 // EngineMountExecutor is optionally implemented by an Executor that mounts the host engine binary
 // into its container at EngineBinDir/factory. The orchestrator resolves WorkspaceSpec.EngineBinary
 // only for such an executor; one that brings its own binary (the pod executor's init container)

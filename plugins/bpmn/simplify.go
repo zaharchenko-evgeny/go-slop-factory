@@ -1,11 +1,14 @@
 package bpmn
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 )
 
 // simplify redraws the shapes that are only a shorter way to draw others, so that the translator does
@@ -17,7 +20,8 @@ func (p *process) simplify() error {
 			errs = append(errs, e.body.simplify())
 		}
 	}
-	errs = append(errs, p.links())
+	errs = append(errs, p.links(), p.complexGateways(), p.cancellation(), p.checkCancel())
+	p.splits()
 	for _, e := range slices.Clone(p.order) {
 		if e.adHoc {
 			errs = append(errs, e.chooseFreely())
@@ -26,7 +30,10 @@ func (p *process) simplify() error {
 			errs = append(errs, p.repeat(e))
 		}
 	}
-	return errors.Join(append(errs, p.compensation())...)
+	if err := errors.Join(append(errs, p.compensation())...); err != nil || p.owner != nil {
+		return err
+	}
+	return p.wrapAll()
 }
 
 // links connects every throwing link event with the catching one of the same name.
@@ -58,6 +65,11 @@ func (p *process) repeat(e *element) error {
 		return p.loop(e, n)
 	}
 	m := &many{sequential: n.attr("isSequential") == "true"}
+	for _, attr := range []string{"collection", "inputCollection"} {
+		if err := m.list(e, n.extension(attr)); err != nil {
+			return err
+		}
+	}
 	for _, c := range n.Children {
 		text := strings.TrimSpace(c.Text)
 		switch c.tag() {
@@ -65,6 +77,10 @@ func (p *process) repeat(e *element) error {
 			var err error
 			if m.count, err = strconv.Atoi(text); err != nil || m.count < 1 {
 				return fmt.Errorf("%s: loopCardinality must be a number, not %q: give a list as `each` of subtask.start instead", e, text)
+			}
+		case "loopDataInputRef":
+			if err := m.list(e, text); err != nil {
+				return err
 			}
 		case "completionCondition":
 			var err error
@@ -93,14 +109,39 @@ func (p *process) repeat(e *element) error {
 	return nil
 }
 
+// list reads the process value with the items: its name, or state.<name>.
+func (m *many) list(e *element, text string) error {
+	if text == "" {
+		return nil
+	}
+	name := strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(text, "=")), "state.")
+	if processkit.StateKey(name) != name {
+		return fmt.Errorf("%s: %q does not name the process value with its items, such as state.components", e, text)
+	}
+	m.items = "$state." + name
+	return nil
+}
+
 // loop puts a gateway behind e, or before it, that leads back to e while the condition holds.
 func (p *process) loop(e *element, n node) error {
 	c, _ := n.child("loopCondition")
 	cond, err := condition(c.Text)
-	if err != nil || cond == "" || n.attr("loopMaximum") != "" {
-		return errors.Join(err, fmt.Errorf("%s: a loop needs a loopCondition and no loopMaximum: test task.stage_attempts or a value in `state`", e))
+	if err != nil {
+		return fmt.Errorf("%s: %w", e, err)
 	}
-	gate := p.add(&element{id: e.id + "-repeat", tag: "exclusiveGateway", kind: kindExclusive})
+	gate := p.add(&element{id: e.id + "-repeat", tag: "exclusiveGateway", kind: kindExclusive, loops: e})
+	if most := n.attr("loopMaximum"); most != "" {
+		if gate.rounds, err = strconv.Atoi(most); err != nil || gate.rounds < 1 || outcomeCond.MatchString(cond) {
+			return fmt.Errorf("%s: loopMaximum %q must be a number, and the loopCondition must not test an outcome", e, most)
+		}
+		if n.attr("testBefore") == "true" {
+			gate.rounds++ // the gateway is passed once more than the step
+		}
+		cond = cmp.Or(cond, "true")
+	}
+	if cond == "" {
+		return fmt.Errorf("%s: a loop needs a loopCondition or a loopMaximum", e)
+	}
 	gate.out, e.out = e.out, nil
 	for _, f := range gate.out {
 		f.from = gate

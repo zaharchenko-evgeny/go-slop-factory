@@ -21,6 +21,7 @@ const (
 	kindExclusive
 	kindParallel
 	kindInclusive
+	kindComplex // joins some of its branches
 	kindEventBased
 	kindStart
 	kindEnd
@@ -36,9 +37,9 @@ var kinds = map[string]kind{
 	"userTask": kindUser, "manualTask": kindUser,
 	"sendTask": kindStep, "intermediateThrowEvent": kindStep,
 	"intermediateCatchEvent": kindWait, "receiveTask": kindWait,
-	"exclusiveGateway": kindExclusive, "parallelGateway": kindParallel, "inclusiveGateway": kindInclusive, "eventBasedGateway": kindEventBased,
+	"exclusiveGateway": kindExclusive, "parallelGateway": kindParallel, "inclusiveGateway": kindInclusive, "complexGateway": kindComplex, "eventBasedGateway": kindEventBased,
 	"startEvent": kindStart, "endEvent": kindEnd, "boundaryEvent": kindBoundary,
-	"subProcess": kindSub, "adHocSubProcess": kindSub, "callActivity": kindCall,
+	"subProcess": kindSub, "adHocSubProcess": kindSub, "transaction": kindSub, "callActivity": kindCall,
 }
 
 // drawings carry no behavior: notes, pictures and data shown for the reader.
@@ -58,19 +59,21 @@ const (
 	evCompensate = "compensateEventDefinition"
 	evTerminate  = "terminateEventDefinition"
 	evLink       = "linkEventDefinition"
+	evCancel     = "cancelEventDefinition"
+	evMultiple   = "several events" // an element with more than one definition
 )
 
 // eventDefs lists the event definitions each kind of event may have; "" is an event without one.
 var eventDefs = map[string][]string{
 	"startEvent":             {"", evMessage, evTimer, evSignal, evCondition, evError, evEscalation},
-	"endEvent":               {"", evMessage, evTerminate, evSignal, evError, evEscalation, evCompensate},
+	"endEvent":               {"", evMessage, evTerminate, evSignal, evError, evEscalation, evCompensate, evCancel},
 	"intermediateThrowEvent": {"", evMessage, evSignal, evEscalation, evCompensate, evLink},
 	"intermediateCatchEvent": {evCondition, evTimer, evMessage, evSignal, evLink},
-	"boundaryEvent":          {evTimer, evError, evMessage, evSignal, evCondition, evEscalation, evCompensate},
+	"boundaryEvent":          {evTimer, evError, evMessage, evSignal, evCondition, evEscalation, evCompensate, evCancel},
 }
 
 // definitions are the elements next to the processes that events refer to, with the attribute that names them.
-var definitions = map[string]string{"message": "name", "signal": "name", "error": "errorCode", "escalation": "escalationCode"}
+var definitions = map[string]string{"message": "name", "signal": "name", "error": "errorCode", "escalation": "escalationCode", "resource": "name"}
 
 // node is one XML element.
 type node struct {
@@ -113,8 +116,10 @@ type element struct {
 	home          *process
 	in, out       []*flow
 	defaultFlow   string
-	event         string // event definition, "" when there is none
-	timer         node   // timerEventDefinition
+	event         string     // event definition, "" when there is none
+	timer         node       // timerEventDefinition
+	parts         []*element // the events of an element with several
+	all           bool       // it waits for all of them
 	condition     string
 	ref           string // name of the message, signal or link, or code of the error or escalation
 	passing       bool   // a boundary event or an event sub-process that does not interrupt
@@ -122,6 +127,12 @@ type element struct {
 	attachedTo    string
 	boundary      []*element
 	lane          string
+	performer     *performer
+	decision      string // DMN decision of a business rule task
+	result        string // process value that gets its result
+	bash          bool   // the script needs bash
+	rounds        int    // how often a loop may run, 0 without a limit
+	loops         *element
 	body          *process // of a sub-process
 	calls         string   // process that a call activity runs
 	repeat        *node    // loop marker
@@ -138,6 +149,7 @@ type element struct {
 type many struct {
 	sequential bool
 	count      int
+	items      string // the process value with the list
 	until      string
 }
 
@@ -203,7 +215,7 @@ func parseProcess(n node, owner *element, refs map[string]string) (*process, err
 		if tag == "association" {
 			p.undo[c.attr("sourceRef")] = c.attr("targetRef")
 		}
-		if tag == "" || tag == "sequenceFlow" || tag == "laneSet" || slices.Contains(drawings, tag) || owner != nil && isMarker(tag) {
+		if tag == "" || tag == "sequenceFlow" || tag == "laneSet" || slices.Contains(drawings, tag) || owner != nil && (isMarker(tag) || slices.Contains(performers, tag)) {
 			continue
 		}
 		e, err := parseElement(c, refs)
@@ -272,15 +284,6 @@ func connect(from, to *element, cond string) *flow {
 	return f
 }
 
-// condition refuses the expression syntax of other engines, which CEL would report as a syntax error.
-func condition(text string) (string, error) {
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "=") || strings.HasPrefix(text, "${") {
-		return "", fmt.Errorf("condition %q is FEEL or JUEL: write it in CEL, as in workflow.yaml", text)
-	}
-	return text, nil
-}
-
 // lanes gives every element the name of its innermost lane.
 func (p *process) lanes(set node) {
 	for _, lane := range set.Children {
@@ -315,7 +318,7 @@ func parseElement(c node, refs map[string]string) (*element, error) {
 	tag := c.tag()
 	k, ok := kinds[tag]
 	e := &element{id: c.attr("id"), name: strings.Join(strings.Fields(c.attr("name")), " "), tag: tag, kind: k, defaultFlow: c.attr("default"), attachedTo: c.attr("attachedToRef"),
-		calls: c.attr("calledElement"), forUndo: c.attr("isForCompensation") == "true", adHoc: tag == "adHocSubProcess", passing: c.attr("cancelActivity") == "false" || c.attr("isInterrupting") == "false"}
+		calls: c.attr("calledElement"), forUndo: c.attr("isForCompensation") == "true", adHoc: tag == "adHocSubProcess", all: c.attr("parallelMultiple") == "true", passing: c.attr("cancelActivity") == "false" || c.attr("isInterrupting") == "false"}
 	if !ok {
 		return nil, fmt.Errorf("%s is not supported", e)
 	}
@@ -330,11 +333,11 @@ func parseElement(c node, refs map[string]string) (*element, error) {
 			return nil, err
 		}
 	}
-	if allowed, isEvent := eventDefs[tag]; isEvent && !slices.Contains(allowed, e.event) {
-		if e.event == "" {
-			return nil, fmt.Errorf("%s needs one of: %s", e, strings.Join(allowed, ", "))
-		}
-		return nil, fmt.Errorf("%s: %s is not supported", e, e.event)
+	if err := errors.Join(e.checkEvents(), e.checkScript(c.attr("scriptFormat")), e.readExtensions(c)); err != nil {
+		return nil, err
+	}
+	if e.decision != "" {
+		e.kind, k = kindStep, kindStep
 	}
 	if tag == "receiveTask" {
 		e.event, e.ref = evMessage, refs[c.attr("messageRef")]
@@ -346,7 +349,14 @@ func parseElement(c node, refs map[string]string) (*element, error) {
 		e.kind = kindEventSub
 	}
 	var err error
-	e.body, err = parseProcess(c, e, refs)
+	if e.body, err = parseProcess(c, e, refs); err != nil || e.performer == nil {
+		return e, err
+	}
+	for _, in := range e.body.order {
+		if in.performer == nil {
+			in.performer = e.performer
+		}
+	}
 	return e, err
 }
 
@@ -356,11 +366,17 @@ func (e *element) parseChild(ch node, refs map[string]string) error {
 		e.condition = strings.TrimSpace(ch.Text)
 	case isMarker(t) && e.repeat == nil:
 		e.repeat = &ch
-	case t == "" || slices.Contains(drawings, t) || e.kind == kindSub:
+	case t == "" || slices.Contains(drawings, t) || e.kind == kindSub && !slices.Contains(performers, t):
 	case t == "script" && e.tag == "scriptTask":
 		e.script = strings.TrimSpace(ch.Text)
-	case strings.HasSuffix(t, "EventDefinition") && e.event == "":
-		return e.setEvent(ch, refs)
+	case t == "activationCondition" && e.kind == kindComplex:
+		var err error
+		e.condition, err = condition(ch.Text)
+		return err
+	case slices.Contains(performers, t):
+		return e.readPerformer(ch, refs)
+	case strings.HasSuffix(t, "EventDefinition"):
+		return e.addEvent(ch, refs)
 	default:
 		return fmt.Errorf("%s: %s is not supported", e, t)
 	}
@@ -374,9 +390,7 @@ func (e *element) setEvent(d node, refs map[string]string) (err error) {
 		e.timer = d
 	case evCondition:
 		c, _ := d.child("condition")
-		if e.condition, err = condition(c.Text); err == nil && e.condition == "" {
-			err = errors.New("the condition is empty")
-		}
+		e.condition, err = required(condition(c.Text))
 	case evLink:
 		e.ref = d.attr("name")
 	case evCompensate:

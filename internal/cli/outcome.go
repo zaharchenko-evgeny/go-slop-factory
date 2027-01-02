@@ -13,6 +13,7 @@ import (
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/observerkit"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/orchestratorkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -112,7 +113,7 @@ func (a *App) applyReport(ctx context.Context, dir, surfaceOverride string, o *r
 	}
 	if runID != "" {
 		answer, tick, err := a.applyReportInRun(ctx, cw, surfaceOverride, o, ref, rep, runID, jsonOut)
-		a.recordReport(o, rep, answer, tick, err)
+		a.recordReport(ctx, o, rep, answer, tick, err)
 		return answer, err
 	}
 	surf, _, err := a.resolveSurface(def, surfaceOverride)
@@ -153,11 +154,10 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	if err != nil {
 		return "", nil, err
 	}
-	// Whoever reacts to an outcome must find the commits, so the branch goes first. An action publishes
-	// nothing: the work it interrupts may be half done.
+	// An action publishes nothing: the work it interrupts may be half done.
 	if o.what == reportOutcome {
-		if err := pushRunBranch(ctx, f.Engine, cw.Definition, run); err != nil {
-			return "", nil, notPushed(o, err)
+		if err := orchestratorkit.PushForOutcome(ctx, f.Engine, cw.Definition, run, o.name); err != nil {
+			return "", nil, err
 		}
 	}
 	d := o.delivery(envResolved, ref, rep)
@@ -175,16 +175,12 @@ func (a *App) applyReportInRun(ctx context.Context, cw *core.CompiledWorkflow, s
 	return a.answerReport(cw, o, pr.Tick, jsonOut)
 }
 
-func notPushed(o *reportOpts, err error) error {
-	return fmt.Errorf("outcome %s was not applied: %w; fix it and report the outcome again", o.name, err)
-}
-
-// sendReport is applyReportInRun where the agent reaches neither the tracker nor its token: the commits
-// go from here, where the checkout is, and the driver applies the rest.
+// sendReport is applyReportInRun where the agent reaches neither the tracker nor its token: the driver
+// applies the report. The commits of a container checkout exist only here, so they go from here.
 func (a *App) sendReport(ctx context.Context, cw *core.CompiledWorkflow, run runtimekit.RunEnv, o *reportOpts, rep core.OutcomeReport, jsonOut bool) (string, *core.TickResult, error) {
-	if o.what == reportOutcome {
-		if err := pushRunBranch(ctx, nil, cw.Definition, run); err != nil {
-			return "", nil, notPushed(o, err)
+	if o.what == reportOutcome && run.Checkout == "container" {
+		if err := orchestratorkit.PushForOutcome(ctx, nil, cw.Definition, run, o.name); err != nil {
+			return "", nil, err
 		}
 	}
 	tick, err := runtimekit.SendReport(ctx, run.ReportSocket, runtimekit.RunReport{Kind: o.what, Name: o.name, Note: rep.Note, Data: rep.Data})
@@ -209,9 +205,9 @@ func (a *App) answerReport(cw *core.CompiledWorkflow, o *reportOpts, tick *core.
 
 // recordReport adds the report to the record of the run, which the driver keeps and `factory trace`
 // shows. The effects are applied already, so a failure only warns.
-func (a *App) recordReport(o *reportOpts, rep core.OutcomeReport, answer string, tick *core.TickResult, err error) {
-	path := runtimekit.ReadRunEnv(os.Getenv).Reports
-	if path == "" {
+func (a *App) recordReport(ctx context.Context, o *reportOpts, rep core.OutcomeReport, answer string, tick *core.TickResult, err error) {
+	run := runtimekit.ReadRunEnv(os.Getenv)
+	if run.Reports == "" && run.ReportSocket == "" {
 		return
 	}
 	r := runtimekit.RunReport{At: time.Now().UTC(), Kind: o.what, Name: o.name, Note: rep.Note, Data: rep.Data, Result: answer}
@@ -227,7 +223,11 @@ func (a *App) recordReport(o *reportOpts, rep core.OutcomeReport, answer string,
 			r.Effects = append(r.Effects, name)
 		}
 	}
-	if err := runtimekit.AppendRunReport(path, r); err != nil {
+	save := func() error { return runtimekit.AppendRunReport(run.Reports, r) }
+	if run.ReportSocket != "" {
+		save = func() error { return runtimekit.SendRecord(ctx, run.ReportSocket, r) }
+	}
+	if err := save(); err != nil {
 		fmt.Fprintf(a.Stderr, "warning: %v\n", err)
 	}
 }

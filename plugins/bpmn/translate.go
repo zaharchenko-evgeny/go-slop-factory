@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
+	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/groupkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/processkit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
 )
@@ -38,6 +39,8 @@ type translator struct {
 	timed   map[*element]bool // started by a timer
 	signals map[string]*signal
 	opening map[string]bool // signals whose start events are being translated
+
+	besideRun bool // the branch being translated may go on while an agent works in another one
 }
 
 func newTranslator(def *core.Definition) *translator {
@@ -73,6 +76,24 @@ func (t *translator) workflow() core.WorkflowConfig {
 	}
 	out.Rules = append(out.Rules, t.rules...)
 	return out
+}
+
+// people gives every performer that the diagram names by login, or by a process value, a group of its own.
+func (t *translator) people(p *process) error {
+	for _, e := range p.order {
+		if e.body != nil {
+			if err := t.people(e.body); err != nil {
+				return err
+			}
+		}
+		if e.performer == nil || e.performer.group != "" {
+			continue
+		}
+		if err := groupkit.Declare(&t.def.Factory, e.performer.groupName(), groupkit.People{State: e.performer.state, Logins: groupkit.Logins{All: e.performer.logins}}); err != nil {
+			return fmt.Errorf("%s: %w", e, err)
+		}
+	}
+	return nil
 }
 
 // translate adds the rules of p. Every process must be indexed before.
@@ -131,7 +152,7 @@ func (t *translator) element(e *element) error {
 			return nil
 		case e.event == evMessage:
 			return t.messageStart(e)
-		case e.event == evCondition, e.event == evError, e.event == evEscalation:
+		case e.event == evCondition, e.event == evError, e.event == evEscalation, e.event == evMultiple:
 			return fmt.Errorf("%s: only an event sub-process can start with this event", e)
 		}
 		_, err := t.routeAfter(e)
@@ -222,7 +243,10 @@ func (t *translator) pass(e *element, r *route) (*element, error) {
 		if !isSplit(e) {
 			return e.next()
 		}
-	case kindParallel, kindInclusive:
+	case kindParallel, kindInclusive, kindComplex:
+		if len(e.in) == 1 && len(e.out) == 1 { // it neither splits nor joins
+			return e.next()
+		}
 		if !isSplit(e) {
 			return nil, fmt.Errorf("%s: this gateway joins only the branches that one gateway of its kind split", e)
 		}
@@ -240,7 +264,7 @@ func (t *translator) pass(e *element, r *route) (*element, error) {
 // leave is pass for an end event and for an escalation, which a surrounding scope may catch.
 func (t *translator) leave(e *element, r *route) (*element, error) {
 	if h := t.catcher(e.home, e.event, e.ref); h != nil && h.passing {
-		do, err := t.sideEffects(h)
+		do, _, err := t.sideEffects(h, "$task.stage_since")
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +314,8 @@ func (t *translator) routeAfter(e *element) (route, error) {
 // those of the signal it throws.
 func (t *translator) stepEffects(e *element) (effects, error) {
 	r, ok := t.details[e.id]
-	if !ok && (e.event == evMessage || e.tag == "sendTask") {
+	hasMessage := slices.ContainsFunc(e.events(), func(p *element) bool { return p.event == evMessage })
+	if !ok && (hasMessage || e.tag == "sendTask") {
 		return nil, fmt.Errorf("%s: say what it sends: add a rule with id %s and a `do` list to workflow.yaml", e, e.id)
 	}
 	t.used[e.id] = true
@@ -299,14 +324,17 @@ func (t *translator) stepEffects(e *element) (effects, error) {
 	}
 	do := slices.Clone(r.Do)
 	for i, eff := range do {
-		if args, ok := eff[processkit.EffectMessageSend].(map[string]any); ok && args["name"] == nil && e.ref != "" {
+		if args, ok := eff[processkit.EffectMessageSend].(map[string]any); ok && args["name"] == nil && e.message() != "" {
 			args = maps.Clone(args)
-			args["name"] = e.ref
+			args["name"] = e.message()
 			do[i] = map[string]any{processkit.EffectMessageSend: args}
 		}
 	}
-	if e.event == evSignal {
-		signal, err := t.throw(e)
+	for _, p := range e.events() {
+		if p.event != evSignal {
+			continue
+		}
+		signal, err := t.throw(p)
 		if err != nil {
 			return nil, err
 		}
@@ -314,6 +342,9 @@ func (t *translator) stepEffects(e *element) (effects, error) {
 	}
 	if e.clear != "" {
 		do = append(do, map[string]any{trackerkit.EffectLabelUnset: e.clear})
+	}
+	if e.decision != "" {
+		do = append(do, e.decide())
 	}
 	return do, checkNoMove(e, r.Do)
 }
@@ -328,8 +359,12 @@ func checkNoMove(e *element, do effects) error {
 }
 
 // waitKinds are the events that may make a condition on a task true.
-func waitKinds() []string {
-	return []string{core.EventStageChanged, core.EventScheduleTick, trackerkit.EventLabelAdded, trackerkit.EventHumanComment}
+func (t *translator) waitKinds() []string {
+	kinds := []string{core.EventStageChanged, core.EventScheduleTick, trackerkit.EventLabelAdded, trackerkit.EventHumanComment}
+	if t.besideRun {
+		kinds = append(kinds, core.EventRunActive) // while a run holds the task nothing else wakes it
+	}
+	return kinds
 }
 
 func (t *translator) rule(id, when string, do effects, on ...string) {
@@ -353,7 +388,7 @@ func (t *translator) wait(e *element, cond string, clear effects) error {
 	}
 	t.wf.Stages.Waiting[e.stageID()] = core.WaitingStageSpec{Wait: cond}
 	t.rule(e.id, fmt.Sprintf("%s%s && (%s)", inStage(e.stageID()), guard, cond),
-		slices.Concat(clear, e.cleanup(), e.done(), logStep(e, "done", ""), r.move()), waitKinds()...)
+		slices.Concat(clear, e.cleanup(), e.done(), logStep(e, "done", ""), r.move()), t.waitKinds()...)
 	return nil
 }
 

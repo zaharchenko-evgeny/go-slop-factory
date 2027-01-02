@@ -32,6 +32,7 @@ Runs `sh -c <settings.command>`. Use it for tests and scripted nodes.
 ## Caveats
 
 - An empty `command` fails the run.
+- On a surface without an executor, such as Air, an agent session runs it with `factory script`.
 - MCP servers are not supported. No config file is written.
 - The command reports its outcome synchronously via `factory outcome <name> [flags]`.
 - `factory do <action> [flags]` applies an action of the node while the script goes on.

@@ -28,6 +28,7 @@ groups:
   approvers: { agents: [checker], people: { logins: [alice] } }
   owners: { people: { logins: [alice, bob] } }
   bosses: { people: { logins: [alice], question: "{people}, please look at {step}:\n{answers}" } }
+  named: { agents: [checker], people: { state: owner } }
   robots: { agents: [checker] }
   crowd: { agents: [checker, other], people: { access: member } }
 `

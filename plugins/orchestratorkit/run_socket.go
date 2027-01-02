@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
@@ -13,7 +14,7 @@ import (
 
 // serveRun opens the socket of a run for what its agent cannot do by itself and exports it in env:
 // questions when the role may ask, and reports when the executor relays the socket.
-func (d *driver) serveRun(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, asks bool, env map[string]string) (stop func(), err error) {
+func (d *driver) serveRun(ctx context.Context, meta runtimekit.RunMeta, ws runtimekit.Workspace, branch string, asks bool, env map[string]string) (stop func(), err error) {
 	asks = asks && meta.Task.ID != ""
 	relay := d.ex.Caps().Relay
 	if !asks && !relay {
@@ -25,8 +26,14 @@ func (d *driver) serveRun(ctx context.Context, meta runtimekit.RunMeta, ws runti
 	}
 	if relay {
 		mux.Handle("POST "+runtimekit.ReportPath, runtimekit.ReportHandler(func(ctx context.Context, r runtimekit.RunReport) (*core.TickResult, error) {
+			if _, inTarget := d.containerExecutor(); !inTarget && r.Kind == runtimekit.ReportOutcome {
+				if err := PushForOutcome(ctx, d.eng, d.def, d.runBinding(meta.Environment, meta.Node, ws, branch), r.Name); err != nil {
+					return nil, err
+				}
+			}
 			return d.applyReport(ctx, meta, r)
 		}))
+		mux.Handle("POST "+runtimekit.RecordPath, runtimekit.RecordHandler(filepath.Join(ws.ConfigDir, runtimekit.RunReportsFile)))
 	}
 	sock, stop, err := runtimekit.ServeRun(ctx, ws.ConfigDir, mux)
 	if err != nil {

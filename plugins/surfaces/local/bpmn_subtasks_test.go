@@ -127,14 +127,14 @@ func TestBPMNErrorOfOneSubtaskStopsTheOthers(t *testing.T) {
 // A called process may run in another environment, where another agent sees other repositories.
 func TestBPMNCallActivityInAnotherEnvironment(t *testing.T) {
 	f := newFixture(t, devScript)
-	f.writeTask("T-1", "New flag", "implement")
+	f.writeTaskFrontmatter("T-1", "id: T-1\ntitle: New flag\nstage: implement\nfields: { area: app }")
 	for _, agent := range []string{"coder", "writer"} {
 		f.setAgent(agent, runtimekit.AgentSpec{Harness: "shell", Settings: map[string]any{
 			"command": `factory outcome done --summary "` + agent + ` in $(basename "$(git remote get-url origin)")"`}})
 	}
 	main := f.def.Factory.Environments["main"]
 	docs := main
-	main.Repos = main.Repos[:1]
+	main.Repos, main.Scope = main.Repos[:1], map[string]string{"area": "app"}
 	docs.Repos, docs.Scope = docs.Repos[1:], map[string]string{"area": "docs"}
 	f.def.Factory.Environments = map[string]core.EnvironmentSpec{"main": main, "docs": docs}
 	f.def.Workflow = core.WorkflowConfig{

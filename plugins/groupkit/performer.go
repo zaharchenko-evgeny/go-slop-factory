@@ -97,7 +97,7 @@ func expandNode(def *core.Definition, name, group string, g Group, waits map[str
 			}
 			spec.When = scope + " && !" + paused
 		}
-		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, scope, asked, len(g.Agents) == 0, shared)...)
+		def.Workflow.Rules = append(slices.Clone(def.Workflow.Rules), peopleRules(spec, name, group, g, scope, asked, shared)...)
 	}
 	def.Workflow.Nodes[name] = spec
 	return nil
@@ -164,7 +164,7 @@ func addHandOver(spec *core.NodeSpec, name, group string, g Group, shared bool) 
 		}
 	}
 	o.Description = strings.TrimSpace(cmp.Or(o.Description, fmt.Sprintf("You cannot decide this: a person of the group %s decides.", group)) + " " + handOverRules(spec, name, g, shared))
-	o.Do = append(slices.Clone(o.Do), map[string]any{EffectAsk: map[string]any{"node": name, "group": group, "text": "$run.summary", "seen": "$event." + runtimekit.DataSeen}})
+	o.Do = append(slices.Clone(o.Do), ask(name, group, g, "$run.summary"))
 	spec.Outcomes[OutcomeHandOver] = o
 	return nil
 }
@@ -185,11 +185,26 @@ func handOverRules(spec *core.NodeSpec, name string, g Group, shared bool) strin
 	for _, p := range slices.Sorted(maps.Keys(g.People.Logins.By)) {
 		logins = append(logins, g.People.Logins.By[p]...)
 	}
+	if g.People.State != "" {
+		rules += " Those whom only the task names are mentioned in front of it if you do not."
+	}
 	if len(logins) > 0 {
 		rules += " Mention them, so that they hear of it: @" + strings.Join(slices.Compact(logins), ", @") + "."
 	}
 	return rules + " Tell them what to answer: a comment with one of these alone on its first line, a reason may follow below it: " + strings.Join(answers, ", ") +
 		". If they wrote something else after an earlier question, it is their reply to you: report the outcome they mean, or hand over again with your answer."
+}
+
+// ask is the effect that asks the people of g to finish a step. text is what the agent wrote, if one asks.
+func ask(node, group string, g Group, text string) map[string]any {
+	args := map[string]any{"node": node, "group": group}
+	if text != "" {
+		args["text"], args["seen"] = text, "$event."+runtimekit.DataSeen
+	}
+	if g.People.State != "" {
+		args["people"] = "$state." + g.People.State
+	}
+	return map[string]any{EffectAsk: args}
 }
 
 // stays reports whether the step is still under way after the effects: they set neither the stage nor a
@@ -235,7 +250,7 @@ func heardKey(facts core.Facts) string {
 // peopleRules take an answer, also while the agent works, and ask the people of a group without an agent
 // as soon as the step is under way. shared is for a stage with several such steps, where an answer names
 // its step.
-func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeople, shared bool) []core.RawRule {
+func peopleRules(spec core.NodeSpec, name, group string, g Group, scope, asked string, shared bool) []core.RawRule {
 	envs := spec.Environments
 	if spec.Environment != "" {
 		envs = []string{spec.Environment}
@@ -254,10 +269,10 @@ func peopleRules(spec core.NodeSpec, name, group, scope, asked string, onlyPeopl
 				Do:   []map[string]any{{EffectUsed: map[string]any{"node": name, "outcome": o, "by": "$event.person", "comment": "$event.comment"}}}})
 		}
 	}
-	if onlyPeople {
-		ask := core.RawRule{ID: "people:" + name + ":ask", Environments: envs, On: on, When: fmt.Sprintf("%s && !%s && !%s", scope, asked, answered),
-			Do: []map[string]any{{EffectAsk: map[string]any{"node": name, "group": group}}}}
-		return append(rules, ask, take)
+	if len(g.Agents) == 0 {
+		question := core.RawRule{ID: "people:" + name + ":ask", Environments: envs, On: on, When: fmt.Sprintf("%s && !%s && !%s", scope, asked, answered),
+			Do: []map[string]any{ask(name, group, g, "")}}
+		return append(rules, question, take)
 	}
 	take.On = append(slices.Clone(on), core.EventRunActive)
 	take.Do = []map[string]any{{core.EffectRunCancel: map[string]any{"node": name}}, answer}

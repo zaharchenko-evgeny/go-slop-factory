@@ -241,10 +241,13 @@ func agentCommands() map[string]command {
 		"begin": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdBegin(ctx, c.dir, c.surface, c.args)
 		}),
+		"script": agentCmd(func(a *App, ctx context.Context, c invocation) error {
+			return a.cmdScript(ctx, c.dir, c.surface, c.args)
+		}),
 		"ask": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			return a.cmdAsk(ctx, c.dir, c.surface, c.args)
 		}),
-		// The pod executor runs it in the pod; people and agents do not.
+		// The container executors run it in the target; people and agents do not.
 		"relay": agentCmd(func(a *App, ctx context.Context, c invocation) error {
 			if len(c.args) != 1 {
 				return &ExitError{Code: 2, Err: errors.New("usage: factory relay <socket>")}

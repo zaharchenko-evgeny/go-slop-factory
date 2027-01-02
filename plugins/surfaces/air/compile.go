@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"cmp"
+
 	"github.com/zaharchenko-evgeny/go-slop-factory/core"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/runtimekit"
 	"github.com/zaharchenko-evgeny/go-slop-factory/plugins/trackerkit"
@@ -251,9 +252,13 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 			r := repos[envName]
 			extra, defDir := extraCheckouts(r, defRepo, hasDefRepo)
 			name := fmt.Sprintf("%s%s@%s", prefix, nodeName, envName)
+			prompt := nodePrompt(def, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), primaryCheckoutDir(r.primary, defDir))
+			if na.script {
+				prompt = scriptPrompt(def, envName, nodeName, s.hasHeartbeat(cw, nodeName), primaryCheckoutDir(r.primary, defDir))
+			}
 			a := &autoSpec{env: prefix + envName,
 				vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.NodeOutput(node)), ResultsBranchPrefix: vcskit.ResultsBranchPrefix(node)},
-				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: nodePrompt(def, envName, nodeName, node, na.role, s.hasHeartbeat(cw, nodeName), primaryCheckoutDir(r.primary, defDir)),
+				req: automation{Name: name, ProjectID: s.cfg.ProjectID, Prompt: prompt,
 					Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: na.executor,
 					OutputDescription: outDesc, MCPConnectors: na.connectors, OutboundWebhooks: hooks}}
 			if na.executor == "AGENT" {
@@ -271,21 +276,11 @@ func (s *Surface) desired(cw *core.CompiledWorkflow) (desired, error) {
 		}
 	}
 
-	if len(envs) > 0 {
-		t, err := scheduled(cmp.Or(s.cfg.ReconcileCron, "*/15 * * * *"), "UTC")
-		if err != nil {
-			return d, fmt.Errorf("surfaces.%s.reconcile_cron: %w", s.name, err)
-		}
-		recEnv := s.reconcileEnv(def, envs, repos)
-		r := repos[recEnv]
-		extra, _ := extraCheckouts(r, defRepo, hasDefRepo)
-		all[prefix+"reconcile"] = &autoSpec{env: prefix + recEnv, triggers: []Trigger{t},
-			vcs: triggerVcs{SourceBranch: r.branch, OutputBehaviour: string(vcskit.OutputAsInstructed)},
-			req: automation{Name: prefix + "reconcile", ProjectID: s.cfg.ProjectID, Prompt: reconcilePrompt(def),
-				Repository: r.primary, AdditionalRepositories: extra, Branch: r.branch, Executor: "AGENT",
-				AgentAndModel: &agentAndModel{ID: rk.ResolveModel(""), Name: "reconcile", AgentID: rk.Defaults.Harness},
-				MCPConnectors: []string{}, OutboundWebhooks: []webhook{}}}
+	sessions, err := s.commandSessions(cw, envs, repos, defRepo, hasDefRepo)
+	if err != nil {
+		return d, err
 	}
+	maps.Copy(all, sessions)
 
 	// An automation is deployable when it has its own trigger or an upstream that is deployable.
 	for changed := true; changed; {

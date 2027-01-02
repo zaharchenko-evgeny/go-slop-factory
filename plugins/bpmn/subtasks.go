@@ -60,7 +60,7 @@ func (t *translator) subtasks(e *element, in string, finish, leave effects) erro
 	}
 	key := processkit.StateKey(e.id)
 	isOpen := fmt.Sprintf("%q in subtasks", key)
-	t.rule(e.id+":open", fmt.Sprintf(`%s && !(%s)`, in, isOpen), effects{{processkit.EffectSubtaskStart: args}}, waitKinds()...)
+	t.rule(e.id+":open", fmt.Sprintf(`%s && !(%s)`, in, isOpen), effects{{processkit.EffectSubtaskStart: args}}, t.waitKinds()...)
 	in += " && " + isOpen
 	failed, err := t.subtaskErrors(e, body, in, leave)
 	if err != nil {
@@ -71,14 +71,14 @@ func (t *translator) subtasks(e *element, in string, finish, leave effects) erro
 		next := maps.Clone(args)
 		next["tasks"] = "$" + opened(e) + ".tasks"
 		t.rule(e.id+":next", fmt.Sprintf("%[1]s && size(%[2]s.open) == 0 && size(%[2]s.tasks) < %[2]s.of && !(%[3]s)", in, opened(e), allDone(e)),
-			effects{{processkit.EffectSubtaskStart: next}}, waitKinds()...)
+			effects{{processkit.EffectSubtaskStart: next}}, t.waitKinds()...)
 	}
 	done := effects{}
 	if e.many != nil && e.many.until != "" {
 		done = append(done, cancelSubtasks(e)...)
 	}
 	done = append(done, map[string]any{processkit.EffectStateSet: map[string]any{"key": key, "value": "$" + opened(e) + ".results"}})
-	t.rule(e.id, fmt.Sprintf("%s && holds(%s)", in, allDone(e)), append(done, finish...), waitKinds()...)
+	t.rule(e.id, fmt.Sprintf("%s && holds(%s)", in, allDone(e)), append(done, finish...), t.waitKinds()...)
 	t.cancelled()
 	return nil
 }
@@ -96,18 +96,12 @@ func (t *translator) subtaskArgs(e *element, body *process) (map[string]any, err
 	if len(r.do) > 0 || r.end {
 		return nil, fmt.Errorf("%s: what it runs must begin with a step that has a stage", e)
 	}
-	args := map[string]any{}
-	if rule, ok := t.details[e.id]; ok {
-		given, isStart := map[string]any(nil), false
-		if len(rule.Do) == 1 && len(rule.On) == 0 && rule.When == "" {
-			given, isStart = rule.Do[0][processkit.EffectSubtaskStart].(map[string]any)
-		}
-		if !isStart {
-			return nil, fmt.Errorf("%s: rule %q may have only a `do` with one %s", e, e.id, processkit.EffectSubtaskStart)
-		}
-		t.used[e.id] = true
-		maps.Copy(args, given)
+	given, err := t.givenStart(e)
+	if err != nil {
+		return nil, err
 	}
+	args := map[string]any{}
+	maps.Copy(args, given)
 	maps.Copy(args, map[string]any{"step": processkit.StateKey(e.id), "since": "$task.stage_since", "stage": r.stage, "state": "$state"})
 	if args["title"] == nil {
 		args["title"], args["parent"] = e.title(), "$task.title"
@@ -120,6 +114,9 @@ func (t *translator) subtaskArgs(e *element, body *process) (map[string]any, err
 	}
 	if e.many.sequential {
 		args["sequential"] = true
+	}
+	if args["each"] == nil && e.many.items != "" {
+		args["each"] = e.many.items
 	}
 	switch {
 	case args["each"] == "$state."+processkit.StateKey(e.id):
@@ -145,8 +142,8 @@ func (t *translator) subtaskErrors(e *element, body *process, in string, leave e
 	for _, b := range e.boundary {
 		hs = append(hs, handler{element: b})
 	}
-	for _, h := range append(hs, t.handlers(e.home, func(h *element) bool { return h.event == evError || h.event == evEscalation })...) {
-		if h.event != evError && h.event != evEscalation {
+	for _, h := range append(hs, t.handlers(e.home, func(h *element) bool { return ends(h.event) })...) {
+		if !ends(h.event) {
 			continue
 		}
 		var ends []string
@@ -167,7 +164,7 @@ func (t *translator) subtaskErrors(e *element, body *process, in string, leave e
 			return "", err
 		}
 		cond := fmt.Sprintf("holds(%s.items.exists(i, i.stage in [%s]))", opened(e), strings.Join(ends, ", "))
-		t.rule(h.id+":"+e.id, fmt.Sprintf("%s%s && %s", in, guard, cond), slices.Concat(leave, logStep(e, outcomeFailed, h.name), r.move()), waitKinds()...)
+		t.rule(h.id+":"+e.id, fmt.Sprintf("%s%s && %s", in, guard, cond), slices.Concat(leave, logStep(e, outcomeFailed, h.name), r.move()), t.waitKinds()...)
 		guard += " && !" + cond
 	}
 	for _, end := range t.raised(body, evError) {
@@ -176,6 +173,11 @@ func (t *translator) subtaskErrors(e *element, body *process, in string, leave e
 		}
 	}
 	return guard, nil
+}
+
+// ends reports whether an end event inside a sub-process can lead to the event.
+func ends(event string) bool {
+	return event == evError || event == evEscalation || event == evCancel
 }
 
 // raised are the end events of p that nothing inside p catches.

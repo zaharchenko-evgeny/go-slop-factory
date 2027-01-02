@@ -63,6 +63,8 @@ and the run-time preflight installs them all as before.
 
 - The sandbox gets no host variables except those from `env`, `secrets` and the harness env (`FACTORY_*`, git identity, `defaults.env`, `environments.<env>.env`, `agents.<name>.env`).
 - `FACTORY_NAME` and `FACTORY_RUN` are set on create.
+- `factory outcome`, `factory do` and `factory ask` reach the orchestrator through a socket in the sandbox (`FACTORY_REPORT_SOCKET`, `FACTORY_ASK_SOCKET`) that one `sbx exec -i` stream of `factory relay` carries. The orchestrator applies the effects, for the task and the node of the run only, so the agent needs neither the tracker nor its token, also with `network.mode: none`. When the stream drops, the command waits up to 30 seconds for the next one; a report that was on its way then fails, and the agent reports again. Any other `factory` command that reads the tracker still needs access to it.
+- Before an outcome of a node that publishes applies, its commits are pushed. With `checkout: host` the orchestrator pushes the worktree from the host, with the access of the host. With `checkout: container` the command pushes from the sandbox, which needs the network and `GH_TOKEN` or `GITHUB_TOKEN`.
 - `environments.<name>.network` wins over the executor's `network`.
 
 ## Prerequisites

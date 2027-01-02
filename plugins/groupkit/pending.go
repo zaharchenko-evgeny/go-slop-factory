@@ -38,6 +38,7 @@ func Questions(cw *core.CompiledWorkflow, task core.TaskFacts) ([]Question, erro
 	var out []Question
 	for _, node := range slices.Sorted(maps.Keys(steps)) {
 		s := steps[node]
+		s.group = s.group.For(task)
 		i, since, seen := asked(node, task, comments)
 		if i < 0 {
 			continue

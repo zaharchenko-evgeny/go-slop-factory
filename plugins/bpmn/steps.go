@@ -79,10 +79,14 @@ func (t *translator) userWait(e *element) (cond string, waits bool, err error) {
 	return "", false, fmt.Errorf("%s: say how a person finishes it: put it in the lane of a group with people, or add stages.waiting.%s.wait or a node with a human agent to workflow.yaml", e, e.id)
 }
 
-// agentOf is the agent of workflow.yaml, else the name of the lane. Either may be a group.
+// agentOf is the agent of workflow.yaml, else who the diagram names for the step, else the name of the lane.
+// Each may be a group.
 func (t *translator) agentOf(e *element) string {
-	if a := t.wf.Nodes[e.id].Agent; a != "" {
-		return a
+	switch {
+	case t.wf.Nodes[e.id].Agent != "":
+		return t.wf.Nodes[e.id].Agent
+	case e.performer != nil:
+		return e.performer.groupName()
 	}
 	return e.lane
 }
@@ -125,7 +129,11 @@ func (t *translator) nodeSpec(e *element) (core.NodeSpec, error) {
 		return spec, fmt.Errorf("%s: both the diagram and nodes.%s.settings.command have a script", e, e.id)
 	}
 	spec.Settings = orEmpty(spec.Settings)
-	spec.Settings["command"] = command(e.script)
+	script := e.script
+	if e.bash {
+		script = inBash(script)
+	}
+	spec.Settings["command"] = command(script)
 	return spec, nil
 }
 
@@ -137,12 +145,22 @@ func wakeOn(spec *core.NodeSpec, kinds ...string) {
 	}
 }
 
-// command reports `done` when the script succeeds, unless the script reports its outcome itself.
+// command reports `done` when the script succeeds, unless the script reports its outcome itself. The log of
+// a named step needs a summary; --field gives it, because --summary is a flag only where the node needs one.
 func command(script string) string {
 	if strings.Contains(script, "factory outcome") {
 		return script
 	}
-	return "set -e\n(\n" + script + "\n)\nfactory outcome " + outcomeDone + "\n"
+	return "set -e\n(\n" + script + "\n)\nfactory outcome " + outcomeDone + " --field summary='The script succeeded.'\n"
+}
+
+// inBash runs a script in bash, because the shell harness has sh.
+func inBash(script string) string {
+	end := "FACTORY_SCRIPT_END"
+	for strings.Contains(script, end) {
+		end += "_"
+	}
+	return "bash -e -c \"$(cat <<'" + end + "'\n" + script + "\n" + end + "\n)\""
 }
 
 func (t *translator) working(stage string, owner *element, timeout string) error {

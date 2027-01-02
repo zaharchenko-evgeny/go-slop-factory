@@ -32,6 +32,8 @@ const (
 
 	// EffectStateSet is the effect of the state plugin.
 	EffectStateSet = "state.set"
+	// EffectDecisionMake is the effect of the dmn plugin.
+	EffectDecisionMake = "decision.make"
 
 	// StageCancelled is where a subtask ends when its parent no longer waits for it.
 	StageCancelled = "cancelled"
@@ -50,7 +52,7 @@ func (plugin) Name() string { return name }
 
 func (plugin) Register(r *core.Registry) error {
 	r.RegisterDomain(core.Domain{
-		Name: name, Effects: effectSpecs(), FactNamespaces: []string{FactSubtasks}, CELOptions: celOptions, CELVars: celVars,
+		Name: name, Effects: effectSpecs(), FactNamespaces: []string{FactSubtasks}, CELOptions: slices.Concat(celOptions, timeOptions), CELVars: celVars,
 		Validate: validateSubtasks,
 		Extension: func(cw *core.CompiledWorkflow, _ *core.Registry) (core.Extension, error) {
 			return core.Extension{Facts: subtaskFacts{cw: cw}, Effects: handler{cw: cw}}, nil
@@ -113,7 +115,7 @@ func celVars(_ *core.CompiledWorkflow, facts core.Facts) map[string]any {
 			out = append(out, map[string]any{"stage": h.Stage, "minutes": time.Since(h.At).Minutes()})
 		}
 	}
-	return map[string]any{varVisits: out}
+	return timeVars(facts, map[string]any{varVisits: out})
 }
 
 func effectSpecs() []core.EffectSpec {
@@ -132,7 +134,7 @@ func effectSpecs() []core.EffectSpec {
 			if text(eff, "step") == "" {
 				return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, text(eff, "stage"), ev.Key)
 			}
-			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, text(eff, "step"), text(eff, "since"), fmt.Sprint(len(trackerkit.StrList(eff.Args["tasks"]))))
+			return core.EffectKey(eff.Kind, eff.Target.Tracker, eff.Target.ID, text(eff, "step"), visit(eff), fmt.Sprint(len(trackerkit.StrList(eff.Args["tasks"]))))
 		},
 	}, {
 		Kind: EffectSubtaskCancel, DefaultTarget: "task", Description: "end the open subtasks of a step",
@@ -152,7 +154,16 @@ func effectSpecs() []core.EffectSpec {
 	}, {
 		Kind: EffectProcessLog, DefaultTarget: "task", Description: "write how a step ended as a comment",
 		Args: map[string]core.ArgSpec{"step": str("step"), "result": str("how it ended"), "text": str("details")},
-	}}
+	}, firedSpec(str)}
+}
+
+// visit identifies what the subtasks belong to: one visit of the stage, and one round of an event that comes
+// more than once in it.
+func visit(eff core.Effect) string {
+	if round := text(eff, recordRound); round != "" {
+		return text(eff, "since") + "#" + round
+	}
+	return text(eff, "since")
 }
 
 func text(eff core.Effect, arg string) string {
@@ -163,7 +174,7 @@ type handler struct{ cw *core.CompiledWorkflow }
 
 func (handler) Name() string { return name }
 func (handler) Kinds() []string {
-	return []string{EffectSubtaskStart, EffectSubtaskCancel, EffectSubtaskReport, EffectMessageSend, EffectSignalSend, EffectProcessLog}
+	return []string{EffectSubtaskStart, EffectSubtaskCancel, EffectSubtaskReport, EffectMessageSend, EffectSignalSend, EffectProcessLog, EffectEventFired}
 }
 
 func (h handler) Apply(ctx context.Context, eff core.Effect) error {
@@ -182,6 +193,8 @@ func (h handler) Apply(ctx context.Context, eff core.Effect) error {
 		return h.sendMessage(ctx, disp, eff)
 	case EffectSignalSend:
 		return h.sendSignal(ctx, disp, eff)
+	case EffectEventFired:
+		return h.countEvent(ctx, disp, eff)
 	}
 	return disp.DispatchEffect(ctx, core.Effect{Key: eff.Key + "|comment", Kind: trackerkit.EffectCommentPut, Target: eff.Target,
 		Args: map[string]any{"body": trackerkit.NoMarkers(logText(text(eff, "step"), text(eff, "result"), text(eff, "text")))}})

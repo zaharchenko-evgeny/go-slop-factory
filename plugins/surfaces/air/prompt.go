@@ -86,9 +86,7 @@ func nodePrompt(def core.Definition, envName, nodeName string, node core.NodeSpe
 	var b strings.Builder
 	fmt.Fprintf(&b, "You run node %q of factory %q in environment %q.\n\n", nodeName, def.Factory.Name, envName)
 	b.WriteString("Prefix each `factory` command below as shown (never `export`; never pass `--task`, `--node`, `--env`, or `--tracker`).\n\n")
-	if primaryDir != "" {
-		fmt.Fprintf(&b, "0. Run commands from `%s`. Ensure `factory` is installed: `command -v factory >/dev/null || \"$FACTORY_DIR/.air/cloud/startup.sh\"`.\n", primaryDir)
-	}
+	b.WriteString(installStep(primaryDir))
 	b.WriteString("1. Take `<id>` from the triggering event.\n")
 	if heartbeat {
 		fmt.Fprintf(&b, "   If started by schedule with no task id, run `factory tick --node %s --env %s --dry-run` and run steps 2-4 per task.\n",

@@ -25,7 +25,8 @@ const (
 // RunEnv is the run binding the FACTORY_* variables carry. Stage is the stage the run launched in.
 // Event is the JSON of the event that started a run without a task (RenderStartEvent). WorkDir is
 // Workspace.WorkDir, and Checkout is "container" when the repositories were cloned inside the container.
-// Reports is the file where `factory outcome` and `factory do` record what the agent reported (RunReport).
+// Reports is the file where `factory outcome` and `factory do` record what the agent reported (RunReport);
+// with a ReportSocket the driver writes it.
 // AskSocket takes `factory ask`. ReportSocket is set where the agent cannot reach the tracker itself, and
 // takes `factory outcome` and `factory do`; both are the socket ServeRun listens on. Seen is RunMeta.Seen.
 type RunEnv struct {
